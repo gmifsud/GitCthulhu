@@ -134,14 +134,16 @@ pub(crate) fn run_git_stdin_stdout(repo_path: &str, args: &[&str], stdin: Vec<u8
     }
 }
 
-/// `git commit` with a clean index writes its reason to stdout and leaves stderr empty.
+/// Both streams, stderr first: `git merge` prints `CONFLICT (…)` on stdout while stderr may hold
+/// only a warning, and `git commit` with a clean index writes its reason to stdout alone.
 fn git_failure_text(output: &std::process::Output) -> String {
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    if stderr.is_empty() {
-        String::from_utf8_lossy(&output.stdout).trim().to_string()
-    } else {
-        stderr
-    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    [stderr.trim(), stdout.trim()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Reject an empty list, an empty path, or a path containing NUL before git sees it.
@@ -170,4 +172,29 @@ pub(crate) fn run_git_paths(
     args.push("--");
     args.extend(paths.iter().map(String::as_str));
     run_git(repo_path, &args)
+}
+
+#[cfg(test)]
+mod failure_text_tests {
+    use super::git_failure_text;
+
+    fn output(stderr: &str, stdout: &str) -> std::process::Output {
+        std::process::Output {
+            status: std::process::ExitStatus::default(),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: stderr.as_bytes().to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_failure_keeps_stderr_and_stdout() {
+        let text = git_failure_text(&output("warning: x\n", "CONFLICT (content): Merge conflict in a.txt\n"));
+        assert_eq!(text, "warning: x\nCONFLICT (content): Merge conflict in a.txt");
+    }
+
+    #[test]
+    fn an_empty_stream_adds_nothing() {
+        assert_eq!(git_failure_text(&output("", "nothing to commit\n")), "nothing to commit");
+        assert_eq!(git_failure_text(&output("fatal: boom\n", "  \n")), "fatal: boom");
+    }
 }

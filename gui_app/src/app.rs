@@ -3658,8 +3658,12 @@ impl GitApp {
                 match result {
                     Ok(()) => self.begin_refresh_for(&path, true),
                     Err(error) => {
+                        // The canned stop is the summary; git's own text stays for the details.
                         let message = error_message(&error);
-                        self.error = Some(stopped_on_conflicts(&message).map_or(message, str::to_string));
+                        self.error = Some(match stopped_on_conflicts(&message) {
+                            Some(canned) => format!("{canned}\n\n{message}"),
+                            None => message,
+                        });
                         self.begin_refresh_for(&path, false)
                     }
                 }
@@ -9024,6 +9028,17 @@ mod tests {
         ))));
         assert_eq!(app.error.as_deref(), Some("conflict in a.txt"));
         assert!(app.session_mut().state.loading);
+    }
+
+    #[test]
+    fn a_conflict_stop_keeps_gits_text_after_the_canned_line() {
+        let mut app = GitApp::with_repo(std::sync::Arc::new(FakeGitRepository::ok()));
+        app.session_mut().state.loading = true;
+        let git = "Auto-merging a.txt\nCONFLICT (content): Merge conflict in a.txt\nAutomatic merge failed; fix conflicts and then commit the result.";
+        let _ = app.update(Message::HistoryFinished(app.active_key(), Err(DomainError::Unknown(git.to_string()))));
+        assert_eq!(app.error, Some(format!("{STOPPED_ON_CONFLICTS}\n\n{git}")));
+        let report = crate::git_error::present(app.error.as_deref().unwrap_or_default());
+        assert_eq!(report.summary, STOPPED_ON_CONFLICTS, "the strip still reads as a stop");
     }
 
     #[test]

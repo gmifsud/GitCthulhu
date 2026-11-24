@@ -107,6 +107,7 @@ fn summary_of(error: &str) -> String {
         .find(|line| {
             !line.is_empty()
                 && !line.starts_with("hint:")
+                && !line.starts_with("warning:")
                 && !PROGRESS_PREFIXES.iter().any(|p| line.starts_with(p))
         })
         .unwrap_or_else(|| error.trim());
@@ -168,6 +169,12 @@ mod tests {
     #[test]
     fn the_head_moved_copy_is_recognised() {
         assert_eq!(present(HEAD_MOVED).kind, ErrorKind::HeadMoved);
+    }
+
+    #[test]
+    fn warnings_are_not_the_summary() {
+        assert_eq!(present("warning: LF will be replaced\nerror: something").summary, "something");
+        assert_eq!(present("warning: only this").summary, "only this", "all skipped: fall back");
     }
 
     #[test]
