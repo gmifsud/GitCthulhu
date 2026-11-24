@@ -1988,6 +1988,33 @@ fn a_merge_preview_names_the_conflicts_and_changes_nothing() {
 }
 
 #[test]
+fn a_commit_merges_by_its_hex_id() {
+    let fixture = TestRepo::new();
+    fixture.commit("base", &[("a.txt", "a\n")], 0);
+    fixture.stage_and_write(&[("a.txt", "a\n")]);
+    let main = fixture.current_branch();
+    git_in(fixture.workdir(), &["checkout", "-q", "-b", "side"]);
+    fixture.write_file("b.txt", "b\n");
+    git_in(fixture.workdir(), &["add", "--", "b.txt"]);
+    git_in(fixture.workdir(), &["commit", "-qm", "side edit"]);
+    let side = fixture.head_commit().to_string();
+    git_in(fixture.workdir(), &["checkout", "-q", &main]);
+    fixture.write_file("c.txt", "c\n");
+    git_in(fixture.workdir(), &["add", "--", "c.txt"]);
+    git_in(fixture.workdir(), &["commit", "-qm", "main edit"]);
+    let adapter = fixture.adapter();
+
+    assert_eq!(adapter.merge_preview(&side).expect("preview").commits, 1);
+    adapter.merge_branch(&side, false).expect("merge by id");
+
+    let tip = adapter.log(Some(1)).expect("log after merge");
+    assert_eq!(tip[0].parent_ids.len(), 2, "a merge commit");
+    assert!(tip[0].parent_ids.contains(&side));
+    assert_eq!(fixture.read_file("b.txt").as_deref(), Some("b\n"));
+    assert_eq!(fixture.current_branch(), main);
+}
+
+#[test]
 fn a_merge_preview_of_a_branch_already_merged_is_empty() {
     let fixture = conflicting_branches();
     let adapter = fixture.adapter();

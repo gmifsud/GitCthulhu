@@ -5585,6 +5585,16 @@ impl GitApp {
             .is_some_and(|session| session.commit_loaded(id))
     }
 
+    /// The local branch whose tip is `id`, when exactly one is.
+    fn only_local_branch_at(&self, id: &str) -> Option<String> {
+        let session = self.active_session()?;
+        let mut at = session.state.branches.iter().filter(|branch| !branch.is_remote && branch.tip == id);
+        match (at.next(), at.next()) {
+            (Some(branch), None) => Some(branch.name.clone()),
+            _ => None,
+        }
+    }
+
     fn edit_marked(&mut self, stage: bool) -> Task<Message> {
         let Some(session) = self.active_session() else {
             return Task::none();
@@ -5789,6 +5799,10 @@ impl GitApp {
                     Some(no_ff) => self.run_history(HistoryAction::Merge { name, no_ff }),
                     None => self.run_history(HistoryAction::Rebase { name }),
                 }
+            }
+            // A commit from the graph merges by its id; a rebase still needs a branch.
+            None if merge.is_some() && is_hex_commit_id(&name) && self.commit_is_loaded(&name) => {
+                self.run_history(HistoryAction::Merge { name, no_ff: merge.unwrap_or(false) })
             }
             None => self.branch_is_gone(),
         }
@@ -6179,8 +6193,10 @@ impl GitApp {
                 if self.active_session().is_none_or(|session| session.state.loading) {
                     return Task::none();
                 }
+                // The one local branch at this commit names the merge ("Merge branch 'x'").
+                let name = self.only_local_branch_at(&id).unwrap_or(id);
                 self.close_prompts();
-                self.history_prompt = Some(HistoryPrompt::Merge { name: id, no_ff: false });
+                self.history_prompt = Some(HistoryPrompt::Merge { name, no_ff: false });
                 Task::none()
             }
             Kind::ResetTo { id } => {
@@ -6687,6 +6703,11 @@ fn open_in_file_manager(path: &std::path::Path) {
 /// whatever it was doing ("Auto-merging Config.cs"), which reads as the error. Say what happened.
 const STOPPED_ON_CONFLICTS: &str =
     "Stopped on conflicts. Resolve the files under Merge Conflicts, then use the bar at the top to continue or abort.";
+
+/// A commit id as the graph lists it: hex digits only, never a branch-like name or an option.
+fn is_hex_commit_id(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_hexdigit())
+}
 
 fn stopped_on_conflicts(git_output: &str) -> Option<&'static str> {
     let markers = ["CONFLICT (", "Automatic merge failed", "could not apply", "after resolving the conflicts"];
@@ -11491,6 +11512,44 @@ mod tests {
 
         let _ = app.update(Message::CancelHistory);
         assert!(app.merge_preview.is_none(), "closing the dialog drops the preview");
+    }
+
+    #[test]
+    fn merging_a_commit_with_no_branch_at_its_tip_runs_git() {
+        let mut app = GitApp::with_repo(std::sync::Arc::new(FakeGitRepository::ok()));
+        app.session_mut().state.branches = vec![branch("main", true)];
+        app.session_mut().state.commits = vec![commit("aaaaaaa1")];
+        let id = "aaaaaaa1".to_string();
+
+        let _ = app.update(Message::ContextMenuAction(crate::context_menu::ContextActionKind::MergeCommit { id: id.clone() }));
+        let _ = app.update(Message::ConfirmMerge);
+
+        assert_eq!(app.error, None, "not refused as a branch that is gone");
+        assert!(app.session().state.loading, "git merge runs");
+        assert!(app.activity.running().is_some(), "and is logged");
+        assert!(app.history_prompt.is_none());
+    }
+
+    #[test]
+    fn merging_a_commit_that_is_one_branchs_tip_names_the_branch() {
+        let mut app = GitApp::with_repo(std::sync::Arc::new(FakeGitRepository::ok()));
+        let id = "aaaaaaa1".to_string();
+        let mut feature = branch("feature", false);
+        feature.tip = id.clone();
+        app.session_mut().state.branches = vec![branch("main", true), feature];
+        app.session_mut().state.commits = vec![commit("aaaaaaa1")];
+
+        let _ = app.update(Message::ContextMenuAction(crate::context_menu::ContextActionKind::MergeCommit { id: id.clone() }));
+
+        assert_eq!(app.history_prompt, Some(HistoryPrompt::Merge { name: "feature".into(), no_ff: false }));
+
+        // Two branches there: neither is the obvious name, so the hash stays.
+        let mut other = branch("other", false);
+        other.tip = id.clone();
+        app.session_mut().state.branches.push(other);
+        let _ = app.update(Message::CancelHistory);
+        let _ = app.update(Message::ContextMenuAction(crate::context_menu::ContextActionKind::MergeCommit { id: id.clone() }));
+        assert_eq!(app.history_prompt, Some(HistoryPrompt::Merge { name: id, no_ff: false }));
     }
 
     #[test]
