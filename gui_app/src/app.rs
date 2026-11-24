@@ -5665,6 +5665,7 @@ impl GitApp {
             return Task::none();
         };
         if session.state.loading {
+            self.error = Some(WAIT_FOR_GIT.to_string());
             return Task::none();
         }
         let visible = session.shown_selection();
@@ -5837,7 +5838,9 @@ impl GitApp {
         let Some(session) = self.active_session() else {
             return Task::none();
         };
+        // The dialog stays open, so the action can be confirmed again once git is done.
         if session.state.loading {
+            self.error = Some(WAIT_FOR_GIT.to_string());
             return Task::none();
         }
         let repo = session.adapter.clone();
@@ -6722,6 +6725,9 @@ fn open_in_file_manager(path: &std::path::Path) {
 /// whatever it was doing ("Auto-merging Config.cs"), which reads as the error. Say what happened.
 const STOPPED_ON_CONFLICTS: &str =
     "Stopped on conflicts. Resolve the files under Merge Conflicts, then use the bar at the top to continue or abort.";
+
+/// Said when a history action is asked for while another git action runs in the tab.
+const WAIT_FOR_GIT: &str = "Wait for the current git action to finish.";
 
 /// A commit id as the graph lists it: hex digits only, never a branch-like name or an option.
 fn is_hex_commit_id(name: &str) -> bool {
@@ -11970,6 +11976,26 @@ mod tests {
         let _ = app.update(Message::MergeNoFfToggled(true));
         let _ = app.update(Message::ConfirmMerge);
         assert!(app.session().state.loading);
+    }
+
+    #[test]
+    fn a_history_action_while_busy_says_to_wait_and_keeps_the_dialog() {
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        app.session_mut().state.branches = vec![branch("main", true), branch("feature", false)];
+        let _ = app.update(Message::AskMerge);
+        let _ = app.update(Message::MergeTargetPicked("feature".into()));
+        app.session_mut().state.loading = true;
+
+        let _ = app.update(Message::ConfirmMerge);
+
+        assert_eq!(app.error.as_deref(), Some(WAIT_FOR_GIT));
+        assert!(app.history_prompt.is_some(), "kept open to try again");
+        assert!(app.activity.running().is_none(), "nothing started");
+
+        let _ = app.update(Message::CancelHistory);
+        app.error = None;
+        let _ = app.update(Message::AskMerge);
+        assert_eq!(app.error.as_deref(), Some(WAIT_FOR_GIT), "asking says so too");
     }
 
     #[test]
