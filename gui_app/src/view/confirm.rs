@@ -449,14 +449,24 @@ fn merge_dialog<'a>(
             tokens,
             reading,
         ),
-        row![
-            accent_button("Merge", Message::ConfirmMerge, !name.is_empty(), tokens, reading),
-            command_button("Cancel", Message::CancelHistory, true, tokens, reading),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
+        merge_buttons(crate::app::merge_button_state(name, preview), tokens, reading),
     ];
     modal(card, tokens)
+}
+
+/// Merge and Cancel; a refused Merge says why beside it.
+fn merge_buttons<'a>(state: (bool, Option<&'static str>), tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let (enabled, reason) = state;
+    let mut buttons = row![
+        accent_button("Merge", Message::ConfirmMerge, enabled, tokens, reading),
+        command_button("Cancel", Message::CancelHistory, true, tokens, reading),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    if let Some(reason) = reason {
+        buttons = buttons.push(note(reason, tokens, reading));
+    }
+    buttons.into()
 }
 
 /// Message, untracked option, and what is being stashed.

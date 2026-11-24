@@ -781,6 +781,20 @@ pub(crate) enum MergePreviewState {
     Failed(String),
 }
 
+/// Beside the disabled Merge button when the preview found nothing to bring in.
+pub(crate) const NOTHING_TO_MERGE: &str = "Nothing to merge: already up to date";
+
+/// Whether the Merge button runs, and why not when the preview says there is nothing to do.
+/// No branch picked disables it without a reason: the picker says what to do.
+pub(crate) fn merge_button_state(name: &str, preview: Option<&MergePreviewState>) -> (bool, Option<&'static str>) {
+    match preview {
+        Some(MergePreviewState::Ready(preview)) if !name.is_empty() && preview.commits == 0 => {
+            (false, Some(NOTHING_TO_MERGE))
+        }
+        _ => (!name.is_empty(), None),
+    }
+}
+
 /// The Diff pane's height before its first scroll has reported the real one.
 const DIFF_VIEWPORT_GUESS: f32 = 400.0;
 
@@ -5762,7 +5776,8 @@ impl GitApp {
         let Some(HistoryPrompt::Merge { name, no_ff }) = self.history_prompt.clone() else {
             return Task::none();
         };
-        if name.is_empty() {
+        let preview = self.merge_preview.as_ref().filter(|(asked, _)| *asked == name).map(|(_, state)| state);
+        if !merge_button_state(&name, preview).0 {
             return Task::none();
         }
         self.confirm_branch_history(name, Some(no_ff))
@@ -11940,6 +11955,28 @@ mod tests {
         let _ = app.update(Message::MergeNoFfToggled(true));
         let _ = app.update(Message::ConfirmMerge);
         assert!(app.session().state.loading);
+    }
+
+    #[test]
+    fn a_merge_with_nothing_to_bring_in_is_refused_and_says_why() {
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        app.session_mut().state.branches = vec![branch("main", true), branch("feature", false)];
+        let _ = app.update(Message::AskMerge);
+        let _ = app.update(Message::MergeTargetPicked("feature".into()));
+        let empty = core_domain::MergePreview::default();
+        let _ = app.update(Message::MergePreviewLoaded { name: "feature".into(), result: Ok(empty.clone()) });
+
+        let _ = app.update(Message::ConfirmMerge);
+
+        assert!(!app.session().state.loading, "nothing to merge: git does not run");
+        assert!(app.history_prompt.is_some(), "the dialog stays to say so");
+
+        let ready = MergePreviewState::Ready(empty);
+        assert_eq!(merge_button_state("feature", Some(&ready)), (false, Some(NOTHING_TO_MERGE)));
+        let some = MergePreviewState::Ready(core_domain::MergePreview { commits: 1, ..Default::default() });
+        assert_eq!(merge_button_state("feature", Some(&some)), (true, None));
+        assert_eq!(merge_button_state("feature", Some(&MergePreviewState::Looking)), (true, None));
+        assert_eq!(merge_button_state("", None), (false, None), "no branch picked yet");
     }
 
     #[test]
