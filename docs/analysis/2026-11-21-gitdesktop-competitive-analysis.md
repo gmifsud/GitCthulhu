@@ -1,6 +1,6 @@
 # GitDesktop competitive analysis and adoption approach
 
-Date: 2026-11-21 · Status: proposal for review · Supersedes the "Ordered priorities (revised)" list in [`../proposals/gitdesktop-transfer.md`](../proposals/gitdesktop-transfer.md). That brief remains the stack contrast and transfer rule.
+Date: 2026-11-21 · **Updated 2026-11-24** with GitDesktop's 105 commits `119c5d25..0861b7c5` (v0.13.7 → v0.15.0; see §2a), and with GitCthulhu's state after the daily-driver milestone (`41a8414..9bb20a0`) · Status: proposal for review · Supersedes the "Ordered priorities (revised)" list in [`../proposals/gitdesktop-transfer.md`](../proposals/gitdesktop-transfer.md). That brief remains the stack contrast and transfer rule.
 
 **Reference build:** `D:\Repos\Tools\GitDesktop` at `119c5d25` (theBGuy/GitDesktop, Apache-2.0, Tauri 2 + React 19). The October brief analysed an older fork (`D:\Repos\_ref_GitDesktop`). Since then GitDesktop has grown a large forge, AI and agent surface. Its local-git core has also deepened: line staging, edit history, an operation journal, lost-stash recovery and sync guards.
 
@@ -22,59 +22,102 @@ Date: 2026-11-21 · Status: proposal for review · Supersedes the "Ordered prior
 
 ## 2. Feature comparison matrix
 
-Legend: ✓ present · ◐ partial · ✗ absent. The GitHub Desktop and Fork/Sublime Merge columns are from public knowledge, not code review.
+Legend: ✓ present · ◐ partial · ✗ absent · — not assessed. The GitHub Desktop and Fork/Sublime Merge columns are from public knowledge, not code review. **⬆** marks a GitCthulhu cell that the daily-driver milestone changed (2026-11-21). **★** marks a GitDesktop cell that changed in `119c5d25..0861b7c5`.
 
-| Feature | GitCthulhu today | GitDesktop | GitHub Desktop | Fork / Sublime Merge |
+| Feature | GitCthulhu (after milestone 1) | GitDesktop (v0.15.0+, `0861b7c5`) | GitHub Desktop | Fork / Sublime Merge |
 |---|---|---|---|---|
 | Open / clone / init | ✓ (clone with progress + cancel) | ✓ (+ README/licence scaffolding, locate-moved-repo) | ✓ | ✓ |
-| Worktree-first workflow | **✓ tabs, colours, WIP rows per worktree** | ◐ manager dialog | ✗ | ◐ |
-| Changes list/tree, folder collapse | ✓ | ✓ compacted chains + arrow-key folding | ◐ list | ✓ |
-| Changes filter (path + category) | ✗ | ✓ | ◐ | ✓ |
-| Per-file `+n −m` in changes list | ✗ (commit detail only) | ✓ numstat | ✗ | ✓ |
+| Worktree-first workflow | **✓ tabs, colours, WIP rows per worktree** | ◐ manager dialog; ★ reopens each repo in its last worktree | ✗ | ◐ |
+| Changes list/tree, folder collapse | ✓ ⬆ arrow keys walk and fold | ✓ compacted chains + arrow-key folding; ★ Space stages and advances, section collapse, folder bulk actions | ◐ list | ✓ |
+| Changes filter (path + category) | ⬆ ✓ changes list only; hidden files never acted on | ✓ ★ on every file rail: changes, history, Compare, PRs, stashes | ◐ | ✓ |
+| Per-file `+n −m` in changes list | ⬆ ✓ plumbing numstat, never writes the index | ✓ numstat | ✗ | ✓ |
 | Hunk stage / discard | ✓ | ✓ | ✓ | ✓ |
 | **Line staging** | ✗ | ✓ drag gutter, Ctrl+Shift+Enter | ✓ click lines | ✓ |
-| Commit body (multi-line) | ✗ single line | ✓ | ✓ | ✓ |
-| **Amend / undo last commit** | ✗ | ✓ with expected-HEAD guard | ✓ | ✓ |
+| Whitespace-insensitive diff | ✗ | ★ ✓ persisted `-w` toggle, staging guarded while it is on | ✓ | ✓ |
+| Commit body (multi-line) | ⬆ ✓ | ✓ | ✓ | ✓ |
+| **Amend / undo last commit** | ⬆ ✓ HEAD-guarded; undo is an `update-ref` compare-and-swap that refuses mid-operation | ✓ with expected-HEAD guard | ✓ | ✓ |
 | Co-authors | ✗ | ✓ suggested from history | ✓ | ◐ |
 | Split + unified diff, word highlight | ✓ | ✓ | ✓ | ✓ |
 | Diff find (Ctrl+F) | ✓ | ◐ | ✗ | ✓ |
 | Syntax highlighting | ✗ | ✓ | ✓ | ✓ |
-| Image diff | ✗ | ✓ | ✓ | ✓ |
+| Image / binary diff | ✗ | ✓ ★ sizes, image dimensions, typechange, binary renames | ✓ | ✓ |
 | Graph with lanes and ref pills | **✓ curved lanes, Refs column** | ◐ list, no graph lanes | ✗ | ✓ |
-| History search | ✓ loaded + branch/user filter | ✓ + `--grep` across all history | ◐ | ✓ |
-| Unpushed marker per commit | ◐ counts only | ✓ | ✓ | ✓ |
-| **File history / blame** | ✗ | ✓ `log --follow`, `blame --porcelain` | ◐ | ✓ |
+| History search | ✓ loaded + branch/user filter | ✓ + `--grep` across all history; ★ by short or full SHA, including off-branch | ◐ | ✓ |
+| Unpushed marker per commit | ⬆ ✓ ↑ on commits no remote has | ✓ | ✓ | ✓ |
+| **File history / blame** | ✗ | ✓ `log --follow`, `blame --porcelain`; ★ renames kept across file history | ◐ | ✓ |
 | Merge with preview | **✓ merge-tree preview, `--no-ff`** | ✓ + `-X ours/theirs`, squash | ◐ count only | ◐ |
 | Rebase onto | ✓ | ✓ "Change base" with move preview | ◐ | ✓ |
-| **Interactive rebase** | ✗ | ✓ atomic, unpushed only | ◐ squash/reorder | ✓ |
-| Cherry-pick / revert | ◐ cherry-pick only | ✓ incl. onto another branch | ✓ | ✓ |
+| **Interactive rebase** | ✗ | ✓ atomic, unpushed only; ★ author/committer date editing, newest- or oldest-first order, edit-rebase recovery | ◐ squash/reorder | ✓ |
+| Cherry-pick / revert | ⬆ ✓ both; revert refuses merge commits | ✓ incl. onto another branch | ✓ | ✓ |
 | Pull modes | ◐ ff-only | ✓ ff-only / rebase / merge, rebase-drop precheck | ◐ | ✓ |
-| Force push (lease + if-includes) | ✗ | ✓ | ✓ lease | ✓ |
-| Publish branch | ✗ | ✓ incl. without switching | ✓ | ✓ |
+| Force push (lease + if-includes) | ⬆ ✓ to a named `<remote> HEAD:<merge>`; offered only after a local rewrite | ✓ | ✓ lease | ✓ |
+| Publish branch | ⬆ ✓ | ✓ incl. without switching; ★ every route confirms first | ✓ | ✓ |
+| Local branch protection / push safeguards | ◐ force push target-bound, refuses an upstream changed under the dialog | ★ ✓ "Keep local" protection, refuses pushes to mirrors/protected branches, optional pre-push hook | ◐ GitHub rules only | — |
 | Auto-fetch | ✗ | ✓ while focused | ✓ | ✓ |
-| Autostash around operations | ✗ | ✓ six named outcomes + backup stash | ◐ on switch | ◐ |
-| Stash browse / create / apply | ✓ | ✓ | ◐ one per branch | ✓ |
-| **Lost-stash recovery** | ✗ | ✓ `fsck` dangling stash commits | ✗ | ✗ |
-| **Operation journal** | ✗ | ✓ crash-interrupted ops named | ✗ | ✗ |
-| Branch cleanup (merged/idle) | ✗ | ✓ archive or delete | ✗ | ◐ |
+| Autostash around operations | ◐ ⬆ switch only (bring or stash; never pops a stash it did not make) | ✓ six named outcomes + backup stash | ◐ on switch | ◐ |
+| Stash browse / create / apply | ✓ (by `stash@{n}` slot) | ✓ ★ every stash action keyed by commit id, not slot | ◐ one per branch | ✓ |
+| **Lost-stash recovery** | ⬆ ✓ one batched `fsck` + `log --stdin` read | ✓ `fsck` dangling stash commits | ✗ | ✗ |
+| **Operation journal** | ✗ | ✓ crash-interrupted ops named; ★ also records the commit a merge is about to land | ✗ | ✗ |
+| Branch cleanup (merged/idle) | ✗ | ✓ archive or delete; ★ closed-PR/worktree-aware filters, content checks through merged history (squash-safe) | ✗ | ◐ |
+| Safe deletion with restore | ✗ | ★ ✓ compare-and-delete against the measured tip; deleted-branch records with Restore | ✗ | — |
 | Tags create/delete/push | ◐ read-only | ✓ | ◐ | ✓ |
-| Submodules | ✗ | ✓ manager | ◐ | ✓ |
-| Remotes management | ✗ | ✓ | ✗ | ✓ |
+| Submodules | ✗ | ✓ manager; ★ submodule change panes and conflict side-acceptance | ◐ | ✓ |
+| Remotes management | ✗ | ✓ ★ remote names with slashes handled | ✗ | ✓ |
 | Conflict banner continue/abort | ✓ | ✓ | ✓ | ✓ |
-| Conflict editor | **◐ Rider-style three-way app (separate process)** | ✓ two-way region accept in-window | ✗ external | ✓ |
-| Compare two refs | ✗ (Phase 5 open) | ✓ three-dot diff, ahead/behind commits | ✓ | ✓ |
-| Command palette that runs commands | ◐ quick-open only | ✓ ~200 actions | ✓ | ✓ |
-| Rebindable shortcuts + cheat sheet | ✗ | ✓ | ✗ | ◐ |
-| Disabled-with-reason | ✗ | ✓ everywhere | ◐ | ✗ |
-| Typed errors + details | ◐ status bar expand | ✓ kind + summary + details | ◐ | ◐ |
+| Conflict editor | **◐ Rider-style three-way app (separate process)** | ✓ two-way region accept in-window; ★ accepts refuse if the file changed on disk since read | ✗ external | ✓ |
+| Compare two refs | ✗ (Phase 5 open) | ✓ three-dot diff, ahead/behind commits; ★ remote branches with fetch status | ✓ | ✓ |
+| Command palette that runs commands | ⬆ ✓ `>` scope over the action catalogue | ✓ ~200 actions | ✓ | ✓ |
+| Rebindable shortcuts + cheat sheet | ◐ ⬆ cheat sheet (Ctrl+/), not rebindable | ✓ | ✗ | ◐ |
+| Disabled-with-reason | ⬆ ✓ palette, top bar, menus | ✓ everywhere | ◐ | ✗ |
+| Typed errors + details | ⬆ ✓ kind + summary, details on expand | ✓ kind + summary + details | ◐ | ◐ |
 | Integrated terminal | **✓ pwsh pane** | ✓ task/agent terminal | ✗ | ✗ |
 | Themes | ◐ dark only | ✓ 4 themes | ✓ | ✓ |
+| Interface zoom | ◐ UI font size setting | ★ ✓ 80–200 %, Ctrl+scroll, per-monitor limits | ✓ | ✓ |
 | Window / layout memory | ◐ tabs only | ✓ geometry validated against monitors | ✓ | ✓ |
 | Git config, hooks editor | ✗ | ✓ | ◐ | ◐ |
-| Forge PRs / issues / CI | ✗ | ✓ GitHub, GitLab, Bitbucket | ◐ GitHub | ✗ |
+| Forge PRs / issues / CI | ✗ | ✓ GitHub, GitLab, Bitbucket; ★ editable merge messages, PR worktree checkout, project boards | ◐ GitHub | ✗ |
 | AI (commit / review / conflicts) | ◐ suggest-commit | ✓ multi-provider | ◐ Copilot commit | ✗ |
 
-**What the matrix says.** GitCthulhu already **leads** on graph, worktrees, merge preview, diff find, terminal and native performance. It is **behind on the daily commit loop**: body, amend, undo and line staging. It is also behind on **sync richness**, **history archaeology** (blame, file history, interactive rebase) and **safety and recovery** infrastructure.
+**What the matrix says.**
+- **Where GitCthulhu leads:** graph, worktrees, merge preview, diff find, terminal and native performance.
+- **Gaps the milestone closed:** commit body, amend and undo, publish and guarded force push, revert, unpushed markers, lost-stash recovery, the palette, disabled-with-reason and typed errors.
+- **Still behind:**
+  - line staging;
+  - **sync richness** (pull modes, autostash beyond switching, auto-fetch);
+  - **history archaeology** (blame, file history, interactive rebase, compare two refs);
+  - **recovery breadth** (operation journal, safe deletion with restore, branch cleanup).
+- **Where GitDesktop moved:** it has started making its surfaces uniform (one filter on every file rail) and hardening destructive paths further (compare-and-delete, stash-by-id, stale-accept refusal). See §2a.
+
+### 2a. GitDesktop since the first analysis (`119c5d25..0861b7c5`, 2026-10-24 → 2026-11-21)
+
+**105 commits** across releases v0.13.7, v0.13.8, v0.14.0 and v0.15.0. Roughly half are forge, AI, projects and MCP work, which is out of scope under the transfer rule. About a fifth are CI, dependencies and documentation. The rest touch local git.
+
+**Local-git changes and what they mean here:**
+
+| Change | GitDesktop commits | Meaning for GitCthulhu |
+|---|---|---|
+| **One file filter on every file rail**: changes, history, Compare, PR files, both stash views. The selected diff is preserved while narrowing. | `0137249e`, `756be616` | We now have `ChangeFilter` for the changes list. Reuse it on the commit-files rail, Compare and the lost-stash dialog rather than building per-view filters → **B9**. |
+| **Stash actions keyed by commit id**, at any depth; conflict accepts carry the content hash they read and refuse if the file changed on disk. | `3c75f509` | Our `stash_apply` / `stash_pop` / `stash_drop` take a `stash@{n}` slot, which shifts if anything pushes a stash in between (the terminal pane, another tool) → **E7**. |
+| **Safe deletion with restore**: branch and worktree deletion compares against the measured tip; deleted-branch records can be restored from "Recover lost work". | `8739bb02` | Same pattern as our HEAD guard (A3). It belongs with branch cleanup → **E8**, ahead of E3. |
+| **Local branch protection and push safeguards** ("Keep local"; refuse pushes to mirror remotes, local upstreams and protected branches before git runs; an optional pre-push hook); **confirm before publishing** on every route. | `dd4b1980`, `8cd487a6`, `9d498647` | Our force push is already target-bound (R20) and offered only after a local rewrite (R24). A protected-branch list and a publish confirm complete it → **C9**. |
+| **Kill git's whole process tree** on timeout, cancel or a dropped run (Windows Job Objects, Unix process groups). | `98bd6a16` | A prerequisite for **C7** (cancellable fetch, pull and push): killing only `git` leaves `git-remote-https` running. Check our clone cancel against it → **C8**. |
+| **Whitespace-insensitive diff** (`-w`), persisted, with staging refused while it is on, plus one Diff options sheet (whitespace + split/unified). | `6cf4da2a`, `0c37eee3` | Cheap and expected → **B8**. Staging must be refused under `-w`, because hunks no longer match the index. |
+| **Binary diff detail**: sizes, image dimensions, typechange, unchanged binary renames, across changes/history/Compare/stashes; works on SHA-1 and SHA-256 repositories. | `da7ed5e1`, `ca3aafdb` | Folds into Wave F image diff. Note the SHA-256 care: our F2 fix uses the SHA-1 empty tree for an unborn HEAD. |
+| **History search by SHA**, short or full, including commits off the current branch. | `da7ed5e1` | A small addition to D2 → **D9**. |
+| **Edit history grows**: author/committer date editing, newest- or oldest-first ordering, recovery of empty squash/fixup chains in edit rebases, hooks skipped for date-only rewrites. | `84dbcbd7`, `1c895713`, `363b3678`, `084e3301` | Scope notes for **D7**: start with GitDesktop's original set, and add date editing later. |
+| **Branch cleanup through merged history**: content checks find work landed in the default branch or in merged PR heads, including squash merges and later edits; closed-PR and worktree-aware filters. | `096d9134`, `03f32b81` | Raises the bar for **E3**: "ahead 0" alone misses squash merges. |
+| **Remote comparison** with fetch status; remote names containing slashes handled across branches and Compare. | `84dbcbd7`, `ceada76d` | Scope for **D6**. The slash edge matches a deferred minor in our force-push upstream check (milestone ledger, Task 9). |
+| **Reopen a repository in its last worktree.** | `8b4752a6` | We already restore tabs per repository. Check that the *active* worktree tab is the one restored. |
+| **Submodule conflicts**: inspection and side acceptance; case-only branch twins refused. | `8de4f1bd` | Wave F submodules. The case-only twin refusal matters on Windows; note it for E3 and branch create. |
+| **Changes keyboard**: Space stages the focused file and advances to the next. | `9029a7e4` | A one-line addition to the arrow-key walking we shipped (B5/B7). |
+| **Hermetic test git**: inherited global config isolated, hang guards on test runners, output drained while writing stdin. | `43953d45`, `f6edbe87`, `f4ffb76c` | We hit the same three in the milestone (F6, R23's stdin helper). This confirms the direction. |
+
+**Direction.** GitDesktop's last month is less about new features and more about **consistency and safety**:
+- the same filter on every list;
+- the same focus restoration across panes;
+- compare-and-swap on every destructive write: branch delete, stash drop, conflict accept.
+
+That matches what our milestone's reviews forced on us: HEAD-guarded amend and undo, a target-bound force push, never popping a stash we did not make. It argues for building new GitCthulhu components (filter, guard, confirm) as shared pieces from the start.
 
 ---
 
@@ -100,6 +143,8 @@ Legend: ✓ present · ◐ partial · ✗ absent. The GitHub Desktop and Fork/Su
 | Progress / cancel | Spinners only; no cancellation of git operations | Streamed clone progress + cancel | **We are ahead here**; extend streaming to fetch, pull and push |
 | Rendering | Web view, virtualised lists, render caps (200 lines, 4,000-char lines, 20k-char minified guard) | iced, O(visible) per ADR 0007 | Borrow the **caps and placeholders** (minified-line guard) |
 | Safety | Expected-HEAD / expected-tip checks, atomic temp+rename journal, recycle-bin discards | Confirm overlays | Adopt the **guard contract** in the port (see A3) |
+| Child processes | Since `98bd6a16`, every git, forge and agent command runs under a process-tree guard; a timeout or cancel kills the descendants too | Clone cancel kills the `git` process | Adopt the **tree kill** before making fetch/pull/push cancellable (C8 → C7) |
+| Destructive writes | Since `3c75f509` / `8739bb02`: stash by commit id, conflict accepts by content hash, branch/worktree delete against the measured tip | ⬆ amend/undo guarded by the HEAD seen; force push bound to the upstream shown; stashes still by slot | Extend the **compare-and-swap rule** to stashes (E7) and deletes (E8) |
 | Licence | Apache-2.0 | — | Port behaviour freely; if any code is translated, keep attribution per its `NOTICE` |
 
 ---
@@ -163,6 +208,8 @@ Sizes: S ≤ 1 day · M 2–4 days · L ≥ 1 week.
 | B5 | **Compacted tree + arrow keys.** Merge single-child folder chains; ←/→ fold, unfold and step to the parent; Shift+↑/↓ extends the selection. | `lib/path-tree.ts` `flattenPathTree` | `changes.rs` | — | S |
 | B6 | **Line staging.** Drag across the gutter (reuse `diff_select.rs`'s drag model). Ctrl+Shift+Enter stages or unstages the selection. The adapter builds a partial patch (unselected `+` dropped, unselected `−` → context; reverse mirrors) → `git apply --cached --recount`. Refuse when the diff is truncated or not UTF-8. | `diff.rs` `build_partial_patch` | `diff_select.rs`, `view/patch.rs`, `git_adapter` | `stage_lines(path, selection, reverse)` | L |
 | B7 | **Graph ↑/↓ selection** (three-column Phase 6). | `lib/list-keyboard-nav.ts` | `view/history.rs`, `history_index.rs` | — | S |
+| B8 | **Whitespace-insensitive diff** (`-w`), persisted, in one Diff options control with split/unified. Hunk and line staging are refused while it is on. | `6cf4da2a`, `0c37eee3` | `view/patch.rs`, `diff_view.rs`, `git_adapter` diff calls | `file_patch(.., ignore_ws)` | S |
+| B9 | **One filter on every file rail**: reuse `ChangeFilter` on the commit-files rail, Compare and the lost-stash dialog; keep the selected diff while narrowing. Space stages the focused file and advances. | `0137249e`, `756be616`, `9029a7e4` | `changes.rs`, `view/files_nav.rs`, `view/compare.rs` | — | S |
 
 ### Wave C: sync you can trust
 
@@ -175,6 +222,8 @@ Sizes: S ≤ 1 day · M 2–4 days · L ≥ 1 week.
 | C5 | **Auto-fetch while focused**: an interval plus on-focus-if-due; skip when busy or no remote; quiet. ADR 0007: post a `ViewEvent` only when refs actually changed. | `lib/git/auto-fetch.ts` | `jobs.rs`, `AppSettings` | — | S |
 | C6 | **Lock domains with named holders**: working-tree vs network, so staging stays live during a fetch; `Busy{holder}` feeds A4. | `git/runner.rs` | `jobs.rs` | — | M |
 | C7 | **Streamed, cancellable fetch/pull/push** (our differentiator; reuses `clone_with_progress`'s pattern). | — (GitDesktop lacks it) | `git_adapter`, `jobs.rs`, status bar | yes | M |
+| C8 | **Kill git's process tree** on cancel or timeout: Windows Job Object, Unix process group. A prerequisite for C7; verify the existing clone cancel leaves no `git-remote-*` behind. | `98bd6a16` | `git_adapter/src/command.rs` | — | M |
+| C9 | **Protected branches + publish confirm**: a local list (default branch, release branches) that force push and branch delete refuse; publishing a new branch asks first. | `dd4b1980`, `8cd487a6` | `AppSettings`, `tracking.rs` `push_kind`, `view/confirm.rs` | — | M |
 
 ### Wave D: history archaeology
 
@@ -188,6 +237,9 @@ Sizes: S ≤ 1 day · M 2–4 days · L ≥ 1 week.
 | D6 | **Compare two refs** (three-column Phase 5): ahead/behind commit lists + three-dot file diff, with per-commit menu (cherry-pick, branch, copy SHA). | Compare tab | `compare.rs`, `view/compare.rs` | `compare(base, head)`, `range_patch()` | L |
 | D7 | **Edit history (interactive rebase)**: unpushed commits only, cap 15. pick/reword/squash/fixup/drop/edit; reorder with Alt+↑/↓. Atomic replay through `GIT_SEQUENCE_EDITOR`, with a plan-coverage check and a start-tip gate. Any failure → `rebase --abort` back to the original tip. `edit` leaves a resumable rebase for the conflict banner. | `EditHistoryDialog.tsx`, `ops.rs` ~L5113 `git_rewrite_commits` | new `view/edit_history.rs` | `rewrite_commits(plan, expected_tip)` | L |
 | D8 | **Change-base preview**: list `old..HEAD` before `rebase_onto`. | `RebaseOntoDialog.tsx` | `view/confirm.rs` | `log_range()` | S |
+| D9 | **Search by SHA**, short or full, including commits off the loaded branches; select and reveal in the graph. | `da7ed5e1` | `view/filter_bar.rs`, `log_filter.rs` | `find_commit(prefix)` | S |
+
+D7 scope note (2026-11-24): GitDesktop has since added date editing, ordering and edit-rebase recovery (`84dbcbd7`, `1c895713`, `363b3678`). Start D7 with the original pick/reword/squash/fixup/drop/edit set; dates come after.
 
 ### Wave E: recovery and hygiene
 
@@ -199,6 +251,10 @@ Sizes: S ≤ 1 day · M 2–4 days · L ≥ 1 week.
 | E4 | **Tags**: create (lightweight/annotated), delete, push. | `features/tags` | `view/explorer.rs` | `create_tag`, `delete_tag`, `push_tag` | S |
 | E5 | **Worktree lock/unlock + promote** (already read; add the write). | `WorktreesDialog.tsx` | `view/worktrees.rs` | `lock_worktree` | S |
 | E6 | **Conflict banner → Cthulhu Resolve** per file; keep take-ours/theirs for binaries. This depends on resolver Phase 1 sign-off (the hand check is still open). | `ConflictBanner.tsx` | `view/operation.rs`, `run_merge_tool` | exists | S |
+| E7 | **Stashes by commit id, not slot**: apply, pop and drop name the stash's commit id, and the adapter refuses if that id is no longer at the expected position (pop/drop) or no longer a stash. Guards against a stash pushed from the terminal in between. | `3c75f509` | `core_domain/src/ports.rs`, `git_adapter/src/stash.rs`, `context_menu.rs` | `stash_*(commit_id)` | S |
+| E8 | **Safe delete with restore**: branch and worktree delete compare against the tip the user saw (`update-ref -d <ref> <old>`); keep a deleted-branch record (name + tip) so Restore can recreate it. Do this before E3. | `8739bb02` | `git_adapter`, `config_adapter`, `view/explorer.rs` | `delete_branch(expected_tip)`, `restore_branch` | M |
+
+E3 scope note (2026-11-24): GitDesktop's cleanup now traces work through merged history, including squash merges (`096d9134`, `03f32b81`). "Ahead 0" alone misses squash-merged branches. A content check (is every change of the branch already in the default branch's tree?) is needed before anything is pre-selected for deletion.
 
 ### Wave F: breadth (as capacity allows)
 
@@ -232,6 +288,14 @@ E2/E4/E5 (quick wins) → E1 → E3 → E6 (after resolver Phase 1)
 
 A sensible first milestone, the **"daily driver" release**, is A1–A4 + B1–B5 + C1 + C4 + D1 + D5 + E2. All are S/M; together they close the most-felt gaps in about two to three weeks of focused work. Line staging (B6), pull modes (C2) and edit history (D7) come next as dedicated plans, one each, via `superpowers:writing-plans`.
 
+**Status (2026-11-24).** The daily-driver milestone shipped on `main` on 2026-11-21: A1–A4, B1–B5, B7, C1, C4, D1, D5 and E2, commits `41a8414..9bb20a0`, plan `docs/superpowers/plans/2026-11-21-daily-driver-milestone.md`. It is not pushed, and the manual pass on the Backend repo is open. A5 was left out.
+
+Suggested next order, given GitDesktop's direction:
+1. **E7 + E8** (S/M). They extend the compare-and-swap rule we now apply to amend and undo, and E8 must precede E3.
+2. **B8 + B9** (S each). Cheap and expected.
+3. **C8 → C7**. The tree kill before cancellation.
+4. **B6, C2 and D7** as their own plans, as planned.
+
 ## 9. Verification per item
 
 - Adapter: a scratch-repo test in `git_adapter` per new port method, including the guard-refusal path (A3) and the git-version fallback (C1 lease-only).
@@ -240,7 +304,7 @@ A sensible first milestone, the **"daily driver" release**, is A1–A4 + B1–B5
 
 ## Sources
 
-- GitDesktop source and README at `D:\Repos\Tools\GitDesktop` (`119c5d25`).
+- GitDesktop source and README at `D:\Repos\Tools\GitDesktop` (`119c5d25`); its commit log `119c5d25..origin/master` (`0861b7c5`, 105 commits), read 2026-11-24.
 - GitCthulhu inventory: `core_domain/src/ports.rs`, `gui_app/src/*`, `docs/proposals/three-column-window.md`, `docs/proposals/gitdesktop-transfer.md`.
 - User demand signals: [GitHub Desktop 2.0: stashing and rebasing were the most requested features](https://github.blog/news-insights/product-news/github-desktop-expands-to-support-stashing-and-rebasing); [request for interactive rebase in GitHub Desktop](https://lightrun.com/answers/desktop-desktop-support-interactive-rebases); [Sublime Forum: interactive staging discussion](https://forum.sublimetext.com/t/interactive-staging/42885); [GitKraken feedback: more interactive-rebase commands](https://feedback.gitkraken.com/suggestions/203766/comment/448583), [split a commit](https://feedback.gitkraken.com/suggestions/191932/comment/655142).
 - Market positioning: [Hostinger: best Git GUI clients 2026](https://www.hostinger.com/tutorials/best-git-gui-clients/); [SourceForge Git GUI comparison](https://sourceforge.net/software/git-gui-clients/).
