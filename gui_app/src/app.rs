@@ -204,6 +204,8 @@ pub(crate) struct GitApp {
     modifiers: iced::keyboard::Modifiers,
     /// Window width from the last resize event; 0 until the first one.
     window_width: f32,
+    /// Window height from the last resize event; 0 until the first one.
+    window_height: f32,
     /// Explorer width the user chose, kept when the window is resized.
     files_px: f32,
     pub(crate) agent_models: Vec<String>,
@@ -336,8 +338,8 @@ pub(crate) enum Message {
     BranchPopupPick { name: String, remote: bool },
     /// Right-click on a working-tree file: the menu acts on the selection.
     ChangeContextMenu { path: String, place: FileDisposition },
-    /// The window is this wide now.
-    WindowResized(f32),
+    /// The window is this size now.
+    WindowResized(iced::Size),
     SetLayout(LayoutPreset),
     ToggleFilesRail,
     /// Collapse or expand one Explorer accordion section for the active session.
@@ -1188,6 +1190,7 @@ impl GitApp {
             diff_split: true,
             modifiers: iced::keyboard::Modifiers::default(),
             window_width: 0.0,
+            window_height: 0.0,
             files_px: layout::FILES_PX,
             agent_models: Vec::new(),
             agent_models_error: None,
@@ -1329,6 +1332,11 @@ impl GitApp {
     /// In every preset but Stacked the Explorer is a column, so its split is a width.
     fn files_split_is_a_width(&self) -> bool {
         self.layout != LayoutPreset::Stacked
+    }
+
+    /// The window's size from the last resize event; zero until the first one.
+    pub(crate) fn window_size(&self) -> iced::Size {
+        iced::Size::new(self.window_width, self.window_height)
     }
 
     /// Width of the pane grid: the window less the Repositories column beside it.
@@ -2400,8 +2408,9 @@ impl GitApp {
                 }
                 Task::none()
             }
-            Message::WindowResized(width) => {
-                self.window_width = width;
+            Message::WindowResized(size) => {
+                self.window_width = size.width;
+                self.window_height = size.height;
                 self.keep_files_width();
                 Task::none()
             }
@@ -6425,7 +6434,7 @@ impl GitApp {
                 crate::pointer::record(position);
                 None
             }
-            iced::Event::Window(iced::window::Event::Resized(size)) => Some(Message::WindowResized(size.width)),
+            iced::Event::Window(iced::window::Event::Resized(size)) => Some(Message::WindowResized(size)),
             iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
                 Some(Message::PointerReleased)
             }
@@ -6438,6 +6447,11 @@ impl GitApp {
             && self.tip_ready_key.as_ref()
                 != self.tip_hover.as_ref().map(|(key, _, _)| key);
         let mut subscriptions = vec![keys, typing_keys, cursor];
+        // The menu's backdrop lets a right press through to the row under it, which opens
+        // that row's menu. A press no row takes lands here and closes the menu.
+        if self.context_menu.is_some() {
+            subscriptions.push(iced::event::listen_with(|event, status, _id| close_on_unclaimed_right_press(event, status)));
+        }
         // The one time a move must reach `update`: the terminal edge follows the pointer.
         if self.terminal_drag.is_some() {
             subscriptions.push(iced::event::listen_with(|event, _status, _id| match event {
@@ -6725,6 +6739,17 @@ fn open_in_file_manager(path: &std::path::Path) {
 /// whatever it was doing ("Auto-merging Config.cs"), which reads as the error. Say what happened.
 const STOPPED_ON_CONFLICTS: &str =
     "Stopped on conflicts. Resolve the files under Merge Conflicts, then use the bar at the top to continue or abort.";
+
+/// A right press that no widget took: on empty space, it closes an open context menu.
+fn close_on_unclaimed_right_press(event: iced::Event, status: iced::event::Status) -> Option<Message> {
+    match (event, status) {
+        (
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Right)),
+            iced::event::Status::Ignored,
+        ) => Some(Message::CloseContextMenu),
+        _ => None,
+    }
+}
 
 /// Said when a history action is asked for while another git action runs in the tab.
 const WAIT_FOR_GIT: &str = "Wait for the current git action to finish.";
@@ -11421,10 +11446,10 @@ mod tests {
     fn the_explorer_keeps_its_width_when_the_window_narrows() {
         // Ratios are of the pane grid, which is the window less the Repositories column.
         let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
-        let _ = app.update(Message::WindowResized(1600.0));
+        let _ = app.update(Message::WindowResized(iced::Size::new(1600.0, 900.0)));
         let wide = app.ratios[app.layout.index()].files;
         let wide_grid = app.grid_width();
-        let _ = app.update(Message::WindowResized(1100.0));
+        let _ = app.update(Message::WindowResized(iced::Size::new(1100.0, 900.0)));
         let narrow = app.ratios[app.layout.index()].files;
         let narrow_grid = app.grid_width();
         assert!((wide * wide_grid - layout::FILES_PX).abs() < 1.0);
@@ -11432,7 +11457,7 @@ mod tests {
         let files = mapped_slot(&app, RatioSlot::Files);
         let _ = app.update(Message::PaneResized(pane_grid::ResizeEvent { split: files, ratio: 0.30 }));
         let dragged = 0.30 * narrow_grid;
-        let _ = app.update(Message::WindowResized(1000.0));
+        let _ = app.update(Message::WindowResized(iced::Size::new(1000.0, 900.0)));
         let grid = app.grid_width();
         assert!((app.ratios[app.layout.index()].files * grid - dragged).abs() < 1.0, "keeps the dragged width");
     }
@@ -11441,7 +11466,7 @@ mod tests {
     fn pinning_the_repositories_column_keeps_the_explorer_width() {
         let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
         assert!(app.settings.repositories_pinned, "pinned by default");
-        let _ = app.update(Message::WindowResized(1400.0));
+        let _ = app.update(Message::WindowResized(iced::Size::new(1400.0, 900.0)));
         let pinned_grid = app.grid_width();
         let _ = app.update(Message::ToggleRepositoriesPinned);
         let rail_grid = app.grid_width();
@@ -11976,6 +12001,35 @@ mod tests {
         let _ = app.update(Message::MergeNoFfToggled(true));
         let _ = app.update(Message::ConfirmMerge);
         assert!(app.session().state.loading);
+    }
+
+    #[test]
+    fn scrolling_or_an_unclaimed_right_press_closes_the_context_menu() {
+        use iced::event::Status;
+        use iced::mouse::{Button, Event as Mouse, ScrollDelta};
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        let target = crate::context_menu::ContextTarget::Commit { id: "aaaaaaa1".into(), subject: "x".into(), parents: 1 };
+        let _ = app.update(Message::OpenContextMenu { target: target.clone() });
+        assert!(app.context_menu.is_some());
+        // The backdrop sends this for a wheel turn, so the list never scrolls under the menu.
+        let _ = app.update(Message::CloseContextMenu);
+        assert!(app.context_menu.is_none());
+
+        let right = iced::Event::Mouse(Mouse::ButtonPressed(Button::Right));
+        assert!(matches!(close_on_unclaimed_right_press(right.clone(), Status::Ignored), Some(Message::CloseContextMenu)));
+        assert!(close_on_unclaimed_right_press(right, Status::Captured).is_none(), "a row opened its own menu");
+        let left = iced::Event::Mouse(Mouse::ButtonPressed(Button::Left));
+        assert!(close_on_unclaimed_right_press(left, Status::Ignored).is_none());
+        let wheel = iced::Event::Mouse(Mouse::WheelScrolled { delta: ScrollDelta::Lines { x: 0.0, y: 1.0 } });
+        assert!(close_on_unclaimed_right_press(wheel, Status::Ignored).is_none());
+    }
+
+    #[test]
+    fn the_window_size_keeps_its_height() {
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        assert_eq!(app.window_size(), iced::Size::ZERO, "unknown until the first resize");
+        let _ = app.update(Message::WindowResized(iced::Size::new(1300.0, 700.0)));
+        assert_eq!(app.window_size(), iced::Size::new(1300.0, 700.0));
     }
 
     #[test]
