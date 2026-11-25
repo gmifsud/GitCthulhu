@@ -117,13 +117,43 @@ pub(crate) fn change_count(status: &RepoStatus) -> usize {
 
 /// The last read of a worktree that has no tab. Built by a transient adapter that only
 /// reads status; `generation` names the read so an older one landing late is dropped.
+///
+/// A probe is a cache: it is read again only when it is [`stale`](Self::stale), older than
+/// [`PROBE_MAX_AGE`], or never landed — not on every catalogue load.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WorktreeProbe {
     pub(crate) path: String,
     pub(crate) generation: u64,
-    /// `None` while the read is running, or when it failed.
+    /// `None` while the first read is running, or when it failed.
     pub(crate) status: Option<RepoStatus>,
     pub(crate) error: Option<String>,
+    /// A read for `generation` is running.
+    pub(crate) reading: bool,
+    /// When the last read landed, status or error.
+    pub(crate) read_at: Option<std::time::Instant>,
+    /// The user asked for a refresh since the last read: read again even if one is running.
+    pub(crate) stale: bool,
+}
+
+/// How long a probe's status is trusted before a periodic pass reads it again.
+pub(crate) const PROBE_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+impl WorktreeProbe {
+    /// A probe for `path` that has never been read.
+    pub(crate) fn unread(path: String) -> Self {
+        Self { path, generation: 0, status: None, error: None, reading: false, read_at: None, stale: false }
+    }
+
+    /// Whether a probe pass at `now` should read this worktree again.
+    pub(crate) fn wants_read(&self, now: std::time::Instant) -> bool {
+        if self.stale {
+            return true;
+        }
+        if self.reading {
+            return false;
+        }
+        self.read_at.is_none_or(|at| now.saturating_duration_since(at) >= PROBE_MAX_AGE)
+    }
 }
 
 /// A worktree shown in the Inspector without being activated. `session` is its tab when it

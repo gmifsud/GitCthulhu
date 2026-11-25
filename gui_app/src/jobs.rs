@@ -121,42 +121,119 @@ fn in_background<T: Send + 'static>(
 /// "The paging file is too small" (os error 1455).
 pub(crate) const READ_SLOTS: usize = 2;
 
-/// Counts the reads in flight; [`read_slot`] waits here when all slots are taken.
+/// Of the [`READ_SLOTS`], how many background reads may hold at once. The rest are kept for
+/// foreground reads, so a tab load never queues behind a storm of worktree probes.
+pub(crate) const BACKGROUND_SLOTS: usize = READ_SLOTS - 1;
+
+const _: () = assert!(BACKGROUND_SLOTS >= 1 && BACKGROUND_SLOTS < READ_SLOTS);
+
+/// Who a read is for, which decides who goes first at the gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadKind {
+    /// Someone is waiting on it: a tab's load or refresh, or a search the user asked for.
+    Foreground,
+    /// Nobody is waiting on it: the status of a worktree that has no tab.
+    Background,
+}
+
+#[derive(Debug, Default)]
+struct GateCount {
+    foreground: usize,
+    background: usize,
+    /// Foreground reads queued at the gate. While any wait, no background read starts.
+    foreground_waiting: usize,
+}
+
+impl GateCount {
+    fn admits(&self, kind: ReadKind) -> bool {
+        let running = self.foreground + self.background;
+        match kind {
+            ReadKind::Foreground => running < READ_SLOTS,
+            ReadKind::Background => {
+                running < READ_SLOTS && self.background < BACKGROUND_SLOTS && self.foreground_waiting == 0
+            }
+        }
+    }
+
+    fn of(&mut self, kind: ReadKind) -> &mut usize {
+        match kind {
+            ReadKind::Foreground => &mut self.foreground,
+            ReadKind::Background => &mut self.background,
+        }
+    }
+}
+
+/// Counts the reads in flight by kind; [`read_slot`] waits here until its kind is admitted.
 struct ReadGate {
-    running: std::sync::Mutex<usize>,
+    count: std::sync::Mutex<GateCount>,
     freed: std::sync::Condvar,
 }
 
-static READ_GATE: ReadGate = ReadGate { running: std::sync::Mutex::new(0), freed: std::sync::Condvar::new() };
+impl ReadGate {
+    const fn new() -> Self {
+        Self {
+            count: std::sync::Mutex::new(GateCount { foreground: 0, background: 0, foreground_waiting: 0 }),
+            freed: std::sync::Condvar::new(),
+        }
+    }
 
-/// Held for the length of one repository read; dropping it lets the next one start.
-pub(crate) struct ReadSlot(());
+    // A poisoned count is still a count: a read that panicked must not block the rest.
+    fn lock(&self) -> std::sync::MutexGuard<'_, GateCount> {
+        self.count.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 
-impl Drop for ReadSlot {
-    fn drop(&mut self) {
-        // A poisoned count is still a count: a read that panicked must not block the rest.
-        let mut running = READ_GATE.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        *running = running.saturating_sub(1);
-        READ_GATE.freed.notify_one();
+    /// Wait until `kind` is admitted. Blocking: call it on the job's own thread, never the UI's.
+    fn enter(&'static self, kind: ReadKind) -> ReadSlot {
+        let arrived = crate::perf::enabled().then(std::time::Instant::now);
+        let mut count = self.lock();
+        let busy = count.foreground + count.background;
+        if kind == ReadKind::Foreground {
+            count.foreground_waiting += 1;
+        }
+        while !count.admits(kind) {
+            count = self.freed.wait(count).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        if kind == ReadKind::Foreground {
+            count.foreground_waiting -= 1;
+        }
+        *count.of(kind) += 1;
+        drop(count);
+        if let Some(arrived) = arrived {
+            crate::perf::mark(
+                "read-slot-wait",
+                format_args!(
+                    "kind={kind:?} ms={:.3} busy_on_arrival={busy}/{READ_SLOTS}",
+                    arrived.elapsed().as_secs_f64() * 1_000.0
+                ),
+            );
+        }
+        ReadSlot { gate: self, kind }
     }
 }
 
-/// Wait for a free slot. Blocking: call it on the job's own thread, never the UI's.
-pub(crate) fn read_slot() -> ReadSlot {
-    let arrived = crate::perf::enabled().then(std::time::Instant::now);
-    let mut running = READ_GATE.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let busy = *running;
-    while *running >= READ_SLOTS {
-        running = READ_GATE.freed.wait(running).unwrap_or_else(std::sync::PoisonError::into_inner);
+static READ_GATE: ReadGate = ReadGate::new();
+
+/// Held for the length of one repository read; dropping it lets the next one start.
+pub(crate) struct ReadSlot {
+    gate: &'static ReadGate,
+    kind: ReadKind,
+}
+
+impl Drop for ReadSlot {
+    fn drop(&mut self) {
+        let mut count = self.gate.lock();
+        let held = count.of(self.kind);
+        *held = held.saturating_sub(1);
+        drop(count);
+        // Waiters wait on different conditions: waking one could wake a probe that may not
+        // start while a foreground read sleeps on. Wake them all; each re-checks its own.
+        self.gate.freed.notify_all();
     }
-    *running += 1;
-    if let Some(arrived) = arrived {
-        crate::perf::mark(
-            "read-slot-wait",
-            format_args!("ms={:.3} busy_on_arrival={busy}/{READ_SLOTS}", arrived.elapsed().as_secs_f64() * 1_000.0),
-        );
-    }
-    ReadSlot(())
+}
+
+/// Wait for a slot `kind` may take. Blocking: call it on the job's own thread, never the UI's.
+pub(crate) fn read_slot(kind: ReadKind) -> ReadSlot {
+    READ_GATE.enter(kind)
 }
 
 /// What a running shell command reports, in order: `Started` once, `Line` for each line as it
@@ -510,7 +587,7 @@ pub(crate) fn load_repository_in_background(
 ) -> impl Future<Output = Vec<ViewEvent>> {
     in_background(
         move || {
-            let _slot = read_slot();
+            let _slot = read_slot(ReadKind::Foreground);
             load_repository_up_to(repo.as_ref(), limit, &at)
         },
         || {
@@ -788,7 +865,8 @@ pub(crate) fn probe_worktree_in_background(
     in_background(
         move || {
             // The repository handle, and the packs it mapped, are dropped before the slot is.
-            let _slot = read_slot();
+            // Nobody waits on a probe: it never takes the slot kept for foreground reads.
+            let _slot = read_slot(ReadKind::Background);
             let _probe = crate::perf::span("probe", &path);
             let result = {
                 let opened = {
@@ -1070,7 +1148,7 @@ pub(crate) fn lost_stashes_in_background(
 ) -> impl Future<Output = Result<Vec<core_domain::LostStash>, DomainError>> {
     in_background(
         move || {
-            let _slot = read_slot();
+            let _slot = read_slot(ReadKind::Foreground);
             repo.lost_stashes()
         },
         || Err(DomainError::Unknown("the search for lost stashes was interrupted".to_string())),
@@ -1852,31 +1930,117 @@ mod tests {
 
 #[cfg(test)]
 mod read_gate_tests {
-    use super::{read_slot, READ_SLOTS};
+    use super::{ReadGate, ReadKind, BACKGROUND_SLOTS, READ_SLOTS};
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
+    use std::sync::{mpsc, Arc};
+    use std::time::Duration;
 
-    #[test]
-    fn no_more_reads_run_at_once_than_there_are_slots() {
+    /// A gate of its own, so no other test's reads count against it.
+    fn private_gate() -> &'static ReadGate {
+        Box::leak(Box::new(ReadGate::new()))
+    }
+
+    /// Run `readers` reads of `kind` through `gate` at once; return the most that ran together.
+    fn most_at_once(gate: &'static ReadGate, readers: usize, kind: ReadKind) -> usize {
         let running = Arc::new(AtomicUsize::new(0));
         let most = Arc::new(AtomicUsize::new(0));
-        let readers: Vec<_> = (0..24)
+        let threads: Vec<_> = (0..readers)
             .map(|_| {
                 let (running, most) = (Arc::clone(&running), Arc::clone(&most));
                 std::thread::spawn(move || {
-                    let _slot = read_slot();
+                    let _slot = gate.enter(kind);
                     let now = running.fetch_add(1, Ordering::SeqCst) + 1;
                     most.fetch_max(now, Ordering::SeqCst);
-                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    std::thread::sleep(Duration::from_millis(5));
                     running.fetch_sub(1, Ordering::SeqCst);
                 })
             })
             .collect();
-        for reader in readers {
-            reader.join().expect("reader");
+        for thread in threads {
+            thread.join().expect("reader");
         }
-        // Other tests may hold slots too, so the bound is what matters, not reaching it.
-        assert!(most.load(Ordering::SeqCst) <= READ_SLOTS, "{} ran together", most.load(Ordering::SeqCst));
-        assert!(most.load(Ordering::SeqCst) >= 1);
+        most.load(Ordering::SeqCst)
+    }
+
+    #[test]
+    fn no_more_reads_run_at_once_than_there_are_slots() {
+        let most = most_at_once(private_gate(), 24, ReadKind::Foreground);
+        assert!((1..=READ_SLOTS).contains(&most), "{most} ran together");
+    }
+
+    #[test]
+    fn background_reads_never_take_the_slot_kept_for_the_foreground() {
+        let most = most_at_once(private_gate(), 24, ReadKind::Background);
+        assert!((1..=BACKGROUND_SLOTS).contains(&most), "{most} background reads ran together");
+    }
+
+    #[test]
+    fn a_foreground_read_starts_while_background_reads_hold_and_queue() {
+        let gate = private_gate();
+        // Background reads fill every slot they may take, and more queue behind them.
+        let (release, released) = mpsc::channel::<()>();
+        let released = Arc::new(std::sync::Mutex::new(released));
+        let (entered, holding) = mpsc::channel();
+        let background: Vec<_> = (0..BACKGROUND_SLOTS + 8)
+            .map(|_| {
+                let (released, entered) = (Arc::clone(&released), entered.clone());
+                std::thread::spawn(move || {
+                    let _slot = gate.enter(ReadKind::Background);
+                    let _ = entered.send(());
+                    let _ = released.lock().expect("release").recv();
+                })
+            })
+            .collect();
+        for _ in 0..BACKGROUND_SLOTS {
+            holding.recv_timeout(Duration::from_secs(5)).expect("a background read holds");
+        }
+
+        // The foreground read does not wait for any of them to finish.
+        let (done, finished) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _slot = gate.enter(ReadKind::Foreground);
+            let _ = done.send(());
+        });
+        finished
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the foreground read started while background reads held their slots");
+
+        for _ in &background {
+            let _ = release.send(());
+        }
+        for thread in background {
+            thread.join().expect("background reader");
+        }
+    }
+
+    #[test]
+    fn a_waiting_foreground_read_goes_before_queued_background_reads() {
+        let gate = private_gate();
+        // Foreground reads take every slot.
+        let mut held: Vec<_> = (0..READ_SLOTS).map(|_| gate.enter(ReadKind::Foreground)).collect();
+        let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let spawn = |kind: ReadKind| {
+            let order = Arc::clone(&order);
+            std::thread::spawn(move || {
+                // Recorded while the slot is held, so the order is the order of entry.
+                let _slot = gate.enter(kind);
+                order.lock().expect("order").push(kind);
+            })
+        };
+        // The probe queues first, then a foreground read behind it.
+        let background = spawn(ReadKind::Background);
+        std::thread::sleep(Duration::from_millis(20));
+        let foreground = spawn(ReadKind::Foreground);
+        while gate.lock().foreground_waiting == 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        // One slot frees: the foreground read takes it although the probe came first. The
+        // probe gets in only once the foreground read is done.
+        drop(held.pop());
+        foreground.join().expect("foreground");
+        background.join().expect("background");
+        drop(held);
+        assert_eq!(*order.lock().expect("order"), vec![ReadKind::Foreground, ReadKind::Background]);
     }
 }

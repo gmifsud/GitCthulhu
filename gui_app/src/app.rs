@@ -129,6 +129,9 @@ pub(crate) struct GitApp {
     pub(crate) worktree_probes: Vec<WorktreeProbe>,
     /// Numbers each probe so a read that lands after a newer one is dropped.
     probe_generation: u64,
+    /// A probe pass was asked for while the window was held; it starts once the window is free,
+    /// so probes never compete with the load the user is waiting on.
+    probes_pending: bool,
     /// A worktree shown in the Inspector without activating it. `None` shows the active tab.
     pub(crate) inspect: Option<InspectTarget>,
     /// The last WIP or worktree row click, to recognise a double-click (open in a tab).
@@ -669,6 +672,8 @@ pub(crate) enum Message {
     ClearInspect,
     /// A worktree without a tab was read: its path, the read's generation, its status.
     WorktreeProbed(String, u64, Result<core_domain::RepoStatus, DomainError>),
+    /// Every [`crate::wip::PROBE_MAX_AGE`]: read again the probes that have grown old.
+    ProbeTick,
     /// Close the tab at this index. The worktree on disk is left alone.
     CloseWorktreeTab(usize),
     /// Show or hide the `+` picker of worktrees that are not open yet.
@@ -1148,6 +1153,7 @@ impl GitApp {
             catalogue_error: None,
             worktree_probes: Vec::new(),
             probe_generation: 0,
+            probes_pending: false,
             inspect: None,
             last_worktree_click: None,
             tab_picker_open: false,
@@ -1853,9 +1859,14 @@ impl GitApp {
         let handled = self.handle(message);
         let remembered = self.remember_open_tabs();
         let previewed = self.sync_merge_preview();
+        let mut probes = Task::none();
         if self.holding_label().is_none() {
             if self.held_since.take().is_some() {
                 crate::perf::hold_ended();
+            }
+            // Probes asked for while the window was held start now, behind the load.
+            if self.probes_pending {
+                probes = self.start_probes();
             }
         } else if self.held_since.is_none() {
             self.held_since = Some(std::time::Instant::now());
@@ -1866,12 +1877,14 @@ impl GitApp {
         } else {
             Task::none()
         };
-        Task::batch([saved, handled, remembered, previewed, loaded, restored])
+        Task::batch([saved, handled, remembered, previewed, probes, loaded, restored])
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::RefreshRepository => {
+                // An explicit refresh is the one load that reads every probe again.
+                self.mark_probes_stale();
                 Task::batch([self.begin_refresh(true), self.load_catalogue()])
             }
             Message::RefreshSession(path) => self.begin_refresh_for(&path, true),
@@ -3712,6 +3725,7 @@ impl GitApp {
                 self.worktree_probed(path, generation, result);
                 Task::none()
             }
+            Message::ProbeTick => self.probe_unopened_worktrees(),
             Message::CloseWorktreeTab(index) => {
                 // The last tab stays, and so does a tab with a job running: its finish
                 // would have nowhere to land.
@@ -3724,7 +3738,8 @@ impl GitApp {
                     return Task::none();
                 }
                 self.drop_session(index);
-                // The worktree has no tab now: read it like any other.
+                // The worktree has no tab now: read it like any other. It has no probe yet, so
+                // it is the only one read; the others keep their cached status.
                 self.probe_unopened_worktrees()
             }
             Message::ToggleTabPicker => {
@@ -4115,9 +4130,22 @@ impl GitApp {
         )
     }
 
-    /// Read every catalogued worktree that has no tab, each through its own transient
-    /// adapter. Probes for worktrees that left the catalogue or gained a tab are dropped.
+    /// Ask for a probe pass over the catalogued worktrees that have no tab. While the window is
+    /// held (a repository opening, tabs being put back, the front tab loading) the pass waits,
+    /// and [`Self::update`] starts it once the window is free.
     fn probe_unopened_worktrees(&mut self) -> Task<Message> {
+        if self.holding_label().is_some() {
+            self.probes_pending = true;
+            return Task::none();
+        }
+        self.start_probes()
+    }
+
+    /// Read each catalogued worktree without a tab whose probe wants it (new, stale, or old),
+    /// through its own transient adapter. Fresh probes keep their cached status. Probes for
+    /// worktrees that left the catalogue or gained a tab are dropped.
+    fn start_probes(&mut self) -> Task<Message> {
+        self.probes_pending = false;
         let unopened: Vec<String> = self
             .worktree_catalogue
             .iter()
@@ -4126,27 +4154,43 @@ impl GitApp {
             .collect();
         self.worktree_probes
             .retain(|probe| unopened.iter().any(|path| same_path(path, &probe.path)));
+        let now = std::time::Instant::now();
         let mut reads = Vec::new();
         for path in unopened {
+            let index = match self.worktree_probes.iter().position(|probe| same_path(&probe.path, &path)) {
+                Some(index) => index,
+                None => {
+                    self.worktree_probes.push(WorktreeProbe::unread(path.clone()));
+                    self.worktree_probes.len() - 1
+                }
+            };
+            if !self.worktree_probes[index].wants_read(now) {
+                continue;
+            }
             self.probe_generation += 1;
             let generation = self.probe_generation;
-            match self.worktree_probes.iter_mut().find(|probe| same_path(&probe.path, &path)) {
-                // Keep the last status on screen until the new read lands.
-                Some(probe) => probe.generation = generation,
-                None => self.worktree_probes.push(WorktreeProbe {
-                    path: path.clone(),
-                    generation,
-                    status: None,
-                    error: None,
-                }),
-            }
+            // Keep the last status on screen until the new read lands.
+            let probe = &mut self.worktree_probes[index];
+            probe.generation = generation;
+            probe.reading = true;
+            probe.stale = false;
             let open = Arc::clone(&self.open_worktree);
             reads.push(Task::perform(
                 probe_worktree_in_background(open, path, generation),
                 |(path, generation, result)| Message::WorktreeProbed(path, generation, result),
             ));
         }
+        if !reads.is_empty() {
+            crate::perf::mark("probe-pass", format_args!("{} of {} worktrees", reads.len(), self.worktree_probes.len()));
+        }
         Task::batch(reads)
+    }
+
+    /// Have the next probe pass read every worktree again, even those with a read running.
+    fn mark_probes_stale(&mut self) {
+        for probe in &mut self.worktree_probes {
+            probe.stale = true;
+        }
     }
 
     /// Store a probe's result unless a newer read was started or the worktree has gone.
@@ -4163,6 +4207,8 @@ impl GitApp {
         else {
             return;
         };
+        probe.reading = false;
+        probe.read_at = Some(std::time::Instant::now());
         match result {
             Ok(status) => {
                 probe.status = Some(status);
@@ -6507,6 +6553,10 @@ impl GitApp {
         }
         if let Some(shell) = &self.pty {
             subscriptions.push(iced::Subscription::run_with_id(shell.id, shell.subscription()).map(Message::Pty));
+        }
+        // Probed worktrees change behind our back; read them again now and then, not on every load.
+        if !self.worktree_probes.is_empty() {
+            subscriptions.push(iced::time::every(crate::wip::PROBE_MAX_AGE).map(|_| Message::ProbeTick));
         }
         iced::Subscription::batch(subscriptions)
     }
@@ -10357,6 +10407,8 @@ mod tests {
         let mut app = catalogued_app();
         let list = app.worktree_catalogue.clone();
         let first = generation_of(&load_catalogue_list(&mut app, list.clone()), THIRD);
+        // A refresh asked for while the first read runs starts a second one.
+        app.mark_probes_stale();
         let second = generation_of(&load_catalogue_list(&mut app, list), THIRD);
         assert!(second > first);
 
@@ -10456,6 +10508,104 @@ mod tests {
         let _ = app.update(Message::CloseWorktreeTab(1));
 
         assert!(app.worktree_probes.iter().any(|probe| probe.path == SECOND));
+    }
+
+    /// Hand the app the catalogue it already has, as a checkout's reload would.
+    fn reload_catalogue(app: &mut GitApp) -> Vec<(String, u64)> {
+        let list = app.worktree_catalogue.clone();
+        load_catalogue_list(app, list)
+    }
+
+    /// Load the catalogue and land a clean read for every probe it starts.
+    fn probe_and_land(app: &mut GitApp) {
+        let list = app.worktree_catalogue.clone();
+        for (path, generation) in load_catalogue_list(app, list) {
+            let _ = app.update(Message::WorktreeProbed(path, generation, Ok(dirty_status(None))));
+        }
+    }
+
+    #[test]
+    fn closing_a_tab_reads_only_that_worktree() {
+        let mut app = catalogued_app();
+        probe_and_land(&mut app);
+        let third = generation_of(&reload_catalogue(&mut app), THIRD);
+
+        let _ = app.update(Message::CloseWorktreeTab(1));
+
+        let probes: Vec<_> = app.worktree_probes.iter().map(|probe| (probe.path.clone(), probe.generation)).collect();
+        assert_eq!(generation_of(&probes, THIRD), third, "the cached probe is not read again");
+        assert!(app.worktree_probes.iter().any(|probe| probe.path == SECOND && probe.reading));
+    }
+
+    #[test]
+    fn a_catalogue_load_keeps_fresh_probes_and_reads_none_again() {
+        let mut app = catalogued_app();
+        probe_and_land(&mut app);
+        let before = app.worktree_probes.clone();
+
+        let _ = reload_catalogue(&mut app);
+
+        assert_eq!(app.worktree_probes, before, "a checkout or worktree change leaves fresh probes alone");
+    }
+
+    #[test]
+    fn a_catalogue_load_does_not_start_a_second_read_while_one_runs() {
+        let mut app = catalogued_app();
+        let list = app.worktree_catalogue.clone();
+        let first = generation_of(&load_catalogue_list(&mut app, list.clone()), THIRD);
+
+        let second = generation_of(&load_catalogue_list(&mut app, list), THIRD);
+
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn an_explicit_refresh_reads_every_probe_again_and_keeps_the_old_status_meanwhile() {
+        let mut app = catalogued_app();
+        probe_and_land(&mut app);
+        let before = generation_of(&reload_catalogue(&mut app), THIRD);
+
+        let _ = app.update(Message::RefreshRepository);
+        // The refresh's own load holds the window; the probe pass waits for it.
+        for session in &mut app.sessions {
+            session.state.loading = false;
+        }
+        let after = generation_of(&reload_catalogue(&mut app), THIRD);
+
+        assert!(after > before, "the refresh read the worktree again");
+        let probe = app.worktree_probes.iter().find(|probe| probe.path == THIRD).expect("probe");
+        assert!(probe.reading && probe.status.is_some(), "the last status stays until the new one lands");
+    }
+
+    #[test]
+    fn an_old_probe_is_read_again_on_the_tick() {
+        let mut app = catalogued_app();
+        probe_and_land(&mut app);
+        let before = app.worktree_probes[0].generation;
+
+        let _ = app.update(Message::ProbeTick);
+        assert_eq!(app.worktree_probes[0].generation, before, "a fresh probe waits");
+
+        let long_ago = std::time::Instant::now() - crate::wip::PROBE_MAX_AGE - std::time::Duration::from_secs(1);
+        app.worktree_probes[0].read_at = Some(long_ago);
+        let _ = app.update(Message::ProbeTick);
+        assert!(app.worktree_probes[0].generation > before, "an old probe is read again");
+    }
+
+    #[test]
+    fn probes_wait_until_the_window_is_free() {
+        let mut app = catalogued_app();
+        app.sessions[0].state.loading = true;
+
+        let probes = reload_catalogue(&mut app);
+        assert!(probes.is_empty(), "no probe competes with the load on screen");
+
+        app.sessions[0].state.loading = false;
+        let _ = app.update(Message::ClearInspect);
+        assert!(
+            app.worktree_probes.iter().any(|probe| probe.path == THIRD && probe.reading),
+            "the pass starts once the window is free"
+        );
     }
 
     #[test]

@@ -1,0 +1,70 @@
+# Load speed: measurements and fix plan (2026-11-25)
+
+Triage item 1 in [`2026-11-24-usability-triage.md`](2026-11-24-usability-triage.md). The measurements use the instrumentation added in `067d787`.
+
+## How to measure
+
+```powershell
+$env:GITCTHULHU_PERF = "1"
+$env:GITCTHULHU_PERF_LOG = "C:\temp\app.log"        # default: %TEMP%\gitcthulhu-perf.log
+$env:GIT_TRACE2_PERF = "C:\temp\trace2.txt"         # every git child process, timed
+.\target\release\git_cthulhu.exe D:\Repos\Backend.worktrees\feature\external-services-tenant-execution-isolation
+```
+
+The app log's labels are:
+- `startup`, `first-frame`, `usable` (the loading cover is gone);
+- `load` and its parts: `status`, `log`, `branches`, `stashes`, `tags`, `unpushed`, `line_counts`, `remotes`;
+- `read-slot-wait`, and the `probe` / `probe-open` / `probe-status` spans;
+- `repository-loaded`, the `tab-restore-*` marks, `history-page` and `msg`.
+
+## Measurements: D:\Repos\Backend, release build `067d787`
+
+The repository has 95 local and 349 remote branches, 50 worktrees and 16,812 commits. Each git process costs about 90–150 ms.
+
+**Run 2: warm cache, 1 restored tab**
+
+| Phase | Time |
+|---|---|
+| Launch → first frame | ≈1.6 s |
+| Active tab load (serial) | **3.48 s**: status (gix) 1.13 · log 0.55 · branches 0.43 · stashes 0.33 · unpushed 0.47 · line_counts 0.42 · remotes 0.15 · tags 0.004 |
+| **Usable** | ≈5.3 s after launch |
+| History streaming to 5,000 | ≈0.6 s (≈35 ms per 300-commit chunk); not a problem |
+| **Worktree probes** | **49 probes, 44.2 s of work**, 2 at a time, from 1.6 s to **26 s**. Each is ≈0.45–0.9 s of in-process gix status; one took 5.7 s. They include other repositories (`D:/Repos/BMIG`, `D:/Repos/FFN-Release-SaaS-BE`). |
+| `read-slot-wait` | climbs linearly to **23 s** for the last probes |
+| UI messages | none over 50 ms (update + view) |
+
+**Run 1: first launch of the day, 5 restored tabs**
+- **8.7 s before the first git process.** This is in-process only, most likely a cold disk cache: 1.8 GiB of packs plus 1.7 GiB of loose objects.
+- The active tab's reads finished only at ≈16 s, because restored tabs and probes shared the 2-slot gate.
+- 103 git processes in 49 s.
+
+## Diagnosis
+
+1. **The probe storm is the 20 s.**
+   - Each worktree without a tab, about 50 of them, gets a full gix status: index stat walk, untracked walk, and tracking processes.
+   - The probes run through the same 2-slot read gate (`jobs.rs` `READ_SLOTS`) as foreground loads.
+   - So any foreground read that starts during the storm waits up to about 23 s: tab restores, a tab switch, and the refresh after every commit, fetch or merge.
+   - **The storm reruns on every refresh and tab close.**
+2. **The foreground load is serial:** 3.5 s for eight independent reads, all before the cover lifts.
+3. **Cold start:** the repository's storage is bloated, so `git maintenance run --task=gc` helps every client.
+
+## Fix plan (to be written as a superpowers plan and executed task by task)
+
+| # | Fix | Expected effect |
+|---|---|---|
+| P1 | **Foreground priority in the read gate.** Foreground loads (active tab, restores, refreshes) get their own reserved slot, or a priority queue, so they never wait behind probes. The gate today is a condvar with `notify_one` and no order. | Removes the up-to-23 s waits; tab switches and post-action refreshes become ≈3.5 s or less |
+| P2 | **Probes start after `usable`, and do not rerun on every refresh.** Re-probe only on an explicit refresh, on tab close for that worktree only, or on a timer measured in minutes; cache results by worktree with a timestamp. | No storm after each git action |
+| P3 | **A cheap probe.** A dirty check only: gix status with an early exit at the first change, no untracked walk (or a capped one), no tracking processes. Probe only the worktrees shown (WIP rows, the Explorer's worktree list), lazily. | ≈0.5 s → tens of ms each, and fewer of them |
+| P4 | **Two-phase foreground load.** Phase A (log 100 + branches + HEAD) lifts the cover; status, stashes, unpushed, line_counts and remotes arrive as separate messages afterwards. Run the independent reads in parallel within the one load, keeping total concurrent repository opens within the page-file budget that `READ_SLOTS` exists for. | Usable ≈1–1.5 s after launch instead of ≈5 s |
+| P5 | **Fewer processes and opens:** cache one gix repository handle per adapter instead of `gix::open` per method; read remotes from gix config; drop the duplicate `git remote` and `rev-parse --verify HEAD`; take HEAD tracking from `branches()`'s `for-each-ref`. | ≈0.5–1 s off each load |
+| P6 | **Refresh splice:** a refresh re-reads the first page and splices it onto the loaded history, instead of re-reading `history_limit` (5,200) commits and rebuilding the whole DAG. | Post-action refresh no longer scales with how far you've scrolled |
+| P7 | **Lazy background tabs:** restored tabs load when first shown, not all at launch. | Launch with many tabs ≈ launch with one |
+
+Suggested order: **P1 + P2** first (small, the biggest win), then P3, P4, P7, P5 and P6. Re-measure with the commands above after each step, and record the numbers in this document.
+
+## Progress
+
+**P1 + P2 implemented (2026-11-25); not yet re-measured.**
+- P1: `jobs.rs` `read_slot(ReadKind)`. Background reads (probes) may hold at most `BACKGROUND_SLOTS` = `READ_SLOTS - 1` = 1, and none starts while a foreground read waits. The total stays at `READ_SLOTS`. Release wakes every waiter (`notify_all`). `read-slot-wait` now logs `kind=`.
+- P2: `app.rs` `probe_unopened_worktrees` defers while the window is held, and `update` starts the pass once it is free. A probe is a cache (`WorktreeProbe::wants_read`): it is read again only when it is new, marked stale by an explicit Refresh, or older than `PROBE_MAX_AGE` (5 min, `ProbeTick`). A catalogue reload after a checkout or a worktree change reads only new worktrees, and closing a tab reads only that worktree. A `probe-pass` mark logs how many probes each pass reads.
+- To check: `usable`, the foreground `read-slot-wait` (expected ≈0 during probes), and the `probe-pass` count after a checkout (expected 0).

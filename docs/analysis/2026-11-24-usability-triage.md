@@ -1,0 +1,160 @@
+# Usability and speed triage (testing feedback, 2026-11-24)
+
+Source: grego's testing of `target\release\git_cthulhu.exe` against `D:\Repos\Backend`.
+
+**Build caveat.** The binary tested was built on **2026-11-18**, before the daily-driver milestone (`41a8414..9bb20a0`), so it lacked these, all of which `main` now has:
+- commit body, Amend and undo;
+- the changes filter and line counts;
+- the command palette `>` scope;
+- disabled-with-reason;
+- the arrow-key walking.
+
+Rebuild with `.\build.ps1 release` before the next round of testing.
+
+**The repository as measured:**
+- 95 local and 349 remote branches;
+- 40 tags, 90 stashes, **51 worktrees**;
+- 16,812 commits;
+- 1.81 GiB of packs plus 1.67 GiB of loose objects, with stray `loose-*.pack` files and no `.idx`;
+- each git process costs about 90–150 ms on this machine, almost all of it start-up.
+
+---
+
+## 1. Worktree takes 20+ s to load — **real, root-caused**
+
+The ranked causes, with evidence from the read-only investigation:
+1. **Worktree probes block the foreground.**
+   - Every worktree without a tab is probed with a full `status()`: a gix status walk plus 1–5 git processes.
+   - Probes run two at a time through the same read gate (`READ_SLOTS = 2`, `jobs.rs:114`) that the active tab's load uses.
+   - With 50 worktrees, a tab load or refresh queues behind about 25 rounds of probes while the loading card covers the window.
+   - Probes run again on every refresh and tab close.
+2. **The first load is serial and all-or-nothing.** About 10 git processes, about 8 `gix::open` calls and a full gix status all finish before the first frame. Some work is duplicated: `git remote` runs twice, and `diff-files` / `diff-index` repeat what gix status just did.
+3. **After streaming, every refresh re-reads 5,200 commits.** `begin_refresh_for` passes `history_limit`, and then the DAG and index are rebuilt in full. This runs after every git action.
+4. **Streaming rebuilds everything per chunk.**
+   - 17 chunks, each running a full `build_dag` and a full `HistoryIndex` rebuild, O(n·L), on the UI thread.
+   - Restored background tabs stream to 5,000 commits too.
+5. **View costs that break ADR 0007:**
+   - the Explorer rebuilds the ref tree from every branch name on every view (`explorer.rs`, `ref_tree.rs`);
+   - history search runs `ref_names_at` over every branch for every commit, per keystroke;
+   - `ActivityTick` rebuilds every 150 ms while held.
+6. **Repository health.** Loose objects and stray packs slow every reader, GitKraken included. `git maintenance run --task=gc` is worth doing.
+
+**Measure first.** Use `GIT_TRACE2_PERF` (it counts and times every git child) and `GITCTHULHU_PERF=1` (update and view per message). Add timers for the read-slot wait, each load call, each probe, and the "usable" moment.
+
+**Fix direction (L, its own plan):**
+- **Probes:** foreground loads get a reserved slot. Probes become a cheap dirty check (no untracked walk, no tracking processes), start only after the active tab is usable, and are not repeated on every refresh.
+- **First load:** two phases, so the graph is drawn first.
+- **Refresh:** re-read only the first page and splice it onto the loaded history.
+- **Streaming:** incremental `build_dag` and index appends, using separate generations for commits and for refs/status.
+- **Background tabs:** load lazily.
+- **Explorer:** cache the ref tree.
+
+## 2. Graph truncates worktree and branch names — **real**
+
+- The Refs column is a constant 160 px (110 px when space is tight), with no splitter (`history_index.rs:23-24`).
+- Only the first pill is drawn, followed by a "+n" chip, and the pill gets about 100 px.
+- A hover tip listing every ref in full already exists (`ref_pills.rs:103-127`), but it is easy to miss.
+
+**Fix:** size the column from the widest first-pill label, measured when the index is built and clamped to 110–320 (S). Then make it a draggable, persisted column (M, with item 7).
+
+## 3. Merge fails the first time, with no error to check — **real bug, root-caused**
+
+1. **Merging from a commit row can never succeed.**
+   - "Merge into current…" on a graph row puts the commit hash into `HistoryPrompt::Merge { name }` (`app.rs:6178-6184`).
+   - The preview works on a hash, so the dialog looks fine.
+   - On confirm, `confirm_branch_history` (`app.rs:5769-5795`) recognises only branch names, so it falls through to `branch_is_gone()`: "That branch is no longer there."
+   - git never runs, and nothing is recorded in Activity.
+   - Retrying from the branch menu passes a real branch name, so it works.
+   - This has been present since `47fa38c` (2026-11-14) and is still on `main`.
+2. **A no-op merge reports success.** "Already up to date" exits 0, and the Merge button stays enabled even when the preview says there is nothing to merge. Merging a stale `origin/x` therefore looks like it failed until the user fetches.
+3. **Error detail is lost.**
+   - `git_failure_text` returns stderr only whenever stderr is non-empty, so a stray warning can replace the real `CONFLICT` text, which git prints on stdout.
+   - On a conflict, the status bar holds only the canned sentence, not git's output.
+4. **A silent refusal while busy.** `run_history` returns nothing when the repository is still loading.
+
+**Fix (S–M):**
+- Let the merge prompt target a commit (`Branch(name) | Commit(id)`), or prefill the single branch at that commit.
+- Disable Merge with the reason "Nothing to merge" when the preview finds 0 commits.
+- Add a "fetched N min ago" hint for remote targets.
+- Join stderr and stdout in `git_failure_text`.
+- Keep git's full text in details.
+- Give busy refusals a reason.
+
+## 4. File tree is a hindrance — **real; partly addressed on `main`**
+
+| Complaint | On the tested build | On `main` | Fix |
+|---|---|---|---|
+| No folder selection | A folder click only folds | Same | A folder checkbox marks its visible files (tri-state) — M |
+| Unversioned files can't be hidden | The section header folds (unknown to user) | + filter chips, but no "exclude untracked" | "Hide unversioned" toggle; persist folded sections — S |
+| Files hard to identify | One generic file glyph; kind only by colour | + line counts | A/M/D/R/U badge, full-path tooltip — S |
+| Panel not collapsible | No toggle | Same | `ToggleInspector` + collapsed rail — S |
+| Deselect needs the checkbox | A plain click keeps the selection | Same | Click the sole selected row to clear; Escape and a blank-space click clear marks — S |
+| Folders show no added/removed counts | "N files" only | Same | Sum the descendant line counts on folder rows — S |
+
+## 5. Kilo commit message is nonsense; title only — **body fixed on `main`; suggestion quality open**
+
+- The body field, Amend and the summary/body split of suggestions are on `main` (Task 4), but not in the tested build.
+- The quality of the suggestion is a prompt/context problem in `app/src/kilo.rs`: what diff and how much is sent, and what instructions. That needs its own look: send the staged diff (capped), recent commit subjects for style, and ask for a conventional subject plus body.
+
+## 6. UI feels edgy; right-click menus stick — **real, root-caused**
+
+**Why menus stick** (`view/context_overlay.rs`):
+- The backdrop doesn't capture scroll, so the list scrolls under a menu pinned in place.
+- A right-click elsewhere is captured by the backdrop, so it only closes the menu and doesn't open a new one.
+- The overlay isn't `opaque`, so hover leaks to rows underneath.
+- The menu isn't clamped to the window edges.
+
+**Why it looks edgy:**
+- `DesignTokens` holds colours only, and radii are scattered literals (0, 3, 4, 6).
+- Panes and menu items are square.
+- There is no shadow on menus or dialogs.
+
+**Fix:**
+- Menus (S): close on scroll, let a right-click fall through so it opens a new menu, make the overlay `opaque`, clamp it to the window, give items rounded insets, and drop the "Cancel" row.
+- Look (M): add radius, shadow and spacing tokens; lift menus and dialogs to radius 8 with the popup shadow.
+
+## 7. Graph grid not adjustable; graph takes half the screen — **real**
+
+- The graph width has a **160 px floor** even for one or two lanes (`history.rs:34-37`), and is sized to the widest lane count over *all* loaded rows.
+- Refs plus Graph take a fixed 320–466 px.
+- No history column is resizable.
+- The pane splits are draggable but clamped (history 0.50–0.82) and **not persisted**.
+
+**Fix:**
+- Lower the floor and size the graph to the lanes in the visible window (S).
+- Add column splitters in the history header (M).
+- Persist the pane ratios, file pane width and preset in `AppSettings` (M): analysis item A5.
+
+## 8. Compare has no Ctrl+P-style lookup — **real**
+
+- Compare uses iced `combo_box`, which matches substrings with no ranking.
+- The palette's `rank` / `fuzzy_score` (`palette.rs:287-365`) are pure and reusable.
+
+**Fix:** open the Ctrl+P overlay in a "pick for Compare" mode, scoped to branches, tags and commits or to files (M). That also brings commits as compare sides.
+
+## 9. Settings are basic, full-window, and lack git behaviour — **real**
+
+- The settings view has one 420 px column (Appearance, Agents, Worktree tabs), doesn't scroll, and is painted over a solid `bg_app`, so it hides the UI.
+- There are **no git-behaviour settings**. Pull is hard-coded to `--ff-only`, merge `--no-ff` is chosen per dialog, and force push always uses the lease.
+
+**Fix:**
+- A sectioned overlay with a scrim (as the confirms use), a left section list (Appearance · Git · Agents · Worktrees · Layout), and a scrollable body (M).
+- A Git section (M–L): pull mode (ff-only / merge / rebase; analysis item C2), default merge `--no-ff`, fetch `--prune`, auto-fetch interval (C5).
+
+### On "always force push"
+
+Making every push a force push would defeat the guards this milestone added (R20, R24). A safer setting has the same effect for the legitimate case: **"After an amend or rebase, push with lease without asking"**, which skips the confirm only when the branch was rewritten locally.
+
+---
+
+## Proposed order
+
+| # | Work | Why first | Size |
+|---|---|---|---|
+| 1 | **Quick fixes:** commit-row merge (3.1), no-op merge (3.2), full git error text (3.3), sticky menus (6, menu part) | Real bugs, small, high irritation | S each |
+| 2 | **Load speed:** measure, then fix probes, two-phase first load, refresh splice, incremental streaming, ADR 0007 view fixes | The headline complaint | L (own plan) |
+| 3 | **Layout:** graph floor and visible-lane width, auto-sized Refs, persisted pane ratios, then column splitters | Items 2 and 7 together | S → M |
+| 4 | **File tree:** deselect, Escape, hide unversioned, kind badges, folder counts, collapsible pane, folder selection | Item 4 | S–M |
+| 5 | **Settings overlay** with a Git section; **Compare via the palette** | Items 9 and 8 | M |
+| 6 | **Look:** radius, shadow and spacing tokens; menus and dialogs | Item 6 | M |
+| 7 | **Kilo suggestion quality** | Item 5 | S–M |
