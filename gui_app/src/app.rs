@@ -1854,7 +1854,9 @@ impl GitApp {
         let remembered = self.remember_open_tabs();
         let previewed = self.sync_merge_preview();
         if self.holding_label().is_none() {
-            self.held_since = None;
+            if self.held_since.take().is_some() {
+                crate::perf::hold_ended();
+            }
         } else if self.held_since.is_none() {
             self.held_since = Some(std::time::Instant::now());
         }
@@ -1874,6 +1876,10 @@ impl GitApp {
             }
             Message::RefreshSession(path) => self.begin_refresh_for(&path, true),
             Message::RepositoryLoaded(path, events) => {
+                if crate::perf::enabled() {
+                    let active = self.session().id == path.id;
+                    crate::perf::mark("repository-loaded", format_args!("{} active={active}", path.path));
+                }
                 let mut saw_error = None;
                 let Some(session) = self.session_mut_for(&path) else {
                     return Task::none();
@@ -3281,7 +3287,10 @@ impl GitApp {
                     Ok(page) => {
                         if crate::perf::enabled() {
                             let waited = session.history_asked_at.take().map_or(0.0, |asked| asked.elapsed().as_secs_f64() * 1_000.0);
-                            eprintln!("perf history-page commits={} loaded={} waited={waited:.1}ms", page.len(), session.state.commits.len());
+                            crate::perf::mark(
+                                "history-page",
+                                format_args!("commits={} loaded={} waited={waited:.1}ms", page.len(), session.state.commits.len()),
+                            );
                         }
                         // Only the log changes: a git action running in this tab keeps its
                         // busy state (applying the log alone used to clear it).
@@ -3731,6 +3740,7 @@ impl GitApp {
                 }
                 match result {
                     Ok(list) => {
+                        crate::perf::mark("worktrees-loaded", format_args!("{} worktrees", list.len()));
                         self.worktree_catalogue = list;
                         self.catalogue_error = None;
                         let restore = self.begin_tab_restore();
@@ -4382,6 +4392,9 @@ impl GitApp {
             .filter(|path| self.worktree_catalogue.iter().any(|entry| same_path(&entry.path, path)))
             .collect();
         self.tab_restore = TabRestore::Opening { queue, active: remembered.active };
+        if let TabRestore::Opening { queue, .. } = &self.tab_restore {
+            crate::perf::mark("tab-restore-start", format_args!("{} tabs", queue.len()));
+        }
         self.continue_tab_restore()
     }
 
@@ -4397,6 +4410,7 @@ impl GitApp {
             if queue.is_empty() {
                 let active = std::mem::take(active);
                 self.tab_restore = TabRestore::Done;
+                crate::perf::mark("tab-restore-done", &active);
                 if let Some(index) = self.sessions.iter().position(|session| same_path(&session.path, &active)) {
                     self.activate(index);
                 }
@@ -4406,6 +4420,7 @@ impl GitApp {
             if self.sessions.iter().any(|session| same_path(&session.path, &next)) {
                 continue;
             }
+            crate::perf::mark("tab-restore-open", &next);
             return self.open_worktree_tab(next);
         }
     }
@@ -4713,7 +4728,8 @@ impl GitApp {
         if clear_error {
             self.error = None;
         }
-        Task::perform(load_repository_in_background(repo, limit), move |events| {
+        let at = key.path.clone();
+        Task::perform(load_repository_in_background(repo, limit, at), move |events| {
             Message::RepositoryLoaded(key.clone(), events)
         })
     }

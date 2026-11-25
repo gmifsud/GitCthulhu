@@ -47,13 +47,21 @@ pub(crate) const STREAM_CAP: usize = 5_000;
 ///
 /// Synchronous by design: the caller chooses where it runs.
 /// Each call is reported independently, so one failure never hides another result.
+#[cfg(test)]
 pub(crate) fn load_repository(repo: &dyn GitRepository) -> Vec<ViewEvent> {
-    load_repository_up_to(repo, COMMIT_PAGE_SIZE)
+    load_repository_up_to(repo, COMMIT_PAGE_SIZE, "")
 }
 
-/// [`load_repository`] with the newest `limit` commits.
-pub(crate) fn load_repository_up_to(repo: &dyn GitRepository, limit: usize) -> Vec<ViewEvent> {
-    let status = repo.status();
+/// Run one port call, timed in the perf log under `label` and the repository `at`.
+fn timed<T>(label: &'static str, at: &str, read: impl FnOnce() -> T) -> T {
+    let _span = crate::perf::span(label, at);
+    read()
+}
+
+/// [`load_repository`] with the newest `limit` commits. `at` names the repository in the perf log.
+pub(crate) fn load_repository_up_to(repo: &dyn GitRepository, limit: usize, at: &str) -> Vec<ViewEvent> {
+    let _whole = crate::perf::span("load", at);
+    let status = timed("status", at, || repo.status());
     // The status already read names the untracked files; line counts reuse it.
     let untracked = status.as_ref().map(|status| status.untracked_files.clone()).unwrap_or_default();
     vec![
@@ -61,31 +69,31 @@ pub(crate) fn load_repository_up_to(repo: &dyn GitRepository, limit: usize) -> V
             Ok(status) => ViewEvent::StatusUpdated(status),
             Err(error) => ViewEvent::ErrorOccurred(error),
         },
-        match repo.log(Some(limit)) {
+        match timed("log", at, || repo.log(Some(limit))) {
             Ok(commits) => ViewEvent::LogUpdated(commits),
             Err(error) => ViewEvent::ErrorOccurred(error),
         },
-        match repo.branches() {
+        match timed("branches", at, || repo.branches()) {
             Ok(branches) => ViewEvent::BranchesUpdated(branches),
             Err(error) => ViewEvent::ErrorOccurred(error),
         },
-        match repo.stashes() {
+        match timed("stashes", at, || repo.stashes()) {
             Ok(stashes) => ViewEvent::StashesUpdated(stashes),
             Err(error) => ViewEvent::ErrorOccurred(error),
         },
-        match repo.tags() {
+        match timed("tags", at, || repo.tags()) {
             Ok(tags) => ViewEvent::TagsUpdated(tags),
             Err(error) => ViewEvent::ErrorOccurred(error),
         },
-        match repo.unpushed_commits() {
+        match timed("unpushed", at, || repo.unpushed_commits()) {
             Ok(ids) => ViewEvent::UnpushedUpdated(ids),
             Err(error) => ViewEvent::ErrorOccurred(error),
         },
-        match repo.line_counts(&untracked) {
+        match timed("line_counts", at, || repo.line_counts(&untracked)) {
             Ok(counts) => ViewEvent::LineCountsUpdated(counts),
             Err(error) => ViewEvent::ErrorOccurred(error),
         },
-        match repo.remotes() {
+        match timed("remotes", at, || repo.remotes()) {
             Ok(remotes) => ViewEvent::RemotesUpdated(remotes),
             Err(error) => ViewEvent::ErrorOccurred(error),
         },
@@ -135,11 +143,19 @@ impl Drop for ReadSlot {
 
 /// Wait for a free slot. Blocking: call it on the job's own thread, never the UI's.
 pub(crate) fn read_slot() -> ReadSlot {
+    let arrived = crate::perf::enabled().then(std::time::Instant::now);
     let mut running = READ_GATE.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let busy = *running;
     while *running >= READ_SLOTS {
         running = READ_GATE.freed.wait(running).unwrap_or_else(std::sync::PoisonError::into_inner);
     }
     *running += 1;
+    if let Some(arrived) = arrived {
+        crate::perf::mark(
+            "read-slot-wait",
+            format_args!("ms={:.3} busy_on_arrival={busy}/{READ_SLOTS}", arrived.elapsed().as_secs_f64() * 1_000.0),
+        );
+    }
     ReadSlot(())
 }
 
@@ -490,11 +506,12 @@ fn format_patch(patch: &Patch) -> String {
 pub(crate) fn load_repository_in_background(
     repo: SharedRepository,
     limit: usize,
+    at: String,
 ) -> impl Future<Output = Vec<ViewEvent>> {
     in_background(
         move || {
             let _slot = read_slot();
-            load_repository_up_to(repo.as_ref(), limit)
+            load_repository_up_to(repo.as_ref(), limit, &at)
         },
         || {
             vec![ViewEvent::ErrorOccurred(DomainError::Unknown(
@@ -719,6 +736,7 @@ pub(crate) fn open_repository_in_background(
     let started = std::time::Instant::now();
     in_background(
         move || {
+            let _span = crate::perf::span("open-repository", &path);
             let result = crate::opening::open_and_read(&open, &path);
             (path, result)
         },
@@ -745,6 +763,7 @@ pub(crate) fn open_worktree_in_background(
     let echoed = path.clone();
     in_background(
         move || {
+            let _span = crate::perf::span("open-worktree", &path);
             let result = open(&path);
             (path, result)
         },
@@ -770,7 +789,17 @@ pub(crate) fn probe_worktree_in_background(
         move || {
             // The repository handle, and the packs it mapped, are dropped before the slot is.
             let _slot = read_slot();
-            let result = open(&path).and_then(|repo| repo.status());
+            let _probe = crate::perf::span("probe", &path);
+            let result = {
+                let opened = {
+                    let _span = crate::perf::span("probe-open", &path);
+                    open(&path)
+                };
+                opened.and_then(|repo| {
+                    let _span = crate::perf::span("probe-status", &path);
+                    repo.status()
+                })
+            };
             (path, generation, result)
         },
         move || {
@@ -1444,7 +1473,7 @@ mod tests {
     fn background_load_returns_the_same_events() {
         let events = iced::futures::executor::block_on(load_repository_in_background(Arc::new(
             populated_repo(),
-        ), COMMIT_PAGE_SIZE));
+        ), COMMIT_PAGE_SIZE, String::new()));
         assert_eq!(events.len(), 8);
         assert!(matches!(&events[1], ViewEvent::LogUpdated(commits) if commits.len() == 2));
         assert!(matches!(&events[2], ViewEvent::BranchesUpdated(branches) if branches.len() == 2));
@@ -1456,7 +1485,7 @@ mod tests {
     fn background_load_reports_a_crashed_adapter_as_an_error() {
         let events = iced::futures::executor::block_on(load_repository_in_background(Arc::new(
             PanickingRepository,
-        ), COMMIT_PAGE_SIZE));
+        ), COMMIT_PAGE_SIZE, String::new()));
         assert_eq!(events.len(), 1);
         assert!(matches!(
             &events[0],

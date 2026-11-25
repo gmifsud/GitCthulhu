@@ -125,8 +125,12 @@ pub(crate) fn open_and_read(
     path: &str,
 ) -> Result<OpenedWorkspace, OpenFailure> {
     let started = Instant::now();
-    let repo = open(path).map_err(|error| OpenFailure::new(path, OpenStage::Opening, &error, started.elapsed()))?;
-    let events = crate::jobs::load_repository(repo.as_ref());
+    let repo = {
+        let _span = crate::perf::span("open-adapter", path);
+        open(path)
+    }
+    .map_err(|error| OpenFailure::new(path, OpenStage::Opening, &error, started.elapsed()))?;
+    let events = crate::jobs::load_repository_up_to(repo.as_ref(), crate::jobs::COMMIT_PAGE_SIZE, path);
     if let Some(ViewEvent::ErrorOccurred(error)) = events.first() {
         return Err(OpenFailure::new(path, OpenStage::Reading, error, started.elapsed()));
     }
