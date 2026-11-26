@@ -42,12 +42,18 @@ pub(super) fn inspected_worktree<'a>(
     .spacing(6)
     .align_y(Alignment::Center);
     let status = app.worktree_status(path);
-    let note = if status.is_some_and(is_dirty) {
+    let unread = app.worktree_status_unread(path);
+    let note = if unread {
+        "Reading its changes…"
+    } else if status.is_some_and(is_dirty) {
         "Read-only. Open it in a tab to stage or commit here."
     } else {
         "Clean. Showing its branch tip; open it in a tab to work here."
     };
     let body: Element<'a, Message> = match status {
+        _ if unread => container(label_text("Reading its status…", tokens.text_muted, reading))
+            .padding(BODY_PADDING)
+            .into(),
         Some(status) if is_dirty(status) => changes_list(status, tokens, reading),
         _ if matches!(selection, Selection::Commit { .. }) => files_navigator(app, selection, tokens, reading),
         _ => container(label_text(

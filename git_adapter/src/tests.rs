@@ -927,6 +927,23 @@ fn status_reports_ahead_and_behind_the_upstream() {
 }
 
 #[test]
+fn status_without_tracking_is_the_same_status_with_no_upstream_read() {
+    let origin = TestRepo::new();
+    origin.commit("first", &[("a.txt", "one\n")], 0);
+    let dest = cloned_from(&origin);
+    std::fs::write(dest.path().join("a.txt"), "edited\n").expect("edit");
+    std::fs::write(dest.path().join("new.txt"), "new\n").expect("untracked");
+    let adapter = GitoxideAdapter::new(dest.path().to_str().expect("utf-8 clone"));
+
+    let full = adapter.status().expect("status");
+    let light = adapter.status_without_tracking().expect("status without tracking");
+
+    assert!(full.tracking.is_some(), "the clone has an upstream");
+    assert_eq!(light.tracking, None);
+    assert_eq!(light, core_domain::RepoStatus { tracking: None, ..full });
+}
+
+#[test]
 fn status_without_an_upstream_has_no_tracking() {
     let fixture = TestRepo::new();
     fixture.commit("first", &[("a.txt", "one\n")], 0);

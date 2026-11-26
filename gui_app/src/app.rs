@@ -17,7 +17,7 @@ use crate::jobs::{
     edit_in_background, error_message, fetch_in_background, force_push_in_background, history_in_background,
     init_in_background, list_models_in_background, load_patch_in_background,
     load_repository_in_background, open_repository_in_background, open_worktree_in_background,
-    probe_worktree_in_background, pull_in_background,
+    probe_worktree_in_background, pull_in_background, ReadKind,
     publish_in_background, push_in_background, remove_worktree_in_background, save_settings_in_background,
     apply_stash_commit_in_background, compare_in_background, lost_stashes_in_background, shell_stream, stage_hunk_in_background, stash_in_background,
     stop_shell, suggest_commit_in_background, undo_commit_in_background, commit_message_in_background, worktrees_in_background,
@@ -3721,10 +3721,7 @@ impl GitApp {
                 self.inspect = None;
                 Task::none()
             }
-            Message::WorktreeProbed(path, generation, result) => {
-                self.worktree_probed(path, generation, result);
-                Task::none()
-            }
+            Message::WorktreeProbed(path, generation, result) => self.worktree_probed(path, generation, result),
             Message::ProbeTick => self.probe_unopened_worktrees(),
             Message::CloseWorktreeTab(index) => {
                 // The last tab stays, and so does a tab with a job running: its finish
@@ -4130,9 +4127,9 @@ impl GitApp {
         )
     }
 
-    /// Ask for a probe pass over the catalogued worktrees that have no tab. While the window is
-    /// held (a repository opening, tabs being put back, the front tab loading) the pass waits,
-    /// and [`Self::update`] starts it once the window is free.
+    /// Ask for a probe pass. While the window is held (a repository opening, tabs being put
+    /// back, the front tab loading) the pass waits, and [`Self::update`] starts it once the
+    /// window is free.
     fn probe_unopened_worktrees(&mut self) -> Task<Message> {
         if self.holding_label().is_some() {
             self.probes_pending = true;
@@ -4141,9 +4138,12 @@ impl GitApp {
         self.start_probes()
     }
 
-    /// Read each catalogued worktree without a tab whose probe wants it (new, stale, or old),
-    /// through its own transient adapter. Fresh probes keep their cached status. Probes for
-    /// worktrees that left the catalogue or gained a tab are dropped.
+    /// Drop the probes of worktrees that left the catalogue or gained a tab, then read the
+    /// inspected worktree when it has no tab and its probe wants a read (new, stale, or old).
+    ///
+    /// Only the inspected worktree is ever shown from a probe (its WIP row and the
+    /// Inspector), so no other is read: a repository with fifty worktrees reads none of them
+    /// until one is clicked. Probes of worktrees inspected earlier stay as a cache.
     fn start_probes(&mut self) -> Task<Message> {
         self.probes_pending = false;
         let unopened: Vec<String> = self
@@ -4154,36 +4154,38 @@ impl GitApp {
             .collect();
         self.worktree_probes
             .retain(|probe| unopened.iter().any(|path| same_path(path, &probe.path)));
-        let now = std::time::Instant::now();
-        let mut reads = Vec::new();
-        for path in unopened {
-            let index = match self.worktree_probes.iter().position(|probe| same_path(&probe.path, &path)) {
-                Some(index) => index,
-                None => {
-                    self.worktree_probes.push(WorktreeProbe::unread(path.clone()));
-                    self.worktree_probes.len() - 1
-                }
-            };
-            if !self.worktree_probes[index].wants_read(now) {
-                continue;
+        let Some(path) = self
+            .inspected_path()
+            .filter(|inspected| unopened.iter().any(|path| same_path(path, inspected)))
+            .map(str::to_string)
+        else {
+            return Task::none();
+        };
+        let index = match self.worktree_probes.iter().position(|probe| same_path(&probe.path, &path)) {
+            Some(index) => index,
+            None => {
+                self.worktree_probes.push(WorktreeProbe::unread(path.clone()));
+                self.worktree_probes.len() - 1
             }
-            self.probe_generation += 1;
-            let generation = self.probe_generation;
-            // Keep the last status on screen until the new read lands.
-            let probe = &mut self.worktree_probes[index];
-            probe.generation = generation;
-            probe.reading = true;
-            probe.stale = false;
-            let open = Arc::clone(&self.open_worktree);
-            reads.push(Task::perform(
-                probe_worktree_in_background(open, path, generation),
-                |(path, generation, result)| Message::WorktreeProbed(path, generation, result),
-            ));
+        };
+        if !self.worktree_probes[index].wants_read(std::time::Instant::now()) {
+            return Task::none();
         }
-        if !reads.is_empty() {
-            crate::perf::mark("probe-pass", format_args!("{} of {} worktrees", reads.len(), self.worktree_probes.len()));
-        }
-        Task::batch(reads)
+        self.probe_generation += 1;
+        let generation = self.probe_generation;
+        // Keep the last status on screen until the new read lands.
+        let probe = &mut self.worktree_probes[index];
+        probe.generation = generation;
+        probe.reading = true;
+        probe.stale = false;
+        // The Inspector waits on a first read; a re-read only refreshes what it already shows.
+        let kind = if probe.read_at.is_none() { ReadKind::Foreground } else { ReadKind::Background };
+        crate::perf::mark("probe-pass", format_args!("{kind:?} {path}"));
+        let open = Arc::clone(&self.open_worktree);
+        Task::perform(
+            probe_worktree_in_background(open, path, generation, kind),
+            |(path, generation, result)| Message::WorktreeProbed(path, generation, result),
+        )
     }
 
     /// Have the next probe pass read every worktree again, even those with a read running.
@@ -4193,20 +4195,25 @@ impl GitApp {
         }
     }
 
-    /// Store a probe's result unless a newer read was started or the worktree has gone.
+    /// Store a probe's result unless a newer read was started or the worktree has gone. When
+    /// the worktree is still inspected and this read settles what the Inspector shows (its
+    /// first read, or one that turns it clean or dirty), inspect it again: a clean worktree
+    /// then shows its branch tip, a dirty one its changes.
     fn worktree_probed(
         &mut self,
         path: String,
         generation: u64,
         result: Result<core_domain::RepoStatus, DomainError>,
-    ) {
+    ) -> Task<Message> {
         let Some(probe) = self
             .worktree_probes
             .iter_mut()
             .find(|probe| same_path(&probe.path, &path) && probe.generation == generation)
         else {
-            return;
+            return Task::none();
         };
+        let first = probe.read_at.is_none();
+        let was_dirty = probe.status.as_ref().map(crate::wip::is_dirty);
         probe.reading = false;
         probe.read_at = Some(std::time::Instant::now());
         match result {
@@ -4220,6 +4227,24 @@ impl GitApp {
                 probe.error = Some(error_message(&error));
             }
         }
+        let settled = first || probe.status.as_ref().map(crate::wip::is_dirty) != was_dirty;
+        let inspected = self.inspected_path().is_some_and(|inspected| same_path(inspected, &path));
+        if settled && inspected {
+            return self.inspect_worktree(path);
+        }
+        Task::none()
+    }
+
+    /// The worktree has no tab and its status has not been read yet: the Inspector says so
+    /// instead of guessing clean.
+    pub(crate) fn worktree_status_unread(&self, path: &str) -> bool {
+        if self.sessions.iter().any(|session| same_path(&session.path, path)) {
+            return false;
+        }
+        self.worktree_probes
+            .iter()
+            .find(|probe| same_path(&probe.path, path))
+            .is_none_or(|probe| probe.read_at.is_none())
     }
 
     /// Status of a worktree from its tab, else from its probe.
@@ -4374,8 +4399,10 @@ impl GitApp {
         }
         let dirty = self.worktree_status(&path).is_some_and(crate::wip::is_dirty);
         // A clean worktree shows its tip as a commit of the active tab: the repository and
-        // its history are shared. Selecting it ends any earlier inspection first.
-        let shown = match (dirty, self.worktree_tip(&path)) {
+        // its history are shared. Selecting it ends any earlier inspection first. Until its
+        // status is read, nothing is selected; the read inspects it again when it lands.
+        let unread = self.worktree_status_unread(&path);
+        let shown = match (dirty || unread, self.worktree_tip(&path)) {
             (false, Some(id)) => self.update(Message::Select(Selection::Commit { id })),
             _ => Task::none(),
         };
@@ -4385,7 +4412,8 @@ impl GitApp {
             session,
             selection_at,
         });
-        shown
+        // Read it now: an inspected worktree without a tab is the only one probes read.
+        Task::batch([shown, self.probe_unopened_worktrees()])
     }
 
     /// The inspected worktree's path while inspection is live: another worktree than the
@@ -10261,10 +10289,6 @@ mod tests {
             .collect()
     }
 
-    fn generation_of(probes: &[(String, u64)], path: &str) -> u64 {
-        probes.iter().find(|(at, _)| at == path).map(|(_, generation)| *generation).expect("probed")
-    }
-
     #[test]
     fn a_single_click_on_a_wip_row_inspects_without_activating() {
         let mut app = catalogued_app();
@@ -10324,20 +10348,55 @@ mod tests {
         assert!(matches!(app.session().selection, Some(Selection::Branch { current: true, .. })));
     }
 
-    #[test]
-    fn inspecting_a_clean_worktree_selects_its_branch_tip_without_activating() {
+    /// Inspect `path` and return the generation of the read it starts.
+    fn inspect(app: &mut GitApp, path: &str) -> u64 {
+        let _ = app.update(Message::InspectWorktree(path.to_string()));
+        probe_generation(app, path)
+    }
+
+    fn probe_generation(app: &GitApp, path: &str) -> u64 {
+        app.worktree_probes
+            .iter()
+            .find(|probe| probe.path == path)
+            .map(|probe| probe.generation)
+            .expect("probed")
+    }
+
+    fn land_probe(app: &mut GitApp, path: &str, generation: u64, result: Result<core_domain::RepoStatus, DomainError>) {
+        let _ = app.update(Message::WorktreeProbed(path.to_string(), generation, result));
+    }
+
+    fn clean_status(head: Option<&str>) -> core_domain::RepoStatus {
+        core_domain::RepoStatus { unstaged_files: vec![], ..dirty_status(head) }
+    }
+
+    /// `catalogued_app` whose active tab knows `main` at `aaaa` and `other` (THIRD's) at `cccc`.
+    fn app_with_tips() -> GitApp {
         let mut app = catalogued_app();
         app.sessions[0].state.branches = vec![
             core_domain::Branch { name: "main".into(), is_remote: false, is_head: true, tip: "aaaa".into(), ahead: 0, behind: 0 },
             core_domain::Branch { name: "other".into(), is_remote: false, is_head: false, tip: "cccc".into(), ahead: 0, behind: 0 },
         ];
+        app
+    }
 
-        let _ = app.update(Message::WorktreeClicked(THIRD.to_string()));
+    #[test]
+    fn inspecting_a_clean_worktree_selects_its_branch_tip_without_activating() {
+        let mut app = app_with_tips();
+        let before = app.session().selection.clone();
+
+        let generation = inspect(&mut app, THIRD);
+        assert_eq!(app.session().selection, before, "nothing is guessed before its status is read");
+        assert!(app.worktree_status_unread(THIRD), "the Inspector says it is reading");
+        assert_eq!(app.inspected_path(), Some(THIRD));
+
+        land_probe(&mut app, THIRD, generation, Ok(clean_status(Some("cccc"))));
 
         assert_eq!(app.active, 0);
         assert_eq!(app.session().selection, Some(Selection::Commit { id: "cccc".into() }));
-        assert_eq!(app.inspected_path(), Some(THIRD));
+        assert_eq!(app.inspected_path(), Some(THIRD), "selecting the tip keeps the inspection");
         assert_eq!(app.inspect.as_ref().and_then(|target| target.session), None);
+        assert!(!app.worktree_status_unread(THIRD));
     }
 
     #[test]
@@ -10371,51 +10430,71 @@ mod tests {
     }
 
     #[test]
-    fn a_catalogue_load_reads_only_the_worktrees_without_a_tab() {
+    fn a_worktree_without_a_tab_is_read_only_once_inspected() {
         let mut app = catalogued_app();
-        let list = app.worktree_catalogue.clone();
 
-        let probes = load_catalogue_list(&mut app, list);
+        let probes = reload_catalogue(&mut app);
+        assert!(probes.is_empty(), "a catalogue load reads no worktree: none is shown");
+        let _ = app.update(Message::CloseWorktreeTab(1));
+        assert!(app.worktree_probes.is_empty(), "nor does closing a tab");
 
-        assert_eq!(probes.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>(), vec![THIRD]);
-        assert!(app.worktree_probes[0].status.is_none(), "nothing is shown before the read lands");
+        let _ = inspect(&mut app, SECOND);
+
+        let probe = app.worktree_probes.iter().find(|probe| probe.path == SECOND).expect("read");
+        assert!(probe.reading && probe.status.is_none(), "nothing is shown before the read lands");
+        assert_eq!(app.worktree_probes.len(), 1, "only the inspected worktree is read");
     }
 
     #[test]
     fn a_dirty_unopened_worktree_gets_a_row_from_its_own_read() {
-        let mut app = catalogued_app();
-        let list = app.worktree_catalogue.clone();
-        let probes = load_catalogue_list(&mut app, list);
+        let mut app = app_with_tips();
+        let before = app.session().selection.clone();
+        let generation = inspect(&mut app, THIRD);
 
-        let _ = app.update(Message::WorktreeProbed(
-            THIRD.to_string(),
-            generation_of(&probes, THIRD),
-            Ok(dirty_status(Some("cccc"))),
-        ));
+        land_probe(&mut app, THIRD, generation, Ok(dirty_status(Some("cccc"))));
 
-        let rows = app.all_wip_rows();
+        let rows = app.wip_rows();
         let row = rows.iter().find(|row| row.path == THIRD).expect("a WIP row for the unopened worktree");
         assert_eq!(row.session, None);
+        assert!(row.inspected);
         assert_eq!(row.label, "WIP · other · third");
         assert!(row.tooltip.starts_with(THIRD));
         assert!(row.tooltip.contains("HEAD: cccc"));
         assert_eq!(app.active, 0);
+        assert_eq!(app.session().selection, before, "a dirty worktree shows its changes, not its tip");
+        assert_eq!(app.inspected_path(), Some(THIRD));
+    }
+
+    #[test]
+    fn a_worktree_that_turns_clean_shows_its_tip() {
+        let mut app = app_with_tips();
+        let first = inspect(&mut app, THIRD);
+        land_probe(&mut app, THIRD, first, Ok(dirty_status(Some("cccc"))));
+
+        app.mark_probes_stale();
+        let _ = app.update(Message::ProbeTick);
+        let second = probe_generation(&app, THIRD);
+        assert!(second > first);
+        land_probe(&mut app, THIRD, second, Ok(clean_status(Some("cccc"))));
+
+        assert_eq!(app.session().selection, Some(Selection::Commit { id: "cccc".into() }));
+        assert_eq!(app.inspected_path(), Some(THIRD));
     }
 
     #[test]
     fn an_older_read_landing_late_is_dropped() {
         let mut app = catalogued_app();
-        let list = app.worktree_catalogue.clone();
-        let first = generation_of(&load_catalogue_list(&mut app, list.clone()), THIRD);
+        let first = inspect(&mut app, THIRD);
         // A refresh asked for while the first read runs starts a second one.
         app.mark_probes_stale();
-        let second = generation_of(&load_catalogue_list(&mut app, list), THIRD);
+        let _ = reload_catalogue(&mut app);
+        let second = probe_generation(&app, THIRD);
         assert!(second > first);
 
-        let _ = app.update(Message::WorktreeProbed(THIRD.to_string(), first, Ok(dirty_status(None))));
+        land_probe(&mut app, THIRD, first, Ok(dirty_status(None)));
         assert!(app.all_wip_rows().iter().all(|row| row.path != THIRD), "the stale read is dropped");
 
-        let _ = app.update(Message::WorktreeProbed(THIRD.to_string(), second, Ok(dirty_status(None))));
+        land_probe(&mut app, THIRD, second, Ok(dirty_status(None)));
         assert!(app.all_wip_rows().iter().any(|row| row.path == THIRD));
     }
 
@@ -10428,14 +10507,12 @@ mod tests {
             linked(r"D:\a\wt", "one", false),
             linked(r"D:\b\wt", "two", false),
         ];
-        let probes = load_catalogue_list(&mut app, list);
+        let _ = load_catalogue_list(&mut app, list);
         for path in [r"D:\a\wt", r"D:\b\wt"] {
-            let _ = app.update(Message::WorktreeProbed(
-                path.to_string(),
-                generation_of(&probes, path),
-                Ok(dirty_status(None)),
-            ));
+            let generation = inspect(&mut app, path);
+            land_probe(&mut app, path, generation, Ok(dirty_status(None)));
         }
+        let _ = app.update(Message::ClearInspect);
 
         let labels: Vec<String> = app
             .all_wip_rows()
@@ -10458,20 +10535,16 @@ mod tests {
         let mut app = catalogued_app();
         let mut list = app.worktree_catalogue.clone();
         list.push(linked(gone, "stale", false));
-        let probes = load_catalogue_list(&mut app, list);
+        let _ = load_catalogue_list(&mut app, list);
 
         // git still lists it, but its folder is gone: the read fails and there is no row.
-        let _ = app.update(Message::WorktreeProbed(
-            gone.to_string(),
-            generation_of(&probes, gone),
-            Err(DomainError::RepositoryNotFound),
-        ));
+        // Inspecting it shows what is known (nothing loaded) and moves nothing.
+        let generation = inspect(&mut app, gone);
+        land_probe(&mut app, gone, generation, Err(DomainError::RepositoryNotFound));
         assert!(app.wip_rows().iter().all(|row| row.path != gone));
         let probe = app.worktree_probes.iter().find(|probe| probe.path == gone).expect("kept");
         assert!(probe.error.is_some());
-
-        // Inspecting it shows what is known (nothing loaded) and moves nothing.
-        let _ = app.update(Message::WorktreeClicked(gone.to_string()));
+        assert!(!app.worktree_status_unread(gone), "a failed read is not still reading");
         assert_eq!(app.active, 0);
         assert_eq!(app.inspected_path(), Some(gone));
 
@@ -10480,15 +10553,14 @@ mod tests {
         let _ = load_catalogue_list(&mut app, list);
         assert!(app.worktree_probes.iter().all(|probe| probe.path != gone));
         assert_eq!(app.inspected_path(), None);
-        let _ = app.update(Message::WorktreeProbed(gone.to_string(), u64::MAX, Ok(dirty_status(None))));
+        land_probe(&mut app, gone, u64::MAX, Ok(dirty_status(None)));
         assert!(app.wip_rows().iter().all(|row| row.path != gone));
     }
 
     #[test]
     fn opening_a_probed_worktree_in_a_tab_drops_its_probe() {
         let mut app = catalogued_app();
-        let list = app.worktree_catalogue.clone();
-        let _ = load_catalogue_list(&mut app, list);
+        let _ = inspect(&mut app, THIRD);
         assert!(!app.worktree_probes.is_empty());
 
         let _ = app.update(Message::OpenWorktree(THIRD.to_string()));
@@ -10501,46 +10573,17 @@ mod tests {
         assert_eq!(app.active, 2, "Open in tab activates");
     }
 
-    #[test]
-    fn closing_a_tab_reads_its_worktree_like_any_other() {
-        let mut app = catalogued_app();
-
-        let _ = app.update(Message::CloseWorktreeTab(1));
-
-        assert!(app.worktree_probes.iter().any(|probe| probe.path == SECOND));
-    }
-
     /// Hand the app the catalogue it already has, as a checkout's reload would.
     fn reload_catalogue(app: &mut GitApp) -> Vec<(String, u64)> {
         let list = app.worktree_catalogue.clone();
         load_catalogue_list(app, list)
     }
 
-    /// Load the catalogue and land a clean read for every probe it starts.
-    fn probe_and_land(app: &mut GitApp) {
-        let list = app.worktree_catalogue.clone();
-        for (path, generation) in load_catalogue_list(app, list) {
-            let _ = app.update(Message::WorktreeProbed(path, generation, Ok(dirty_status(None))));
-        }
-    }
-
-    #[test]
-    fn closing_a_tab_reads_only_that_worktree() {
-        let mut app = catalogued_app();
-        probe_and_land(&mut app);
-        let third = generation_of(&reload_catalogue(&mut app), THIRD);
-
-        let _ = app.update(Message::CloseWorktreeTab(1));
-
-        let probes: Vec<_> = app.worktree_probes.iter().map(|probe| (probe.path.clone(), probe.generation)).collect();
-        assert_eq!(generation_of(&probes, THIRD), third, "the cached probe is not read again");
-        assert!(app.worktree_probes.iter().any(|probe| probe.path == SECOND && probe.reading));
-    }
-
     #[test]
     fn a_catalogue_load_keeps_fresh_probes_and_reads_none_again() {
         let mut app = catalogued_app();
-        probe_and_land(&mut app);
+        let generation = inspect(&mut app, THIRD);
+        land_probe(&mut app, THIRD, generation, Ok(dirty_status(None)));
         let before = app.worktree_probes.clone();
 
         let _ = reload_catalogue(&mut app);
@@ -10549,47 +10592,51 @@ mod tests {
     }
 
     #[test]
-    fn a_catalogue_load_does_not_start_a_second_read_while_one_runs() {
+    fn inspecting_again_reuses_the_read_running_or_landed() {
         let mut app = catalogued_app();
-        let list = app.worktree_catalogue.clone();
-        let first = generation_of(&load_catalogue_list(&mut app, list.clone()), THIRD);
+        let first = inspect(&mut app, THIRD);
+        let _ = app.update(Message::ClearInspect);
 
-        let second = generation_of(&load_catalogue_list(&mut app, list), THIRD);
+        assert_eq!(inspect(&mut app, THIRD), first, "no second read while one runs");
 
-        assert_eq!(first, second);
+        land_probe(&mut app, THIRD, first, Ok(dirty_status(None)));
+        let _ = app.update(Message::ClearInspect);
+        assert_eq!(inspect(&mut app, THIRD), first, "a fresh status is shown from the cache");
     }
 
     #[test]
-    fn an_explicit_refresh_reads_every_probe_again_and_keeps_the_old_status_meanwhile() {
+    fn an_explicit_refresh_reads_the_inspected_worktree_again_and_keeps_the_old_status_meanwhile() {
         let mut app = catalogued_app();
-        probe_and_land(&mut app);
-        let before = generation_of(&reload_catalogue(&mut app), THIRD);
+        let before = inspect(&mut app, THIRD);
+        land_probe(&mut app, THIRD, before, Ok(dirty_status(None)));
 
         let _ = app.update(Message::RefreshRepository);
         // The refresh's own load holds the window; the probe pass waits for it.
         for session in &mut app.sessions {
             session.state.loading = false;
         }
-        let after = generation_of(&reload_catalogue(&mut app), THIRD);
+        let _ = reload_catalogue(&mut app);
+        let after = probe_generation(&app, THIRD);
 
         assert!(after > before, "the refresh read the worktree again");
         let probe = app.worktree_probes.iter().find(|probe| probe.path == THIRD).expect("probe");
         assert!(probe.reading && probe.status.is_some(), "the last status stays until the new one lands");
+        assert!(!app.worktree_status_unread(THIRD), "a re-read does not blank the Inspector");
     }
 
     #[test]
     fn an_old_probe_is_read_again_on_the_tick() {
         let mut app = catalogued_app();
-        probe_and_land(&mut app);
-        let before = app.worktree_probes[0].generation;
+        let before = inspect(&mut app, THIRD);
+        land_probe(&mut app, THIRD, before, Ok(dirty_status(None)));
 
         let _ = app.update(Message::ProbeTick);
-        assert_eq!(app.worktree_probes[0].generation, before, "a fresh probe waits");
+        assert_eq!(probe_generation(&app, THIRD), before, "a fresh probe waits");
 
         let long_ago = std::time::Instant::now() - crate::wip::PROBE_MAX_AGE - std::time::Duration::from_secs(1);
         app.worktree_probes[0].read_at = Some(long_ago);
         let _ = app.update(Message::ProbeTick);
-        assert!(app.worktree_probes[0].generation > before, "an old probe is read again");
+        assert!(probe_generation(&app, THIRD) > before, "an old probe is read again");
     }
 
     #[test]
@@ -10597,14 +10644,14 @@ mod tests {
         let mut app = catalogued_app();
         app.sessions[0].state.loading = true;
 
-        let probes = reload_catalogue(&mut app);
-        assert!(probes.is_empty(), "no probe competes with the load on screen");
+        let _ = app.update(Message::InspectWorktree(THIRD.to_string()));
+        assert!(app.worktree_probes.is_empty(), "no probe competes with the load on screen");
 
         app.sessions[0].state.loading = false;
-        let _ = app.update(Message::ClearInspect);
+        let _ = app.update(Message::ActivityTick);
         assert!(
             app.worktree_probes.iter().any(|probe| probe.path == THIRD && probe.reading),
-            "the pass starts once the window is free"
+            "the read starts once the window is free"
         );
     }
 

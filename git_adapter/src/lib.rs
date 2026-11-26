@@ -425,8 +425,10 @@ fn local_history_tips(repo: &gix::Repository) -> Result<Vec<gix::ObjectId>, Doma
     Ok(tips)
 }
 
-impl GitRepository for GitoxideAdapter {
-    fn status(&self) -> Result<RepoStatus, DomainError> {
+impl GitoxideAdapter {
+    /// The status `status` reports. Tracking takes two to four `git` processes, so a caller
+    /// that never shows ahead/behind leaves it out.
+    fn read_status(&self, with_tracking: bool) -> Result<RepoStatus, DomainError> {
         let repo = self.open_repo()?;
         let head_is_unborn = repo.head().map_err(unknown)?.is_unborn();
         let head_commit_id = if head_is_unborn {
@@ -443,7 +445,7 @@ impl GitRepository for GitoxideAdapter {
             staged_files: staged.keys().cloned().collect(),
             unstaged_files: vec![],
             untracked_files: vec![],
-            tracking: tracking_status(&self.repo_path)?,
+            tracking: if with_tracking { tracking_status(&self.repo_path)? } else { None },
             head_commit_id,
             kinds: core_domain::ChangeKinds {
                 staged,
@@ -476,6 +478,16 @@ impl GitRepository for GitoxideAdapter {
         status.unstaged_files.sort();
         status.untracked_files.sort();
         Ok(status)
+    }
+}
+
+impl GitRepository for GitoxideAdapter {
+    fn status(&self) -> Result<RepoStatus, DomainError> {
+        self.read_status(true)
+    }
+
+    fn status_without_tracking(&self) -> Result<RepoStatus, DomainError> {
+        self.read_status(false)
     }
 
     fn log(&self, max_count: Option<usize>) -> Result<Vec<Commit>, DomainError> {

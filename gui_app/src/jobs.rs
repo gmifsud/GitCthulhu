@@ -854,19 +854,21 @@ pub(crate) fn open_worktree_in_background(
 }
 
 /// Read the status of a worktree that has no tab, through a transient adapter the
-/// `WorktreeOpener` builds for this one read. Only `status` is called; the adapter is
-/// dropped when the read ends. The path and `generation` come back so a stale read is dropped.
+/// `WorktreeOpener` builds for this one read. Only `status_without_tracking` is called (the
+/// read-only view never shows ahead/behind); the adapter is dropped when the read ends. The
+/// path and `generation` come back so a stale read is dropped. `kind` is foreground when
+/// someone is waiting on the Inspector, background when it only refreshes what is shown.
 pub(crate) fn probe_worktree_in_background(
     open: crate::WorktreeOpener,
     path: String,
     generation: u64,
+    kind: ReadKind,
 ) -> impl Future<Output = (String, u64, Result<core_domain::RepoStatus, DomainError>)> {
     let echoed = path.clone();
     in_background(
         move || {
             // The repository handle, and the packs it mapped, are dropped before the slot is.
-            // Nobody waits on a probe: it never takes the slot kept for foreground reads.
-            let _slot = read_slot(ReadKind::Background);
+            let _slot = read_slot(kind);
             let _probe = crate::perf::span("probe", &path);
             let result = {
                 let opened = {
@@ -875,7 +877,7 @@ pub(crate) fn probe_worktree_in_background(
                 };
                 opened.and_then(|repo| {
                     let _span = crate::perf::span("probe-status", &path);
-                    repo.status()
+                    repo.status_without_tracking()
                 })
             };
             (path, generation, result)
@@ -1904,7 +1906,7 @@ mod tests {
         });
 
         let (path, generation, result) = iced::futures::executor::block_on(
-            probe_worktree_in_background(open, r"D:\wt\Knowl-analy-3bd5e".to_string(), 7),
+            probe_worktree_in_background(open, r"D:\wt\Knowl-analy-3bd5e".to_string(), 7, ReadKind::Foreground),
         );
 
         assert_eq!(asked.lock().unwrap().as_slice(), [r"D:\wt\Knowl-analy-3bd5e".to_string()]);
@@ -1922,6 +1924,7 @@ mod tests {
             open,
             "/gone".to_string(),
             1,
+            ReadKind::Background,
         ));
 
         assert_eq!(result, Err(DomainError::RepositoryNotFound));

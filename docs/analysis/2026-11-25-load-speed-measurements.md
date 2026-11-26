@@ -68,3 +68,14 @@ Suggested order: **P1 + P2** first (small, the biggest win), then P3, P4, P7, P5
 - P1: `jobs.rs` `read_slot(ReadKind)`. Background reads (probes) may hold at most `BACKGROUND_SLOTS` = `READ_SLOTS - 1` = 1, and none starts while a foreground read waits. The total stays at `READ_SLOTS`. Release wakes every waiter (`notify_all`). `read-slot-wait` now logs `kind=`.
 - P2: `app.rs` `probe_unopened_worktrees` defers while the window is held, and `update` starts the pass once it is free. A probe is a cache (`WorktreeProbe::wants_read`): it is read again only when it is new, marked stale by an explicit Refresh, or older than `PROBE_MAX_AGE` (5 min, `ProbeTick`). A catalogue reload after a checkout or a worktree change reads only new worktrees, and closing a tab reads only that worktree. A `probe-pass` mark logs how many probes each pass reads.
 - To check: `usable`, the foreground `read-slot-wait` (expected ≈0 during probes), and the `probe-pass` count after a checkout (expected 0).
+
+**P3 implemented (2026-11-26); not yet re-measured.** It differs from the table above, because tracing the code showed:
+- Only two places show a probe: the WIP row of the *inspected* worktree and the Inspector. `wip_rows()` keeps the active and inspected rows only, and the Explorer's worktree list shows no status. So "probe only the worktrees shown" means probing only the inspected worktree.
+- The Inspector lists every changed file. A dirty-only early-exit check would have to be followed by a full read straight away, so there is no dirty-only check.
+
+What changed:
+- `start_probes` reads only the inspected worktree without a tab, so launch, Refresh, checkout and tab close start no probe. Probes of worktrees inspected earlier stay as a cache, and P2's freshness rules still apply.
+- A probe calls the new port method `GitRepository::status_without_tracking`, which skips the 2–4 `git` processes for ahead/behind. The read-only view never shows it.
+- A first read is `Foreground` (someone is waiting on the Inspector); a re-read of a shown status is `Background`.
+- While the first read runs, the Inspector says "Reading its status…" instead of guessing clean. When the read lands, or flips clean/dirty, the worktree is inspected again: clean shows its branch tip, dirty its changes.
+- Expected: no `probe` spans at all until a worktree is clicked, then one `probe-pass` of about 0.3–0.7 s.

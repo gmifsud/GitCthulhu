@@ -27,6 +27,12 @@ impl LogCursor for ListCursor {
 /// Adapters such as `git_adapter` implement this trait.
 pub trait GitRepository {
     fn status(&self) -> Result<RepoStatus, DomainError>;
+    /// [`Self::status`] with [`RepoStatus::tracking`] left `None`, for a worktree shown
+    /// read-only, where ahead/behind is never shown. Adapters that read tracking through
+    /// extra processes skip them here; the default reads the full status.
+    fn status_without_tracking(&self) -> Result<RepoStatus, DomainError> {
+        self.status().map(|status| RepoStatus { tracking: None, ..status })
+    }
     fn log(&self, max_count: Option<usize>) -> Result<Vec<Commit>, DomainError>;
     /// The same history as [`Self::log`], newest first, without the commits in
     /// `already_loaded`, read in pages that continue one walk: nothing is read twice.
