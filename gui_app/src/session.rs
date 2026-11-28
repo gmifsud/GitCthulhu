@@ -224,6 +224,12 @@ pub(crate) struct WorktreeSession {
     /// The extras part of load `load_generation` starts once its graph part lands, so it never
     /// competes with the read that lifts the loading cover.
     pub(crate) extras_after_graph: bool,
+    /// Load this tab the first time it is shown (in front, or inspected), not before. Set for
+    /// tabs put back at launch behind the front one, and for the tabs of a repository taken
+    /// back, so a launch with many tabs reads about as much as a launch with one.
+    pub(crate) load_on_show: bool,
+    /// The changes part of load `load_generation` (status, line counts) has not landed yet.
+    pub(crate) changes_pending: bool,
 }
 
 impl WorktreeSession {
@@ -275,6 +281,8 @@ impl WorktreeSession {
             diff_restore_pending: false,
             load_generation: 0,
             extras_after_graph: false,
+            load_on_show: false,
+            changes_pending: false,
         }
     }
 

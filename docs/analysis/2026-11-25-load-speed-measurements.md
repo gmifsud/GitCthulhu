@@ -94,3 +94,11 @@ What changed:
 - When a part lands, the selection, the marks, the history rows (`history_generation`) and the Compare lookups catch up. The diff is read again when it shows a file and status arrived, or a stash and stashes arrived, or when the selection changed.
 - Opening a repository (`open_and_read`) still reads everything in one go, because the open fails when status cannot be read.
 - Labels: `load-graph`, `load-changes`, `load-extras` and the `details-loaded` mark. Expected: `usable` ≈ startup + `load-graph` (≈1.0 s of reads), status ≈0.5 s later.
+
+**P7 implemented (2026-11-28); not yet re-measured.** A tab now loads the first time it is shown, in front or inspected (`WorktreeSession::load_on_show`):
+- **Launch:** a tab put back behind the remembered front one gets its adapter (cheap) but no load. The front tab loads as soon as it opens, and the main worktree's tab loads with the launch as before. A launch with N remembered tabs reads two tabs, not N + 1.
+- **Taking back a parked repository:** its other tabs are no longer all reloaded; each reloads, and so is checked against git, when next shown.
+- **Where loads start:** `GitApp::load_shown_tabs`, called from `update` before the hold check, starts the load of a waiting tab that is in front or inspected. It catches every way a tab comes forward, and the cover holds at once.
+- **Inspecting a tab not loaded yet:** the Inspector says it is reading (`changes_pending`) until its first status lands, then inspects it again, so a clean tab shows its tip as a probed worktree does. `RepositoryDetailsLoaded` now names its `LoadPart` for this.
+- **Labels:** `tab-restore-lazy` (a tab put back without a load) and `tab-shown-load` (its load starting when shown). Expected: one `load-graph` for the main tab and one for the front tab at launch, whatever the number of tabs.
+- **Possible follow-up:** when the front tab is not the main worktree, the main tab still loads at launch, because `RefreshRepository` runs before the remembered tabs are known.

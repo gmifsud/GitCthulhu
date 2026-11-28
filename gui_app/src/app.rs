@@ -319,7 +319,7 @@ pub(crate) enum Message {
     RepositoryLoaded(SessionKey, Vec<ViewEvent>),
     /// A part read behind the graph (status and line counts, or stashes, unpushed and remotes),
     /// for the load with this generation. Leaves `loading` alone.
-    RepositoryDetailsLoaded(SessionKey, u64, Vec<ViewEvent>),
+    RepositoryDetailsLoaded(SessionKey, u64, LoadPart, Vec<ViewEvent>),
     CheckoutFinished(SessionKey, Result<(), DomainError>),
     Fetch,
     FetchFinished(SessionKey, Result<(), DomainError>),
@@ -1864,6 +1864,8 @@ impl GitApp {
         let handled = self.handle(message);
         let remembered = self.remember_open_tabs();
         let previewed = self.sync_merge_preview();
+        // Before the hold is judged, so a tab brought forward unloaded is covered at once.
+        let shown = self.load_shown_tabs();
         let mut probes = Task::none();
         if self.holding_label().is_none() {
             if self.held_since.take().is_some() {
@@ -1882,7 +1884,36 @@ impl GitApp {
         } else {
             Task::none()
         };
-        Task::batch([saved, handled, remembered, previewed, probes, loaded, restored])
+        Task::batch([saved, handled, remembered, previewed, shown, probes, loaded, restored])
+    }
+
+    /// Load the tabs waiting to be shown that now are: the one in front and the one inspected.
+    /// Whichever way a tab came forward (a click, the picker, the end of a restore, a closed
+    /// tab beside it), this is where its first load starts.
+    fn load_shown_tabs(&mut self) -> Task<Message> {
+        let mut keys: Vec<SessionKey> = Vec::new();
+        if let Some(front) = self.active_session().filter(|session| session.load_on_show) {
+            keys.push(front.key());
+        }
+        if let Some(inspected) = self.inspected_path() {
+            if let Some(session) = self
+                .sessions
+                .iter()
+                .find(|session| session.load_on_show && same_path(&session.path, inspected))
+            {
+                if keys.iter().all(|key| key.id != session.id) {
+                    keys.push(session.key());
+                }
+            }
+        }
+        let loads: Vec<Task<Message>> = keys
+            .iter()
+            .map(|key| {
+                crate::perf::mark("tab-shown-load", &key.path);
+                self.begin_refresh_for(key, false)
+            })
+            .collect();
+        Task::batch(loads)
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
@@ -1931,7 +1962,9 @@ impl GitApp {
                 let extras = self.load_extras_after_graph(&path);
                 Task::batch([patch, stream, extras])
             }
-            Message::RepositoryDetailsLoaded(path, generation, events) => self.details_loaded(&path, generation, events),
+            Message::RepositoryDetailsLoaded(path, generation, part, events) => {
+                self.details_loaded(&path, generation, part, events)
+            }
             Message::FocusFile { path, place } => {
                 let modifiers = self.modifiers;
                 let as_tree = self.files_as_tree;
@@ -4246,11 +4279,13 @@ impl GitApp {
         Task::none()
     }
 
-    /// The worktree has no tab and its status has not been read yet: the Inspector says so
-    /// instead of guessing clean.
+    /// The worktree's status has not been read yet, so the Inspector says so instead of
+    /// guessing clean: a tab not loaded yet, or one whose first status is on its way, or a
+    /// worktree without a tab whose probe has not landed.
     pub(crate) fn worktree_status_unread(&self, path: &str) -> bool {
-        if self.sessions.iter().any(|session| same_path(&session.path, path)) {
-            return false;
+        if let Some(session) = self.sessions.iter().find(|session| same_path(&session.path, path)) {
+            return session.load_on_show
+                || (session.changes_pending && session.state.current_status.is_none());
         }
         self.worktree_probes
             .iter()
@@ -4569,13 +4604,23 @@ impl GitApp {
                 }
                 // Its tab reads it from now on.
                 self.worktree_probes.retain(|probe| !same_path(&probe.path, &path));
-                let session = WorktreeSession::new(path, repo, self.settings.clone());
+                let mut session = WorktreeSession::new(path, repo, self.settings.clone());
                 let key = session.key();
+                // A tab being put back behind the remembered front one loads when first shown;
+                // the front one loads now, behind the tab on screen, and is brought forward
+                // once they are all open.
+                let behind = match &self.tab_restore {
+                    TabRestore::Opening { active, .. } => !same_path(active, &session.path),
+                    _ => false,
+                };
+                session.load_on_show = behind;
                 self.sessions.push(session);
-                // A tab being put back loads behind the one on screen; the remembered front
-                // tab is chosen once they are all open.
                 if !matches!(self.tab_restore, TabRestore::Opening { .. }) {
                     self.activate(self.sessions.len() - 1);
+                }
+                if behind {
+                    crate::perf::mark("tab-restore-lazy", &key.path);
+                    return Task::none();
                 }
                 Task::done(Message::RefreshSession(key))
             }
@@ -4814,8 +4859,10 @@ impl GitApp {
         let key = session.key();
         let limit = session.history_limit;
         session.state.loading = true;
+        session.load_on_show = false;
         session.load_generation = session.load_generation.wrapping_add(1);
         session.extras_after_graph = true;
+        session.changes_pending = true;
         let generation = session.load_generation;
         if clear_error {
             self.error = None;
@@ -4829,7 +4876,7 @@ impl GitApp {
         };
         let changes = Task::perform(
             load_part_in_background(repo, LoadPart::Changes, limit, key.path.clone()),
-            move |events| Message::RepositoryDetailsLoaded(key.clone(), generation, events),
+            move |events| Message::RepositoryDetailsLoaded(key.clone(), generation, LoadPart::Changes, events),
         );
         Task::batch([graph, changes])
     }
@@ -4848,22 +4895,34 @@ impl GitApp {
         let key = session.key();
         Task::perform(
             load_part_in_background(repo, LoadPart::Extras, limit, key.path.clone()),
-            move |events| Message::RepositoryDetailsLoaded(key.clone(), generation, events),
+            move |events| Message::RepositoryDetailsLoaded(key.clone(), generation, LoadPart::Extras, events),
         )
     }
 
     /// Apply a part read behind the graph, unless a newer load of the tab has started. The
     /// selection, the marks, the history rows and the Compare lookups catch up with it; the
     /// diff on screen is read again when what it shows depends on what arrived.
-    fn details_loaded(&mut self, key: &SessionKey, generation: u64, events: Vec<ViewEvent>) -> Task<Message> {
+    fn details_loaded(
+        &mut self,
+        key: &SessionKey,
+        generation: u64,
+        part: LoadPart,
+        events: Vec<ViewEvent>,
+    ) -> Task<Message> {
         let active = self.active_session().is_some_and(|session| session.id == key.id);
+        let inspected = self.inspected_path().is_some_and(|path| same_path(path, &key.path));
         let Some(session) = self.session_mut_for(key) else {
             return Task::none();
         };
         if session.load_generation != generation {
             return Task::none();
         }
-        crate::perf::mark("details-loaded", format_args!("{} active={active}", key.path));
+        crate::perf::mark("details-loaded", format_args!("{part:?} {} active={active}", key.path));
+        // The Inspector waited on this tab's first status; it settles what it shows now.
+        let first_status = part == LoadPart::Changes && session.state.current_status.is_none();
+        if part == LoadPart::Changes {
+            session.changes_pending = false;
+        }
         let saw_error = events.iter().find_map(|event| match event {
             ViewEvent::ErrorOccurred(error) => Some(error_message(error)),
             _ => None,
@@ -4885,11 +4944,13 @@ impl GitApp {
             self.error.get_or_insert(message);
         }
         self.refresh_compare_lookups();
-        if active && reread {
-            self.start_patch()
+        let patch = if active && reread { self.start_patch() } else { Task::none() };
+        let reinspect = if first_status && inspected && !active {
+            self.inspect_worktree(key.path.clone())
         } else {
             Task::none()
-        }
+        };
+        Task::batch([patch, reinspect])
     }
 
     /// Whether checking out `branch` from the active tab has staged or unstaged changes to
@@ -5158,8 +5219,9 @@ impl GitApp {
     }
 
     /// Put a parked repository back on screen. Its first tab gets the adapter just opened and
-    /// the status just read; every tab is then reloaded, so what was remembered is checked
-    /// against git: a gone commit or file drops its selection, and nothing is checked out.
+    /// the status just read; every other tab reloads when it is next shown, so what was
+    /// remembered is checked against git before it is seen: a gone commit or file drops its
+    /// selection, and nothing is checked out.
     fn take_back(
         &mut self,
         workspace: ParkedWorkspace,
@@ -5180,10 +5242,11 @@ impl GitApp {
             let key = first.key();
             tasks.push(self.update(Message::RepositoryLoaded(key, events)));
         }
-        let others: Vec<SessionKey> = self.sessions.iter().skip(1).map(|session| session.key()).collect();
-        for key in others {
-            self.session_mut_for(&key).map(|session| session.state.loading = false);
-            tasks.push(self.begin_refresh_for(&key, false));
+        // The other tabs are checked against git when each is next shown; the one in front
+        // is, at once, by the load-on-show in `update`.
+        for session in self.sessions.iter_mut().skip(1) {
+            session.state.loading = false;
+            session.load_on_show = true;
         }
         if let Some(session) = self.sessions.get_mut(self.active) {
             session.diff_restore_pending = true;
@@ -9649,6 +9712,86 @@ mod tests {
         assert_eq!(app.settings.tabs_of(FIRST).expect("remembered").tabs, vec![FIRST]);
     }
 
+    /// `app_remembering` with SECOND and THIRD put back, THIRD in front.
+    fn restored_with_third_in_front() -> GitApp {
+        let mut app = app_remembering(&[FIRST, SECOND, THIRD], THIRD);
+        load_catalogue_list(&mut app, all_three());
+        land(&mut app, SECOND);
+        land(&mut app, THIRD);
+        app
+    }
+
+    #[test]
+    fn only_the_remembered_front_tab_loads_while_tabs_are_put_back() {
+        let app = restored_with_third_in_front();
+
+        assert_eq!(app.sessions[app.active].path, THIRD);
+        let second = &app.sessions[1];
+        assert!(second.load_on_show, "a tab behind the front one waits to be shown");
+        assert!(!second.state.loading, "and reads nothing meanwhile");
+        assert!(!app.sessions[2].load_on_show, "the front tab loads at once");
+    }
+
+    #[test]
+    fn a_tab_put_back_behind_loads_when_first_shown() {
+        let mut app = restored_with_third_in_front();
+
+        let _ = app.update(Message::SelectWorktreeTab(1));
+
+        let second = &app.sessions[1];
+        assert!(!second.load_on_show);
+        assert!(second.state.loading, "showing it starts its load");
+        assert!(app.holding_label().is_some(), "and the cover holds until its graph lands");
+    }
+
+    #[test]
+    fn inspecting_a_tab_not_loaded_yet_loads_it_and_waits_for_its_status() {
+        let mut app = restored_with_third_in_front();
+        let front = app.active;
+        assert!(app.worktree_status_unread(SECOND), "nothing is known about it yet");
+
+        let _ = app.update(Message::InspectWorktree(SECOND.to_string()));
+        assert!(app.sessions[1].state.loading, "an inspected tab is shown, so it loads");
+        assert_eq!(app.active, front, "inspection never brings it forward");
+
+        let key = app.sessions[1].key();
+        let generation = app.sessions[1].load_generation;
+        let _ = app.update(Message::RepositoryLoaded(key.clone(), graph_part()));
+        assert!(app.worktree_status_unread(SECOND), "its graph is here, its status is not");
+
+        let _ = app.update(Message::RepositoryDetailsLoaded(
+            key,
+            generation,
+            LoadPart::Changes,
+            vec![ViewEvent::StatusUpdated(clean_status(Some("cccc")))],
+        ));
+        assert!(!app.worktree_status_unread(SECOND));
+        assert_eq!(app.inspected_path(), Some(SECOND), "still inspected once it is known");
+        assert_eq!(
+            app.session().selection,
+            Some(Selection::Commit { id: "cccc".into() }),
+            "a clean tab shows its tip, as a probed worktree does"
+        );
+    }
+
+    #[test]
+    fn the_other_tabs_of_a_repository_taken_back_reload_when_shown() {
+        const A: &str = r"D:\Repos\A";
+        const B: &str = r"D:\Repos\B";
+        let mut app = GitApp::with_repo(Arc::new(populated_repo()));
+        let _ = app.update(Message::RepositoryOpened(A.to_string(), Ok(opened(Arc::new(populated_repo())))));
+        push_session(&mut app, SECOND);
+        let _ = app.update(Message::RepositoryOpened(B.to_string(), Ok(opened(Arc::new(populated_repo())))));
+
+        let _ = app.update(Message::RepositoryOpened(A.to_string(), Ok(opened(Arc::new(populated_repo())))));
+
+        assert_eq!(app.sessions.len(), 2);
+        assert!(app.sessions[1].load_on_show, "not read until it is shown");
+        assert!(!app.sessions[1].state.loading);
+        let _ = app.update(Message::SelectWorktreeTab(1));
+        assert!(app.sessions[1].state.loading);
+    }
+
     #[test]
     fn the_busy_label_names_the_work_and_is_absent_when_idle() {
         let mut app = two_session_app();
@@ -10768,6 +10911,7 @@ mod tests {
         let _ = app.update(Message::RepositoryDetailsLoaded(
             key,
             generation,
+            LoadPart::Changes,
             vec![ViewEvent::StatusUpdated(dirty_status(None)), ViewEvent::LineCountsUpdated(Default::default())],
         ));
         assert!(app.session().state.current_status.is_some());
@@ -10785,11 +10929,12 @@ mod tests {
         let _ = app.update(Message::RepositoryDetailsLoaded(
             key.clone(),
             older,
+            LoadPart::Extras,
             vec![ViewEvent::RemotesUpdated(vec!["stale".into()])],
         ));
         assert!(app.session().state.remotes.is_empty(), "the newer load's own parts are on their way");
 
-        let _ = app.update(Message::RepositoryDetailsLoaded(key, newer, vec![ViewEvent::RemotesUpdated(vec!["origin".into()])]));
+        let _ = app.update(Message::RepositoryDetailsLoaded(key, newer, LoadPart::Extras, vec![ViewEvent::RemotesUpdated(vec!["origin".into()])]));
         assert_eq!(app.session().state.remotes, vec!["origin".to_string()]);
     }
 
@@ -10804,6 +10949,7 @@ mod tests {
         let _ = app.update(Message::RepositoryDetailsLoaded(
             key,
             generation,
+            LoadPart::Changes,
             vec![ViewEvent::StatusUpdated(dirty_status(None))],
         ));
 
@@ -10829,7 +10975,7 @@ mod tests {
         let _ = app.update(Message::RepositoryLoaded(key.clone(), graph_part()));
         app.session_mut().selection = Some(Selection::Stash { index: 0, message: "WIP".into() });
 
-        let _ = app.update(Message::RepositoryDetailsLoaded(key, generation, vec![ViewEvent::StashesUpdated(vec![])]));
+        let _ = app.update(Message::RepositoryDetailsLoaded(key, generation, LoadPart::Extras, vec![ViewEvent::StashesUpdated(vec![])]));
 
         assert!(
             !matches!(app.session().selection, Some(Selection::Stash { .. })),
