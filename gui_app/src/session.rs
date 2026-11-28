@@ -195,7 +195,7 @@ pub(crate) struct WorktreeSession {
     /// The user reached the end of what has arrived while more was on its way: read bigger
     /// chunks until the history catches up.
     pub(crate) history_urgent: bool,
-    /// Bumped whenever this tab's commits, branches, tags or status change, so the history
+    /// Bumped whenever this tab's commits, branches, tags, status or unpushed set change, so the history
     /// row index knows to rebuild (and only then).
     pub(crate) history_generation: u64,
     /// The history list's row index, built from the state above. See `history_index`.
@@ -218,6 +218,12 @@ pub(crate) struct WorktreeSession {
     pub(crate) diff_columns: crate::diff_select::Columns,
     /// Put the Diff pane back at `diff_offset` once the diff loads (after a return to this tab).
     pub(crate) diff_restore_pending: bool,
+    /// Numbers this tab's loads. The parts read behind the graph carry it, and a part from an
+    /// older load is dropped: a newer load's own parts are on their way.
+    pub(crate) load_generation: u64,
+    /// The extras part of load `load_generation` starts once its graph part lands, so it never
+    /// competes with the read that lifts the loading cover.
+    pub(crate) extras_after_graph: bool,
 }
 
 impl WorktreeSession {
@@ -267,6 +273,8 @@ impl WorktreeSession {
             diff_selection: None,
             diff_columns: Default::default(),
             diff_restore_pending: false,
+            load_generation: 0,
+            extras_after_graph: false,
         }
     }
 

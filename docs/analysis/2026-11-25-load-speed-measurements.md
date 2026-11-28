@@ -13,7 +13,7 @@ $env:GIT_TRACE2_PERF = "C:\temp\trace2.txt"         # every git child process, t
 
 The app log's labels are:
 - `startup`, `first-frame`, `usable` (the loading cover is gone);
-- `load` and its parts: `status`, `log`, `branches`, `stashes`, `tags`, `unpushed`, `line_counts`, `remotes`;
+- `load` and its parts: `status`, `log`, `branches`, `stashes`, `tags`, `unpushed`, `line_counts`, `remotes`. Since P4 a tab's load logs `load-graph`, `load-changes` and `load-extras` in place of `load`;
 - `read-slot-wait`, and the `probe` / `probe-open` / `probe-status` spans;
 - `repository-loaded`, the `tab-restore-*` marks, `history-page` and `msg`.
 
@@ -79,3 +79,18 @@ What changed:
 - A first read is `Foreground` (someone is waiting on the Inspector); a re-read of a shown status is `Background`.
 - While the first read runs, the Inspector says "Reading its status…" instead of guessing clean. When the read lands, or flips clean/dirty, the worktree is inspected again: clean shows its branch tip, dirty its changes.
 - Expected: no `probe` spans at all until a worktree is clicked, then one `probe-pass` of about 0.3–0.7 s.
+
+**P4 implemented (2026-11-28); not yet re-measured.** A tab's load (`begin_refresh_for`: launch, Refresh, restores, the refresh after every git action) reads in three parts (`jobs.rs` `LoadPart`), each a foreground job that opens the repository once:
+
+| Part | Reads | Starts | Lands as |
+|---|---|---|---|
+| `load-graph` | log, branches, tags | at once | `RepositoryLoaded`: ends `loading`, lifts the cover |
+| `load-changes` | status, then line counts | at once, in the other read slot | `RepositoryDetailsLoaded` |
+| `load-extras` | stashes, unpushed, remotes | once the graph lands | `RepositoryDetailsLoaded` |
+
+- The plan put HEAD in phase A; it comes with branches (`is_head`). Tags (≈4 ms) are in the graph part, so tag pills never pop in.
+- At most two parts run at once, which is the `READ_SLOTS` budget. The extras part waits for the graph part so it never delays the cover.
+- A load has a generation (`load_generation`), and a part of an older load is dropped. `AppState::apply_details` never changes `loading`, so a late status cannot end a git action started after the cover lifted.
+- When a part lands, the selection, the marks, the history rows (`history_generation`) and the Compare lookups catch up. The diff is read again when it shows a file and status arrived, or a stash and stashes arrived, or when the selection changed.
+- Opening a repository (`open_and_read`) still reads everything in one go, because the open fails when status cannot be read.
+- Labels: `load-graph`, `load-changes`, `load-extras` and the `details-loaded` mark. Expected: `usable` ≈ startup + `load-graph` (≈1.0 s of reads), status ≈0.5 s later.

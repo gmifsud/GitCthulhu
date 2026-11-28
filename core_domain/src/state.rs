@@ -95,6 +95,17 @@ impl AppState {
             }
         }
     }
+
+    /// Apply events that arrive after the load that ended `loading`: the status, stashes and
+    /// the like, read behind the graph. They leave `loading` as it is, since a git action may
+    /// have started meanwhile, and its finish is what ends it.
+    pub fn apply_details(&mut self, events: impl IntoIterator<Item = ViewEvent>) {
+        let loading = self.loading;
+        for event in events {
+            self.apply_event(event);
+        }
+        self.loading = loading;
+    }
 }
 
 /// Prefer `git status` ahead/behind on HEAD when the branch list left it at zero.
@@ -123,5 +134,30 @@ fn sync_head_tracking_from_status(state: &mut AppState) {
 impl Default for AppState {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn details_never_end_a_running_action() {
+        let mut state = AppState::new();
+        state.loading = true;
+
+        state.apply_details([ViewEvent::StashesUpdated(vec![]), ViewEvent::RemotesUpdated(vec!["origin".into()])]);
+
+        assert!(state.loading, "the action still runs");
+        assert_eq!(state.remotes, vec!["origin".to_string()]);
+    }
+
+    #[test]
+    fn details_never_start_one_either() {
+        let mut state = AppState::new();
+
+        state.apply_details([ViewEvent::RemotesUpdated(vec![])]);
+
+        assert!(!state.loading);
     }
 }

@@ -16,7 +16,7 @@ use crate::jobs::{
     discard_hunk_in_background, discard_paths_in_background,
     edit_in_background, error_message, fetch_in_background, force_push_in_background, history_in_background,
     init_in_background, list_models_in_background, load_patch_in_background,
-    load_repository_in_background, open_repository_in_background, open_worktree_in_background,
+    load_part_in_background, open_repository_in_background, open_worktree_in_background, LoadPart,
     probe_worktree_in_background, pull_in_background, ReadKind,
     publish_in_background, push_in_background, remove_worktree_in_background, save_settings_in_background,
     apply_stash_commit_in_background, compare_in_background, lost_stashes_in_background, shell_stream, stage_hunk_in_background, stash_in_background,
@@ -314,7 +314,12 @@ pub(crate) enum Message {
     /// Enter in the summary: carry on typing in the body.
     FocusCommitBody,
     EditWorktree(WorktreeEdit),
+    /// A load's graph part (history, branches, tags), or a whole load (opening a repository).
+    /// Ends `loading`, which lifts the loading cover.
     RepositoryLoaded(SessionKey, Vec<ViewEvent>),
+    /// A part read behind the graph (status and line counts, or stashes, unpushed and remotes),
+    /// for the load with this generation. Leaves `loading` alone.
+    RepositoryDetailsLoaded(SessionKey, u64, Vec<ViewEvent>),
     CheckoutFinished(SessionKey, Result<(), DomainError>),
     Fetch,
     FetchFinished(SessionKey, Result<(), DomainError>),
@@ -1902,6 +1907,10 @@ impl GitApp {
                     session.history_more_pending = false;
                     session.restart_history();
                 }
+                // A file's diff depends on status: when status is still on its way, the
+                // changes part reads the diff once it lands, so it is not read twice.
+                let status_follows = !events.iter().any(|event| matches!(event, ViewEvent::StatusUpdated(_)))
+                    && matches!(session.selection, Some(Selection::File { .. }));
                 for event in events {
                     if let ViewEvent::ErrorOccurred(error) = &event {
                         saw_error.get_or_insert_with(|| error_message(error));
@@ -1918,9 +1927,11 @@ impl GitApp {
                 self.refresh_compare_lookups();
                 // Older history streams in behind the first page, without waiting to be asked.
                 let stream = self.stream_history(&path, false);
-                let patch = if self.session().id == path.id { self.start_patch() } else { Task::none() };
-                Task::batch([patch, stream])
+                let patch = if self.session().id == path.id && !status_follows { self.start_patch() } else { Task::none() };
+                let extras = self.load_extras_after_graph(&path);
+                Task::batch([patch, stream, extras])
             }
+            Message::RepositoryDetailsLoaded(path, generation, events) => self.details_loaded(&path, generation, events),
             Message::FocusFile { path, place } => {
                 let modifiers = self.modifiers;
                 let as_tree = self.files_as_tree;
@@ -4788,6 +4799,10 @@ impl GitApp {
     }
 
     /// Reload the session at `path`, whichever tab is active. An unknown path is dropped.
+    ///
+    /// The load reads in parts (`LoadPart`). The graph part ends `loading` and so lifts the
+    /// loading cover; the changes part runs beside it in the other read slot; the extras part
+    /// starts once the graph lands. A part of an older load landing late is dropped.
     fn begin_refresh_for(&mut self, key: &SessionKey, clear_error: bool) -> Task<Message> {
         let Some(session) = self.session_mut_for(key) else {
             return Task::none();
@@ -4799,13 +4814,82 @@ impl GitApp {
         let key = session.key();
         let limit = session.history_limit;
         session.state.loading = true;
+        session.load_generation = session.load_generation.wrapping_add(1);
+        session.extras_after_graph = true;
+        let generation = session.load_generation;
         if clear_error {
             self.error = None;
         }
-        let at = key.path.clone();
-        Task::perform(load_repository_in_background(repo, limit, at), move |events| {
-            Message::RepositoryLoaded(key.clone(), events)
-        })
+        let graph = {
+            let key = key.clone();
+            Task::perform(
+                load_part_in_background(Arc::clone(&repo), LoadPart::Graph, limit, key.path.clone()),
+                move |events| Message::RepositoryLoaded(key.clone(), events),
+            )
+        };
+        let changes = Task::perform(
+            load_part_in_background(repo, LoadPart::Changes, limit, key.path.clone()),
+            move |events| Message::RepositoryDetailsLoaded(key.clone(), generation, events),
+        );
+        Task::batch([graph, changes])
+    }
+
+    /// Start the extras part of the session's current load, if its graph part just landed.
+    fn load_extras_after_graph(&mut self, key: &SessionKey) -> Task<Message> {
+        let Some(session) = self.session_mut_for(key) else {
+            return Task::none();
+        };
+        if !std::mem::take(&mut session.extras_after_graph) {
+            return Task::none();
+        }
+        let repo = session.adapter.clone();
+        let generation = session.load_generation;
+        let limit = session.history_limit;
+        let key = session.key();
+        Task::perform(
+            load_part_in_background(repo, LoadPart::Extras, limit, key.path.clone()),
+            move |events| Message::RepositoryDetailsLoaded(key.clone(), generation, events),
+        )
+    }
+
+    /// Apply a part read behind the graph, unless a newer load of the tab has started. The
+    /// selection, the marks, the history rows and the Compare lookups catch up with it; the
+    /// diff on screen is read again when what it shows depends on what arrived.
+    fn details_loaded(&mut self, key: &SessionKey, generation: u64, events: Vec<ViewEvent>) -> Task<Message> {
+        let active = self.active_session().is_some_and(|session| session.id == key.id);
+        let Some(session) = self.session_mut_for(key) else {
+            return Task::none();
+        };
+        if session.load_generation != generation {
+            return Task::none();
+        }
+        crate::perf::mark("details-loaded", format_args!("{} active={active}", key.path));
+        let saw_error = events.iter().find_map(|event| match event {
+            ViewEvent::ErrorOccurred(error) => Some(error_message(error)),
+            _ => None,
+        });
+        let status_arrived = events.iter().any(|event| matches!(event, ViewEvent::StatusUpdated(_)));
+        let stashes_arrived = events.iter().any(|event| matches!(event, ViewEvent::StashesUpdated(_)));
+        let before = session.selection.clone();
+        session.state.apply_details(events);
+        session.history_generation = session.history_generation.wrapping_add(1);
+        session.reconcile_selection();
+        session.retain_marks();
+        let reread = session.selection != before
+            || match &session.selection {
+                Some(Selection::File { .. }) => status_arrived,
+                Some(Selection::Stash { .. }) => stashes_arrived,
+                _ => false,
+            };
+        if let Some(message) = saw_error {
+            self.error.get_or_insert(message);
+        }
+        self.refresh_compare_lookups();
+        if active && reread {
+            self.start_patch()
+        } else {
+            Task::none()
+        }
     }
 
     /// Whether checking out `branch` from the active tab has staged or unstaged changes to
@@ -10652,6 +10736,104 @@ mod tests {
         assert!(
             app.worktree_probes.iter().any(|probe| probe.path == THIRD && probe.reading),
             "the read starts once the window is free"
+        );
+    }
+
+    /// The graph part of a load, as `LoadPart::Graph` reads it.
+    fn graph_part() -> Vec<ViewEvent> {
+        vec![ViewEvent::LogUpdated(vec![]), ViewEvent::BranchesUpdated(vec![]), ViewEvent::TagsUpdated(vec![])]
+    }
+
+    /// Start a refresh of the active tab and return its key and load generation.
+    fn start_load(app: &mut GitApp) -> (SessionKey, u64) {
+        let key = app.active_key();
+        let _ = app.update(Message::RefreshSession(key.clone()));
+        let generation = app.session().load_generation;
+        (key, generation)
+    }
+
+    #[test]
+    fn the_graph_lifts_the_cover_and_the_changes_arrive_after_it() {
+        let mut app = GitApp::with_repo(std::sync::Arc::new(FakeGitRepository::ok()));
+        let (key, generation) = start_load(&mut app);
+        assert!(app.holding_label().is_some(), "the load holds the window");
+        assert!(app.session().extras_after_graph);
+
+        let _ = app.update(Message::RepositoryLoaded(key.clone(), graph_part()));
+        assert!(app.holding_label().is_none(), "the graph alone lifts the cover");
+        assert!(!app.session().extras_after_graph, "the extras part has started");
+        assert!(app.session().state.current_status.is_none(), "status is still on its way");
+
+        let rows_before = app.session().history_generation;
+        let _ = app.update(Message::RepositoryDetailsLoaded(
+            key,
+            generation,
+            vec![ViewEvent::StatusUpdated(dirty_status(None)), ViewEvent::LineCountsUpdated(Default::default())],
+        ));
+        assert!(app.session().state.current_status.is_some());
+        assert!(app.session().history_generation != rows_before, "the history rows rebuild for the WIP row");
+    }
+
+    #[test]
+    fn a_part_of_an_older_load_landing_late_is_dropped() {
+        let mut app = GitApp::with_repo(std::sync::Arc::new(FakeGitRepository::ok()));
+        let (key, older) = start_load(&mut app);
+        let _ = app.update(Message::RepositoryLoaded(key.clone(), graph_part()));
+        let (_, newer) = start_load(&mut app);
+        assert!(newer != older);
+
+        let _ = app.update(Message::RepositoryDetailsLoaded(
+            key.clone(),
+            older,
+            vec![ViewEvent::RemotesUpdated(vec!["stale".into()])],
+        ));
+        assert!(app.session().state.remotes.is_empty(), "the newer load's own parts are on their way");
+
+        let _ = app.update(Message::RepositoryDetailsLoaded(key, newer, vec![ViewEvent::RemotesUpdated(vec!["origin".into()])]));
+        assert_eq!(app.session().state.remotes, vec!["origin".to_string()]);
+    }
+
+    #[test]
+    fn a_part_landing_during_a_git_action_does_not_end_it() {
+        let mut app = GitApp::with_repo(std::sync::Arc::new(FakeGitRepository::ok()));
+        let (key, generation) = start_load(&mut app);
+        let _ = app.update(Message::RepositoryLoaded(key.clone(), graph_part()));
+        // A commit, say, started once the cover lifted.
+        app.session_mut().state.loading = true;
+
+        let _ = app.update(Message::RepositoryDetailsLoaded(
+            key,
+            generation,
+            vec![ViewEvent::StatusUpdated(dirty_status(None))],
+        ));
+
+        assert!(app.session().state.loading, "only the action's finish ends it");
+        assert!(app.session().state.current_status.is_some());
+    }
+
+    #[test]
+    fn a_whole_load_starts_no_extras_part() {
+        let mut app = GitApp::with_repo(std::sync::Arc::new(FakeGitRepository::ok()));
+        let key = app.active_key();
+
+        let _ = app.update(Message::RepositoryLoaded(key, load_repository(&FakeGitRepository::ok())));
+
+        assert!(!app.session().extras_after_graph, "opening reads every part itself");
+        assert!(app.session().state.current_status.is_some());
+    }
+
+    #[test]
+    fn a_stash_gone_from_the_late_list_is_no_longer_selected() {
+        let mut app = GitApp::with_repo(std::sync::Arc::new(FakeGitRepository::ok()));
+        let (key, generation) = start_load(&mut app);
+        let _ = app.update(Message::RepositoryLoaded(key.clone(), graph_part()));
+        app.session_mut().selection = Some(Selection::Stash { index: 0, message: "WIP".into() });
+
+        let _ = app.update(Message::RepositoryDetailsLoaded(key, generation, vec![ViewEvent::StashesUpdated(vec![])]));
+
+        assert!(
+            !matches!(app.session().selection, Some(Selection::Stash { .. })),
+            "the selection follows the stash list that arrived"
         );
     }
 

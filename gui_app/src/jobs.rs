@@ -58,46 +58,96 @@ fn timed<T>(label: &'static str, at: &str, read: impl FnOnce() -> T) -> T {
     read()
 }
 
-/// [`load_repository`] with the newest `limit` commits. `at` names the repository in the perf log.
+/// [`load_repository`] with the newest `limit` commits, every part in one go, in the order
+/// status, log, branches, stashes, tags, unpushed, line counts, remotes. Opening a repository
+/// reads this way, because it fails when status cannot be read. A tab's refresh reads the
+/// parts separately instead ([`LoadPart`]). `at` names the repository in the perf log.
 pub(crate) fn load_repository_up_to(repo: &dyn GitRepository, limit: usize, at: &str) -> Vec<ViewEvent> {
     let _whole = crate::perf::span("load", at);
-    let status = timed("status", at, || repo.status());
-    // The status already read names the untracked files; line counts reuse it.
-    let untracked = status.as_ref().map(|status| status.untracked_files.clone()).unwrap_or_default();
+    let (status, line_counts) = read_changes(repo, at);
     vec![
-        match status {
-            Ok(status) => ViewEvent::StatusUpdated(status),
-            Err(error) => ViewEvent::ErrorOccurred(error),
-        },
-        match timed("log", at, || repo.log(Some(limit))) {
-            Ok(commits) => ViewEvent::LogUpdated(commits),
-            Err(error) => ViewEvent::ErrorOccurred(error),
-        },
-        match timed("branches", at, || repo.branches()) {
-            Ok(branches) => ViewEvent::BranchesUpdated(branches),
-            Err(error) => ViewEvent::ErrorOccurred(error),
-        },
-        match timed("stashes", at, || repo.stashes()) {
-            Ok(stashes) => ViewEvent::StashesUpdated(stashes),
-            Err(error) => ViewEvent::ErrorOccurred(error),
-        },
-        match timed("tags", at, || repo.tags()) {
-            Ok(tags) => ViewEvent::TagsUpdated(tags),
-            Err(error) => ViewEvent::ErrorOccurred(error),
-        },
-        match timed("unpushed", at, || repo.unpushed_commits()) {
-            Ok(ids) => ViewEvent::UnpushedUpdated(ids),
-            Err(error) => ViewEvent::ErrorOccurred(error),
-        },
-        match timed("line_counts", at, || repo.line_counts(&untracked)) {
-            Ok(counts) => ViewEvent::LineCountsUpdated(counts),
-            Err(error) => ViewEvent::ErrorOccurred(error),
-        },
-        match timed("remotes", at, || repo.remotes()) {
-            Ok(remotes) => ViewEvent::RemotesUpdated(remotes),
-            Err(error) => ViewEvent::ErrorOccurred(error),
-        },
+        status,
+        read_log(repo, limit, at),
+        read_branches(repo, at),
+        read_stashes(repo, at),
+        read_tags(repo, at),
+        read_unpushed(repo, at),
+        line_counts,
+        read_remotes(repo, at),
     ]
+}
+
+/// The parts a tab's load reads, each on its own job, so the window does not wait for all of
+/// them. [`LoadPart::Graph`] lifts the loading cover; the others arrive after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LoadPart {
+    /// History, branches and tags: what the graph draws.
+    Graph,
+    /// Status, then line counts, which reuse status's untracked list.
+    Changes,
+    /// Stashes, unpushed commits and remotes.
+    Extras,
+}
+
+impl LoadPart {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Graph => "load-graph",
+            Self::Changes => "load-changes",
+            Self::Extras => "load-extras",
+        }
+    }
+}
+
+/// Read one part of a load. Like [`load_repository_up_to`], each call is reported on its own.
+pub(crate) fn load_part(repo: &dyn GitRepository, part: LoadPart, limit: usize, at: &str) -> Vec<ViewEvent> {
+    let _whole = crate::perf::span(part.label(), at);
+    match part {
+        LoadPart::Graph => vec![read_log(repo, limit, at), read_branches(repo, at), read_tags(repo, at)],
+        LoadPart::Changes => {
+            let (status, line_counts) = read_changes(repo, at);
+            vec![status, line_counts]
+        }
+        LoadPart::Extras => vec![read_stashes(repo, at), read_unpushed(repo, at), read_remotes(repo, at)],
+    }
+}
+
+/// One port call's result as an event: the update, or the error in its place.
+fn event<T>(result: Result<T, DomainError>, update: impl FnOnce(T) -> ViewEvent) -> ViewEvent {
+    result.map_or_else(ViewEvent::ErrorOccurred, update)
+}
+
+/// Status, then line counts: the status already read names the untracked files, which line
+/// counts reuse instead of walking the worktree again.
+fn read_changes(repo: &dyn GitRepository, at: &str) -> (ViewEvent, ViewEvent) {
+    let status = timed("status", at, || repo.status());
+    let untracked = status.as_ref().map(|status| status.untracked_files.clone()).unwrap_or_default();
+    let line_counts = event(timed("line_counts", at, || repo.line_counts(&untracked)), ViewEvent::LineCountsUpdated);
+    (event(status, ViewEvent::StatusUpdated), line_counts)
+}
+
+fn read_log(repo: &dyn GitRepository, limit: usize, at: &str) -> ViewEvent {
+    event(timed("log", at, || repo.log(Some(limit))), ViewEvent::LogUpdated)
+}
+
+fn read_branches(repo: &dyn GitRepository, at: &str) -> ViewEvent {
+    event(timed("branches", at, || repo.branches()), ViewEvent::BranchesUpdated)
+}
+
+fn read_stashes(repo: &dyn GitRepository, at: &str) -> ViewEvent {
+    event(timed("stashes", at, || repo.stashes()), ViewEvent::StashesUpdated)
+}
+
+fn read_tags(repo: &dyn GitRepository, at: &str) -> ViewEvent {
+    event(timed("tags", at, || repo.tags()), ViewEvent::TagsUpdated)
+}
+
+fn read_unpushed(repo: &dyn GitRepository, at: &str) -> ViewEvent {
+    event(timed("unpushed", at, || repo.unpushed_commits()), ViewEvent::UnpushedUpdated)
+}
+
+fn read_remotes(repo: &dyn GitRepository, at: &str) -> ViewEvent {
+    event(timed("remotes", at, || repo.remotes()), ViewEvent::RemotesUpdated)
 }
 
 /// Run blocking Git work on a dedicated thread so it never stalls the UI or iced's
@@ -580,15 +630,18 @@ fn format_patch(patch: &Patch) -> String {
     text
 }
 
-pub(crate) fn load_repository_in_background(
+/// One part of a tab's load, off-thread, in a foreground read slot. Each part opens the
+/// repository once, so the parts of one load running together stay within [`READ_SLOTS`].
+pub(crate) fn load_part_in_background(
     repo: SharedRepository,
+    part: LoadPart,
     limit: usize,
     at: String,
 ) -> impl Future<Output = Vec<ViewEvent>> {
     in_background(
         move || {
             let _slot = read_slot(ReadKind::Foreground);
-            load_repository_up_to(repo.as_ref(), limit, &at)
+            load_part(repo.as_ref(), part, limit, &at)
         },
         || {
             vec![ViewEvent::ErrorOccurred(DomainError::Unknown(
@@ -1549,23 +1602,65 @@ mod tests {
         )));
     }
 
+    fn load_in_background(part: LoadPart) -> Vec<ViewEvent> {
+        iced::futures::executor::block_on(load_part_in_background(
+            Arc::new(populated_repo()),
+            part,
+            COMMIT_PAGE_SIZE,
+            String::new(),
+        ))
+    }
+
     #[test]
-    fn background_load_returns_the_same_events() {
-        let events = iced::futures::executor::block_on(load_repository_in_background(Arc::new(
-            populated_repo(),
-        ), COMMIT_PAGE_SIZE, String::new()));
-        assert_eq!(events.len(), 8);
-        assert!(matches!(&events[1], ViewEvent::LogUpdated(commits) if commits.len() == 2));
-        assert!(matches!(&events[2], ViewEvent::BranchesUpdated(branches) if branches.len() == 2));
-        assert!(matches!(&events[3], ViewEvent::StashesUpdated(stashes) if stashes.is_empty()));
-        assert!(matches!(&events[4], ViewEvent::TagsUpdated(tags) if tags.is_empty()));
+    fn the_graph_part_reads_history_branches_and_tags() {
+        let events = load_in_background(LoadPart::Graph);
+        assert_eq!(events.len(), 3);
+        assert!(matches!(&events[0], ViewEvent::LogUpdated(commits) if commits.len() == 2));
+        assert!(matches!(&events[1], ViewEvent::BranchesUpdated(branches) if branches.len() == 2));
+        assert!(matches!(&events[2], ViewEvent::TagsUpdated(tags) if tags.is_empty()));
+    }
+
+    #[test]
+    fn the_changes_part_reads_status_then_line_counts() {
+        let events = load_in_background(LoadPart::Changes);
+        assert_eq!(events.len(), 2);
+        assert!(matches!(&events[0], ViewEvent::StatusUpdated(_)));
+        assert!(matches!(&events[1], ViewEvent::LineCountsUpdated(_)));
+    }
+
+    #[test]
+    fn the_extras_part_reads_stashes_unpushed_and_remotes() {
+        let events = load_in_background(LoadPart::Extras);
+        assert_eq!(events.len(), 3);
+        assert!(matches!(&events[0], ViewEvent::StashesUpdated(stashes) if stashes.is_empty()));
+        assert!(matches!(&events[1], ViewEvent::UnpushedUpdated(_)));
+        assert!(matches!(&events[2], ViewEvent::RemotesUpdated(_)));
+    }
+
+    #[test]
+    fn the_parts_together_read_what_one_whole_load_reads() {
+        let whole = load_repository(&populated_repo());
+        let parts: Vec<ViewEvent> = [LoadPart::Graph, LoadPart::Changes, LoadPart::Extras]
+            .into_iter()
+            .flat_map(load_in_background)
+            .collect();
+        let names = |events: &[ViewEvent]| {
+            let mut names: Vec<String> =
+                events.iter().map(|event| format!("{event:?}").split('(').next().unwrap_or_default().to_string()).collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names(&parts), names(&whole), "no read is lost or doubled by the split");
     }
 
     #[test]
     fn background_load_reports_a_crashed_adapter_as_an_error() {
-        let events = iced::futures::executor::block_on(load_repository_in_background(Arc::new(
-            PanickingRepository,
-        ), COMMIT_PAGE_SIZE, String::new()));
+        let events = iced::futures::executor::block_on(load_part_in_background(
+            Arc::new(PanickingRepository),
+            LoadPart::Graph,
+            COMMIT_PAGE_SIZE,
+            String::new(),
+        ));
         assert_eq!(events.len(), 1);
         assert!(matches!(
             &events[0],
