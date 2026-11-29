@@ -222,6 +222,11 @@ pub(crate) struct GitApp {
     pub(crate) terminal_height: f32,
     /// Dragging the terminal's top edge: pointer y and height when the drag began.
     terminal_drag: Option<(f32, f32)>,
+    /// Dragging a history column's edge: which column, and the pointer x and every column's
+    /// width when it began.
+    column_drag: Option<(HistoryColumn, f32, crate::history_index::Columns)>,
+    /// The last press on a history column's edge, to tell a double-click (fit it again).
+    last_column_press: Option<(HistoryColumn, std::time::Instant)>,
     /// A repository being dragged to a new place in the Repositories column.
     pub(crate) repository_drag: Option<RepositoryDrag>,
     /// Draft line for the interactive terminal.
@@ -260,6 +265,9 @@ pub(crate) struct GitApp {
     /// rows in view are built.
     pub(crate) history_scroll: f32,
     pub(crate) history_viewport: f32,
+    /// How far the history list is scrolled sideways. The columns are the same in every tab,
+    /// so this is too.
+    pub(crate) history_x: f32,
     /// Which list the arrow keys walk. Picking a commit sets `Graph`, picking a file `Changes`.
     pub(crate) key_list: KeyList,
     /// Repositories left for another one this run, each with its tabs exactly as they were.
@@ -280,6 +288,8 @@ pub(crate) struct GitApp {
     pub(crate) error_expanded: bool,
     pub(crate) tokens: DesignTokens,
     pub(crate) settings_open: bool,
+    /// The Settings tab in front; kept while Settings is closed, so it reopens where it was.
+    pub(crate) settings_tab: SettingsTab,
     /// Paths to discard after the confirm dialog (one file, or every match under a folder).
     pub(crate) confirm_discard: Option<Vec<MarkedFile>>,
     pub(crate) confirm_drop: Option<Stash>,
@@ -299,6 +309,90 @@ pub(crate) struct GitApp {
     initialise: RepositoryInitialiser,
     clone_repository: RepositoryCloner,
     save_settings: SettingsSaver,
+}
+
+/// A history column. Each one's right edge can be dragged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HistoryColumn {
+    Refs,
+    Graph,
+    Description,
+    Date,
+    Author,
+    Commit,
+}
+
+impl HistoryColumn {
+    /// Every column, left to right.
+    pub(crate) const ALL: [HistoryColumn; 6] = [
+        HistoryColumn::Refs,
+        HistoryColumn::Graph,
+        HistoryColumn::Description,
+        HistoryColumn::Date,
+        HistoryColumn::Author,
+        HistoryColumn::Commit,
+    ];
+
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            HistoryColumn::Refs => "Refs",
+            HistoryColumn::Graph => "Graph",
+            HistoryColumn::Description => "Description",
+            HistoryColumn::Date => "Date (UTC)",
+            HistoryColumn::Author => "Author",
+            HistoryColumn::Commit => "Commit",
+        }
+    }
+
+    /// Its width among the columns as drawn.
+    pub(crate) fn width_in(self, drawn: &crate::history_index::Columns) -> f32 {
+        match self {
+            HistoryColumn::Refs => drawn.refs,
+            HistoryColumn::Graph => drawn.graph,
+            HistoryColumn::Description => drawn.description,
+            HistoryColumn::Date => drawn.when,
+            HistoryColumn::Author => drawn.author,
+            HistoryColumn::Commit => drawn.hash,
+        }
+    }
+
+    /// Right of Description, which shares the space with it until it is sized.
+    fn follows_description(self) -> bool {
+        matches!(self, HistoryColumn::Date | HistoryColumn::Author | HistoryColumn::Commit)
+    }
+
+    /// The narrowest a drag may make it.
+    fn min_width(self) -> f32 {
+        match self {
+            HistoryColumn::Graph => crate::view::MIN_GRAPH_COL_WIDTH,
+            HistoryColumn::Description => 80.0,
+            _ => 40.0,
+        }
+    }
+}
+
+/// The tabs across the top of Settings, left to right.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum SettingsTab {
+    #[default]
+    Appearance,
+    Changes,
+    WorktreeTabs,
+    Agents,
+}
+
+impl SettingsTab {
+    pub(crate) const ALL: [SettingsTab; 4] =
+        [SettingsTab::Appearance, SettingsTab::Changes, SettingsTab::WorktreeTabs, SettingsTab::Agents];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            SettingsTab::Appearance => "Appearance",
+            SettingsTab::Changes => "Changes",
+            SettingsTab::WorktreeTabs => "Worktree tabs",
+            SettingsTab::Agents => "Agents and models",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -518,7 +612,7 @@ pub(crate) enum Message {
     /// Redraw the status bar while an action runs or its result is showing.
     ActivityTick,
     /// The history list scrolled: its offset and visible height in px.
-    HistoryScrolled { offset: f32, height: f32, content: f32 },
+    HistoryScrolled { x: f32, offset: f32, height: f32, content: f32 },
     /// The Diff pane scrolled: where to, and how tall it is.
     DiffViewport { offset: f32, height: f32 },
     /// A press on the diff's text: place the caret, or take the word or the line.
@@ -556,6 +650,11 @@ pub(crate) enum Message {
     /// The next chunk of a tab's history arrived (streamed in the background).
     HistoryPageLoaded(SessionKey, Result<Vec<core_domain::Commit>, DomainError>),
     CloseSettings,
+    /// A tab of Settings was chosen.
+    SettingsTabChosen(SettingsTab),
+    /// Show (true) or hide Unversioned Files in the changes list: Settings → Changes, or the
+    /// Hide / Show links in the list itself.
+    ShowUntrackedChanged(bool),
     /// Disk write finished. No UI effect; keeps the task from being discarded silently.
     SettingsSaved,
     UiFontChosen(String),
@@ -721,6 +820,16 @@ pub(crate) enum Message {
     /// position is read from `pointer` when a right-click needs it.
     TerminalDragMoved {
         y: f32,
+    },
+    /// A press on a history column's right edge, with the columns as drawn: starts a drag, or on
+    /// the second press in a row makes the column's width automatic again.
+    HistoryColumnPressed {
+        column: HistoryColumn,
+        drawn: crate::history_index::Columns,
+    },
+    /// Pointer moved while a history column's edge is dragged.
+    HistoryColumnDragMoved {
+        x: f32,
     },
     /// Run a context-menu action (closes the menu first).
     ContextMenuAction(crate::context_menu::ContextActionKind),
@@ -1212,6 +1321,8 @@ impl GitApp {
             terminal_open: false,
             terminal_height: TERMINAL_HEIGHT,
             terminal_drag: None,
+            column_drag: None,
+            last_column_press: None,
             repository_drag: None,
             shell_input: String::new(),
             shell_busy: false,
@@ -1232,6 +1343,7 @@ impl GitApp {
             bottom_tab: BottomTab::Terminal,
             history_scroll: 0.0,
             history_viewport: 0.0,
+            history_x: 0.0,
             key_list: KeyList::Graph,
             parked: Vec::new(),
             scroll_restore: false,
@@ -1244,6 +1356,7 @@ impl GitApp {
             error_expanded: false,
             tokens: DesignTokens::deep_focus(),
             settings_open: false,
+            settings_tab: SettingsTab::default(),
             confirm_discard: None,
             confirm_drop: None,
             branch_prompt: None,
@@ -1284,6 +1397,18 @@ impl GitApp {
     /// closed tab, or for an earlier opening of the same folder, resolves to `None` and is dropped.
     fn session_mut_for(&mut self, key: &SessionKey) -> Option<&mut WorktreeSession> {
         self.sessions.iter_mut().find(|session| session.id == key.id)
+    }
+
+    /// The saved width of a history column the user dragged; `None` while it is automatic.
+    fn dragged_width(&mut self, column: HistoryColumn) -> &mut Option<u16> {
+        match column {
+            HistoryColumn::Refs => &mut self.settings.history_columns.refs,
+            HistoryColumn::Graph => &mut self.settings.history_columns.graph,
+            HistoryColumn::Description => &mut self.settings.history_columns.description,
+            HistoryColumn::Date => &mut self.settings.history_columns.date,
+            HistoryColumn::Author => &mut self.settings.history_columns.author,
+            HistoryColumn::Commit => &mut self.settings.history_columns.commit,
+        }
     }
 
     /// Switch to another tab, applying the retention policy to the session left behind.
@@ -3012,10 +3137,51 @@ impl GitApp {
             Message::PointerReleased => {
                 self.terminal_drag = None;
                 self.diff_autoscroll = None;
-                match self.repository_drag.take() {
+                // A column's new width is saved once, when the drag ends.
+                let sized = match self.column_drag.take() {
+                    Some(_) => self.persist_settings(self.settings.clone()),
+                    None => Task::none(),
+                };
+                let dropped = match self.repository_drag.take() {
                     Some(drag) => self.drop_repository(drag),
                     None => Task::none(),
+                };
+                Task::batch([sized, dropped])
+            }
+            Message::HistoryColumnPressed { column, drawn } => {
+                let now = std::time::Instant::now();
+                let double = self
+                    .last_column_press
+                    .is_some_and(|(last, at)| last == column && now.duration_since(at) <= DOUBLE_CLICK);
+                if double {
+                    self.last_column_press = None;
+                    self.column_drag = None;
+                    *self.dragged_width(column) = None;
+                    return self.persist_settings(self.settings.clone());
                 }
+                self.last_column_press = Some((column, now));
+                self.column_drag = Some((column, crate::pointer::position().0, drawn));
+                Task::none()
+            }
+            Message::HistoryColumnDragMoved { x } => {
+                // Sent only while a column edge is dragged (see `subscription`).
+                if let Some((column, start_x, drawn)) = self.column_drag {
+                    // A click that jitters is not a drag: it must not pin a fitted column.
+                    let dragging = self.dragged_width(column).is_some() && self.last_column_press.is_none();
+                    if !dragging && (x - start_x).abs() < COLUMN_DRAG_THRESHOLD {
+                        return Task::none();
+                    }
+                    // Description would hand over the same pixels and hold the edge still, so
+                    // sizing a column after it settles its width where it is drawn.
+                    if column.follows_description() && self.settings.history_columns.description.is_none() {
+                        self.settings.history_columns.description = Some(drawn.description.round() as u16);
+                    }
+                    let width = (column.width_in(&drawn) + (x - start_x)).clamp(column.min_width(), crate::view::MAX_DRAGGED_COLUMN);
+                    *self.dragged_width(column) = Some(width.round() as u16);
+                    // A press that became a drag is not the first half of a double-click.
+                    self.last_column_press = None;
+                }
+                Task::none()
             }
             Message::RepositoryDragStart(path) => {
                 self.repository_drag = Some(RepositoryDrag { path, over: None, moved: false });
@@ -3205,9 +3371,10 @@ impl GitApp {
                 }
                 Task::none()
             }
-            Message::HistoryScrolled { offset, height, content } => {
+            Message::HistoryScrolled { x, offset, height, content } => {
                 self.history_scroll = offset;
                 self.history_viewport = height;
+                self.history_x = x;
                 let Some(session) = self.active_session_mut() else {
                     return Task::none();
                 };
@@ -3325,13 +3492,13 @@ impl GitApp {
             Message::HistoryScrollTo { offset, end, height, content } => {
                 // The same bookkeeping as a wheel scroll (the window drawn, the anchor row,
                 // reading more near the end), then move the list itself.
-                let scrolled = self.handle(Message::HistoryScrolled { offset, height, content });
+                let scrolled = self.handle(Message::HistoryScrolled { x: self.history_x, offset, height, content });
                 let y = if end { content + height } else { offset };
                 Task::batch([
                     scrolled,
                     iced::widget::scrollable::scroll_to(
                         iced::widget::scrollable::Id::new(HISTORY_SCROLL_ID),
-                        iced::widget::scrollable::AbsoluteOffset { x: 0.0, y },
+                        iced::widget::scrollable::AbsoluteOffset { x: self.history_x, y },
                     ),
                 ])
             }
@@ -3400,6 +3567,24 @@ impl GitApp {
             Message::CloseSettings => {
                 self.settings_open = false;
                 self.persist_settings(self.settings.clone())
+            }
+            Message::SettingsTabChosen(tab) => {
+                self.settings_tab = tab;
+                Task::none()
+            }
+            Message::ShowUntrackedChanged(show) => {
+                self.settings.show_untracked = show;
+                self.apply_settings_to_sessions();
+                for session in &mut self.sessions {
+                    session.drop_hidden_marks();
+                }
+                // The diff of an Unversioned File the list no longer shows is closed with it.
+                let diffing_hidden = !show
+                    && self.active_session().is_some_and(|session| {
+                        matches!(session.selection, Some(Selection::File { place: FileDisposition::Untracked, .. }))
+                    });
+                let shown = if diffing_hidden { self.update(Message::ShowWorkingTree) } else { Task::none() };
+                Task::batch([shown, self.persist_settings(self.settings.clone())])
             }
             Message::SettingsSaved => Task::none(),
             Message::UiFontChosen(font) => {
@@ -5319,13 +5504,13 @@ impl GitApp {
         };
         // The same bookkeeping as a wheel scroll, then move the list itself. The index and its
         // generation are untouched: this is a scroll, not a change.
-        let scrolled = self.handle(Message::HistoryScrolled { offset: y, height: self.history_viewport, content });
+        let scrolled = self.handle(Message::HistoryScrolled { x: self.history_x, offset: y, height: self.history_viewport, content });
         Task::batch([
             selected,
             scrolled,
             iced::widget::scrollable::scroll_to(
                 iced::widget::scrollable::Id::new(HISTORY_SCROLL_ID),
-                iced::widget::scrollable::AbsoluteOffset { x: 0.0, y },
+                iced::widget::scrollable::AbsoluteOffset { x: self.history_x, y },
             ),
         ])
     }
@@ -5367,6 +5552,7 @@ impl GitApp {
             &session.collapsed_sections,
             &session.collapsed_dirs,
             &session.change_filter,
+            session.state.settings.show_untracked,
         );
         let Some(target) = crate::changes::step_file(&order, selected.as_ref(), step) else {
             return Task::none();
@@ -5391,7 +5577,7 @@ impl GitApp {
         Task::batch([
             iced::widget::scrollable::scroll_to(
                 iced::widget::scrollable::Id::new(HISTORY_SCROLL_ID),
-                iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: history },
+                iced::widget::scrollable::AbsoluteOffset { x: self.history_x, y: history },
             ),
             iced::widget::scrollable::scroll_to(
                 iced::widget::scrollable::Id::new(DIFF_SCROLL_ID),
@@ -6698,6 +6884,15 @@ impl GitApp {
                 _ => None,
             }));
         }
+        // Likewise a history column's edge follows the pointer only while it is dragged.
+        if self.column_drag.is_some() {
+            subscriptions.push(iced::event::listen_with(|event, _status, _id| match event {
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                    Some(Message::HistoryColumnDragMoved { x: position.x })
+                }
+                _ => None,
+            }));
+        }
         if waiting_tip {
             subscriptions.push(
                 iced::time::every(iced::time::Duration::from_millis(200)).map(|_| Message::IconTipTick),
@@ -6851,6 +7046,8 @@ fn shortcut_message(
 
 /// Two clicks on the same branch within this window are a double-click.
 const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(400);
+/// How far, in px, a press on a history column's edge must move to become a drag.
+const COLUMN_DRAG_THRESHOLD: f32 = 4.0;
 
 /// Put the caret on the terminal's command line.
 fn focus_shell() -> Task<Message> {
@@ -7016,7 +7213,7 @@ fn select_files(
     let mut marks = session.marked_files.clone();
     if modifiers.shift() {
         if let (Some(anchor), Some(status)) = (session.selection_anchor.clone(), session.state.current_status.as_ref()) {
-            let order = crate::changes::visible_files(status, as_tree, &session.collapsed_sections, &session.collapsed_dirs, &session.change_filter);
+            let order = crate::changes::visible_files(status, as_tree, &session.collapsed_sections, &session.collapsed_dirs, &session.change_filter, session.state.settings.show_untracked);
             return crate::changes::selection_range(&order, &anchor, &file);
         }
     }
@@ -7206,6 +7403,7 @@ impl GitApp {
             recent_repositories: &self.settings.recent_repositories,
             current_path: &session.path,
             commands: commands.as_ref(),
+            show_untracked: self.settings.show_untracked,
         });
         let ranked = crate::palette::rank(&items, &palette.query);
         (items, ranked)
@@ -7313,7 +7511,7 @@ mod tests {
         app.session_mut().marked_files =
             vec![MarkedFile { path: "a.rs".into(), place: FileDisposition::Unstaged }];
         let row = crate::commit_graph::ROW_HEIGHT;
-        let _ = app.update(Message::HistoryScrolled { offset: row + 5.0, height: 400.0, content: 100_000.0 });
+        let _ = app.update(Message::HistoryScrolled { x: 0.0, offset: row + 5.0, height: 400.0, content: 100_000.0 });
         let _ = app.update(Message::DiffScrolled(120.0));
         let a_id = app.session().id;
         assert_eq!(app.session().history_anchor.as_deref(), Some("bbbbbbb2"));
@@ -7376,7 +7574,7 @@ mod tests {
         let key = app.active_key();
         let _ = app.update(Message::RepositoryLoaded(key.clone(), load_repository(&populated_repo())));
         let row = crate::commit_graph::ROW_HEIGHT;
-        let _ = app.update(Message::HistoryScrolled { offset: row, height: 400.0, content: 100_000.0 });
+        let _ = app.update(Message::HistoryScrolled { x: 0.0, offset: row, height: 400.0, content: 100_000.0 });
         assert_eq!(app.session().history_anchor.as_deref(), Some("bbbbbbb2"));
         let mut newer = vec![commit("ccccccc3")];
         newer.extend([commit("aaaaaaa1"), commit("bbbbbbb2")]);
@@ -8121,6 +8319,99 @@ mod tests {
             operation: None,
             conflicted_files: vec![],
         }
+    }
+
+    #[test]
+    fn hiding_unversioned_files_drops_them_from_marks_select_all_and_the_diff() {
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        app.session_mut().state.current_status = Some(status_with(&[], &["a.rs"], &["new.txt"], &[]));
+        let _ = app.update(Message::SelectAllFiles);
+        assert_eq!(app.session().marked_files.len(), 2);
+        let _ = app.update(Message::Select(Selection::File { path: "new.txt".into(), place: FileDisposition::Untracked }));
+
+        let _ = app.update(Message::ShowUntrackedChanged(false));
+
+        assert!(!app.settings.show_untracked);
+        assert!(!app.session().state.settings.show_untracked, "every tab follows the setting");
+        let paths: Vec<_> = app.session().marked_files.iter().map(|mark| mark.path.as_str()).collect();
+        assert_eq!(paths, ["a.rs"], "no action can reach a file the list no longer shows");
+        assert!(
+            !matches!(app.session().selection, Some(Selection::File { place: FileDisposition::Untracked, .. })),
+            "the diff of a hidden file is closed"
+        );
+        let _ = app.update(Message::SelectAllFiles);
+        assert_eq!(app.session().marked_files.len(), 1, "select all leaves them out");
+
+        let _ = app.update(Message::ShowUntrackedChanged(true));
+        let _ = app.update(Message::SelectAllFiles);
+        assert_eq!(app.session().marked_files.len(), 2, "shown again, they are back");
+    }
+
+    fn drawn_columns() -> crate::history_index::Columns {
+        crate::history_index::Columns { refs: 160.0, graph: 120.0, description: 300.0, when: 128.0, author: 110.0, hash: 76.0 }
+    }
+
+    #[test]
+    fn every_history_column_drags_and_one_after_the_description_holds_it_still() {
+        use HistoryColumn::*;
+        for column in HistoryColumn::ALL {
+            let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+            let _ = app.update(Message::HistoryColumnPressed { column, drawn: drawn_columns() });
+            let (_, start_x, _) = app.column_drag.expect("a drag started");
+            let _ = app.update(Message::HistoryColumnDragMoved { x: start_x + 50.0 });
+            let _ = app.update(Message::PointerReleased);
+
+            let wanted = column.width_in(&drawn_columns()) as u16 + 50;
+            assert_eq!(*app.dragged_width(column), Some(wanted), "{column:?}");
+            let description = app.settings.history_columns.description;
+            match column {
+                Description => assert_eq!(description, Some(350)),
+                Date | Author | Commit => assert_eq!(description, Some(300), "so {column:?}'s edge follows the pointer"),
+                Refs | Graph => assert_eq!(description, None, "it still fills what is left"),
+            }
+        }
+    }
+
+    #[test]
+    fn dragging_a_history_column_edge_sizes_it_and_a_double_click_fits_it_again() {
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        assert_eq!(app.settings.history_columns.graph, None, "fitted until dragged");
+
+        let _ = app.update(Message::HistoryColumnPressed { column: HistoryColumn::Graph, drawn: drawn_columns() });
+        let (_, start_x, _) = app.column_drag.expect("a drag started");
+        let _ = app.update(Message::HistoryColumnDragMoved { x: start_x + 2.0 });
+        assert_eq!(app.settings.history_columns.graph, None, "a click that jitters pins nothing");
+        let _ = app.update(Message::HistoryColumnDragMoved { x: start_x + 30.0 });
+        assert_eq!(app.settings.history_columns.graph, Some(150), "the edge follows the pointer");
+        let _ = app.update(Message::HistoryColumnDragMoved { x: start_x - 5_000.0 });
+        assert_eq!(
+            app.settings.history_columns.graph,
+            Some(crate::view::MIN_GRAPH_COL_WIDTH as u16),
+            "never narrower than one lane"
+        );
+        let _ = app.update(Message::PointerReleased);
+        assert!(app.column_drag.is_none());
+        assert_eq!(app.settings.history_columns.refs, None, "the other column keeps fitting");
+
+        // Two presses in a row on the same edge: fit it to its rows again.
+        let _ = app.update(Message::HistoryColumnPressed { column: HistoryColumn::Graph, drawn: drawn_columns() });
+        let _ = app.update(Message::PointerReleased);
+        let _ = app.update(Message::HistoryColumnPressed { column: HistoryColumn::Graph, drawn: drawn_columns() });
+        assert_eq!(app.settings.history_columns.graph, None);
+        assert!(app.column_drag.is_none());
+    }
+
+    #[test]
+    fn settings_remember_the_tab_in_front_across_closing() {
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        let _ = app.update(Message::OpenSettings);
+        assert_eq!(app.settings_tab, SettingsTab::Appearance);
+
+        let _ = app.update(Message::SettingsTabChosen(SettingsTab::Changes));
+        let _ = app.update(Message::CloseSettings);
+        let _ = app.update(Message::OpenSettings);
+
+        assert_eq!(app.settings_tab, SettingsTab::Changes);
     }
 
     #[test]
@@ -12410,7 +12701,7 @@ mod tests {
         let key = app.active_key();
         let _ = app.update(Message::RepositoryLoaded(key.clone(), vec![ViewEvent::LogUpdated(commits(COMMIT_PAGE_SIZE))]));
         // The user reaches the end while a chunk is still on its way.
-        let _ = app.update(Message::HistoryScrolled { offset: 4_500.0, height: 500.0, content: 5_200.0 });
+        let _ = app.update(Message::HistoryScrolled { x: 0.0, offset: 4_500.0, height: 500.0, content: 5_200.0 });
         assert!(app.session().history_urgent);
         let limit = app.session().history_limit;
         let _ = app.update(Message::HistoryPageLoaded(key, Ok(commits(limit))));
@@ -12427,7 +12718,7 @@ mod tests {
         app.session_mut().history_limit = STREAM_CAP;
         let _ = app.update(Message::HistoryPageLoaded(key, Ok(commits(STREAM_CAP))));
         assert!(!app.session().history_more_pending, "no more on its own past the cap");
-        let _ = app.update(Message::HistoryScrolled { offset: 4_500.0, height: 500.0, content: 5_200.0 });
+        let _ = app.update(Message::HistoryScrolled { x: 0.0, offset: 4_500.0, height: 500.0, content: 5_200.0 });
         assert!(app.session().history_more_pending, "the user asked by scrolling to the end");
         assert_eq!(app.session().history_limit, STREAM_CAP + STREAM_CHUNK_URGENT);
     }

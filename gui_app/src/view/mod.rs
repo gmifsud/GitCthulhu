@@ -33,6 +33,9 @@ pub(crate) mod wordmark;
 mod workspace;
 mod worktrees;
 
+/// The limits on a dragged history column, which the app enforces as the edge moves.
+pub(crate) use history::{MAX_DRAGGED_COLUMN, MIN_GRAPH_COL_WIDTH};
+
 use crate::app::{GitApp, Message};
 use crate::selection::visible_selection;
 use iced::widget::{column, container, opaque, row, stack, Space};

@@ -141,8 +141,9 @@ pub(crate) struct ChangeSection<'a> {
     pub place: FileDisposition,
 }
 
-/// The non-empty groups of `status`, in the order `git status` prints them.
-pub(crate) fn change_sections(status: &RepoStatus) -> Vec<ChangeSection<'_>> {
+/// The non-empty groups of `status`, in the order `git status` prints them. Unversioned Files
+/// are left out when `show_untracked` is off (Settings → Changes).
+pub(crate) fn change_sections(status: &RepoStatus, show_untracked: bool) -> Vec<ChangeSection<'_>> {
     [
         (
             "Staged",
@@ -164,7 +165,7 @@ pub(crate) fn change_sections(status: &RepoStatus) -> Vec<ChangeSection<'_>> {
         ),
     ]
     .into_iter()
-    .filter(|(_, files, _, _)| !files.is_empty())
+    .filter(|(_, files, _, place)| !files.is_empty() && (show_untracked || *place != FileDisposition::Untracked))
     .map(|(title, files, action, place)| ChangeSection {
         title,
         files: files.as_slice(),
@@ -210,17 +211,18 @@ pub(crate) fn change_rows(
 }
 
 /// Every file row in the order the working tree draws them: sections in `git status` order,
-/// folded sections, collapsed folders and files the filter hides left out. Shift-click ranges
-/// and the arrow keys walk this order.
+/// folded sections, collapsed folders, files the filter hides and hidden Unversioned Files left
+/// out. Shift-click ranges and the arrow keys walk this order.
 pub(crate) fn visible_files(
     status: &RepoStatus,
     as_tree: bool,
     folded_sections: &HashSet<FileDisposition>,
     collapsed_dirs: &HashSet<(FileDisposition, String)>,
     filter: &ChangeFilter,
+    show_untracked: bool,
 ) -> Vec<MarkedFile> {
     let mut order = Vec::new();
-    for section in change_sections(status) {
+    for section in change_sections(status, show_untracked) {
         if folded_sections.contains(&section.place) {
             continue;
         }
@@ -423,17 +425,29 @@ mod tests {
 
     #[test]
     fn clean_status_has_no_sections() {
-        assert!(change_sections(&repo_status(&[], &[], &[])).is_empty());
+        assert!(change_sections(&repo_status(&[], &[], &[]), true).is_empty());
     }
 
     #[test]
     fn sections_follow_git_status_order() {
         let status = repo_status(&["a.rs"], &["b.rs"], &["c.rs"]);
-        let titles: Vec<_> = change_sections(&status)
+        let titles: Vec<_> = change_sections(&status, true)
             .iter()
             .map(|section| section.title)
             .collect();
         assert_eq!(titles, vec!["Staged", "Changes", "Unversioned Files"]);
+    }
+
+    #[test]
+    fn hidden_unversioned_files_leave_the_list_and_the_walking_order() {
+        let status = repo_status(&["a.rs"], &["b.rs"], &["c.rs", "d.rs"]);
+
+        let titles: Vec<_> = change_sections(&status, false).iter().map(|section| section.title).collect();
+        assert_eq!(titles, vec!["Staged", "Changes"]);
+
+        let order = visible_files(&status, false, &HashSet::new(), &HashSet::new(), &ChangeFilter::default(), false);
+        assert!(order.iter().all(|file| file.place != FileDisposition::Untracked), "arrow keys skip them");
+        assert_eq!(order.len(), 2);
     }
 
     #[test]
@@ -508,7 +522,7 @@ mod tests {
     #[test]
     fn shift_ranges_follow_the_drawn_order_across_sections() {
         let status = repo_status(&["s.rs"], &["a.rs", "b.rs"], &["n.rs"]);
-        let order = visible_files(&status, false, &HashSet::new(), &HashSet::new(), &ChangeFilter::default());
+        let order = visible_files(&status, false, &HashSet::new(), &HashSet::new(), &ChangeFilter::default(), true);
         let file = |path: &str, place| MarkedFile { path: path.into(), place };
         let picked = selection_range(&order, &file("n.rs", FileDisposition::Untracked), &file("a.rs", FileDisposition::Unstaged));
         assert_eq!(
@@ -516,7 +530,7 @@ mod tests {
             [file("a.rs", FileDisposition::Unstaged), file("b.rs", FileDisposition::Unstaged), file("n.rs", FileDisposition::Untracked)]
         );
         let folded = HashSet::from([FileDisposition::Unstaged]);
-        assert_eq!(visible_files(&status, false, &folded, &HashSet::new(), &ChangeFilter::default()).len(), 2);
+        assert_eq!(visible_files(&status, false, &folded, &HashSet::new(), &ChangeFilter::default(), true).len(), 2);
     }
 
     #[test]
@@ -558,7 +572,7 @@ mod tests {
     #[test]
     fn empty_groups_are_left_out() {
         let status = repo_status(&["a.rs"], &[], &["c.rs", "d.rs"]);
-        let sections = change_sections(&status);
+        let sections = change_sections(&status, true);
         assert_eq!(
             sections,
             vec![
@@ -631,7 +645,7 @@ mod tests {
     #[test]
     fn shift_ranges_walk_only_the_files_the_filter_shows() {
         let status = repo_status(&["s.rs"], &["a.rs", "b.md", "c.rs"], &[]);
-        let order = visible_files(&status, false, &HashSet::new(), &HashSet::new(), &filter("rs", &[]));
+        let order = visible_files(&status, false, &HashSet::new(), &HashSet::new(), &filter("rs", &[]), true);
         let paths: Vec<&str> = order.iter().map(|file| file.path.as_str()).collect();
         assert_eq!(paths, ["s.rs", "a.rs", "c.rs"]);
     }

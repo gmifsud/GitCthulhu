@@ -54,7 +54,7 @@ pub(super) fn inspected_worktree<'a>(
         _ if unread => container(label_text("Reading its status…", tokens.text_muted, reading))
             .padding(BODY_PADDING)
             .into(),
-        Some(status) if is_dirty(status) => changes_list(status, tokens, reading),
+        Some(status) if is_dirty(status) => changes_list(status, app.settings.show_untracked, tokens, reading),
         _ if matches!(selection, Selection::Commit { .. }) => files_navigator(app, selection, tokens, reading),
         _ => container(label_text(
             "Its tip is not in the loaded history.",
@@ -76,7 +76,7 @@ pub(super) fn inspected_worktree<'a>(
 }
 
 /// Staged, Changes, Unversioned Files and Merge Conflicts as plain lists, with no actions.
-fn changes_list<'a>(status: &'a RepoStatus, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+fn changes_list<'a>(status: &'a RepoStatus, show_untracked: bool, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let mut items: Vec<Element<'a, Message>> = Vec::new();
     let mut section = |title: &str, files: &'a [String], ink: iced::Color| {
         items.push(label_text(&format!("{title} · {}", files.len()), tokens.text_secondary, reading));
@@ -87,7 +87,7 @@ fn changes_list<'a>(status: &'a RepoStatus, tokens: DesignTokens, reading: Readi
     if !status.conflicted_files.is_empty() {
         section("Merge Conflicts", &status.conflicted_files, tokens.removed);
     }
-    for change in change_sections(status) {
+    for change in change_sections(status, show_untracked) {
         section(change.title, change.files, tokens.text_primary);
     }
     let lines = iced::widget::Column::with_children(items).spacing(2).padding(BODY_PADDING);

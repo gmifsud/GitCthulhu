@@ -1,7 +1,7 @@
 //! config_adapter
 //! Implements the ConfigStore port for persisting user-defined settings using confy.
 
-use core_domain::{AppSettings, ConfigStore, DomainError, HeaderMark, WorkspaceTabs, WorktreeTabRetention};
+use core_domain::{AppSettings, ConfigStore, DomainError, HeaderMark, HistoryColumnWidths, WorkspaceTabs, WorktreeTabRetention};
 
 mod activity;
 pub use activity::JsonlActivityStore;
@@ -39,9 +39,19 @@ struct AppSettingsDto {
     /// Absent in settings written before open tabs were remembered.
     #[serde(default)]
     pub workspace_tabs: Vec<WorkspaceTabs>,
+    /// Absent in settings written before Unversioned Files could be hidden.
+    #[serde(default = "default_show_untracked")]
+    pub show_untracked: bool,
+    /// Absent until the user drags a history column's edge.
+    #[serde(default)]
+    pub history_columns: HistoryColumnWidths,
 }
 
 fn default_repositories_pinned() -> bool {
+    true
+}
+
+fn default_show_untracked() -> bool {
     true
 }
 
@@ -72,6 +82,8 @@ impl Default for AppSettingsDto {
             header_mark: HeaderMark::default(),
             repositories_pinned: default_repositories_pinned(),
             workspace_tabs: Vec::new(),
+            show_untracked: default_show_untracked(),
+            history_columns: HistoryColumnWidths::default(),
         }
     }
 }
@@ -91,6 +103,8 @@ impl From<AppSettingsDto> for AppSettings {
             header_mark: dto.header_mark,
             repositories_pinned: dto.repositories_pinned,
             workspace_tabs: dto.workspace_tabs,
+            show_untracked: dto.show_untracked,
+            history_columns: dto.history_columns,
         }
     }
 }
@@ -110,6 +124,8 @@ impl From<&AppSettings> for AppSettingsDto {
             header_mark: domain.header_mark,
             repositories_pinned: domain.repositories_pinned,
             workspace_tabs: domain.workspace_tabs.clone(),
+            show_untracked: domain.show_untracked,
+            history_columns: domain.history_columns,
         }
     }
 }
@@ -232,6 +248,32 @@ mod tests {
             assert_eq!(settings.agent_token, "");
             assert_eq!(settings.agent_model, AppSettings::DEFAULT_AGENT_MODEL);
             assert_eq!(settings.worktree_tab_retention, WorktreeTabRetention::Full);
+            assert!(settings.show_untracked, "an old file shows Unversioned Files as before");
+        });
+    }
+
+    #[test]
+    fn hiding_unversioned_files_round_trips() {
+        with_store("untracked", |store| {
+            let mut settings = store.load_settings().expect("default");
+            assert!(settings.show_untracked);
+            settings.show_untracked = false;
+            store.save_settings(&settings).expect("save");
+            assert_eq!(store.load_settings().expect("reload"), settings);
+        });
+    }
+
+    #[test]
+    fn dragged_history_column_widths_round_trip_and_default_to_fitted() {
+        with_store("columns", |store| {
+            let mut settings = store.load_settings().expect("default");
+            assert_eq!(settings.history_columns, HistoryColumnWidths::default());
+            settings.history_columns = HistoryColumnWidths { refs: Some(240), commit: Some(90), ..Default::default() };
+            // Open tabs are written as tables too: neither may swallow the other.
+            settings.workspace_tabs =
+                vec![WorkspaceTabs { repository: "r".into(), tabs: vec!["r".into()], active: "r".into() }];
+            store.save_settings(&settings).expect("save");
+            assert_eq!(store.load_settings().expect("reload"), settings);
         });
     }
 

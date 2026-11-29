@@ -1,5 +1,24 @@
 # Usability and speed triage (testing feedback, 2026-11-24)
 
+## Status: every request, one list
+
+Kept up to date with each change; check it before starting work. ✅ done · 🔧 in progress · ⬜ open.
+
+| Request | Item | Status |
+|---|---|---|
+| Worktree load is too slow | 1 | 🔧 P1–P4, P7 done (`4e83df2`, `1b18b94`, `680132f`, `5a42f7c`); P5 fewer processes, P6 refresh splice, incremental streaming, ADR 0007 view fixes open |
+| Merge from a commit row; no-op merge; git's error text; busy refusal | 3 | ✅ `a58c80d`, `6142c58`, `58c99f7`, `3be2d09` |
+| Context menus stick | 6 | ✅ `fb1c69d` |
+| Settings is a modal that hides the app: make it a horizontally tabbed panel with the app visible | 9 | ✅ built 2026-11-29 (tabs: Appearance, Changes, Worktree tabs, Agents and models); seen on screen. Git tab: below |
+| Unversioned files cannot be hidden; a setting to turn them off | 4 | ✅ built 2026-11-29: Settings → Changes, plus Hide/Show in the list. Rendered off-screen; Hide clicked |
+| Graph takes half the screen; Refs truncated; columns not resizable or reachable | 2, 7 | ✅ built 2026-11-29: Graph and Refs fit the rows in view (Refs up to a fifth of the pane); all six columns are always there and drag by their right edge (saved; double-click is automatic again); the list scrolls sideways when they do not fit; headings stay put. Rendered off-screen at 1282 px with real pointer events |
+| Pane split ratios not kept between launches | 7 | ⬜ |
+| File tree: deselect, Escape, kind badges, folder counts, collapsible pane, folder selection | 4 | ⬜ |
+| Git settings: pull mode, default `--no-ff`, fetch `--prune`, auto-fetch, push after amend | 9 | ⬜ |
+| Compare with a Ctrl+P-style lookup | 8 | ⬜ |
+| Look: radius, shadow and spacing tokens | 6 | ⬜ |
+| Kilo commit message quality | 5 | ⬜ |
+
 Source: grego's testing of `target\release\git_cthulhu.exe` against `D:\Repos\Backend`.
 
 **Build caveat.** The binary tested was built on **2026-11-18**, before the daily-driver milestone (`41a8414..9bb20a0`), so it lacked these, all of which `main` now has:

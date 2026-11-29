@@ -118,6 +118,8 @@ pub(crate) struct PaletteSource<'a> {
     pub current_path: &'a str,
     /// `Some` lists the catalogue actions (the `>` scope), each judged against this context.
     pub commands: Option<&'a ActionContext>,
+    /// Unversioned Files are listed only while the changes list shows them.
+    pub show_untracked: bool,
 }
 
 pub(crate) fn palette_items(source: &PaletteSource<'_>) -> Vec<PaletteItem> {
@@ -200,6 +202,9 @@ pub(crate) fn palette_items(source: &PaletteSource<'_>) -> Vec<PaletteItem> {
             ),
         ];
         for (paths, place, word) in places {
+            if place == FileDisposition::Untracked && !source.show_untracked {
+                continue;
+            }
             for path in paths {
                 items.push(PaletteItem {
                     kind: PaletteKind::File,
@@ -439,6 +444,7 @@ mod tests {
             recent_repositories: &recent,
             commands: None,
             current_path: r"D:\Repos\ISL\ISL-Backend",
+            show_untracked: true,
         })
     }
 

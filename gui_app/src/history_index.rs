@@ -17,18 +17,19 @@ pub(crate) const HASH_WIDTH: f32 = 76.0;
 /// Fits "17 Nov 2026 11:03".
 pub(crate) const WHEN_WIDTH: f32 = 128.0;
 pub(crate) const AUTHOR_WIDTH: f32 = 110.0;
-/// The narrowest the Description column may get before a column steps aside.
-pub(crate) const MIN_DESCRIPTION_WIDTH: f32 = 380.0;
-/// The Refs column, left of the graph, and the narrowest it gets when room is short.
-pub(crate) const REFS_WIDTH: f32 = 160.0;
+/// The narrowest an undragged Description column gets; past that the list scrolls sideways.
+pub(crate) const MIN_DESCRIPTION_WIDTH: f32 = 240.0;
+/// The Refs column fits the widest label in view, between these, unless the user sized it.
 pub(crate) const MIN_REFS_WIDTH: f32 = 110.0;
+pub(crate) const MAX_REFS_WIDTH: f32 = 320.0;
+/// The most of the pane a fitted Refs column takes, so long names do not crowd out the rest.
+const REFS_SHARE: f32 = 0.2;
 
 /// What an index was built from. Any difference means rebuilding it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct IndexKey {
     /// Bumped whenever the tab's commits, branches, tags or status change.
     pub(crate) generation: u64,
-    pub(crate) width_px: u32,
     pub(crate) size_tenths: u32,
     pub(crate) query: String,
     pub(crate) author: Option<String>,
@@ -75,13 +76,44 @@ pub(crate) struct HistoryIndex {
     pub(crate) shown: usize,
     /// A search or author filter picked rows out, so lanes do not join them up.
     pub(crate) narrowing: bool,
-    pub(crate) columns: Columns,
-    /// The lane column width the rows were measured against (the widest in the index), so a
-    /// narrower lane column on screen only ever leaves the text more room than measured.
-    pub(crate) graph_width: f32,
+    /// For each row, the widest the Graph and Refs columns need to be for it and every row
+    /// above it. The view sizes both columns from the entry at the bottom of what it draws:
+    /// O(1) per frame, narrow at the top of history, never shrinking while scrolling down.
+    pub(crate) fit: Vec<ColumnFit>,
+}
+
+/// The width the Graph and Refs columns need, in px.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct ColumnFit {
+    pub(crate) graph: f32,
+    pub(crate) refs: f32,
+}
+
+impl ColumnFit {
+    fn max(self, other: ColumnFit) -> ColumnFit {
+        ColumnFit { graph: self.graph.max(other.graph), refs: self.refs.max(other.refs) }
+    }
+}
+
+/// Running maxima of `needs`, row by row: what [`HistoryIndex::fit`] holds.
+pub(crate) fn running_fit(needs: impl IntoIterator<Item = ColumnFit>) -> Vec<ColumnFit> {
+    let mut widest = ColumnFit::default();
+    needs
+        .into_iter()
+        .map(|need| {
+            widest = widest.max(need);
+            widest
+        })
+        .collect()
 }
 
 impl HistoryIndex {
+    /// What the Graph and Refs columns need for the rows above `last` (the end of the drawn
+    /// window): every row from the top down to the bottom of the view.
+    pub(crate) fn fit_down_to(&self, last: usize) -> ColumnFit {
+        last.checked_sub(1).and_then(|at| self.fit.get(at.min(self.fit.len().saturating_sub(1)))).copied().unwrap_or_default()
+    }
+
     /// The `first..last` rows touching `top..bottom` (px from the first commit row).
     pub(crate) fn window(&self, top: f32, bottom: f32) -> (usize, usize) {
         let first = self.rows.partition_point(|row| row.top + row.height < top);
@@ -90,41 +122,44 @@ impl HistoryIndex {
     }
 }
 
-/// How wide the Refs column is, and which of Author, Date and Hash fit beside a readable
-/// Description. When room is short they give way in order of least use: Hash, then Author,
-/// then the Refs column narrows, then Date. All of them are in the Inspector.
+/// Every history column's width, in px. None is ever hidden: when together they are wider than
+/// the pane, the list scrolls sideways.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Columns {
-    pub(crate) refs_width: f32,
-    pub(crate) author: bool,
-    pub(crate) when: bool,
-    pub(crate) hash: bool,
+    pub(crate) refs: f32,
+    pub(crate) graph: f32,
+    pub(crate) description: f32,
+    pub(crate) when: f32,
+    pub(crate) author: f32,
+    pub(crate) hash: f32,
 }
 
 impl Columns {
-    /// For `space` px beside the lane column.
-    pub(crate) fn for_width(space: f32) -> Self {
-        let mut columns = Columns { refs_width: REFS_WIDTH, author: true, when: true, hash: true };
-        let drops: [fn(&mut Columns); 4] =
-            [|c| c.hash = false, |c| c.author = false, |c| c.refs_width = MIN_REFS_WIDTH, |c| c.when = false];
-        for drop in drops {
-            if columns.description_width(space) >= MIN_DESCRIPTION_WIDTH {
-                break;
-            }
-            drop(&mut columns);
+    /// For a pane with `space` px of room. A width the user dragged is used as it is. Otherwise
+    /// Refs and Graph take what `fit` says their rows need, Refs up to its share of the pane, and
+    /// Description takes what is left. Only Description depends on the other columns, so
+    /// dragging one never moves what is left of it.
+    pub(crate) fn for_space(space: f32, fit: ColumnFit, dragged: &core_domain::HistoryColumnWidths) -> Self {
+        let or = |width: Option<u16>, otherwise: f32| width.map_or(otherwise, f32::from);
+        let mut columns = Columns {
+            refs: or(dragged.refs, fit.refs.min((space * REFS_SHARE).max(MIN_REFS_WIDTH))),
+            graph: or(dragged.graph, fit.graph),
+            description: 0.0,
+            when: or(dragged.date, WHEN_WIDTH),
+            author: or(dragged.author, AUTHOR_WIDTH),
+            hash: or(dragged.commit, HASH_WIDTH),
+        };
+        if let Some(width) = dragged.description {
+            columns.description = f32::from(width);
+            return columns;
         }
+        columns.description = (space - columns.total()).max(MIN_DESCRIPTION_WIDTH);
         columns
     }
 
-    /// What Description gets of `space` once the shown columns and gaps are taken.
-    pub(crate) fn description_width(self, space: f32) -> f32 {
-        let mut used = self.refs_width + COL_GAP * 2.0;
-        for (shown, width) in [(self.author, AUTHOR_WIDTH), (self.when, WHEN_WIDTH), (self.hash, HASH_WIDTH)] {
-            if shown {
-                used += width + COL_GAP;
-            }
-        }
-        (space - used).max(80.0)
+    /// The columns and the dividers between them.
+    pub(crate) fn total(&self) -> f32 {
+        self.refs + self.graph + self.description + self.when + self.author + self.hash + COL_GAP * 5.0
     }
 }
 
@@ -151,7 +186,6 @@ pub(crate) fn index_of(ids: &[&str]) -> HistoryIndex {
     HistoryIndex {
         key: IndexKey {
             generation: 0,
-            width_px: 0,
             size_tenths: 0,
             query: String::new(),
             author: None,
@@ -166,8 +200,7 @@ pub(crate) fn index_of(ids: &[&str]) -> HistoryIndex {
         filter: None,
         filter_unloaded: false,
         narrowing: false,
-        columns: Columns { refs_width: REFS_WIDTH, author: true, when: true, hash: true },
-        graph_width: 24.0,
+        fit: Vec::new(),
     }
 }
 
@@ -196,7 +229,6 @@ mod tests {
         let index = HistoryIndex {
             key: IndexKey {
                 generation: 0,
-                width_px: 0,
                 size_tenths: 0,
                 query: String::new(),
                 author: None,
@@ -211,23 +243,87 @@ mod tests {
             filter_unloaded: false,
             shown: 4,
             narrowing: false,
-            columns: Columns { refs_width: REFS_WIDTH, author: true, when: true, hash: true },
-            graph_width: 24.0,
+            fit: Vec::new(),
         };
         assert_eq!(index.window(0.0, 30.0), (0, 2));
         assert_eq!(index.window(50.0, 80.0), (1, 3), "a tall row is kept while any of it shows");
         assert_eq!(index.window(500.0, 900.0), (4, 4));
     }
 
+    const FIT: ColumnFit = ColumnFit { graph: 116.0, refs: 160.0 };
+
+    fn auto() -> core_domain::HistoryColumnWidths {
+        core_domain::HistoryColumnWidths::default()
+    }
+
     #[test]
-    fn columns_step_aside_hash_then_author_then_the_refs_narrow_then_date() {
-        let all = |refs_width, author, when, hash| Columns { refs_width, author, when, hash };
-        assert_eq!(Columns::for_width(2_000.0), all(REFS_WIDTH, true, true, true));
-        let fixed = |refs: f32, widths: &[f32]| MIN_DESCRIPTION_WIDTH + refs + COL_GAP * 2.0 + widths.iter().map(|w| w + COL_GAP).sum::<f32>() + 5.0;
-        assert_eq!(Columns::for_width(fixed(REFS_WIDTH, &[AUTHOR_WIDTH, WHEN_WIDTH])), all(REFS_WIDTH, true, true, false));
-        assert_eq!(Columns::for_width(fixed(REFS_WIDTH, &[WHEN_WIDTH])), all(REFS_WIDTH, false, true, false));
-        assert_eq!(Columns::for_width(fixed(MIN_REFS_WIDTH, &[WHEN_WIDTH])), all(MIN_REFS_WIDTH, false, true, false));
-        assert_eq!(Columns::for_width(200.0), all(MIN_REFS_WIDTH, false, false, false));
+    fn a_wide_pane_gives_the_description_what_is_left() {
+        let columns = Columns::for_space(1_400.0, FIT, &auto());
+        assert_eq!((columns.refs, columns.graph), (160.0, 116.0));
+        assert_eq!(columns.total(), 1_400.0, "nothing to scroll");
+    }
+
+    #[test]
+    fn long_refs_take_no_more_than_their_share_of_the_pane() {
+        let long = ColumnFit { refs: MAX_REFS_WIDTH, ..FIT };
+        assert_eq!(Columns::for_space(1_000.0, long, &auto()).refs, 200.0);
+        assert_eq!(Columns::for_space(300.0, long, &auto()).refs, MIN_REFS_WIDTH, "nor less than the least");
+        assert_eq!(Columns::for_space(4_000.0, long, &auto()).refs, MAX_REFS_WIDTH);
+    }
+
+    #[test]
+    fn dragging_a_column_never_moves_the_ones_left_of_it() {
+        let long = ColumnFit { refs: MAX_REFS_WIDTH, ..FIT };
+        for space in [612.0, 1_400.0] {
+            let before = Columns::for_space(space, long, &auto());
+            let held = Some(before.description as u16);
+            for dragged in [
+                core_domain::HistoryColumnWidths { graph: Some(200), ..auto() },
+                core_domain::HistoryColumnWidths { description: Some(90), ..auto() },
+                core_domain::HistoryColumnWidths { description: held, date: Some(300), ..auto() },
+                core_domain::HistoryColumnWidths { description: held, commit: Some(300), ..auto() },
+            ] {
+                let after = Columns::for_space(space, long, &dragged);
+                assert_eq!(after.refs, before.refs);
+                if dragged.graph.is_none() {
+                    assert_eq!(after.graph, before.graph);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_1280_px_window_keeps_every_column_and_scrolls_to_the_last() {
+        // The reported window: a 640 px history pane less its scrollbar and padding, five lanes.
+        let space = 640.0 - 12.0 - 16.0;
+        let columns = Columns::for_space(space, ColumnFit { refs: MAX_REFS_WIDTH, ..FIT }, &auto());
+        assert_eq!(columns.description, MIN_DESCRIPTION_WIDTH, "a readable description");
+        assert_eq!((columns.when, columns.author, columns.hash), (WHEN_WIDTH, AUTHOR_WIDTH, HASH_WIDTH));
+        assert!(columns.total() > space, "what does not fit is reached by scrolling sideways");
+        let date_ends = columns.refs + columns.graph + columns.description + columns.when + COL_GAP * 3.0;
+        assert!(date_ends <= space, "the date is in view before any scrolling");
+    }
+
+    #[test]
+    fn a_dragged_width_is_used_as_it_is() {
+        let dragged = core_domain::HistoryColumnWidths { refs: Some(300), description: Some(90), author: Some(44), ..auto() };
+        for space in [200.0, 2_000.0] {
+            let columns = Columns::for_space(space, FIT, &dragged);
+            assert_eq!((columns.refs, columns.description, columns.author), (300.0, 90.0, 44.0));
+        }
+    }
+
+    #[test]
+    fn the_columns_fit_the_rows_from_the_top_down_to_the_bottom_of_the_view() {
+        let need = |graph, refs| ColumnFit { graph, refs };
+        let mut index = index_of(&["a", "b", "c", "d"]);
+        index.fit = running_fit([need(40.0, 120.0), need(80.0, 110.0), need(60.0, 200.0), need(300.0, 90.0)]);
+
+        assert_eq!(index.fit_down_to(2), need(80.0, 120.0), "the first two rows in view");
+        assert_eq!(index.fit_down_to(3), need(80.0, 200.0), "a wider label scrolled in");
+        assert_eq!(index.fit_down_to(4), need(300.0, 200.0), "never narrower than above");
+        assert_eq!(index.fit_down_to(0), ColumnFit::default(), "nothing drawn");
+        assert_eq!(index.fit_down_to(99), need(300.0, 200.0), "past the end holds at the last row");
     }
 
     #[test]

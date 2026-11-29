@@ -52,6 +52,8 @@ pub fn merge_window_settings(stored: &mut AppSettings, incoming: AppSettings) {
     stored.repositories_pinned = incoming.repositories_pinned;
     stored.recent_repositories = incoming.recent_repositories;
     stored.workspace_tabs = incoming.workspace_tabs;
+    stored.show_untracked = incoming.show_untracked;
+    stored.history_columns = incoming.history_columns;
 }
 
 #[cfg(test)]
@@ -117,6 +119,8 @@ mod tests {
             header_mark: Default::default(),
             repositories_pinned: true,
             workspace_tabs: Vec::new(),
+            show_untracked: true,
+            history_columns: Default::default(),
         }
     }
 
@@ -130,6 +134,8 @@ mod tests {
         incoming.repositories_pinned = false;
         incoming.recent_repositories = vec![r"D:\last".to_string()];
         incoming.theme = "Ignored".to_string();
+        incoming.show_untracked = false;
+        incoming.history_columns.date = Some(90);
 
         merge_window_settings(&mut stored, incoming);
 
@@ -138,6 +144,8 @@ mod tests {
         assert_eq!(stored.ui_size, AppSettings::MAX_UI_SIZE);
         assert_eq!(stored.header_mark, core_domain::HeaderMark::Prompt);
         assert!(!stored.repositories_pinned);
+        assert_eq!(stored.history_columns.date, Some(90));
+        assert!(!stored.show_untracked, "hiding Unversioned Files is kept");
         assert_eq!(stored.recent_repositories, vec![r"D:\last".to_string()]);
     }
 

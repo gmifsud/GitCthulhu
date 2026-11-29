@@ -40,181 +40,206 @@ impl std::fmt::Display for MarkChoice {
     }
 }
 
-use iced::widget::{column, container, pick_list, row, slider, text, text_input};
-use iced::{Alignment, Background, Border, Element, Length, Shadow, Theme};
+use iced::widget::{button, checkbox, column, container, horizontal_space, pick_list, row, scrollable, slider, text, text_input};
+use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Theme};
 
-use super::chrome::{accent_button, command_button, field_style, reading};
+use super::chrome::{accent_button, command_button, field_style, hairline, reading, Reading};
+use crate::app::SettingsTab;
 
+/// The panel never grows past this, so the app stays in view around it on a large window.
+const PANEL_MAX_WIDTH: f32 = 760.0;
+const PANEL_MAX_HEIGHT: f32 = 560.0;
+/// Space kept around the panel on a small window.
+const PANEL_MARGIN: f32 = 24.0;
+/// Light enough that the app underneath stays readable: Settings changes it live.
+const BACKDROP_ALPHA: f32 = 0.35;
+/// Form fields stop at a comfortable reading width inside the wider panel.
+const FIELD_WIDTH: f32 = 460.0;
+
+/// Settings: a panel with its tabs across the top, over the app, which stays visible and shows
+/// each change as it is made. Escape or Done closes it.
 pub(super) fn settings_dialog<'a>(app: &'a GitApp, tokens: DesignTokens) -> Element<'a, Message> {
+    let reading = reading(&app.settings);
+    let title = text("Settings")
+        .font(reading.font)
+        .size(reading.size + 4.0)
+        .style(move |_| text::Style { color: Some(tokens.text_primary) });
+    let head = row![title, horizontal_space(), accent_button("Done", Message::CloseSettings, true, tokens, reading)]
+        .align_y(Alignment::Center)
+        .padding([12.0, 20.0]);
+    let body = match app.settings_tab {
+        SettingsTab::Appearance => appearance_tab(app, tokens, reading),
+        SettingsTab::Changes => changes_tab(app, tokens, reading),
+        SettingsTab::WorktreeTabs => worktree_tabs_tab(app, tokens, reading),
+        SettingsTab::Agents => agents_tab(app, tokens, reading),
+    };
+    let panel = column![
+        head,
+        tab_bar(app.settings_tab, tokens, reading),
+        hairline(tokens),
+        scrollable(container(body).padding([16.0, 20.0]).width(Length::Fill)).height(Length::Fill),
+    ]
+    .width(Length::Fill)
+    .height(Length::Fill);
+    let card = container(panel)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .max_width(PANEL_MAX_WIDTH)
+        .max_height(PANEL_MAX_HEIGHT)
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(Background::Color(tokens.bg_sidebar)),
+            text_color: Some(tokens.text_primary),
+            border: Border { color: tokens.border, width: 1.0, radius: 8.0.into() },
+            shadow: Shadow {
+                color: Color { a: 0.45, ..Color::BLACK },
+                offset: iced::Vector::new(0.0, 8.0),
+                blur_radius: 24.0,
+            },
+        });
+    container(card)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(PANEL_MARGIN)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(Background::Color(Color { a: BACKDROP_ALPHA, ..Color::BLACK })),
+            text_color: Some(tokens.text_primary),
+            border: Border::default(),
+            shadow: Shadow::default(),
+        })
+        .into()
+}
+
+/// The tabs, left to right; the one in front is underlined in the accent colour.
+fn tab_bar<'a>(current: SettingsTab, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let tabs = SettingsTab::ALL.into_iter().map(|tab| {
+        let on = tab == current;
+        let ink = if on { tokens.text_primary } else { tokens.text_secondary };
+        let underline = if on { tokens.accent_primary } else { Color::TRANSPARENT };
+        let name = text(tab.label()).font(reading.font).size(reading.size).style(move |_| text::Style { color: Some(ink) });
+        let marked = column![
+            container(name).padding([6.0, 12.0]),
+            container(horizontal_space().height(Length::Fixed(2.0))).width(Length::Fill).style(move |_theme: &Theme| {
+                container::Style { background: Some(Background::Color(underline)), ..container::Style::default() }
+            }),
+        ]
+        .width(Length::Shrink);
+        button(marked)
+            .padding(0)
+            .on_press(Message::SettingsTabChosen(tab))
+            .style(move |_theme, status| button::Style {
+                background: matches!(status, button::Status::Hovered).then_some(Background::Color(tokens.bg_raised)),
+                text_color: ink,
+                border: Border { radius: 4.0.into(), ..Border::default() },
+                shadow: Shadow::default(),
+            })
+            .into()
+    });
+    row(tabs).spacing(4).padding([0.0, 14.0]).into()
+}
+
+fn heading<'a>(value: &'static str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    text(value).font(reading.font).size(reading.size).style(move |_| text::Style { color: Some(tokens.text_secondary) }).into()
+}
+
+fn note<'a>(value: &'static str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    text(value)
+        .font(reading.font)
+        .size((reading.size - 2.0).max(11.0))
+        .style(move |_| text::Style { color: Some(tokens.text_muted) })
+        .into()
+}
+
+fn form(items: Vec<Element<'_, Message>>) -> Element<'_, Message> {
+    iced::widget::Column::with_children(items).spacing(10).width(Length::Fixed(FIELD_WIDTH)).into()
+}
+
+fn appearance_tab<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let settings = &app.settings;
-    let reading = reading(settings);
-    let selected = UI_FONTS
-        .iter()
-        .copied()
-        .find(|font| *font == settings.ui_font);
-    let size = settings
-        .ui_size
-        .clamp(AppSettings::MIN_UI_SIZE, AppSettings::MAX_UI_SIZE);
-    let card = column![
-        text("Settings")
-            .font(reading.font)
-            .size(reading.size + 4.0)
-            .style(move |_| text::Style {
-                color: Some(tokens.text_primary),
-            }),
-        text("Appearance")
-            .font(reading.font)
-            .size(reading.size)
-            .style(move |_| text::Style {
-                color: Some(tokens.accent_primary),
-            }),
-        text("Font")
-            .font(reading.font)
-            .size(reading.size)
-            .style(move |_| text::Style {
-                color: Some(tokens.text_secondary),
-            }),
-        pick_list(UI_FONTS, selected, |font| Message::UiFontChosen(
-            font.to_string()
-        ))
-        .width(Length::Fill),
+    let selected = UI_FONTS.iter().copied().find(|font| *font == settings.ui_font);
+    let size = settings.ui_size.clamp(AppSettings::MIN_UI_SIZE, AppSettings::MAX_UI_SIZE);
+    form(vec![
+        heading("Font", tokens, reading),
+        pick_list(UI_FONTS, selected, |font| Message::UiFontChosen(font.to_string())).text_size(reading.size).width(Length::Fill).into(),
         row![
-            text("Size")
-                .font(reading.font)
-                .size(reading.size)
-                .style(move |_| text::Style {
-                    color: Some(tokens.text_secondary),
-                }),
-            slider(
-                AppSettings::MIN_UI_SIZE..=AppSettings::MAX_UI_SIZE,
-                size,
-                Message::UiSizeChosen
-            ),
-            text(size.to_string())
-                .font(reading.mono)
-                .size(reading.size)
-                .style(move |_| text::Style {
-                    color: Some(tokens.text_primary),
-                }),
+            heading("Size", tokens, reading),
+            slider(AppSettings::MIN_UI_SIZE..=AppSettings::MAX_UI_SIZE, size, Message::UiSizeChosen),
+            text(size.to_string()).font(reading.mono).size(reading.size).style(move |_| text::Style { color: Some(tokens.text_primary) }),
         ]
         .spacing(12)
-        .align_y(Alignment::Center),
-        text("Header mark")
+        .align_y(Alignment::Center)
+        .into(),
+        heading("Header mark", tokens, reading),
+        pick_list(MARK_CHOICES, Some(MarkChoice(settings.header_mark)), |choice| Message::HeaderMarkChosen(choice.0))
+            .text_size(reading.size)
+            .width(Length::Fill)
+            .into(),
+    ])
+}
+
+fn changes_tab<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    form(vec![
+        checkbox("Show unversioned files", app.settings.show_untracked)
+            .on_toggle(Message::ShowUntrackedChanged)
+            .text_size(reading.size)
             .font(reading.font)
-            .size(reading.size)
-            .style(move |_| text::Style {
-                color: Some(tokens.text_secondary),
-            }),
-        pick_list(
-            MARK_CHOICES,
-            Some(MarkChoice(settings.header_mark)),
-            |choice| Message::HeaderMarkChosen(choice.0),
-        )
-        .width(Length::Fill),
-        text("Agents and Models")
-            .font(reading.font)
-            .size(reading.size)
-            .style(move |_| text::Style {
-                color: Some(tokens.accent_primary),
-            }),
-        text("Kilo API key")
-            .font(reading.font)
-            .size(reading.size)
-            .style(move |_| text::Style {
-                color: Some(tokens.text_secondary),
-            }),
-        text("From kilo.ai → API keys. Used by Suggest commit message.")
-            .font(reading.font)
-            .size((reading.size - 2.0).max(11.0))
-            .style(move |_| text::Style {
-                color: Some(tokens.text_muted),
-            }),
+            .into(),
+        note(
+            "When off, the changes list leaves Unversioned Files out and says how many it hid. \
+             Select all, Shift-click and the arrow keys skip them. The Hide and Show links in the \
+             list switch the same setting.",
+            tokens,
+            reading,
+        ),
+    ])
+}
+
+fn worktree_tabs_tab<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    form(vec![
+        heading("Keep when leaving a tab", tokens, reading),
+        pick_list(RETENTION_CHOICES, Some(RetentionChoice(app.settings.worktree_tab_retention)), |choice| {
+            Message::WorktreeRetentionChosen(choice.0)
+        })
+        .text_size(reading.size)
+        .width(Length::Fill)
+        .into(),
+    ])
+}
+
+fn agents_tab<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let settings = &app.settings;
+    let mut items = vec![
+        heading("Kilo API key", tokens, reading),
+        note("From kilo.ai → API keys. Used by Suggest commit message.", tokens, reading),
         text_input("Paste your Kilo API key", &settings.agent_token)
             .secure(true)
             .on_input(Message::AgentTokenChanged)
             .padding(6)
             .width(Length::Fill)
-            .style(field_style(tokens)),
-        text("Model")
-            .font(reading.font)
-            .size(reading.size)
-            .style(move |_| text::Style {
-                color: Some(tokens.text_secondary),
-            }),
+            .style(field_style(tokens))
+            .into(),
+        heading("Model", tokens, reading),
         pick_list(
             model_choices(app),
-            model_choices(app)
-                .into_iter()
-                .find(|model| model == &settings.agent_model),
+            model_choices(app).into_iter().find(|model| model == &settings.agent_model),
             Message::AgentModelChosen,
         )
-        .width(Length::Fill),
-        command_button(
-            "Load models",
-            Message::RefreshAgentModels,
-            !app.agent_busy,
-            tokens,
-            reading,
-        ),
-        text("Worktree Tabs")
-            .font(reading.font)
-            .size(reading.size)
-            .style(move |_| text::Style {
-                color: Some(tokens.accent_primary),
-            }),
-        text("Keep when leaving a tab")
-            .font(reading.font)
-            .size(reading.size)
-            .style(move |_| text::Style {
-                color: Some(tokens.text_secondary),
-            }),
-        pick_list(
-            RETENTION_CHOICES,
-            Some(RetentionChoice(settings.worktree_tab_retention)),
-            |choice| Message::WorktreeRetentionChosen(choice.0),
-        )
-        .width(Length::Fill),
-        accent_button("Close", Message::CloseSettings, true, tokens, reading),
-    ]
-    .spacing(12)
-    .padding(20)
-    .width(Length::Fixed(420.0));
-
-    let mut card = card;
+        .text_size(reading.size)
+        .width(Length::Fill)
+        .into(),
+        command_button("Load models", Message::RefreshAgentModels, !app.agent_busy, tokens, reading),
+    ];
     if let Some(error) = &app.agent_models_error {
-        card = card.push(
+        items.push(
             text(error.clone())
                 .font(reading.font)
                 .size(reading.size)
-                .style(move |_| text::Style {
-                    color: Some(tokens.accent_primary),
-                }),
+                .style(move |_| text::Style { color: Some(tokens.accent_primary) })
+                .into(),
         );
     }
-
-    container(
-        container(card).style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(tokens.bg_sidebar)),
-            text_color: Some(tokens.text_primary),
-            border: Border {
-                color: tokens.border,
-                width: 1.0,
-                radius: 6.0.into(),
-            },
-            shadow: Shadow::default(),
-        }),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .center_x(Length::Fill)
-    .center_y(Length::Fill)
-    .style(move |_theme: &Theme| container::Style {
-        background: Some(Background::Color(tokens.bg_app)),
-        text_color: Some(tokens.text_primary),
-        border: Border::default(),
-        shadow: Shadow::default(),
-    })
-    .into()
+    form(items)
 }
 
 fn model_choices(app: &GitApp) -> Vec<String> {

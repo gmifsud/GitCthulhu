@@ -331,6 +331,26 @@ pub struct WorkspaceTabs {
     pub active: String,
 }
 
+/// History column widths the user dragged to, in px. `None` is automatic: Refs and Graph fit the
+/// rows in view, Description fills what is left, and the rest have a standard width. A
+/// double-click on a column's edge goes back to that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HistoryColumnWidths {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refs: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub graph: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub date: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<u16>,
+}
+
 /// User-defined settings for the application.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppSettings {
@@ -358,6 +378,11 @@ pub struct AppSettings {
     pub repositories_pinned: bool,
     /// The tabs each repository had open when it was last on screen, one entry per repository.
     pub workspace_tabs: Vec<WorkspaceTabs>,
+    /// The changes list shows Unversioned Files (true), or leaves them out and says how many
+    /// it left out. Under Settings → Changes, and on the changes toolbar.
+    pub show_untracked: bool,
+    /// Widths of the history columns the user dragged.
+    pub history_columns: HistoryColumnWidths,
 }
 
 impl AppSettings {
@@ -530,6 +555,8 @@ impl Default for AppSettings {
             header_mark: HeaderMark::default(),
             repositories_pinned: true,
             workspace_tabs: Vec::new(),
+            show_untracked: true,
+            history_columns: HistoryColumnWidths::default(),
         }
     }
 }

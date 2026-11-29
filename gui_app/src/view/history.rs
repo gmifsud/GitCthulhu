@@ -4,7 +4,7 @@
 //! is cut there, but shown whole on hover, and every name is in the row's right-click menu.
 //! The top-bar search narrows the table to matching loaded commits.
 
-use crate::app::{GitApp, Message};
+use crate::app::{GitApp, HistoryColumn, Message};
 use crate::commit_graph::{graph_rows, graph_width, lane_colour, row_inks, GraphCell, GraphRow, LeaderLine, NodeMark, RowInks, ROW_HEIGHT};
 use crate::worktree_ink::WorktreeInks;
 use crate::context_menu::ContextTarget;
@@ -15,7 +15,7 @@ use crate::selection::{short_hash, Selection};
 use crate::session::{same_path, WorktreeSession};
 use crate::wip::WipRow;
 use crate::theme::DesignTokens;
-use crate::history_index::{Columns, AUTHOR_WIDTH, COL_GAP, HASH_WIDTH, WHEN_WIDTH};
+use crate::history_index::{Columns, COL_GAP};
 use core_domain::{Commit, DagNode};
 use iced::widget::button::Status;
 use iced::widget::text::Wrapping;
@@ -30,11 +30,16 @@ use super::chrome::{glyph, panel_style, Reading};
 use crate::dates::log_datetime;
 use crate::icons::Icon;
 
-/// Zed's graph column: never narrower than this, however few the lanes.
-const MIN_GRAPH_COL_WIDTH: f32 = 160.0;
-/// Fifteen lanes. Wider histories clip at the right edge of the graph instead of taking the
-/// Description column: the subject is what is read, lanes beyond that rarely are.
+/// The graph column fits its lanes; this is enough for one lane and the "Graph" heading.
+pub(crate) const MIN_GRAPH_COL_WIDTH: f32 = 48.0;
+/// Fifteen lanes. A fitted graph wider than this clips at its right edge instead of taking the
+/// Description column: the subject is what is read, lanes beyond that rarely are. Dragging
+/// the column's edge can go past it.
 const MAX_GRAPH_COL_WIDTH: f32 = 306.0;
+/// The widest a dragged column may get.
+pub(crate) const MAX_DRAGGED_COLUMN: f32 = 1_600.0;
+/// How far left of a resizable column's edge the edge can be grabbed.
+const GRAB_WIDTH: f32 = 6.0;
 /// Inside every cell, left and right of its text.
 const CELL_PAD: f32 = 6.0;
 const HEADER_SIZE: f32 = 11.0;
@@ -66,7 +71,7 @@ pub(super) fn history_pane<'a>(
     reading: Reading,
 ) -> Element<'a, Message> {
     // The table is laid out for the width it really has: rows are as tall as their wrapped
-    // text, and columns step aside when the pane is narrow.
+    // text, and the columns scroll sideways when the pane is narrow.
     let selection = selection.clone();
     iced::widget::responsive(move |size| history_table(app, &selection, size.width, tokens, reading)).into()
 }
@@ -82,14 +87,11 @@ pub(super) fn history_table<'a>(
     // The history's own scrollbar stands beside the list, so the rows are that much narrower.
     let width = (width - BAR_WIDTH).max(0.0);
     // Rebuild the row index only when what it depends on changed: never for a mouse move,
-    // a hover or a scroll. This is what keeps a long history fast.
-    // Rows are measured at the width rounded down to a step, so dragging a divider rebuilds
-    // the index every step, not every pixel. Narrower than real is safe: text fits.
-    let measured_width = (width / WIDTH_STEP).floor() * WIDTH_STEP;
-    let key = index_key(app, session, measured_width, reading);
+    // a hover, a scroll or a resize. This is what keeps a long history fast.
+    let key = index_key(app, session, reading);
     let stale = session.history_index.borrow().as_ref().is_none_or(|index| index.key != key);
     if stale {
-        let index = build_index(app, session, key, measured_width, reading);
+        let index = build_index(app, session, key, reading);
         *session.history_layout.borrow_mut() = crate::session::HistoryLayout {
             rows: index.rows.iter().map(|row| (row.commit_id.clone(), PREAMBLE_HEIGHT + row.top)).collect(),
         };
@@ -111,13 +113,25 @@ pub(super) fn history_table<'a>(
         scroll - PREAMBLE_HEIGHT - OVERSCAN_PX,
         scroll + viewport + OVERSCAN_PX,
     );
-    // One width for the whole list, so the columns never shift as it scrolls.
-    let graph_w = index.graph_width;
-    let columns = index.columns;
-    // What the subjects have to fit in, to end the long ones with "…".
-    let subject_room = columns.description_width(width - LIST_PAD_X * 2.0 - graph_w) - CELL_PAD * 2.0;
+    // Graph and Refs fit the rows from the top down to the bottom of the view, unless the user
+    // dragged a column's edge: then that width holds. Fitted columns widen as busier history
+    // scrolls in and never narrow while scrolling down, so they do not flicker.
+    let fit = index.fit_down_to(last);
+    // The working-changes rows sit above the commits, so their labels count too.
+    let wip_rows = app.wip_rows();
+    let wip_need = wip_rows.iter().map(|wip| wip_refs_need(wip, reading)).fold(0.0, f32::max);
+    let fit = crate::history_index::ColumnFit {
+        graph: fit.graph.clamp(MIN_GRAPH_COL_WIDTH, MAX_GRAPH_COL_WIDTH),
+        refs: fit.refs.max(wip_need).clamp(crate::history_index::MIN_REFS_WIDTH, crate::history_index::MAX_REFS_WIDTH),
+    };
+    let space = width - LIST_PAD_X * 2.0;
+    let columns = Columns::for_space(space, fit, &app.settings.history_columns);
+    let graph_w = columns.graph;
+    // Half a pixel of slack, so rounding never calls for a scrollbar.
+    let overflows = columns.total() > space + 0.5;
+    let content_width = columns.total().max(space) + LIST_PAD_X * 2.0;
 
-    let mut commit_rows = column![column_headers(graph_w, columns, tokens, reading)].width(Length::Fill);
+    let mut commit_rows = column![].width(Length::Fill);
     if let Some(name) = &index.filter {
         commit_rows = commit_rows.push(filter_summary(name, index.filter_unloaded, index.shown, tokens, reading));
     }
@@ -125,7 +139,6 @@ pub(super) fn history_table<'a>(
         commit_rows = commit_rows.push(search_summary(index.rows.len(), session.state.dag_nodes.len(), tokens, reading));
     }
 
-    let wip_rows = app.wip_rows();
     let inspecting = app.inspected_path().is_some();
     let worktree_inks = WorktreeInks::for_catalogue(&app.worktree_catalogue);
     for wip in &wip_rows {
@@ -151,9 +164,9 @@ pub(super) fn history_table<'a>(
                 && !inspecting
                 && matches!(selection, Selection::Branch { current: true, .. } | Selection::File { .. }));
         let line = button(history_row(
-            wip_refs_cell(wip, worktree_inks.colour(&wip.path), columns.refs_width, tokens, reading),
+            wip_refs_cell(wip, worktree_inks.colour(&wip.path), columns.refs, tokens, reading),
             graph_cell_empty(graph_w),
-            wip_summary(wip, tokens, reading),
+            wip_summary(wip, columns.description, tokens, reading),
             "",
             "",
             "",
@@ -191,12 +204,12 @@ pub(super) fn history_table<'a>(
         let line = row.inks.dot.unwrap_or_else(|| lane_colour(row.graph.lane));
         let leader = (!row.pills.is_empty()).then_some(Color { a: LEADER_ALPHA, ..tokens.text_muted });
         let label = history_row(
-            refs_cell(app, row, line, leader, &worktree_inks, columns.refs_width, tokens, reading),
+            refs_cell(app, row, line, leader, &worktree_inks, columns.refs, tokens, reading),
             canvas(GraphCell { row: row.graph.clone(), mark, inks: row.inks.clone(), leader })
                 .width(Length::Fixed(graph_w))
                 .height(Length::Fixed(row.height))
                 .into(),
-            description_cell(&row.subject, subject_room, tokens, reading),
+            description_cell(&row.subject, columns.description, tokens, reading),
             &row.author,
             &age,
             short_hash(&row.commit_id),
@@ -258,45 +271,71 @@ pub(super) fn history_table<'a>(
                 .style(move |_| text::Style { color: Some(tokens.text_muted) }),
         );
     }
-    // Everything in the list: the headers, the rows, and the list's own padding.
-    let content = PREAMBLE_HEIGHT + index.total + LIST_PAD_Y * 2.0;
+    // Everything in the list: the rows, the list's own padding, and room for the sideways bar,
+    // which lies over the bottom of the view.
+    let side_bar = if overflows { SIDE_BAR } else { 0.0 };
+    let content = PREAMBLE_HEIGHT + index.total + LIST_PAD_Y * 2.0 + side_bar;
     drop(guard);
 
     // iced's thumb shrinks to a hairline on a long history, so it is hidden (no width) and
-    // the bar beside the list is the one to grab. The wheel and the keys still scroll the list.
-    let list = scrollable(commit_rows.padding([LIST_PAD_Y, LIST_PAD_X]))
-        .id(scrollable::Id::new(crate::app::HISTORY_SCROLL_ID))
-        .direction(Direction::Vertical(Scrollbar::new().width(0).scroller_width(0)))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .on_scroll(|viewport| Message::HistoryScrolled {
-            offset: viewport.absolute_offset().y,
-            height: viewport.bounds().height,
-            content: viewport.content_bounds().height,
-        });
-    let bar = canvas(HistoryScrollbar { content, scroll, tokens })
-        .width(Length::Fixed(BAR_WIDTH))
-        .height(Length::Fill);
+    // the bar beside the list is the one to grab. The wheel and the keys still scroll the list,
+    // and Shift with the wheel goes sideways.
+    let list = scrollable::Scrollable::with_direction(
+        commit_rows
+            .padding(iced::Padding {
+                top: LIST_PAD_Y,
+                bottom: LIST_PAD_Y + side_bar,
+                left: LIST_PAD_X,
+                right: LIST_PAD_X,
+            })
+            .width(Length::Fixed(content_width)),
+        Direction::Both {
+            vertical: Scrollbar::new().width(0).scroller_width(0),
+            horizontal: Scrollbar::new().width(side_bar).scroller_width(side_bar),
+        },
+    )
+    .id(scrollable::Id::new(crate::app::HISTORY_SCROLL_ID))
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .on_scroll(move |viewport| Message::HistoryScrolled {
+        x: viewport.absolute_offset().x,
+        offset: viewport.absolute_offset().y,
+        // The bar hides what is under it: a row there is not in view.
+        height: viewport.bounds().height - side_bar,
+        content: viewport.content_bounds().height,
+    });
+    // The headings stay put while the rows scroll, so a column can be sized anywhere in the
+    // history. Sideways they go where the list went; a list that now fits has nowhere to go.
+    let x = app.history_x.min(content_width - width).max(0.0);
+    let headings = container(column_headers(columns, x, tokens, reading)).padding([0.0, LIST_PAD_X]).clip(true);
+    let table = column![headings, list].width(Length::Fill).height(Length::Fill);
+    // Beside the rows only: level with the list, not with the headings or the sideways bar.
+    let bar = column![
+        Space::with_height(Length::Fixed(HEADER_HEIGHT)),
+        canvas(HistoryScrollbar { content, scroll, tokens }).width(Length::Fixed(BAR_WIDTH)).height(Length::Fill),
+        Space::with_height(Length::Fixed(side_bar)),
+    ]
+    .width(Length::Fixed(BAR_WIDTH));
 
-    container(row![list, bar])
+    container(row![table, bar])
     .width(Length::Fill)
     .height(Length::Fill)
     .style(move |_theme: &Theme| panel_style(tokens, false))
     .into()
 }
 
+/// Thickness of the bar that scrolls the columns sideways, shown only when they do not fit.
+const SIDE_BAR: f32 = 10.0;
+
 /// Padding above and below the list inside its scrollable.
 const LIST_PAD_Y: f32 = 2.0;
 
-/// Width step the row index is measured at.
-const WIDTH_STEP: f32 = 24.0;
-
-/// Height of what sits above the commit rows: the column headers. Summaries and WIP rows add
-/// a little more, which the overscan margin covers.
-const PREAMBLE_HEIGHT: f32 = HEADER_HEIGHT + 4.0;
+/// Height of what sits above the commit rows in the list. Summaries and WIP rows add a little
+/// more, which the overscan margin covers. The headings are not in the list.
+const PREAMBLE_HEIGHT: f32 = LIST_PAD_Y;
 
 /// What the index for this view depends on.
-fn index_key(app: &GitApp, session: &WorktreeSession, width: f32, reading: Reading) -> crate::history_index::IndexKey {
+fn index_key(app: &GitApp, session: &WorktreeSession, reading: Reading) -> crate::history_index::IndexKey {
     let head_counts = session
         .state
         .branches
@@ -305,7 +344,6 @@ fn index_key(app: &GitApp, session: &WorktreeSession, width: f32, reading: Readi
         .map(|branch| session.branch_counts(branch));
     crate::history_index::IndexKey {
         generation: session.history_generation,
-        width_px: width.max(0.0) as u32,
         size_tenths: (reading.size * 10.0) as u32,
         query: app.history_query.trim().to_string(),
         author: session.author_filter.clone(),
@@ -321,8 +359,7 @@ fn build_index(
     app: &GitApp,
     session: &WorktreeSession,
     key: crate::history_index::IndexKey,
-    width: f32,
-    _reading: Reading,
+    reading: Reading,
 ) -> crate::history_index::HistoryIndex {
     let focus = session.focus_current_branch;
     let head_tip = session_head_tip(
@@ -385,13 +422,6 @@ fn build_index(
     } else {
         shown_nodes.iter().zip(rows).collect()
     };
-    let graph_w = if narrowing {
-        MIN_GRAPH_COL_WIDTH
-    } else {
-        graph_width(&table.iter().map(|(_, row)| row.clone()).collect::<Vec<_>>())
-            .clamp(MIN_GRAPH_COL_WIDTH, MAX_GRAPH_COL_WIDTH)
-    };
-    let columns = crate::history_index::Columns::for_width(width - LIST_PAD_X * 2.0 - graph_w);
 
     // Refs grouped by the commit they point at, once: looking each row up in every branch
     // was the other half of the slowness with a thousand remote branches.
@@ -451,6 +481,12 @@ fn build_index(
     for (row, ink) in out.iter_mut().zip(row_inks(&graphs, &tip_colours)) {
         row.inks = ink;
     }
+    // What each row needs of the Graph and Refs columns, measured once here, so the view can
+    // fit both to the rows it draws. A search's rows are not joined up: one lane is enough.
+    let fit = crate::history_index::running_fit(out.iter().map(|row| crate::history_index::ColumnFit {
+        graph: if narrowing { 0.0 } else { graph_width(std::slice::from_ref(&row.graph)) },
+        refs: refs_need(&row.pills, reading),
+    }));
     crate::history_index::HistoryIndex {
         key,
         rows: out,
@@ -459,9 +495,22 @@ fn build_index(
         filter_unloaded,
         shown: shown_nodes.len(),
         narrowing,
-        columns,
-        graph_width: graph_w,
+        fit,
     }
+}
+
+/// What the Refs column needs to show a row's first ref whole, with its "+n" chip and a
+/// stretch of leader line. A row without refs needs nothing.
+fn refs_need(pills: &[RefPill], reading: Reading) -> f32 {
+    let Some(first) = pills.first() else {
+        return 0.0;
+    };
+    let size = pill_size(reading);
+    let label = crate::text_measure::width(&pill_label(first), reading.mono, size);
+    let pill = size + PILL_MARK_GAP + PILL_PAD_X * 2.0 + 2.0 + label;
+    let others = pills.len() - 1;
+    let more = if others > 0 { more_width(others, reading) + PILL_GAP } else { 0.0 };
+    CELL_PAD + pill + more + LEADER_MIN
 }
 
 /// A thin vertical line between two columns, as in Zed. Rows touch, so it runs unbroken.
@@ -493,13 +542,13 @@ fn plain_cell<'a>(value: &str, width: f32, tokens: DesignTokens, reading: Readin
 }
 
 /// The short hash, with an up arrow before it when the commit is on no remote yet. The cell
-/// keeps [`HASH_WIDTH`] either way: the arrow takes room from the hash's own.
-fn hash_cell<'a>(hash: &str, unpushed: bool, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+/// is `width` wide either way: the arrow takes room from the hash's own.
+fn hash_cell<'a>(hash: &str, unpushed: bool, width: f32, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     if !unpushed {
-        return plain_cell(hash, HASH_WIDTH, tokens, reading);
+        return plain_cell(hash, width, tokens, reading);
     }
     let arrow_width = reading.size;
-    let room = HASH_WIDTH - CELL_PAD * 2.0 - arrow_width;
+    let room = width - CELL_PAD * 2.0 - arrow_width;
     container(
         row![
             container(
@@ -518,7 +567,7 @@ fn hash_cell<'a>(hash: &str, unpushed: bool, tokens: DesignTokens, reading: Read
         ]
         .align_y(Alignment::Center),
     )
-    .width(Length::Fixed(HASH_WIDTH))
+    .width(Length::Fixed(width))
     .height(Length::Fill)
     .padding([0.0, CELL_PAD])
     .align_y(Alignment::Center)
@@ -527,9 +576,9 @@ fn hash_cell<'a>(hash: &str, unpushed: bool, tokens: DesignTokens, reading: Read
 }
 
 /// The author with Zed's avatar mark before the name.
-fn author_cell<'a>(author: &str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+fn author_cell<'a>(author: &str, width: f32, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let mark = (reading.size - 1.0).max(10.0);
-    let room = AUTHOR_WIDTH - CELL_PAD * 2.0 - mark - AUTHOR_MARK_GAP;
+    let room = width - CELL_PAD * 2.0 - mark - AUTHOR_MARK_GAP;
     container(
         row![
             glyph(Icon::Account, mark, tokens.text_muted, &reading),
@@ -542,7 +591,7 @@ fn author_cell<'a>(author: &str, tokens: DesignTokens, reading: Reading) -> Elem
         .spacing(AUTHOR_MARK_GAP)
         .align_y(Alignment::Center),
     )
-    .width(Length::Fixed(AUTHOR_WIDTH))
+    .width(Length::Fixed(width))
     .height(Length::Fill)
     .padding([0.0, CELL_PAD])
     .align_y(Alignment::Center)
@@ -570,38 +619,73 @@ fn history_row<'a>(
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
-    let mut line = row![refs, divider(tokens), graph, divider(tokens), description];
-    if columns.when {
-        line = line.push(divider(tokens)).push(plain_cell(when, WHEN_WIDTH, tokens, reading));
-    }
-    if columns.author {
-        line = line.push(divider(tokens)).push(author_cell(author, tokens, reading));
-    }
-    if columns.hash {
-        line = line.push(divider(tokens)).push(hash_cell(hash, unpushed, tokens, reading));
-    }
-    line.height(height).align_y(Alignment::Center).width(Length::Fill).into()
+    row![
+        refs,
+        divider(tokens),
+        graph,
+        divider(tokens),
+        description,
+        divider(tokens),
+        plain_cell(when, columns.when, tokens, reading),
+        divider(tokens),
+        author_cell(author, columns.author, tokens, reading),
+        divider(tokens),
+        hash_cell(hash, unpushed, columns.hash, tokens, reading),
+    ]
+    .height(height)
+    .align_y(Alignment::Center)
+    .width(Length::Fill)
+    .into()
 }
 
-/// Mirrors [`history_row`] cell for cell, so every title sits over its column.
-fn column_headers<'a>(graph_w: f32, columns: Columns, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    let mut line = row![
-        header_cell("Refs", Length::Fixed(columns.refs_width), tokens, reading),
-        divider(tokens),
-        header_cell("Graph", Length::Fixed(graph_w), tokens, reading),
-        divider(tokens),
-        header_cell("Description", Length::Fill, tokens, reading),
-    ];
-    if columns.when {
-        line = line.push(divider(tokens)).push(header_cell("Date (UTC)", Length::Fixed(WHEN_WIDTH), tokens, reading));
+/// Mirrors [`history_row`] cell for cell, so every title sits over its column. The first `x` px
+/// are scrolled out of view: a heading wholly inside them is left out, and the one they cut
+/// through keeps only its visible part, title included.
+fn column_headers<'a>(columns: Columns, x: f32, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let mut line = iced::widget::Row::new();
+    for (column, shown) in visible_headings(&columns, x) {
+        if shown > 0.0 {
+            line = line.push(resizable_header(column, columns, shown, tokens, reading));
+        }
+        // A divider is a pixel wide: it goes with the heading it ends.
+        if column != HistoryColumn::Commit {
+            line = line.push(divider(tokens));
+        }
     }
-    if columns.author {
-        line = line.push(divider(tokens)).push(header_cell("Author", Length::Fixed(AUTHOR_WIDTH), tokens, reading));
-    }
-    if columns.hash {
-        line = line.push(divider(tokens)).push(header_cell("Commit", Length::Fixed(HASH_WIDTH), tokens, reading));
-    }
-    line.height(Length::Fixed(HEADER_HEIGHT)).align_y(Alignment::Center).width(Length::Fill).into()
+    line.height(Length::Fixed(HEADER_HEIGHT)).align_y(Alignment::Center).into()
+}
+
+/// The columns still in view once `x` px are scrolled away, each with the width left of it.
+fn visible_headings(columns: &Columns, x: f32) -> Vec<(HistoryColumn, f32)> {
+    let mut left = 0.0;
+    HistoryColumn::ALL
+        .into_iter()
+        .filter_map(|column| {
+            let right = left + column.width_in(columns);
+            let shown = right - left.max(x);
+            left = right + COL_GAP;
+            (shown > -COL_GAP).then_some((column, shown.max(0.0)))
+        })
+        .collect()
+}
+
+/// A heading whose right edge can be dragged to size the column, and double-clicked to fit it
+/// to its rows again. The grab strip is the last few px of the heading, so the rows' dividers
+/// still line up with the heading's.
+fn resizable_header<'a>(
+    column: HistoryColumn,
+    drawn: Columns,
+    shown: f32,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
+    let grab_width = GRAB_WIDTH.min(shown);
+    let grab = mouse_area(Space::new(Length::Fixed(grab_width), Length::Fixed(HEADER_HEIGHT)))
+        .on_press(Message::HistoryColumnPressed { column, drawn })
+        .interaction(iced::mouse::Interaction::ResizingHorizontally);
+    row![header_cell(column.title(), Length::Fixed(shown - grab_width), tokens, reading), grab]
+        .width(Length::Fixed(shown))
+        .into()
 }
 
 fn header_cell<'a>(
@@ -635,15 +719,15 @@ fn graph_cell_empty(graph_w: f32) -> Element<'static, Message> {
 }
 
 /// The subject, on one line, ended with "…" when it does not fit; whole in the Inspector.
-fn description_cell<'a>(subject: &str, room: f32, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+fn description_cell<'a>(subject: &str, width: f32, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     container(
-        text(crate::text_measure::ellipsize(subject, reading.font, reading.size, room))
+        text(crate::text_measure::ellipsize(subject, reading.font, reading.size, width - CELL_PAD * 2.0))
             .font(reading.font)
             .size(reading.size)
             .wrapping(Wrapping::None)
             .style(move |_| text::Style { color: Some(tokens.text_primary) }),
     )
-    .width(Length::Fill)
+    .width(Length::Fixed(width))
     .height(Length::Fill)
     .padding([0.0, CELL_PAD])
     .align_y(Alignment::Center)
@@ -820,6 +904,13 @@ fn ref_names_at<'s>(commit_id: &str, session: &'s WorktreeSession) -> Vec<&'s st
 /// A worktree's working changes, in the Refs column: the outlined pill with the edit mark, in
 /// the worktree's colour, so it cannot pass for a branch or tag. Cut at the column's edge if
 /// it must be; the row's hover text names the worktree and its folder whole.
+/// What the Refs column needs to show a WIP row's label whole: the same room
+/// [`wip_refs_cell`] gives its text, plus the label.
+fn wip_refs_need(wip: &WipRow, reading: Reading) -> f32 {
+    let size = pill_size(reading);
+    CELL_PAD * 2.0 + size + PILL_MARK_GAP + PILL_PAD_X * 2.0 + 2.0 + crate::text_measure::width(&wip.label, reading.mono, size)
+}
+
 fn wip_refs_cell<'a>(wip: &WipRow, worktree: Color, width: f32, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let size = pill_size(reading);
     let text_room = width - CELL_PAD * 2.0 - size - PILL_MARK_GAP - PILL_PAD_X * 2.0 - 2.0;
@@ -854,7 +945,7 @@ fn wip_refs_cell<'a>(wip: &WipRow, worktree: Color, width: f32, tokens: DesignTo
 }
 
 /// "Uncommitted changes · 78 files · active", in the Description column of a WIP row.
-fn wip_summary<'a>(wip: &WipRow, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+fn wip_summary<'a>(wip: &WipRow, width: f32, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let files = if wip.changes == 1 { "1 file".to_string() } else { format!("{} files", wip.changes) };
     let active = if wip.active { " · active" } else { "" };
     container(
@@ -864,7 +955,7 @@ fn wip_summary<'a>(wip: &WipRow, tokens: DesignTokens, reading: Reading) -> Elem
             .wrapping(Wrapping::None)
             .style(move |_| text::Style { color: Some(tokens.text_muted) }),
     )
-    .width(Length::Fill)
+    .width(Length::Fixed(width))
     .height(Length::Fixed(ROW_HEIGHT))
     .padding([0.0, CELL_PAD])
     .align_y(Alignment::Center)
@@ -918,12 +1009,13 @@ fn pill_target(pill: &RefPill, commit_id: &str) -> ContextTarget {
 /// "✓ HEAD → name"; a worktree keeps its own mark, a tag its tag.
 fn ref_pill<'a>(pill: &RefPill, lane: Color, room: f32, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let size = pill_size(reading);
-    let (mark, label, ink) = match pill.kind {
-        RefPillKind::Head => (Icon::Check, format!("HEAD → {}", pill.label), lane),
-        RefPillKind::Worktree => (Icon::Worktree, pill.label.clone(), tokens.text_primary),
-        RefPillKind::Tag => (Icon::Tag, pill.label.clone(), tokens.text_primary),
-        RefPillKind::Local | RefPillKind::Remote => (Icon::Branch, pill.label.clone(), tokens.text_primary),
+    let (mark, ink) = match pill.kind {
+        RefPillKind::Head => (Icon::Check, lane),
+        RefPillKind::Worktree => (Icon::Worktree, tokens.text_primary),
+        RefPillKind::Tag => (Icon::Tag, tokens.text_primary),
+        RefPillKind::Local | RefPillKind::Remote => (Icon::Branch, tokens.text_primary),
     };
+    let label = pill_label(pill);
     let text_room = room - size - PILL_MARK_GAP - PILL_PAD_X * 2.0 - 2.0;
     container(
         row![
@@ -951,6 +1043,14 @@ fn ref_pill<'a>(pill: &RefPill, lane: Color, room: f32, tokens: DesignTokens, re
 
 /// Between a pill's mark and its name.
 const PILL_MARK_GAP: f32 = 4.0;
+
+/// The text a pill shows, before it is cut to fit.
+fn pill_label(pill: &RefPill) -> String {
+    match pill.kind {
+        RefPillKind::Head => format!("HEAD → {}", pill.label),
+        _ => pill.label.clone(),
+    }
+}
 
 fn node_mark_for(pills: &[RefPill]) -> NodeMark {
     match primary_node_kind(pills) {
@@ -993,6 +1093,38 @@ mod measured_rows_tests {
     }
 
     #[test]
+    fn headings_scrolled_out_of_view_go_and_the_one_cut_through_keeps_its_visible_part() {
+        use HistoryColumn::*;
+        let columns = Columns { refs: 100.0, graph: 50.0, description: 240.0, when: 128.0, author: 110.0, hash: 76.0 };
+        let names = |x| visible_headings(&columns, x).into_iter().map(|(column, _)| column).collect::<Vec<_>>();
+
+        assert_eq!(names(0.0), HistoryColumn::ALL.to_vec());
+        assert_eq!(visible_headings(&columns, 30.0)[0], (Refs, 70.0));
+        assert_eq!(visible_headings(&columns, 121.0)[0], (Graph, 30.0), "Refs and its divider are gone");
+        assert_eq!(names(160.0), vec![Description, Date, Author, Commit]);
+        // What is left is exactly the table less what was scrolled away, so titles stay over
+        // their columns.
+        for x in [0.0, 30.0, 121.0, 160.0, 400.0] {
+            let shown: f32 = visible_headings(&columns, x).iter().map(|(_, width)| width).sum();
+            let gaps = (visible_headings(&columns, x).len() - 1) as f32 * COL_GAP;
+            assert_eq!(shown + gaps, columns.total() - x, "scrolled {x}");
+        }
+    }
+
+    /// The window is built, so a widget nested in a way iced rejects fails here, not at launch.
+    #[test]
+    fn the_history_builds_at_any_width_whether_or_not_its_columns_fit() {
+        let mut app = GitApp::with_repo(std::sync::Arc::new(test_support::FakeGitRepository::ok()));
+        for width in [40.0, 640.0, 2_000.0] {
+            for sized in [None, Some(900)] {
+                app.settings.history_columns.description = sized;
+                let selection = Selection::Branch { name: "main".into(), current: true };
+                drop(history_table(&app, &selection, width, app.tokens, reading()));
+            }
+        }
+    }
+
+    #[test]
     fn a_pill_opens_the_menu_of_the_ref_it_names() {
         let at = "abcdef0";
         let mut pill = pill("feature/x");
@@ -1026,9 +1158,9 @@ mod measured_rows_tests {
             ],
         ));
         let session = app.session();
-        let index_key = index_key(&app, session, 1_200.0, reading());
+        let index_key = index_key(&app, session, reading());
 
-        let index = build_index(&app, session, index_key, 1_200.0, reading());
+        let index = build_index(&app, session, index_key, reading());
 
         let marked: Vec<(&str, bool)> = index.rows.iter().map(|row| (row.commit_id.as_str(), row.unpushed)).collect();
         assert_eq!(marked, vec![("abc1234", true), ("def5678", false)]);

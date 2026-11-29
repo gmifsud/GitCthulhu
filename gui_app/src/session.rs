@@ -447,18 +447,22 @@ impl WorktreeSession {
         marks
     }
 
-    /// Whether the changes filter shows `path` in `place`.
+    /// Whether the changes list shows `path` in `place`: the filter lets it through, and it is
+    /// not an Unversioned File while those are hidden (Settings → Changes).
     fn shows(&self, place: FileDisposition, path: &str) -> bool {
+        if place == FileDisposition::Untracked && !self.state.settings.show_untracked {
+            return false;
+        }
         let Some(status) = self.state.current_status.as_ref() else {
             return true;
         };
         crate::changes::filter_matches(&self.change_filter, path, place, status.kinds.of(place, path))
     }
 
-    /// Drops the marks, and the Shift anchor, that the filter now hides, so no action on the
-    /// selection can reach a file the user cannot see.
+    /// Drops the marks, and the Shift anchor, that the list now hides (the filter, or hidden
+    /// Unversioned Files), so no action on the selection can reach a file the user cannot see.
     pub(crate) fn drop_hidden_marks(&mut self) {
-        if !self.change_filter.is_active() {
+        if !self.change_filter.is_active() && self.state.settings.show_untracked {
             return;
         }
         let marks = std::mem::take(&mut self.marked_files);

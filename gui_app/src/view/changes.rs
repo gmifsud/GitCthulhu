@@ -233,16 +233,48 @@ fn wip_file_sections<'a>(
             if !status.conflicted_files.is_empty() {
                 sections_col = sections_col.push(conflict_section(app, status, tokens, reading));
             }
-            let sections = change_sections(status);
-            if sections.is_empty() && status.conflicted_files.is_empty() {
+            let show_untracked = app.settings.show_untracked;
+            let sections = change_sections(status, show_untracked);
+            let hidden_untracked = if show_untracked { 0 } else { status.untracked_files.len() };
+            if sections.is_empty() && status.conflicted_files.is_empty() && hidden_untracked == 0 {
                 sections_col = sections_col.push(label("Working tree clean", tokens.text_muted, reading));
             }
             for section in sections {
                 sections_col = sections_col.push(section_block(app, selection, status, section, tokens, reading));
             }
+            if hidden_untracked > 0 {
+                sections_col = sections_col.push(hidden_untracked_line(hidden_untracked, tokens, reading));
+            }
         }
     }
     sections_col.into()
+}
+
+/// "12 unversioned files hidden · Show", where the section would be, so hiding them never
+/// reads as a clean working tree.
+fn hidden_untracked_line<'a>(count: usize, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let noun = if count == 1 { "unversioned file" } else { "unversioned files" };
+    row![
+        label(&format!("{count} {noun} hidden"), tokens.text_muted, reading),
+        link(SHOW_UNTRACKED_LABEL, Message::ShowUntrackedChanged(true), tokens, reading),
+    ]
+    .spacing(8)
+    .padding([3.0, 2.0])
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// Wording of the two in-list switches, shared with the tests.
+pub(crate) const SHOW_UNTRACKED_LABEL: &str = "Show";
+pub(crate) const HIDE_UNTRACKED_LABEL: &str = "Hide";
+
+/// A small text button in the accent colour, for switches inside a list.
+fn link<'a>(value: &'static str, message: Message, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    button(text(value).font(reading.font).size(reading.size).style(move |_| text::Style { color: Some(tokens.accent_primary) }))
+        .padding([0.0, 4.0])
+        .on_press(message)
+        .style(move |_theme, status| row_style(tokens, status, false))
+        .into()
 }
 
 fn section_block<'a>(
@@ -262,9 +294,19 @@ fn section_block<'a>(
     } else {
         count_label(section.files.len())
     };
-    let mut files = column![section_header(section.title, &count, folded, section.place, tokens, reading)]
-        .spacing(0)
-        .width(Length::Fill);
+    let header = section_header(section.title, &count, folded, section.place, tokens, reading);
+    // Unversioned Files can be hidden from here as well as from Settings → Changes.
+    let header: Element<'a, Message> = if section.place == FileDisposition::Untracked {
+        row![
+            container(header).width(Length::Fill),
+            link(HIDE_UNTRACKED_LABEL, Message::ShowUntrackedChanged(false), tokens, reading),
+        ]
+        .align_y(Alignment::Center)
+        .into()
+    } else {
+        header
+    };
+    let mut files = column![header].spacing(0).width(Length::Fill);
     if !folded {
         let collapsed = collapsed_prefixes(app, section.place);
         let rows = change_rows(&shown, section.place, app.files_as_tree, &collapsed);
