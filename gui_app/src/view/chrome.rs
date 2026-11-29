@@ -276,6 +276,21 @@ pub(super) fn command_button<'a>(
         .into()
 }
 
+/// The letter for how a file changed (A, M, D, R, C or U), in that change's colour. Every
+/// letter takes the same room, so the names beside them line up.
+pub(super) fn kind_badge<'a>(kind: core_domain::ChangeKind, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let ink = tokens.change_ink(kind);
+    iced::widget::container(
+        iced::widget::text(crate::changes::kind_mark(kind).0)
+            .font(reading.mono)
+            .size(reading.size - 1.0)
+            .style(move |_| iced::widget::text::Style { color: Some(ink) }),
+    )
+    .width(Length::Fixed(reading.size))
+    .center_x(Length::Fixed(reading.size))
+    .into()
+}
+
 /// Compact symbol control for working-area toolbars.
 ///
 /// Always wraps in `tooltip` so the hover target is never remounted when the

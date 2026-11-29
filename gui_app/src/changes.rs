@@ -1,7 +1,7 @@
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use core_domain::{ChangeKind, ChangeKinds, FileDisposition, RepoStatus};
+use core_domain::{ChangeKind, ChangeKinds, FileDisposition, LineCounts, RepoStatus};
 
 /// A path the user has marked in the working tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -263,6 +263,69 @@ pub(crate) fn step_file(order: &[MarkedFile], current: Option<&MarkedFile>, step
     order.get(target).cloned()
 }
 
+/// The letter a file wears for how it changed, as git prints it, and the word for it.
+pub(crate) fn kind_mark(kind: ChangeKind) -> (&'static str, &'static str) {
+    match kind {
+        ChangeKind::Added => ("A", "Added"),
+        ChangeKind::Modified => ("M", "Modified"),
+        ChangeKind::Deleted => ("D", "Deleted"),
+        ChangeKind::Renamed => ("R", "Renamed"),
+        ChangeKind::Conflicted => ("C", "Conflicted"),
+        ChangeKind::Untracked => ("U", "Unversioned"),
+    }
+}
+
+/// What a folder row says of the files under it, at any depth.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct FolderTotals {
+    pub files: usize,
+    pub marked: usize,
+    pub added: u32,
+    pub removed: u32,
+}
+
+impl FolderTotals {
+    /// Whether the folder's box is ticked: `None` when only some of its files are marked.
+    pub(crate) fn ticked(&self) -> Option<bool> {
+        match self.marked {
+            0 => Some(false),
+            marked if marked == self.files => Some(true),
+            _ => None,
+        }
+    }
+}
+
+/// Every folder's totals over the `files` a section shows, by folder path (`gui_app/src`).
+/// One walk for the whole section, however many folder rows read it.
+pub(crate) fn folder_totals(
+    files: &[String],
+    place: FileDisposition,
+    counts: &LineCounts,
+    marked: &HashSet<&str>,
+) -> HashMap<String, FolderTotals> {
+    let mut totals: HashMap<String, FolderTotals> = HashMap::new();
+    for path in files {
+        let (added, removed) = counts.of(place, path).unwrap_or_default();
+        let is_marked = usize::from(marked.contains(path.as_str()));
+        let unified = path.replace('\\', "/");
+        for (at, _) in unified.match_indices('/') {
+            // Looked up before it is owned: this runs per redraw, and most folders are known.
+            let name = &unified[..at];
+            if !totals.contains_key(name) {
+                totals.insert(name.to_string(), FolderTotals::default());
+            }
+            let Some(folder) = totals.get_mut(name) else {
+                continue;
+            };
+            folder.files += 1;
+            folder.marked += is_marked;
+            folder.added += added;
+            folder.removed += removed;
+        }
+    }
+    totals
+}
+
 /// The folder a file path sits in, as the folder rows key it (`src/ui` for `src/ui/a.rs`).
 /// `None` for a file at the top.
 pub(crate) fn parent_prefix(path: &str) -> Option<String> {
@@ -421,6 +484,35 @@ mod tests {
             operation: None,
             conflicted_files: vec![],
         }
+    }
+
+    #[test]
+    fn a_folder_totals_the_files_under_it_at_any_depth() {
+        let files: Vec<String> = ["src/ui/a.rs", "src/ui/b.rs", "src/c.rs", "top.rs"].map(String::from).to_vec();
+        let mut counts = LineCounts::default();
+        counts.unstaged.insert("src/ui/a.rs".into(), Some((3, 1)));
+        counts.unstaged.insert("src/c.rs".into(), Some((10, 0)));
+        // A binary file has no count, and one in another section does not add here.
+        counts.unstaged.insert("src/ui/b.rs".into(), None);
+        counts.staged.insert("src/ui/b.rs".into(), Some((99, 99)));
+        let marked = HashSet::from(["src/ui/a.rs", "src/ui/b.rs"]);
+
+        let totals = folder_totals(&files, FileDisposition::Unstaged, &counts, &marked);
+
+        assert_eq!(totals["src/ui"], FolderTotals { files: 2, marked: 2, added: 3, removed: 1 });
+        assert_eq!(totals["src"], FolderTotals { files: 3, marked: 2, added: 13, removed: 1 });
+        assert_eq!(totals.len(), 2, "a file at the top is in no folder");
+        assert_eq!(totals["src/ui"].ticked(), Some(true));
+        assert_eq!(totals["src"].ticked(), None, "some, not all");
+        assert_eq!(FolderTotals { files: 2, ..Default::default() }.ticked(), Some(false));
+    }
+
+    #[test]
+    fn every_kind_of_change_has_its_own_letter() {
+        use ChangeKind::*;
+        let letters: HashSet<_> =
+            [Added, Modified, Deleted, Renamed, Conflicted, Untracked].map(|kind| kind_mark(kind).0).into_iter().collect();
+        assert_eq!(letters.len(), 6);
     }
 
     #[test]

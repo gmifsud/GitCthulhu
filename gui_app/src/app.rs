@@ -227,6 +227,8 @@ pub(crate) struct GitApp {
     column_drag: Option<(HistoryColumn, f32, crate::history_index::Columns)>,
     /// The last press on a history column's edge, to tell a double-click (fit it again).
     last_column_press: Option<(HistoryColumn, std::time::Instant)>,
+    /// The last changed file clicked, so a double-click does not select it and clear it again.
+    last_file_click: Option<(MarkedFile, std::time::Instant)>,
     /// A repository being dragged to a new place in the Repositories column.
     pub(crate) repository_drag: Option<RepositoryDrag>,
     /// Draft line for the interactive terminal.
@@ -444,6 +446,8 @@ pub(crate) enum Message {
     WindowResized(iced::Size),
     SetLayout(LayoutPreset),
     ToggleFilesRail,
+    /// Fold the Inspector to a rail at the window's edge, or open it again.
+    ToggleInspector,
     /// Collapse or expand one Explorer accordion section for the active session.
     ToggleExplorerSection(crate::session::ExplorerSection),
     /// Branch-tree filter text changed.
@@ -461,6 +465,13 @@ pub(crate) enum Message {
     AuthorChoicePicked(crate::log_filter::LogChoice),
     ToggleBranchList,
     ShowWorkingTree,
+    /// A click on a changed file's row: select it, or clear the selection when it is the only
+    /// file selected.
+    FileRowClicked { path: String, place: FileDisposition },
+    /// The box on a folder row: mark every file under it, or unmark them when all are marked.
+    ToggleFolderMark { prefix: String, place: FileDisposition },
+    /// Escape while a text field has focus: dismisses, but never clears the chosen files.
+    EscapeWhileTyping,
     FocusFile {
         path: String,
         place: FileDisposition,
@@ -1258,7 +1269,8 @@ impl GitApp {
         };
         let layout = LayoutPreset::DEFAULT;
         let ratios = layout::default_ratios();
-        let panes = layout::new_panes(layout, &ratios[layout.index()], true, true);
+        let inspector_open = settings.inspector_open;
+        let panes = layout::new_panes(layout, &ratios[layout.index()], true, inspector_open);
         let split_slots = layout::split_slots(&panes);
         Self {
             sessions,
@@ -1296,7 +1308,7 @@ impl GitApp {
             ratios,
             split_slots,
             files_rail_open: true,
-            inspector_open: true,
+            inspector_open,
             hunk_mode: HunkMode::Beside,
             focus_restore: None,
             branch_list_open: false,
@@ -1323,6 +1335,7 @@ impl GitApp {
             terminal_drag: None,
             column_drag: None,
             last_column_press: None,
+            last_file_click: None,
             repository_drag: None,
             shell_input: String::new(),
             shell_busy: false,
@@ -2090,6 +2103,52 @@ impl GitApp {
             Message::RepositoryDetailsLoaded(path, generation, part, events) => {
                 self.details_loaded(&path, generation, part, events)
             }
+            Message::FileRowClicked { path, place } => {
+                let file = MarkedFile { path: path.clone(), place };
+                let now = std::time::Instant::now();
+                let double = self
+                    .last_file_click
+                    .replace((file.clone(), now))
+                    .is_some_and(|(last, at)| last == file && now.duration_since(at) <= DOUBLE_CLICK);
+                let plain = !self.modifiers.shift() && !self.modifiers.command();
+                let alone = self.active_session().is_some_and(|session| {
+                    session.marked_files == [file.clone()]
+                        && matches!(
+                            &session.selection,
+                            Some(Selection::File { path: shown, place: at }) if *shown == path && *at == place
+                        )
+                });
+                match (plain && alone, double) {
+                    (true, false) => self.update(Message::ClearFileSelection),
+                    (true, true) => Task::none(),
+                    _ => self.update(Message::FocusFile { path, place }),
+                }
+            }
+            Message::ToggleFolderMark { prefix, place } => {
+                let Some(session) = self.active_session_mut() else {
+                    return Task::none();
+                };
+                let Some(status) = session.state.current_status.as_ref() else {
+                    return Task::none();
+                };
+                // What the folder row counts: the files the filter shows, folded away or not.
+                let files = crate::changes::matching_filtered_paths(status, place, &prefix, true, &session.change_filter);
+                let marked: std::collections::HashSet<&str> =
+                    session.marked_files.iter().filter(|mark| mark.place == place).map(|mark| mark.path.as_str()).collect();
+                let missing: Vec<MarkedFile> = files
+                    .iter()
+                    .filter(|path| !marked.contains(path.as_str()))
+                    .map(|path| MarkedFile { path: path.clone(), place })
+                    .collect();
+                if missing.is_empty() {
+                    let gone: std::collections::HashSet<&str> = files.iter().map(String::as_str).collect();
+                    session.marked_files.retain(|mark| mark.place != place || !gone.contains(mark.path.as_str()));
+                } else {
+                    session.marked_files.extend(missing);
+                }
+                session.selection_anchor = None;
+                Task::none()
+            }
             Message::FocusFile { path, place } => {
                 let modifiers = self.modifiers;
                 let as_tree = self.files_as_tree;
@@ -2173,6 +2232,7 @@ impl GitApp {
             Message::ClearFileSelection => {
                 if let Some(session) = self.active_session_mut() {
                     session.marked_files.clear();
+                    session.selection_anchor = None;
                 }
                 self.update(Message::ShowWorkingTree)
             }
@@ -2301,7 +2361,13 @@ impl GitApp {
                 self.close_lost_stashes();
                 Task::none()
             }
-            Message::Escape => self.handle_escape(),
+            Message::Escape => match self.handle_escape() {
+                Some(dismissed) => dismissed,
+                // Nothing was open: let go of the chosen files.
+                None => self.clear_chosen_files(),
+            },
+            // Escape leaves the field; what is chosen in the list is not what was escaped from.
+            Message::EscapeWhileTyping => self.handle_escape().unwrap_or_else(Task::none),
             Message::HistoryQueryChanged(query) => {
                 self.history_query = query;
                 Task::none()
@@ -2613,6 +2679,14 @@ impl GitApp {
                 self.files_rail_open = !self.files_rail_open;
                 self.install_layout();
                 Task::none()
+            }
+            Message::ToggleInspector => {
+                self.inspector_open = !self.inspector_open;
+                self.settings.inspector_open = self.inspector_open;
+                self.install_layout();
+                // The panes are rebuilt: put the history and the diff back where they were.
+                self.scroll_restore = true;
+                self.persist_settings(self.settings.clone())
             }
             Message::ToggleExplorerSection(section) => {
                 self.session_mut().toggle_explorer(section);
@@ -6936,87 +7010,100 @@ impl GitApp {
         self.tip_ready_key.as_deref() == Some(key)
     }
 
-    fn handle_escape(&mut self) -> Task<Message> {
+    /// Dismiss the front-most thing Escape dismisses. `None` when nothing was open.
+    fn handle_escape(&mut self) -> Option<Task<Message>> {
         if self.shortcuts_open {
             self.shortcuts_open = false;
-            return Task::none();
+            return Some(Task::none());
         }
         if self.lost_stashes.is_some() {
             self.close_lost_stashes();
-            return Task::none();
+            return Some(Task::none());
         }
         if self.palette.take().is_some() {
-            return Task::none();
+            return Some(Task::none());
         }
         if self.diff_find.is_some() {
-            return self.update(Message::DiffFindClose);
+            return Some(self.update(Message::DiffFindClose));
         }
         // A running clone is stopped with its own button, never by Escape.
         if self.clone_dialog.as_ref().is_some_and(|dialog| dialog.running.is_none()) {
             self.clone_dialog = None;
-            return Task::none();
+            return Some(Task::none());
         }
         if self.compare.is_some() {
             self.close_compare();
-            return Task::none();
+            return Some(Task::none());
         }
         if self.repositories_flyout {
             self.repositories_flyout = false;
-            return Task::none();
+            return Some(Task::none());
         }
         if self.confirm_detach.is_some() {
-            return self.update(Message::CancelDetach);
+            return Some(self.update(Message::CancelDetach));
         }
         if self.context_menu.is_some() {
-            return self.update(Message::CloseContextMenu);
+            return Some(self.update(Message::CloseContextMenu));
         }
         if self.restore_focus_mode() {
-            return Task::none();
+            return Some(Task::none());
         }
         if self.tip_hover.is_some() || self.tip_ready_key.is_some() {
             self.tip_hover = None;
             self.tip_ready_key = None;
-            return Task::none();
+            return Some(Task::none());
         }
         if self.confirm_discard.is_some() {
-            return self.update(Message::CancelDiscard);
+            return Some(self.update(Message::CancelDiscard));
         }
         if self.confirm_drop.is_some() {
-            return self.update(Message::CancelDropStash);
+            return Some(self.update(Message::CancelDropStash));
         }
         if self.branch_prompt.is_some() {
-            return self.update(Message::CancelBranch);
+            return Some(self.update(Message::CancelBranch));
         }
         if self.history_prompt.is_some() {
-            return self.update(Message::CancelHistory);
+            return Some(self.update(Message::CancelHistory));
         }
         if self.stash_prompt.is_some() {
-            return self.update(Message::CancelStash);
+            return Some(self.update(Message::CancelStash));
         }
         if self.worktree_prompt.is_some() {
-            return self.update(Message::CancelWorktree);
+            return Some(self.update(Message::CancelWorktree));
         }
         if self.settings_open {
-            return self.update(Message::CloseSettings);
+            return Some(self.update(Message::CloseSettings));
         }
         if self.tab_picker_open {
             self.tab_picker_open = false;
-            return Task::none();
+            return Some(Task::none());
         }
         if self.branch_list_open {
             self.branch_list_open = false;
-            return Task::none();
+            return Some(Task::none());
         }
         if self.error.is_some() {
-            return self.update(Message::ClearError);
+            return Some(self.update(Message::ClearError));
         }
         if self
             .active_session()
             .is_some_and(|session| session.focused_diff_path.is_some())
         {
-            return self.update(Message::ClearDiffFocus);
+            return Some(self.update(Message::ClearDiffFocus));
         }
-        Task::none()
+        None
+    }
+
+    /// Let go of the files marked or shown in the changes list, if any are.
+    fn clear_chosen_files(&mut self) -> Task<Message> {
+        let chosen = self.active_session().is_some_and(|session| {
+            !session.marked_files.is_empty() || matches!(session.selection, Some(Selection::File { .. }))
+        });
+        if chosen {
+            self.update(Message::ClearFileSelection)
+        } else {
+            Task::none()
+        }
     }
 }
 
@@ -7256,7 +7343,7 @@ fn typing_shortcut(
 
     let ctrl = modifiers.control() || modifiers.logo();
     match key {
-        Key::Named(Named::Escape) => Some(Message::Escape),
+        Key::Named(Named::Escape) => Some(Message::EscapeWhileTyping),
         Key::Character(c) if ctrl && !modifiers.shift() && c.as_str().eq_ignore_ascii_case("c") => {
             Some(Message::CtrlCPressed)
         }
@@ -7378,6 +7465,7 @@ impl GitApp {
             ActionId::ShowShortcuts => Message::ToggleShortcuts,
             ActionId::ToggleDiffSplit => Message::ToggleDiffSplit,
             ActionId::ToggleFileTree => Message::SetFileTree(!self.files_as_tree),
+            ActionId::ToggleInspector => Message::ToggleInspector,
             ActionId::OpenSettings => Message::OpenSettings,
         }
     }
@@ -8412,6 +8500,106 @@ mod tests {
         let _ = app.update(Message::OpenSettings);
 
         assert_eq!(app.settings_tab, SettingsTab::Changes);
+    }
+
+    fn app_with_folders() -> GitApp {
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        app.session_mut().state.current_status =
+            Some(status_with(&["src/staged.rs"], &["src/ui/a.rs", "src/ui/b.rs", "src/c.md", "top.rs"], &[], &[]));
+        app
+    }
+
+    #[test]
+    fn a_folders_box_marks_its_files_then_unmarks_them() {
+        let place = FileDisposition::Unstaged;
+        let mut app = app_with_folders();
+        let _ = app.update(Message::ToggleFileMark { path: "src/ui/a.rs".into(), place });
+        let _ = app.update(Message::ToggleFileMark { path: "top.rs".into(), place });
+
+        let _ = app.update(Message::ToggleFolderMark { prefix: "src".into(), place });
+        assert_eq!(marked(&app), ["src/ui/a.rs", "top.rs", "src/ui/b.rs", "src/c.md"], "the rest join; none is doubled");
+        assert!(!marked(&app).contains(&"src/staged.rs"), "another section's files are not under this row");
+
+        let _ = app.update(Message::ToggleFolderMark { prefix: "src".into(), place });
+        assert_eq!(marked(&app), ["top.rs"]);
+    }
+
+    #[test]
+    fn a_folders_box_reaches_only_the_files_the_filter_shows() {
+        let mut app = app_with_folders();
+        let _ = app.update(Message::ChangeFilterChanged(".rs".into()));
+        let _ = app.update(Message::ToggleFolderMark { prefix: "src".into(), place: FileDisposition::Unstaged });
+        assert_eq!(marked(&app), ["src/ui/a.rs", "src/ui/b.rs"]);
+    }
+
+    #[test]
+    fn clicking_the_only_selected_file_again_clears_it_but_a_double_click_does_not() {
+        let place = FileDisposition::Unstaged;
+        let click = |app: &mut GitApp, path: &str| {
+            let _ = app.update(Message::FileRowClicked { path: path.into(), place });
+        };
+        let mut app = app_with_folders();
+        click(&mut app, "top.rs");
+        assert_eq!(marked(&app), ["top.rs"]);
+        click(&mut app, "top.rs");
+        assert_eq!(marked(&app), ["top.rs"], "the second half of a double-click");
+
+        let earlier = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        app.last_file_click.as_mut().expect("clicked").1 = earlier;
+        click(&mut app, "top.rs");
+        assert!(marked(&app).is_empty());
+        assert!(!matches!(app.session().selection, Some(Selection::File { .. })), "its diff closes too");
+
+        // One of several is not cleared by a click: the click picks it alone.
+        let _ = app.update(Message::SelectAllFiles);
+        click(&mut app, "top.rs");
+        assert_eq!(marked(&app), ["top.rs"]);
+    }
+
+    #[test]
+    fn escape_lets_go_of_the_chosen_files_unless_something_is_open_or_a_field_has_it() {
+        let mut app = app_with_folders();
+        let _ = app.update(Message::SelectAllFiles);
+        let all = app.session().marked_files.len();
+
+        let _ = app.update(Message::EscapeWhileTyping);
+        assert_eq!(app.session().marked_files.len(), all, "leaving the commit summary keeps the selection");
+        let _ = app.update(Message::OpenSettings);
+        let _ = app.update(Message::Escape);
+        assert!(!app.settings_open);
+        assert_eq!(app.session().marked_files.len(), all, "that Escape closed Settings");
+
+        let _ = app.update(Message::Escape);
+        assert!(app.session().marked_files.is_empty());
+        assert!(!matches!(app.session().selection, Some(Selection::File { .. })));
+    }
+
+    #[test]
+    fn folding_the_inspector_is_remembered_and_focus_mode_does_not_change_it() {
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        let has = |app: &GitApp| app.panes.iter().any(|(_, pane)| *pane == WorkspacePane::Inspector);
+        assert!(has(&app));
+
+        app.apply_hunk_mode(HunkMode::Focus);
+        assert!(app.settings.inspector_open, "Focus hides it for now, not for good");
+        let _ = app.restore_focus_mode();
+
+        let _ = app.update(Message::ToggleInspector);
+        assert!(!has(&app) && !app.settings.inspector_open);
+        let reopened = GitApp::with_repo_opener(
+            Arc::new(FakeGitRepository::ok()),
+            None,
+            unavailable_opener(),
+            unavailable_opener(),
+            unavailable_initialiser(),
+            unavailable_cloner(),
+            app.settings.clone(),
+            ignore_settings(),
+        );
+        assert!(!has(&reopened), "the next launch opens as it was left");
+
+        let _ = app.update(Message::ToggleInspector);
+        assert!(has(&app) && app.settings.inspector_open);
     }
 
     #[test]

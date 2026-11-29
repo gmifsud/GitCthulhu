@@ -41,6 +41,7 @@ pub(crate) enum ActionId {
     ShowShortcuts,
     ToggleDiffSplit,
     ToggleFileTree,
+    ToggleInspector,
     OpenSettings,
 }
 
@@ -232,6 +233,12 @@ pub(crate) const ACTIONS: &[ActionSpec] = &[
         "Toggle changes as tree or list",
         "View",
         None,
+    ),
+    spec(
+        ActionId::ToggleInspector,
+        "Toggle Inspector",
+        "View",
+        ctrl_shift(ChordKey::Char('i')),
     ),
     spec(
         ActionId::ShowShortcuts,

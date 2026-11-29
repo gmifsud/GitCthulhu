@@ -130,9 +130,14 @@ fn changed_files_tree<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Readin
                 let (added, removed) = patch.map(patch_stats).unwrap_or((0, 0));
                 let binary = patch.is_some_and(|patch| patch.binary);
                 let focused = session.focused_diff_path.as_deref() == Some(name.as_str());
-                let ink = patch.map_or(tokens.text_primary, |patch| tokens.change_ink(patch_kind(patch)));
+                let kind = patch.map(patch_kind);
+                let ink = kind.map_or(tokens.text_primary, |kind| tokens.change_ink(kind));
+                let mark = match kind {
+                    Some(kind) => super::chrome::kind_badge(kind, tokens, reading),
+                    None => glyph(Icon::File, reading.size, tokens.text_muted, &reading),
+                };
                 let mut line = row![
-                    glyph(Icon::File, reading.size, tokens.text_muted, &reading),
+                    mark,
                     container(super::chrome::full_text(label.clone(), reading.font, reading.size, ink)).width(Length::Fill),
                 ]
                     .spacing(6)

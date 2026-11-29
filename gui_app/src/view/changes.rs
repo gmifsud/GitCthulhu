@@ -2,10 +2,13 @@
 //! files in the middle (the only part that scrolls), the commit message and Commit at the
 //! bottom. File names are coloured by how they changed.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::app::{GitApp, Message};
-use crate::changes::{change_rows, change_sections, filtered_files, filtered_marked_paths, ChangeChip, ChangeRow, ChangeSection};
+use crate::changes::{
+    change_rows, change_sections, filtered_files, filtered_marked_paths, folder_totals, kind_mark, ChangeChip, ChangeRow,
+    ChangeSection, FolderTotals,
+};
 use crate::icons::Icon;
 use crate::selection::Selection;
 use crate::theme::DesignTokens;
@@ -14,7 +17,10 @@ use iced::widget::button::Status;
 use iced::widget::{button, checkbox, column, container, horizontal_space, mouse_area, row, scrollable, text, text_editor, text_input, Space};
 use iced::{Alignment, Background, Border, Color, Element, Length, Shadow};
 
-use super::chrome::{editor_style, field_style, glyph, hairline, icon_button, labelled_button, one_line, one_line_height, Reading};
+use super::chrome::{
+    editor_style, field_style, glyph, hairline, icon_button, kind_badge, labelled_button, one_line, one_line_height, Reading,
+};
+use super::history::hover_tip_at;
 use super::commands::can_commit;
 
 /// Rows drawn per section. Each row is several widgets, so a huge untracked set would stall
@@ -51,13 +57,19 @@ pub(crate) fn wip_working_tree_block<'a>(
     reading: Reading,
 ) -> Element<'a, Message> {
     let status = app.session().state.current_status.as_ref();
+    let list = container(scrollable(wip_file_sections(app, selection, status, tokens, reading)).height(Length::Fill))
+        .height(Length::Fill)
+        .width(Length::Fill);
+    // A click no row takes lets go of the chosen files. Always the same widget, so choosing a
+    // file never resets the list's scroll.
+    let chosen = !app.session().marked_files.is_empty() || matches!(selection, Selection::File { .. });
+    let blank = mouse_area(list);
+    let file_list = if chosen { blank.on_press(Message::ClearFileSelection) } else { blank };
     column![
-        container(wip_toolbar(app, tokens, reading)).padding(PANEL_PAD),
+        container(wip_toolbar(app, selection, tokens, reading)).padding(PANEL_PAD),
         container(filter_row(app, tokens, reading)).padding([0.0, PANEL_PAD[1]]),
         hairline(tokens),
-        container(scrollable(wip_file_sections(app, selection, status, tokens, reading)).height(Length::Fill))
-            .height(Length::Fill)
-            .width(Length::Fill),
+        file_list,
         hairline(tokens),
         container(commit_box(app, selection, tokens, reading)).padding(PANEL_PAD),
     ]
@@ -66,12 +78,14 @@ pub(crate) fn wip_working_tree_block<'a>(
     .into()
 }
 
-fn wip_toolbar<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+fn wip_toolbar<'a>(app: &'a GitApp, selection: &Selection, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let session = app.session();
     let busy = session.state.loading;
     let stageable = !filtered_marked_paths(session, true).is_empty();
     let unstageable = !filtered_marked_paths(session, false).is_empty();
     let chosen = session.marked_files.len();
+    // Discard asks first, and acts on the marks, else on the file whose diff is shown.
+    let discardable = chosen > 0 || matches!(selection, Selection::File { .. });
     let any = session.state.current_status.as_ref().is_some_and(|status| {
         !status.staged_files.is_empty() || !status.unstaged_files.is_empty() || !status.untracked_files.is_empty()
     });
@@ -85,6 +99,7 @@ fn wip_toolbar<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> E
         tool(Icon::ClearAll, "Clear selection", "changes-clear", Message::ClearFileSelection, chosen > 0, false),
         tool(Icon::Add, "Stage selected", "changes-stage", Message::StageMarked, stageable && !busy, false),
         tool(Icon::Remove, "Unstage selected", "changes-unstage", Message::UnstageMarked, unstageable && !busy, false),
+        tool(Icon::Discard, "Discard selected…", "changes-discard", Message::AskDiscard, discardable && !busy, false),
         horizontal_space(),
         label(
             &match chosen {
@@ -311,8 +326,20 @@ fn section_block<'a>(
         let collapsed = collapsed_prefixes(app, section.place);
         let rows = change_rows(&shown, section.place, app.files_as_tree, &collapsed);
         let hidden = rows.len().saturating_sub(FILE_ROWS_SHOWN);
+        // Both read once per section: every row asks them.
+        let marked: HashSet<&str> = session
+            .marked_files
+            .iter()
+            .filter(|mark| mark.place == section.place)
+            .map(|mark| mark.path.as_str())
+            .collect();
+        let totals = if app.files_as_tree {
+            folder_totals(&shown, section.place, &session.state.line_counts, &marked)
+        } else {
+            HashMap::new()
+        };
         for row_item in rows.iter().take(FILE_ROWS_SHOWN) {
-            files = files.push(change_line(row_item, section.place, status, app, selection, tokens, reading));
+            files = files.push(change_line(row_item, section.place, status, app, selection, &marked, &totals, tokens, reading));
         }
         if hidden > 0 {
             files = files.push(label(&format!("… and {hidden} more"), tokens.text_muted, reading));
@@ -415,12 +442,15 @@ fn label<'a>(value: &str, color: Color, reading: Reading) -> Element<'a, Message
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn change_line<'a>(
     row_item: &ChangeRow,
     place: FileDisposition,
     status: &core_domain::RepoStatus,
     app: &'a GitApp,
     selection: &Selection,
+    marked: &HashSet<&str>,
+    totals: &HashMap<String, FolderTotals>,
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
@@ -432,18 +462,23 @@ fn change_line<'a>(
         ChangeRow::Directory { name, prefix, hidden, files, .. } => {
             let folded = *hidden > 0;
             let target = crate::context_menu::ContextTarget::ChangePath { path: prefix.clone(), place, is_dir: true };
+            let total = totals.get(prefix).copied().unwrap_or_default();
+            let mut line = row![
+                indent,
+                check_box(total.ticked(), Message::ToggleFolderMark { prefix: prefix.clone(), place }, tokens, &reading),
+                glyph(Icon::fold(!folded), reading.size, tokens.text_muted, &reading),
+                glyph(if folded { Icon::Folder } else { Icon::FolderOpened }, reading.size, tokens.text_muted, &reading),
+                label(name, tokens.text_secondary, reading),
+                label(&count_label(*files), tokens.text_muted, reading),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center);
+            if total.added > 0 || total.removed > 0 {
+                line = line.push(label(&format!("+{}", total.added), tokens.added, reading));
+                line = line.push(label(&format!("\u{2212}{}", total.removed), tokens.removed, reading));
+            }
             mouse_area(
-                button(
-                    row![
-                        indent,
-                        glyph(Icon::fold(!folded), reading.size, tokens.text_muted, &reading),
-                        glyph(if folded { Icon::Folder } else { Icon::FolderOpened }, reading.size, tokens.text_muted, &reading),
-                        label(name, tokens.text_secondary, reading),
-                        label(&count_label(*files), tokens.text_muted, reading),
-                    ]
-                    .spacing(5)
-                    .align_y(Alignment::Center),
-                )
+                button(line)
                 .padding(ROW_PAD)
                 .width(Length::Fill)
                 .on_press(Message::ToggleChangeDir { prefix: prefix.clone(), place })
@@ -454,7 +489,7 @@ fn change_line<'a>(
         }
         ChangeRow::File { name, path, place, .. } => {
             let session = app.session();
-            let marked = session.marked_files.iter().any(|mark| &mark.path == path && mark.place == *place);
+            let marked = marked.contains(path.as_str());
             let focused = matches!(
                 selection,
                 Selection::File { path: selected, place: selected_place }
@@ -469,8 +504,8 @@ fn change_line<'a>(
             };
             let mut line = row![
                 indent,
-                check_box(marked, Message::ToggleFileMark { path: path.clone(), place: *place }, tokens, &reading),
-                glyph(Icon::File, reading.size, tokens.text_muted, &reading),
+                check_box(Some(marked), Message::ToggleFileMark { path: path.clone(), place: *place }, tokens, &reading),
+                kind_badge(kind, tokens, reading),
                 label(file_name, tokens.change_ink(kind), reading),
             ]
             .spacing(5)
@@ -484,25 +519,30 @@ fn change_line<'a>(
             }
             // Click selects, Ctrl-click toggles, Shift-click selects a range; right-click acts
             // on the whole selection.
-            mouse_area(
+            let line = mouse_area(
                 button(line)
                     .padding(ROW_PAD)
                     .width(Length::Fill)
-                    .on_press(Message::FocusFile { path: path.clone(), place: *place })
+                    .on_press(Message::FileRowClicked { path: path.clone(), place: *place })
                     .style(move |_theme, status| row_style(tokens, status, focused || marked)),
             )
-            .on_right_press(Message::ChangeContextMenu { path: path.clone(), place: *place })
-            .into()
+            .on_right_press(Message::ChangeContextMenu { path: path.clone(), place: *place });
+            // The whole path, however much of it the row had room for, and what the letter means.
+            // Beside the list: under the pointer it would cover the rows to click next.
+            let tip = format!("{path}\n{}", kind_mark(kind).1);
+            hover_tip_at(line.into(), tip, iced::widget::tooltip::Position::Left, tokens, reading)
         }
     }
 }
 
-/// The include-in-commit box at the start of a file row.
-fn check_box<'a>(marked: bool, message: Message, tokens: DesignTokens, reading: &Reading) -> Element<'a, Message> {
-    let mark: Element<'a, Message> = if marked {
-        glyph(Icon::Check, CHECK_SIZE - 3.0, tokens.bg_app, reading)
-    } else {
-        Space::new(Length::Fixed(CHECK_SIZE - 3.0), Length::Fixed(CHECK_SIZE - 3.0)).into()
+/// The box at the start of a file or folder row. `None` is a folder with only some of its
+/// files marked.
+fn check_box<'a>(ticked: Option<bool>, message: Message, tokens: DesignTokens, reading: &Reading) -> Element<'a, Message> {
+    let marked = ticked != Some(false);
+    let mark: Element<'a, Message> = match ticked {
+        Some(true) => glyph(Icon::Check, CHECK_SIZE - 3.0, tokens.bg_app, reading),
+        None => glyph(Icon::Remove, CHECK_SIZE - 3.0, tokens.bg_app, reading),
+        Some(false) => Space::new(Length::Fixed(CHECK_SIZE - 3.0), Length::Fixed(CHECK_SIZE - 3.0)).into(),
     };
     button(container(mark).center(Length::Fixed(CHECK_SIZE)))
         .padding(0)

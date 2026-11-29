@@ -38,6 +38,7 @@ pub(super) fn inspected_worktree<'a>(
         horizontal_space().width(Length::Shrink),
         command_button("Open in tab", Message::OpenWorktree(path.to_string()), true, tokens, reading),
         command_button("Back", Message::ClearInspect, true, tokens, reading),
+        super::workspace::rail_toggle(Icon::ChevronRight, Message::ToggleInspector, tokens, reading),
     ]
     .spacing(6)
     .align_y(Alignment::Center);

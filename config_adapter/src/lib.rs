@@ -43,6 +43,9 @@ struct AppSettingsDto {
     #[serde(default = "default_show_untracked")]
     pub show_untracked: bool,
     /// Absent until the user drags a history column's edge.
+    /// Absent in settings written before the Inspector could be folded.
+    #[serde(default = "default_inspector_open")]
+    pub inspector_open: bool,
     #[serde(default)]
     pub history_columns: HistoryColumnWidths,
 }
@@ -52,6 +55,10 @@ fn default_repositories_pinned() -> bool {
 }
 
 fn default_show_untracked() -> bool {
+    true
+}
+
+fn default_inspector_open() -> bool {
     true
 }
 
@@ -83,6 +90,7 @@ impl Default for AppSettingsDto {
             repositories_pinned: default_repositories_pinned(),
             workspace_tabs: Vec::new(),
             show_untracked: default_show_untracked(),
+            inspector_open: default_inspector_open(),
             history_columns: HistoryColumnWidths::default(),
         }
     }
@@ -104,6 +112,7 @@ impl From<AppSettingsDto> for AppSettings {
             repositories_pinned: dto.repositories_pinned,
             workspace_tabs: dto.workspace_tabs,
             show_untracked: dto.show_untracked,
+            inspector_open: dto.inspector_open,
             history_columns: dto.history_columns,
         }
     }
@@ -125,6 +134,7 @@ impl From<&AppSettings> for AppSettingsDto {
             repositories_pinned: domain.repositories_pinned,
             workspace_tabs: domain.workspace_tabs.clone(),
             show_untracked: domain.show_untracked,
+            inspector_open: domain.inspector_open,
             history_columns: domain.history_columns,
         }
     }
@@ -249,15 +259,17 @@ mod tests {
             assert_eq!(settings.agent_model, AppSettings::DEFAULT_AGENT_MODEL);
             assert_eq!(settings.worktree_tab_retention, WorktreeTabRetention::Full);
             assert!(settings.show_untracked, "an old file shows Unversioned Files as before");
+            assert!(settings.inspector_open, "and the Inspector");
         });
     }
 
     #[test]
-    fn hiding_unversioned_files_round_trips() {
+    fn hiding_unversioned_files_and_the_inspector_round_trips() {
         with_store("untracked", |store| {
             let mut settings = store.load_settings().expect("default");
             assert!(settings.show_untracked);
             settings.show_untracked = false;
+            settings.inspector_open = false;
             store.save_settings(&settings).expect("save");
             assert_eq!(store.load_settings().expect("reload"), settings);
         });

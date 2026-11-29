@@ -49,20 +49,25 @@ pub(super) fn workspace<'a>(
     .width(Length::Fill)
     .height(Length::Fill);
 
-    if app.files_rail_open || app.hunk_mode == HunkMode::Focus {
-        return grid.into();
-    }
-
-    let rail = collapsed_files_rail(app.layout, tokens, reading);
+    // Focus hides both rails. Each side always has its place, so folding one never moves the
+    // grid, which would reset what is scrolled in it.
+    let focus = app.hunk_mode == HunkMode::Focus;
+    let nothing = || Element::from(iced::widget::Space::new(Length::Shrink, Length::Shrink));
+    let left = if app.files_rail_open || focus {
+        nothing()
+    } else {
+        collapsed_rail(app.layout, Icon::ChevronRight, Message::ToggleFilesRail, tokens, reading)
+    };
+    let right = if app.inspector_open || focus {
+        nothing()
+    } else {
+        collapsed_rail(app.layout, Icon::ChevronLeft, Message::ToggleInspector, tokens, reading)
+    };
     match app.layout {
-        LayoutPreset::Stacked => column![rail, grid]
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into(),
-        LayoutPreset::Log | LayoutPreset::Columns | LayoutPreset::InspectorOverDiff => row![rail, grid]
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into(),
+        LayoutPreset::Stacked => column![left, grid, right].width(Length::Fill).height(Length::Fill).into(),
+        LayoutPreset::Log | LayoutPreset::Columns | LayoutPreset::InspectorOverDiff => {
+            row![left, grid, right].width(Length::Fill).height(Length::Fill).into()
+        }
     }
 }
 
@@ -229,6 +234,16 @@ fn inspector_head<'a>(
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
+    // A file picked in the working tree keeps the branch's head: its own commands are on the
+    // toolbar under it, and a head that changed height would move the list from under the pointer.
+    let shown = match selection {
+        Selection::File { .. } => Selection::Branch {
+            name: super::current_branch(&app.session().state.branches),
+            current: true,
+        },
+        other => other.clone(),
+    };
+    let selection = &shown;
     // The log head holds filters only, so the selection's branch commands join its file commands.
     let items: Vec<_> = [CommandPlace::Graph, CommandPlace::Inspector]
         .into_iter()
@@ -253,9 +268,12 @@ fn inspector_head<'a>(
         commands = commands.push(button);
     }
     column![
-        container(commands.wrap())
-            .padding([HEAD_PADDING_Y, HEAD_PADDING_X])
-            .width(Length::Fill),
+        row![
+            container(commands.wrap()).width(Length::Fill),
+            rail_toggle(Icon::ChevronRight, Message::ToggleInspector, tokens, reading),
+        ]
+        .spacing(COMMAND_SPACING)
+        .padding([HEAD_PADDING_Y, HEAD_PADDING_X]),
         hairline(tokens),
     ]
     .into()
@@ -302,41 +320,37 @@ fn files_head<'a>(tokens: DesignTokens, reading: Reading) -> Element<'a, Message
     .into()
 }
 
-fn collapsed_files_rail<'a>(
+/// What a folded pane leaves at the window's edge: a strip with the button that opens it.
+fn collapsed_rail<'a>(
     layout: LayoutPreset,
+    icon: Icon,
+    open: Message,
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
+    let toggle = rail_toggle(icon, open, tokens, reading);
     match layout {
-        LayoutPreset::Stacked => container(
-            row![rail_toggle(tokens, reading)]
-                .align_y(Alignment::Center)
-                .padding([2, 8]),
-        )
-        .width(Length::Fill)
-        .style(move |_theme: &Theme| rail_container_style(tokens))
-        .into(),
-        LayoutPreset::Log | LayoutPreset::Columns | LayoutPreset::InspectorOverDiff => container(
-            column![rail_toggle(tokens, reading)]
-                .align_x(Alignment::Center)
-                .padding(2)
-                .width(Length::Fill),
-        )
-        .width(Length::Fixed(FILES_RAIL_WIDTH))
-        .height(Length::Fill)
-        .style(move |_theme: &Theme| rail_container_style(tokens))
-        .into(),
+        LayoutPreset::Stacked => container(row![toggle].align_y(Alignment::Center).padding([2, 8]))
+            .width(Length::Fill)
+            .style(move |_theme: &Theme| rail_container_style(tokens))
+            .into(),
+        LayoutPreset::Log | LayoutPreset::Columns | LayoutPreset::InspectorOverDiff => {
+            container(column![toggle].align_x(Alignment::Center).padding(2).width(Length::Fill))
+                .width(Length::Fixed(FILES_RAIL_WIDTH))
+                .height(Length::Fill)
+                .style(move |_theme: &Theme| rail_container_style(tokens))
+                .into()
+        }
     }
 }
 
-fn rail_toggle<'a>(tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    button(
-        glyph(Icon::ChevronRight, reading.size, tokens.text_secondary, &reading),
-    )
-    .padding(4)
-    .on_press(Message::ToggleFilesRail)
-    .style(move |_theme, status| rail_button_style(tokens, status))
-    .into()
+/// The button that folds a pane to its rail, or opens it again.
+pub(super) fn rail_toggle<'a>(icon: Icon, message: Message, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    button(glyph(icon, reading.size, tokens.text_secondary, &reading))
+        .padding(4)
+        .on_press(message)
+        .style(move |_theme, status| rail_button_style(tokens, status))
+        .into()
 }
 
 fn rail_container_style(tokens: DesignTokens) -> container::Style {

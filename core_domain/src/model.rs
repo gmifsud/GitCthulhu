@@ -381,6 +381,8 @@ pub struct AppSettings {
     /// The changes list shows Unversioned Files (true), or leaves them out and says how many
     /// it left out. Under Settings → Changes, and on the changes toolbar.
     pub show_untracked: bool,
+    /// The Inspector is open (true) or folded to a rail at the window's edge.
+    pub inspector_open: bool,
     /// Widths of the history columns the user dragged.
     pub history_columns: HistoryColumnWidths,
 }
@@ -556,6 +558,7 @@ impl Default for AppSettings {
             repositories_pinned: true,
             workspace_tabs: Vec::new(),
             show_untracked: true,
+            inspector_open: true,
             history_columns: HistoryColumnWidths::default(),
         }
     }

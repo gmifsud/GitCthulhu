@@ -970,6 +970,17 @@ fn hover_tip<'a>(
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
+    hover_tip_at(content, tip, tooltip::Position::Bottom, tokens, reading)
+}
+
+/// [`hover_tip`], placed where it does not cover what is next to be pointed at.
+pub(super) fn hover_tip_at<'a>(
+    content: Element<'a, Message>,
+    tip: String,
+    position: tooltip::Position,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
     tooltip(
         content,
         container(text(tip).font(reading.mono).size((reading.size - 1.0).max(10.0)))
@@ -984,7 +995,7 @@ fn hover_tip<'a>(
                 },
                 shadow: Shadow::default(),
             }),
-        tooltip::Position::Bottom,
+        position,
     )
     .into()
 }
