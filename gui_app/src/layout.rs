@@ -3,6 +3,7 @@
 //! Default preset stacks the graph above the diff in the middle column so the
 //! description column keeps width while Diff still has a full middle span.
 
+use core_domain::{PaneSplits, WindowLayout};
 use iced::widget::pane_grid::{Axis, Configuration, Node, Split, State};
 
 /// Left staging column share of the window.
@@ -95,6 +96,28 @@ impl LayoutPreset {
         }
     }
 
+    pub(crate) const ALL: [Self; Self::COUNT] = [Self::Log, Self::Columns, Self::InspectorOverDiff, Self::Stacked];
+
+    /// The name the settings file knows it by. Never shown, and never to change.
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Log => "log",
+            Self::Columns => "columns",
+            Self::InspectorOverDiff => "inspector-over-diff",
+            Self::Stacked => "stacked",
+        }
+    }
+
+    /// The preset saved as `key`; the standard one for a name this build does not know.
+    pub(crate) fn from_key(key: &str) -> Self {
+        Self::ALL.into_iter().find(|preset| preset.key() == key).unwrap_or(Self::DEFAULT)
+    }
+
+    /// The Explorer is beside the rest, so it is held at a width rather than a share.
+    pub(crate) fn explorer_is_a_width(self) -> bool {
+        self != Self::Stacked
+    }
+
     /// Next preset in the top-bar cycle (Ctrl+Shift+L).
     pub(crate) fn next(self) -> Self {
         match self {
@@ -164,6 +187,50 @@ pub(crate) fn default_ratios() -> [LayoutRatios; LayoutPreset::COUNT] {
         LayoutRatios::for_preset(LayoutPreset::Stacked),
         LayoutRatios::for_preset(LayoutPreset::Log),
     ]
+}
+
+/// A ratio in whole thousandths, as it is saved.
+fn thousandths(ratio: f32) -> u16 {
+    (ratio * 1_000.0).round() as u16
+}
+
+/// The splits worth saving: those the user moved, of each preset.
+pub(crate) fn saved_splits(ratios: &[LayoutRatios; LayoutPreset::COUNT]) -> Vec<PaneSplits> {
+    LayoutPreset::ALL
+        .into_iter()
+        .filter_map(|preset| {
+            let (now, standard) = (ratios[preset.index()], LayoutRatios::for_preset(preset));
+            let moved = |now: f32, standard: f32| (thousandths(now) != thousandths(standard)).then(|| thousandths(now));
+            let splits = PaneSplits {
+                preset: preset.key().to_string(),
+                graph: moved(now.graph, standard.graph),
+                middle: moved(now.middle, standard.middle),
+                // Beside the rest, the Explorer's share follows the window; its width is saved.
+                files: if preset.explorer_is_a_width() { None } else { moved(now.files, standard.files) },
+            };
+            (splits.graph.is_some() || splits.middle.is_some() || splits.files.is_some()).then_some(splits)
+        })
+        .collect()
+}
+
+/// Every preset's ratios as saved, held to the bounds a drag is: a settings file may hold
+/// anything.
+pub(crate) fn restored_ratios(saved: &WindowLayout) -> [LayoutRatios; LayoutPreset::COUNT] {
+    let mut ratios = default_ratios();
+    for splits in &saved.splits {
+        let Some(preset) = LayoutPreset::ALL.into_iter().find(|preset| preset.key() == splits.preset) else {
+            continue;
+        };
+        let own = &mut ratios[preset.index()];
+        for (slot, share) in
+            [(RatioSlot::Graph, splits.graph), (RatioSlot::Middle, splits.middle), (RatioSlot::Files, splits.files)]
+        {
+            if let Some(share) = share {
+                own.clamp_slot(slot, f32::from(share) / 1_000.0);
+            }
+        }
+    }
+    ratios
 }
 
 /// Which ratio a splitter writes.
@@ -358,5 +425,49 @@ mod tests {
         assert_eq!(files_ratio_for(280.0, 400.0), MAX_FILES_RATIO);
         assert_eq!(files_ratio_for(280.0, 4000.0), MIN_FILES_RATIO);
         assert_eq!(files_ratio_for(280.0, 0.0), FILES_RATIO);
+    }
+}
+
+#[cfg(test)]
+mod saved_tests {
+    use super::*;
+
+    #[test]
+    fn only_moved_splits_are_saved_and_they_come_back() {
+        let mut ratios = default_ratios();
+        assert!(saved_splits(&ratios).is_empty(), "nothing moved, nothing saved");
+
+        ratios[LayoutPreset::Log.index()].middle = 0.5;
+        ratios[LayoutPreset::Log.index()].files = 0.31;
+        ratios[LayoutPreset::Stacked.index()].files = 0.3;
+        let saved = WindowLayout { splits: saved_splits(&ratios), ..Default::default() };
+
+        assert_eq!(saved.splits.len(), 2);
+        assert_eq!(saved.splits[0].files, None, "a share that follows the window is not the user's");
+        let back = restored_ratios(&saved);
+        assert_eq!(back[LayoutPreset::Log.index()].middle, 0.5);
+        assert_eq!(back[LayoutPreset::Stacked.index()].files, 0.3);
+        assert_eq!(saved_splits(&back), saved.splits, "reading and saving again changes nothing");
+    }
+
+    #[test]
+    fn a_settings_file_cannot_crush_a_pane_or_name_a_preset_that_is_not_there() {
+        let splits = |preset: &str, share| PaneSplits {
+            preset: preset.into(),
+            graph: Some(share),
+            middle: Some(share),
+            files: Some(share),
+        };
+        let saved = WindowLayout { splits: vec![splits("log", 0), splits("stacked", u16::MAX), splits("gone", 1)], ..Default::default() };
+        let ratios = restored_ratios(&saved);
+        let (log, stacked) = (ratios[LayoutPreset::Log.index()], ratios[LayoutPreset::Stacked.index()]);
+        assert_eq!((log.graph, log.middle), (MIN_GRAPH_RATIO, 0.25));
+        assert_eq!((stacked.graph, stacked.files), (MAX_GRAPH_RATIO, MAX_FILES_RATIO));
+
+        for preset in LayoutPreset::ALL {
+            assert_eq!(LayoutPreset::from_key(preset.key()), preset);
+        }
+        assert_eq!(LayoutPreset::from_key("gone"), LayoutPreset::DEFAULT);
+        assert_eq!(LayoutPreset::from_key(""), LayoutPreset::DEFAULT);
     }
 }

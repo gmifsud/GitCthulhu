@@ -1,7 +1,7 @@
 //! config_adapter
 //! Implements the ConfigStore port for persisting user-defined settings using confy.
 
-use core_domain::{AppSettings, ConfigStore, DomainError, HeaderMark, HistoryColumnWidths, WorkspaceTabs, WorktreeTabRetention};
+use core_domain::{AppSettings, ConfigStore, DomainError, HeaderMark, HistoryColumnWidths, WindowLayout, WindowPlacement, WorkspaceTabs, WorktreeTabRetention};
 
 mod activity;
 pub use activity::JsonlActivityStore;
@@ -43,6 +43,12 @@ struct AppSettingsDto {
     #[serde(default = "default_show_untracked")]
     pub show_untracked: bool,
     /// Absent until the user drags a history column's edge.
+    /// Absent until the window is closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_placement: Option<WindowPlacement>,
+    /// Absent in settings written before pane sizes were kept.
+    #[serde(default)]
+    pub window_layout: WindowLayout,
     /// Absent in settings written before the Inspector could be folded.
     #[serde(default = "default_inspector_open")]
     pub inspector_open: bool,
@@ -90,6 +96,8 @@ impl Default for AppSettingsDto {
             repositories_pinned: default_repositories_pinned(),
             workspace_tabs: Vec::new(),
             show_untracked: default_show_untracked(),
+            window_placement: None,
+            window_layout: WindowLayout::default(),
             inspector_open: default_inspector_open(),
             history_columns: HistoryColumnWidths::default(),
         }
@@ -112,6 +120,8 @@ impl From<AppSettingsDto> for AppSettings {
             repositories_pinned: dto.repositories_pinned,
             workspace_tabs: dto.workspace_tabs,
             show_untracked: dto.show_untracked,
+            window_placement: dto.window_placement,
+            window_layout: dto.window_layout,
             inspector_open: dto.inspector_open,
             history_columns: dto.history_columns,
         }
@@ -134,6 +144,8 @@ impl From<&AppSettings> for AppSettingsDto {
             repositories_pinned: domain.repositories_pinned,
             workspace_tabs: domain.workspace_tabs.clone(),
             show_untracked: domain.show_untracked,
+            window_placement: domain.window_placement,
+            window_layout: domain.window_layout.clone(),
             inspector_open: domain.inspector_open,
             history_columns: domain.history_columns,
         }
@@ -260,6 +272,7 @@ mod tests {
             assert_eq!(settings.worktree_tab_retention, WorktreeTabRetention::Full);
             assert!(settings.show_untracked, "an old file shows Unversioned Files as before");
             assert!(settings.inspector_open, "and the Inspector");
+            assert_eq!(settings.window_layout, WindowLayout::default());
         });
     }
 
@@ -270,6 +283,31 @@ mod tests {
             assert!(settings.show_untracked);
             settings.show_untracked = false;
             settings.inspector_open = false;
+            store.save_settings(&settings).expect("save");
+            assert_eq!(store.load_settings().expect("reload"), settings);
+        });
+    }
+
+    #[test]
+    fn pane_sizes_round_trip_beside_the_other_tables() {
+        with_store("panes", |store| {
+            let mut settings = store.load_settings().expect("default");
+            assert_eq!(settings.window_layout, WindowLayout::default());
+            settings.window_layout = WindowLayout {
+                preset: "stacked".into(),
+                explorer_open: false,
+                explorer_px: Some(310),
+                terminal_px: Some(400),
+                splits: vec![
+                    core_domain::PaneSplits { preset: "log".into(), graph: Some(700), ..Default::default() },
+                    core_domain::PaneSplits { preset: "stacked".into(), files: Some(200), middle: Some(555), graph: None },
+                ],
+            };
+            settings.history_columns.refs = Some(200);
+            settings.window_placement =
+                Some(WindowPlacement { x: -1_900, y: 40, width: 1_600, height: 900, maximised: true });
+            settings.workspace_tabs =
+                vec![WorkspaceTabs { repository: "r".into(), tabs: vec!["r".into()], active: "r".into() }];
             store.save_settings(&settings).expect("save");
             assert_eq!(store.load_settings().expect("reload"), settings);
         });

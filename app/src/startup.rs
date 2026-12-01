@@ -55,6 +55,8 @@ pub fn merge_window_settings(stored: &mut AppSettings, incoming: AppSettings) {
     stored.show_untracked = incoming.show_untracked;
     stored.history_columns = incoming.history_columns;
     stored.inspector_open = incoming.inspector_open;
+    stored.window_layout = incoming.window_layout;
+    stored.window_placement = incoming.window_placement;
 }
 
 #[cfg(test)]
@@ -121,6 +123,8 @@ mod tests {
             repositories_pinned: true,
             workspace_tabs: Vec::new(),
             show_untracked: true,
+            window_placement: None,
+            window_layout: Default::default(),
             inspector_open: true,
             history_columns: Default::default(),
         }
@@ -139,6 +143,9 @@ mod tests {
         incoming.show_untracked = false;
         incoming.history_columns.date = Some(90);
         incoming.inspector_open = false;
+        incoming.window_layout.explorer_px = Some(333);
+        incoming.window_placement =
+            Some(core_domain::WindowPlacement { x: 1, y: 2, width: 800, height: 600, maximised: true });
 
         merge_window_settings(&mut stored, incoming);
 
@@ -149,6 +156,8 @@ mod tests {
         assert!(!stored.repositories_pinned);
         assert_eq!(stored.history_columns.date, Some(90));
         assert!(!stored.inspector_open);
+        assert_eq!(stored.window_layout.explorer_px, Some(333));
+        assert!(stored.window_placement.is_some_and(|placement| placement.maximised));
         assert!(!stored.show_untracked, "hiding Unversioned Files is kept");
         assert_eq!(stored.recent_repositories, vec![r"D:\last".to_string()]);
     }

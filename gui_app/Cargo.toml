@@ -17,6 +17,10 @@ rfd = "0.17.2"
 # Only for `design_export` (the `design_sync` tool); the window itself never parses JSON.
 serde_json = { version = "1", optional = true, features = ["preserve_order"] }
 
+# The window's placement (`window_place`), which iced does not expose.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
 [features]
 # Exposes `design_export`, which stamps the design system's files from the compiled tokens.
 design-export = ["dep:serde_json"]

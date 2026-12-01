@@ -89,6 +89,9 @@ pub(crate) const REPOSITORY_FILTER_ID: &str = "repository-filter";
 pub(crate) const TERMINAL_HEIGHT: f32 = 240.0;
 const TERMINAL_MIN_HEIGHT: f32 = 110.0;
 const TERMINAL_MAX_HEIGHT: f32 = 900.0;
+/// What the terminal leaves of the window's height: the header, tabs and status bar, and enough
+/// workspace to use.
+const ROOM_ABOVE_TERMINAL: f32 = 360.0;
 
 /// The open Ctrl+P palette: its query and the highlighted row among the ranked results.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -209,6 +212,9 @@ pub(crate) struct GitApp {
     window_width: f32,
     /// Window height from the last resize event; 0 until the first one.
     window_height: f32,
+    /// A close was asked for and its placement is being read or saved. Asking again exits at
+    /// once, so nothing that fails on the way can keep the window open.
+    closing: bool,
     /// Explorer width the user chose, kept when the window is resized.
     files_px: f32,
     pub(crate) agent_models: Vec<String>,
@@ -444,6 +450,12 @@ pub(crate) enum Message {
     ChangeContextMenu { path: String, place: FileDisposition },
     /// The window is this size now.
     WindowResized(iced::Size),
+    /// The window opened: put it back where it was.
+    WindowOpened(iced::window::Id),
+    /// The window's close button, Alt+F4 and the like.
+    WindowCloseRequested(iced::window::Id),
+    /// Where the closing window is, once read. Saved, then the app exits.
+    WindowPlacementRead(Option<core_domain::WindowPlacement>),
     SetLayout(LayoutPreset),
     ToggleFilesRail,
     /// Fold the Inspector to a rail at the window's edge, or open it again.
@@ -1267,10 +1279,16 @@ impl GitApp {
             )],
             _ => Vec::new(),
         };
-        let layout = LayoutPreset::DEFAULT;
-        let ratios = layout::default_ratios();
+        // The panes as they were left.
+        let saved = &settings.window_layout;
+        let layout = LayoutPreset::from_key(&saved.preset);
+        let ratios = layout::restored_ratios(saved);
+        let files_px = saved.explorer_px.map_or(layout::FILES_PX, f32::from);
+        let terminal_height =
+            saved.terminal_px.map_or(TERMINAL_HEIGHT, f32::from).clamp(TERMINAL_MIN_HEIGHT, TERMINAL_MAX_HEIGHT);
+        let files_rail_open = saved.explorer_open;
         let inspector_open = settings.inspector_open;
-        let panes = layout::new_panes(layout, &ratios[layout.index()], true, inspector_open);
+        let panes = layout::new_panes(layout, &ratios[layout.index()], files_rail_open, inspector_open);
         let split_slots = layout::split_slots(&panes);
         Self {
             sessions,
@@ -1307,7 +1325,7 @@ impl GitApp {
             layout,
             ratios,
             split_slots,
-            files_rail_open: true,
+            files_rail_open,
             inspector_open,
             hunk_mode: HunkMode::Beside,
             focus_restore: None,
@@ -1323,7 +1341,8 @@ impl GitApp {
             modifiers: iced::keyboard::Modifiers::default(),
             window_width: 0.0,
             window_height: 0.0,
-            files_px: layout::FILES_PX,
+            closing: false,
+            files_px,
             agent_models: Vec::new(),
             agent_models_error: None,
             agent_busy: false,
@@ -1331,7 +1350,7 @@ impl GitApp {
             terminal_log: text_editor::Content::new(),
             // Collapsed by default: it costs History rows. Ctrl+` / the status bar opens it.
             terminal_open: false,
-            terminal_height: TERMINAL_HEIGHT,
+            terminal_height,
             terminal_drag: None,
             column_drag: None,
             last_column_press: None,
@@ -1480,7 +1499,7 @@ impl GitApp {
 
     /// In every preset but Stacked the Explorer is a column, so its split is a width.
     fn files_split_is_a_width(&self) -> bool {
-        self.layout != LayoutPreset::Stacked
+        self.layout.explorer_is_a_width()
     }
 
     /// The window's size from the last resize event; zero until the first one.
@@ -1529,6 +1548,42 @@ impl GitApp {
             self.inspector_open,
         );
         self.split_slots = layout::split_slots(&self.panes);
+    }
+
+    /// The height the terminal is drawn at: the one chosen, unless the window is too short for
+    /// it. The choice is kept, so a taller window gives it back.
+    pub(crate) fn shown_terminal_height(&self) -> f32 {
+        // Unknown until the first resize event.
+        if self.window_height <= 0.0 {
+            return self.terminal_height;
+        }
+        self.terminal_height.min((self.window_height - ROOM_ABOVE_TERMINAL).max(TERMINAL_MIN_HEIGHT))
+    }
+
+    /// How the panes are arranged and sized now, as the settings hold it.
+    fn window_layout(&self) -> core_domain::WindowLayout {
+        let px = |now: f32, standard: f32| (now.round() != standard.round()).then(|| now.round() as u16);
+        core_domain::WindowLayout {
+            preset: self.layout.key().to_string(),
+            // Focus hides the Explorer for now, not for good.
+            explorer_open: self.focus_restore.map_or(self.files_rail_open, |restore| restore.files_rail_open),
+            explorer_px: px(self.files_px, layout::FILES_PX),
+            terminal_px: px(self.terminal_height, TERMINAL_HEIGHT),
+            splits: layout::saved_splits(&self.ratios),
+        }
+    }
+
+    /// Save the panes' arrangement and sizes when they changed.
+    fn remember_layout(&mut self) -> Task<Message> {
+        let now = self.window_layout();
+        let mut saved = self.settings.window_layout.clone();
+        // A file that names no preset means the standard one: that is not a change.
+        saved.preset = LayoutPreset::from_key(&saved.preset).key().to_string();
+        if now == saved {
+            return Task::none();
+        }
+        self.settings.window_layout = now;
+        self.persist_settings(self.settings.clone())
     }
 
     fn apply_hunk_mode(&mut self, mode: HunkMode) {
@@ -2668,17 +2723,37 @@ impl GitApp {
                 self.keep_files_width();
                 Task::none()
             }
+            Message::WindowOpened(id) => match self.settings.window_placement {
+                Some(placement) => {
+                    iced::window::run_with_handle(id, move |handle| crate::window_place::restore(handle, &placement)).discard()
+                }
+                None => Task::none(),
+            },
+            Message::WindowCloseRequested(id) => {
+                if std::mem::replace(&mut self.closing, true) {
+                    return iced::exit();
+                }
+                iced::window::run_with_handle(id, crate::window_place::read).map(Message::WindowPlacementRead)
+            }
+            Message::WindowPlacementRead(placement) => {
+                // A system that cannot say keeps what was saved before.
+                if placement.is_none() || placement == self.settings.window_placement {
+                    return iced::exit();
+                }
+                self.settings.window_placement = placement;
+                self.persist_settings(self.settings.clone()).chain(iced::exit())
+            }
             Message::SetLayout(preset) => {
                 if self.layout != preset {
                     self.layout = preset;
                     self.install_layout();
                 }
-                Task::none()
+                self.remember_layout()
             }
             Message::ToggleFilesRail => {
                 self.files_rail_open = !self.files_rail_open;
                 self.install_layout();
-                Task::none()
+                self.remember_layout()
             }
             Message::ToggleInspector => {
                 self.inspector_open = !self.inspector_open;
@@ -2847,6 +2922,8 @@ impl GitApp {
                 let activity_store = Arc::clone(&self.activity_store);
                 let activity_requested = std::mem::take(&mut self.activity_requested);
                 let bottom_tab = self.bottom_tab;
+                // The window is the same one: without its size the Explorer's width cannot hold.
+                let window = self.window_size();
                 *self = Self::new(
                     Some(Arc::clone(&repo)),
                     Some(path),
@@ -2857,6 +2934,9 @@ impl GitApp {
                     settings,
                     save_settings,
                 );
+                self.window_width = window.width;
+                self.window_height = window.height;
+                self.install_layout();
                 self.list_models = list_models;
                 self.suggest_commit = suggest_commit;
                 self.restore_terminal(terminal);
@@ -3205,12 +3285,14 @@ impl GitApp {
                 self.open_shell()
             }
             Message::TerminalDragStart => {
-                self.terminal_drag = Some((crate::pointer::position().1, self.terminal_height));
+                self.terminal_drag = Some((crate::pointer::position().1, self.shown_terminal_height()));
                 Task::none()
             }
             Message::PointerReleased => {
                 self.terminal_drag = None;
                 self.diff_autoscroll = None;
+                // So is a pane's or the terminal's size, if this release ended a drag of one.
+                let laid_out = self.remember_layout();
                 // A column's new width is saved once, when the drag ends.
                 let sized = match self.column_drag.take() {
                     Some(_) => self.persist_settings(self.settings.clone()),
@@ -3220,7 +3302,7 @@ impl GitApp {
                     Some(drag) => self.drop_repository(drag),
                     None => Task::none(),
                 };
-                Task::batch([sized, dropped])
+                Task::batch([laid_out, sized, dropped])
             }
             Message::HistoryColumnPressed { column, drawn } => {
                 let now = std::time::Instant::now();
@@ -6925,13 +7007,15 @@ impl GitApp {
             ) => typing_shortcut(&key, modifiers),
             _ => None,
         });
-        let cursor = iced::event::listen_with(|event, _status, _id| match event {
+        let cursor = iced::event::listen_with(|event, _status, id| match event {
             // A move is recorded, never sent: a message would rebuild the whole window.
             iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
                 crate::pointer::record(position);
                 None
             }
             iced::Event::Window(iced::window::Event::Resized(size)) => Some(Message::WindowResized(size)),
+            iced::Event::Window(iced::window::Event::Opened { .. }) => Some(Message::WindowOpened(id)),
+            iced::Event::Window(iced::window::Event::CloseRequested) => Some(Message::WindowCloseRequested(id)),
             iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
                 Some(Message::PointerReleased)
             }
@@ -8574,6 +8658,120 @@ mod tests {
         assert!(!matches!(app.session().selection, Some(Selection::File { .. })));
     }
 
+    fn reopened_with(settings: AppSettings) -> GitApp {
+        GitApp::with_repo_opener(
+            Arc::new(FakeGitRepository::ok()),
+            None,
+            unavailable_opener(),
+            unavailable_opener(),
+            unavailable_initialiser(),
+            unavailable_cloner(),
+            settings,
+            ignore_settings(),
+        )
+    }
+
+    /// Drag the splitter that writes `slot` to `ratio` and let go.
+    fn drag_split(app: &mut GitApp, slot: RatioSlot, ratio: f32) {
+        let split = mapped_slot(app, slot);
+        let _ = app.update(Message::PaneResized(pane_grid::ResizeEvent { split, ratio }));
+        let _ = app.update(Message::PointerReleased);
+    }
+
+    #[test]
+    fn pane_sizes_come_back_at_the_next_launch() {
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        let _ = app.update(Message::WindowResized(iced::Size::new(1_600.0, 900.0)));
+        drag_split(&mut app, RatioSlot::Middle, 0.5);
+        drag_split(&mut app, RatioSlot::Graph, 0.75);
+        drag_split(&mut app, RatioSlot::Files, 0.25);
+        let explorer = app.files_px.round();
+        let _ = app.update(Message::TerminalDragStart);
+        app.terminal_height = 400.0;
+        let _ = app.update(Message::PointerReleased);
+
+        let mut again = reopened_with(app.settings.clone());
+        // At another window size: the Explorer keeps its width, the rest their shares.
+        let _ = again.update(Message::WindowResized(iced::Size::new(2_000.0, 900.0)));
+        let log = again.ratios[LayoutPreset::Log.index()];
+        assert_eq!((log.middle, log.graph), (0.5, 0.75));
+        assert_eq!(again.files_px, explorer);
+        assert!((log.files * again.grid_width() - explorer).abs() < 0.5, "drawn at that width");
+        assert_eq!(again.terminal_height, 400.0);
+        let saved = again.settings.clone();
+        let _ = again.update(Message::PointerReleased);
+        assert_eq!(again.settings, saved, "opening and clicking changes nothing");
+    }
+
+    #[test]
+    fn closing_saves_where_the_window_is_and_asking_twice_never_waits() {
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        let placed = core_domain::WindowPlacement { x: 10, y: 20, width: 1_500, height: 900, maximised: true };
+
+        let _ = app.update(Message::WindowPlacementRead(Some(placed)));
+        assert_eq!(app.settings.window_placement, Some(placed));
+        let _ = app.update(Message::WindowPlacementRead(None));
+        assert_eq!(app.settings.window_placement, Some(placed), "what was saved is kept");
+
+        let id = iced::window::Id::unique();
+        assert!(!app.closing);
+        let _ = app.update(Message::WindowCloseRequested(id));
+        assert!(app.closing, "the next request exits at once");
+    }
+
+    #[test]
+    fn a_terminal_sized_on_a_big_window_never_buries_a_small_one() {
+        let mut settings = AppSettings::default();
+        settings.window_layout.terminal_px = Some(900);
+        let mut app = reopened_with(settings);
+
+        let _ = app.update(Message::WindowResized(iced::Size::new(1_280.0, 800.0)));
+        assert_eq!(app.shown_terminal_height(), 800.0 - ROOM_ABOVE_TERMINAL);
+        let _ = app.update(Message::PointerReleased);
+        assert_eq!(app.settings.window_layout.terminal_px, Some(900), "the choice is kept");
+        let _ = app.update(Message::WindowResized(iced::Size::new(1_280.0, 1_400.0)));
+        assert_eq!(app.shown_terminal_height(), 900.0);
+
+        // A drag starts from what is on screen, so the edge does not jump.
+        let _ = app.update(Message::WindowResized(iced::Size::new(1_280.0, 800.0)));
+        let _ = app.update(Message::TerminalDragStart);
+        assert_eq!(app.terminal_drag.expect("dragging").1, 440.0);
+        let _ = app.update(Message::WindowResized(iced::Size::new(1_280.0, 200.0)));
+        assert_eq!(app.shown_terminal_height(), TERMINAL_MIN_HEIGHT);
+    }
+
+    #[test]
+    fn the_layout_and_a_folded_explorer_come_back_and_focus_does_not_count() {
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        let _ = app.update(Message::SetLayout(LayoutPreset::Columns));
+        let _ = app.update(Message::SetHunkMode(HunkMode::Focus));
+        let _ = app.update(Message::PointerReleased);
+        assert!(app.settings.window_layout.explorer_open, "Focus hides it for now, not for good");
+        let _ = app.update(Message::Escape);
+
+        let _ = app.update(Message::ToggleFilesRail);
+        let again = reopened_with(app.settings.clone());
+        assert_eq!(again.layout, LayoutPreset::Columns);
+        assert!(!again.files_rail_open);
+        assert!(again.panes.iter().all(|(_, pane)| *pane != WorkspacePane::Files));
+    }
+
+    #[test]
+    fn opening_another_repository_keeps_the_panes_as_they_are() {
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        let _ = app.update(Message::WindowResized(iced::Size::new(1_600.0, 900.0)));
+        drag_split(&mut app, RatioSlot::Graph, 0.8);
+        drag_split(&mut app, RatioSlot::Files, 0.3);
+        let before = app.ratios[app.layout.index()];
+
+        let _ = app.update(Message::RepositoryOpened(r"D:\Repos\B".into(), Ok(opened(Arc::new(populated_repo())))));
+
+        let after = app.ratios[app.layout.index()];
+        assert_eq!(after.graph, before.graph);
+        assert!((after.files - before.files).abs() < 0.001, "the Explorer keeps its width without a resize");
+        assert_eq!(app.window_size(), iced::Size::new(1_600.0, 900.0));
+    }
+
     #[test]
     fn folding_the_inspector_is_remembered_and_focus_mode_does_not_change_it() {
         let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
@@ -8586,16 +8784,7 @@ mod tests {
 
         let _ = app.update(Message::ToggleInspector);
         assert!(!has(&app) && !app.settings.inspector_open);
-        let reopened = GitApp::with_repo_opener(
-            Arc::new(FakeGitRepository::ok()),
-            None,
-            unavailable_opener(),
-            unavailable_opener(),
-            unavailable_initialiser(),
-            unavailable_cloner(),
-            app.settings.clone(),
-            ignore_settings(),
-        );
+        let reopened = reopened_with(app.settings.clone());
         assert!(!has(&reopened), "the next launch opens as it was left");
 
         let _ = app.update(Message::ToggleInspector);

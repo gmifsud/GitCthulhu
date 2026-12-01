@@ -2635,6 +2635,7 @@ dependencies = [
  "tempfile",
  "terminal_widget",
  "test_support",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

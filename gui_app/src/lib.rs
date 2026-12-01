@@ -36,6 +36,7 @@ mod text_measure;
 mod tracking;
 mod view;
 mod wip;
+mod window_place;
 mod worktree_ink;
 
 pub use opening::redact as redact_credentials;
@@ -103,6 +104,8 @@ pub fn run(
     iced::application("GitCthulhu", perf::update, perf::view)
         .theme(|_| Theme::Dark)
         .window(repository_window())
+        // The app saves where the window is, then exits: `Message::WindowCloseRequested`.
+        .exit_on_close_request(false)
         .subscription(GitApp::subscription)
         .font(icons::FONT_BYTES)
         .run_with(move || {
@@ -145,6 +148,8 @@ pub fn run_welcome(
     iced::application("GitCthulhu", perf::update, perf::view)
         .theme(|_| Theme::Dark)
         .window(repository_window())
+        // The app saves where the window is, then exits: `Message::WindowCloseRequested`.
+        .exit_on_close_request(false)
         .subscription(GitApp::subscription)
         .font(icons::FONT_BYTES)
         .run_with(move || {

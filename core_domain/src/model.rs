@@ -331,6 +331,57 @@ pub struct WorkspaceTabs {
     pub active: String,
 }
 
+/// Where a window is, in the desktop's own pixels: the rectangle it has when not maximised, and
+/// whether it is maximised.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowPlacement {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    #[serde(default)]
+    pub maximised: bool,
+}
+
+/// How the window's panes are arranged and sized, as the user left them. Sizes are whole
+/// numbers, so saving one and reading it back gives the same.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowLayout {
+    /// The arrangement's name. Empty or unknown is the standard one.
+    pub preset: String,
+    /// The Explorer is open (true) or folded to its rail.
+    pub explorer_open: bool,
+    /// Explorer width in px. `None` is the standard width.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub explorer_px: Option<u16>,
+    /// Terminal height in px. `None` is the standard height.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal_px: Option<u16>,
+    /// The splits of each arrangement the user has sized; the others are standard.
+    pub splits: Vec<PaneSplits>,
+}
+
+impl Default for WindowLayout {
+    fn default() -> Self {
+        Self { preset: String::new(), explorer_open: true, explorer_px: None, terminal_px: None, splits: Vec::new() }
+    }
+}
+
+/// Where one arrangement's splitters are, in thousandths of the space each divides. `None` is
+/// the standard place.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PaneSplits {
+    pub preset: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub graph: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub middle: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files: Option<u16>,
+}
+
 /// History column widths the user dragged to, in px. `None` is automatic: Refs and Graph fit the
 /// rows in view, Description fills what is left, and the rest have a standard width. A
 /// double-click on a column's edge goes back to that.
@@ -381,6 +432,10 @@ pub struct AppSettings {
     /// The changes list shows Unversioned Files (true), or leaves them out and says how many
     /// it left out. Under Settings → Changes, and on the changes toolbar.
     pub show_untracked: bool,
+    /// Where the window was when it was last closed. `None` opens it at its standard size.
+    pub window_placement: Option<WindowPlacement>,
+    /// How the window's panes are arranged and sized.
+    pub window_layout: WindowLayout,
     /// The Inspector is open (true) or folded to a rail at the window's edge.
     pub inspector_open: bool,
     /// Widths of the history columns the user dragged.
@@ -558,6 +613,8 @@ impl Default for AppSettings {
             repositories_pinned: true,
             workspace_tabs: Vec::new(),
             show_untracked: true,
+            window_placement: None,
+            window_layout: WindowLayout::default(),
             inspector_open: true,
             history_columns: HistoryColumnWidths::default(),
         }

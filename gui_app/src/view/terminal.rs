@@ -66,7 +66,7 @@ pub(super) fn terminal_pane<'a>(
     container(pane)
         .width(Length::Fill)
         .height(if app.terminal_open {
-            Length::Fixed(app.terminal_height)
+            Length::Fixed(app.shown_terminal_height())
         } else {
             Length::Shrink
         })
