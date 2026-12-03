@@ -24,7 +24,7 @@ use crate::jobs::{
     BranchAction,
     HistoryAction, SharedRepository, ShellEvent, StashAction, WorktreeEdit,
 };
-use crate::compare::{CompareLookups, CompareSide, CompareState, LookupSource};
+use crate::compare::{CompareSide, CompareState};
 use crate::terminal::{ConsoleChange, LineKind};
 use crate::layout::{self, HunkMode, LayoutPreset, RatioSlot, WorkspacePane};
 use crate::selection::Selection;
@@ -98,6 +98,8 @@ const ROOM_ABOVE_TERMINAL: f32 = 360.0;
 pub(crate) struct PaletteState {
     pub query: String,
     pub selected: usize,
+    /// Quick-open, or picking a side or file for the Compare window.
+    pub purpose: crate::palette::PalettePurpose,
 }
 
 /// The list the arrow keys walk: the one the user last picked a row in. A fresh window starts
@@ -252,8 +254,6 @@ pub(crate) struct GitApp {
     pub(crate) repository_filter: String,
     /// The Compare window, when open.
     pub(crate) compare: Option<CompareState>,
-    /// The open Compare window's type-to-filter lists. See [`CompareLookups`].
-    pub(crate) compare_lookups: Option<CompareLookups>,
     compare_generation: u64,
     /// The interactive shell: a pseudoconsole running pwsh, alive while the window is, folded
     /// panel or not. `None` until the terminal is first shown, or after the shell exited.
@@ -619,6 +619,9 @@ pub(crate) enum Message {
     ComparePathPicked(String),
     /// A side picked from a list: `left` true for the left side.
     CompareSidePicked { left: bool, side: CompareSide },
+    /// Open the palette to pick a Compare side or file (Ctrl+P over Compare picks the file).
+    /// Pressed again for the same pick, it closes.
+    OpenComparePicker(crate::palette::PalettePurpose),
     /// What `git mergetool` would run in the tab Compare was opened from.
     MergeToolFound { session_path: String, result: Result<Option<String>, DomainError> },
     /// What merging `name` would do, for the Merge dialog.
@@ -1380,7 +1383,6 @@ impl GitApp {
             repositories_flyout: false,
             repository_filter: String::new(),
             compare: None,
-            compare_lookups: None,
             compare_generation: 0,
             pty: None,
             pty_error: None,
@@ -2170,8 +2172,6 @@ impl GitApp {
                 if let Some(message) = saw_error {
                     self.error.get_or_insert(message);
                 }
-                // New branches, tags or changed files: an open Compare lists them.
-                self.refresh_compare_lookups();
                 // Older history streams in behind the first page, without waiting to be asked.
                 let stream = self.stream_history(&path, false);
                 let patch = if self.session().id == path.id && !status_follows { self.start_patch() } else { Task::none() };
@@ -2461,18 +2461,20 @@ impl GitApp {
                 ])
             }
             Message::TogglePalette(prefill) => {
+                // Over Compare, Ctrl+P finds the file to compare: the rest is hidden behind it.
+                if self.compare.is_some() {
+                    return self.update(Message::OpenComparePicker(crate::palette::PalettePurpose::CompareFile));
+                }
                 if self.sessions.is_empty() || self.palette.take().is_some() {
                     return Task::none();
                 }
-                self.context_menu = None;
-                self.palette = Some(PaletteState {
-                    query: prefill,
-                    selected: 0,
-                });
-                Task::batch([
-                    iced::widget::text_input::focus(PALETTE_INPUT_ID),
-                    iced::widget::text_input::move_cursor_to_end(PALETTE_INPUT_ID),
-                ])
+                self.open_palette(prefill, crate::palette::PalettePurpose::Go)
+            }
+            Message::OpenComparePicker(purpose) => {
+                if self.compare.is_none() || self.palette.take().is_some_and(|open| open.purpose == purpose) {
+                    return Task::none();
+                }
+                self.open_palette(String::new(), purpose)
             }
             Message::PaletteQueryChanged(query) => {
                 if let Some(palette) = &mut self.palette {
@@ -5386,7 +5388,6 @@ impl GitApp {
         if let Some(message) = saw_error {
             self.error.get_or_insert(message);
         }
-        self.refresh_compare_lookups();
         let patch = if active && reread { self.start_patch() } else { Task::none() };
         let reinspect = if first_status && inspected && !active {
             self.inspect_worktree(key.path.clone())
@@ -6038,8 +6039,11 @@ impl GitApp {
         Task::batch([self.run_compare(), find_tool])
     }
 
-    /// Close the Compare window and drop its lookups with it.
+    /// Close the Compare window, and the palette when it was picking for it.
     fn close_compare(&mut self) {
+        if self.palette.as_ref().is_some_and(|palette| palette.purpose != crate::palette::PalettePurpose::Go) {
+            self.palette = None;
+        }
         if self.diff_focus == Some(crate::diff_select::Surface::Compare) {
             self.diff_focus = None;
         }
@@ -6047,34 +6051,10 @@ impl GitApp {
             self.diff_find = None;
         }
         self.compare = None;
-        self.compare_lookups = None;
-    }
-
-    /// Rebuild the Compare lookups when what they list has changed: the tab's refs or status,
-    /// or whether the file is conflicted. Otherwise they are kept, with what was typed in them.
-    fn refresh_compare_lookups(&mut self) {
-        let Some(compare) = &self.compare else {
-            self.compare_lookups = None;
-            return;
-        };
-        let Some(session) = self.sessions.iter().find(|session| session.path == compare.session_path) else {
-            return;
-        };
-        let status = session.state.current_status.as_ref();
-        let source = LookupSource {
-            session_path: session.path.clone(),
-            generation: session.history_generation,
-            conflicted: crate::compare::is_conflicted(status, &compare.path),
-        };
-        if self.compare_lookups.as_ref().is_some_and(|lookups| lookups.is_for(&source)) {
-            return;
-        }
-        self.compare_lookups = Some(CompareLookups::build(source, &session.state.branches, &session.state.tags, status));
     }
 
     /// Ask git for the open compare. A newer request makes an older answer stale.
     fn run_compare(&mut self) -> Task<Message> {
-        self.refresh_compare_lookups();
         let Some(compare) = &self.compare else {
             return Task::none();
         };
@@ -7580,6 +7560,8 @@ fn palette_message(target: crate::palette::PaletteTarget) -> Message {
         PaletteTarget::Worktree { path } => Message::InspectWorktree(path),
         PaletteTarget::Repository { path } => Message::OpenRepository(path),
         PaletteTarget::Command(id) => Message::RunAction(id),
+        PaletteTarget::CompareSide { left, side } => Message::CompareSidePicked { left, side },
+        PaletteTarget::ComparePath { path } => Message::ComparePathPicked(path),
     }
 }
 
@@ -7667,9 +7649,46 @@ impl GitApp {
         }
     }
 
-    /// Palette index for the active session and its ranking for the current query.
+    /// Open the palette for `purpose` with `query` typed, its field focused.
+    fn open_palette(&mut self, query: String, purpose: crate::palette::PalettePurpose) -> Task<Message> {
+        self.context_menu = None;
+        self.palette = Some(PaletteState { query, selected: 0, purpose });
+        Task::batch([
+            iced::widget::text_input::focus(PALETTE_INPUT_ID),
+            iced::widget::text_input::move_cursor_to_end(PALETTE_INPUT_ID),
+        ])
+    }
+
+    /// Palette index and its ranking for the current query: for the active session, or when
+    /// picking for Compare, for the tab Compare was opened from. Built from what that tab has
+    /// loaded each time it is asked, so new branches and changed files are there at once.
     pub(crate) fn palette_results(&self) -> (Vec<crate::palette::PaletteItem>, Vec<usize>) {
-        let (Some(palette), Some(session)) = (self.palette.as_ref(), self.active_session()) else {
+        use crate::palette::PalettePurpose;
+        let Some(palette) = self.palette.as_ref() else {
+            return (Vec::new(), Vec::new());
+        };
+        if palette.purpose != PalettePurpose::Go {
+            let Some(compare) = &self.compare else {
+                return (Vec::new(), Vec::new());
+            };
+            let Some(session) = self.sessions.iter().find(|session| session.path == compare.session_path) else {
+                return (Vec::new(), Vec::new());
+            };
+            let status = session.state.current_status.as_ref();
+            let items = match palette.purpose {
+                PalettePurpose::CompareSide { left } => crate::palette::compare_side_items(
+                    left,
+                    &session.state.branches,
+                    &session.state.tags,
+                    &session.state.commits,
+                    crate::compare::is_conflicted(status, &compare.path),
+                ),
+                _ => crate::palette::compare_file_items(status),
+            };
+            let ranked = crate::palette::rank(&items, &palette.query);
+            return (items, ranked);
+        }
+        let Some(session) = self.active_session() else {
             return (Vec::new(), Vec::new());
         };
         // Command rows exist only under the ">" scope, so plain quick-open never builds them.
@@ -12988,7 +13007,6 @@ mod tests {
 
         let _ = app.update(Message::Escape);
         assert!(app.compare.is_none(), "Escape closes it");
-        assert!(app.compare_lookups.is_none(), "and its lookups go with it");
     }
 
     fn conflicted_status() -> core_domain::RepoStatus {
@@ -13119,8 +13137,9 @@ mod tests {
         assert!(!app.session().state.loading);
     }
 
-    #[test]
-    fn compare_lookups_list_the_tabs_branches_and_follow_a_conflict() {
+    /// A tab with two branches, one loaded commit, a changed and a conflicted file, and
+    /// Compare open on the changed one.
+    fn app_comparing_plain() -> GitApp {
         let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
         let branch = |name: &str| core_domain::Branch {
             name: name.into(),
@@ -13131,6 +13150,13 @@ mod tests {
             behind: 0,
         };
         app.session_mut().state.branches = vec![branch("main"), branch("feature/tenant-db-isolation")];
+        app.session_mut().state.commits = vec![core_domain::Commit {
+            id: "c0ffee1234567890c0ffee1234567890c0ffee12".into(),
+            parent_ids: vec![],
+            author: "Ada".into(),
+            message: "Isolate tenant databases\n\nbody".into(),
+            timestamp: 0,
+        }];
         app.session_mut().state.current_status = Some(core_domain::RepoStatus {
             staged_files: vec![],
             unstaged_files: vec!["plain.rs".into()],
@@ -13142,18 +13168,86 @@ mod tests {
             conflicted_files: vec!["clash.rs".into()],
         });
         let _ = app.update(Message::OpenCompare { path: Some("plain.rs".into()), against: None });
-        let names = |app: &GitApp| -> Vec<String> {
-            app.compare_lookups.as_ref().expect("built").left.options().iter().map(ToString::to_string).collect()
-        };
-        assert_eq!(names(&app), ["Working tree", "HEAD", "main", "feature/tenant-db-isolation"]);
-        assert_eq!(app.compare_lookups.as_ref().expect("built").files.options(), ["clash.rs".to_string(), "plain.rs".to_string()]);
+        app
+    }
 
-        // The conflicted file adds the stages to both sides.
+    fn palette_labels(app: &GitApp) -> Vec<String> {
+        let (items, ranked) = app.palette_results();
+        ranked.into_iter().map(|index| items[index].label.clone()).collect()
+    }
+
+    #[test]
+    fn a_compare_side_is_picked_from_the_palette_with_ranking_and_commits() {
+        use crate::palette::PalettePurpose;
+        let mut app = app_comparing_plain();
+
+        let _ = app.update(Message::OpenComparePicker(PalettePurpose::CompareSide { left: true }));
+        assert_eq!(app.palette.as_ref().map(|palette| palette.purpose), Some(PalettePurpose::CompareSide { left: true }));
+        assert_eq!(
+            palette_labels(&app),
+            ["Working tree", "HEAD", "main", "feature/tenant-db-isolation", "Isolate tenant databases"],
+            "the sides, then branches, then loaded commits"
+        );
+
+        // Ranked as Ctrl+P ranks: word starts win, so "tdb" finds the branch first.
+        let _ = app.update(Message::PaletteQueryChanged("tdb".into()));
+        assert_eq!(palette_labels(&app)[0], "feature/tenant-db-isolation");
+        let _ = app.update(Message::PaletteSubmit);
+        assert!(app.palette.is_none(), "picking closes it");
+        let compare = app.compare.as_ref().expect("still open");
+        assert_eq!(compare.left, CompareSide::Revision("feature/tenant-db-isolation".into()));
+        assert!(compare.loading, "and compares at once");
+
+        // A commit is a side too, by its full id.
+        let _ = app.update(Message::OpenComparePicker(PalettePurpose::CompareSide { left: false }));
+        let _ = app.update(Message::PaletteQueryChanged("c: isolate".into()));
+        let _ = app.update(Message::PaletteSubmit);
+        assert_eq!(
+            app.compare.as_ref().expect("open").right,
+            CompareSide::Revision("c0ffee1234567890c0ffee1234567890c0ffee12".into())
+        );
+    }
+
+    #[test]
+    fn a_conflicted_file_adds_the_stages_to_the_side_picker() {
+        use crate::palette::PalettePurpose;
+        let mut app = app_comparing_plain();
         let _ = app.update(Message::ComparePathPicked("clash.rs".into()));
-        assert!(names(&app).contains(&"Theirs (incoming)".to_string()));
+        let _ = app.update(Message::OpenComparePicker(PalettePurpose::CompareSide { left: false }));
+        assert!(palette_labels(&app).contains(&"Theirs (incoming)".to_string()));
+    }
 
+    #[test]
+    fn ctrl_p_over_compare_picks_the_file_and_closes_with_it() {
+        use crate::palette::PalettePurpose;
+        let mut app = app_comparing_plain();
+
+        let _ = app.update(Message::TogglePalette(String::new()));
+        assert_eq!(app.palette.as_ref().map(|palette| palette.purpose), Some(PalettePurpose::CompareFile));
+        assert_eq!(palette_labels(&app), ["clash.rs", "plain.rs"], "conflicts first");
+
+        // The same button again closes it; Escape closes the palette before Compare.
+        let _ = app.update(Message::OpenComparePicker(PalettePurpose::CompareFile));
+        assert!(app.palette.is_none());
+        let _ = app.update(Message::OpenComparePicker(PalettePurpose::CompareFile));
+        let _ = app.update(Message::Escape);
+        assert!(app.palette.is_none() && app.compare.is_some());
+
+        let _ = app.update(Message::OpenComparePicker(PalettePurpose::CompareFile));
+        let _ = app.update(Message::PaletteQueryChanged("clash".into()));
+        let _ = app.update(Message::PaletteSubmit);
+        let compare = app.compare.as_ref().expect("open");
+        assert_eq!(compare.path, "clash.rs");
+        assert_eq!(compare.left, CompareSide::Revision(crate::compare::STAGE_YOURS.into()), "a conflict opens on yours");
+
+        // Closing Compare takes a picker with it; with no Compare there is nothing to pick for.
+        let _ = app.update(Message::OpenComparePicker(PalettePurpose::CompareFile));
         let _ = app.update(Message::CloseCompare);
-        assert!(app.compare_lookups.is_none());
+        assert!(app.palette.is_none());
+        let _ = app.update(Message::OpenComparePicker(PalettePurpose::CompareFile));
+        assert!(app.palette.is_none());
+        let _ = app.update(Message::TogglePalette(String::new()));
+        assert_eq!(app.palette.as_ref().map(|palette| palette.purpose), Some(PalettePurpose::Go), "plain Ctrl+P again");
     }
 
     #[test]

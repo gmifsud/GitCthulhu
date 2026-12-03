@@ -3,7 +3,7 @@
 
 use crate::app::{GitApp, Message, PALETTE_INPUT_ID};
 use crate::actions::availability;
-use crate::palette::{PaletteTarget, COMMAND_SCOPE, SCOPE_HINT};
+use crate::palette::{PaletteTarget, COMMAND_SCOPE};
 use crate::theme::DesignTokens;
 use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, mouse_area, row, scrollable, text, text_input};
@@ -17,7 +17,6 @@ const LIST_HEIGHT: f32 = 380.0;
 const BADGE_WIDTH: f32 = 64.0;
 /// iced 0.13 can wrap `Wrapping::None` text in a narrow cell; rows clamp to one line.
 const ROW_HEIGHT: f32 = 22.0;
-const PLACEHOLDER: &str = "Go to branch, tag, stash, worktree, file, commit, repository… or > for commands";
 
 pub(super) fn palette_overlay<'a>(
     app: &'a GitApp,
@@ -34,7 +33,7 @@ pub(super) fn palette_overlay<'a>(
         .starts_with(COMMAND_SCOPE)
         .then(|| app.palette_action_context());
 
-    let field = text_input(PLACEHOLDER, &palette.query)
+    let field = text_input(palette.purpose.placeholder(), &palette.query)
         .id(PALETTE_INPUT_ID)
         .on_input(Message::PaletteQueryChanged)
         .on_submit(Message::PaletteSubmit)
@@ -139,7 +138,8 @@ pub(super) fn palette_overlay<'a>(
         );
     }
 
-    let footer = text(format!("↑↓ move · Enter open · Esc close   {SCOPE_HINT}"))
+    let enter = if palette.purpose == crate::palette::PalettePurpose::Go { "open" } else { "pick" };
+    let footer = text(format!("↑↓ move · Enter {enter} · Esc close   {}", palette.purpose.hint()))
         .font(reading.font)
         .size(small)
         .wrapping(Wrapping::None)

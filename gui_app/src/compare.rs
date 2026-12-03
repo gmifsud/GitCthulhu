@@ -4,7 +4,7 @@
 //! theirs (`:3`) and offers to take a side; for any other file it compares the working tree
 //! with a branch, tag or commit.
 
-use core_domain::{Branch, DiffLine, DiffLineKind, Hunk, Patch, RepoStatus, Tag};
+use core_domain::{DiffLine, DiffLineKind, Hunk, Patch, RepoStatus};
 
 pub(crate) const STAGE_BASE: &str = ":1";
 pub(crate) const STAGE_YOURS: &str = ":2";
@@ -28,6 +28,8 @@ impl std::fmt::Display for CompareSide {
                 STAGE_BASE => f.write_str("Base (common ancestor)"),
                 STAGE_YOURS => f.write_str("Yours (current branch)"),
                 STAGE_THEIRS => f.write_str("Theirs (incoming)"),
+                // A commit picked from the list: its full id is for git, ten characters for people.
+                id if id.len() == 40 && id.bytes().all(|byte| byte.is_ascii_hexdigit()) => f.write_str(&id[..10]),
                 other => f.write_str(other),
             },
         }
@@ -110,50 +112,6 @@ impl CompareState {
     }
 }
 
-/// The Compare window's lookups: a side or a changed file found by typing part of its name.
-/// With a thousand branches a plain drop-down was unusable.
-///
-/// Each list keeps what was typed into it between frames, so it lives here, built once for
-/// what it lists and rebuilt only when that changes (see [`LookupSource`]). Typing filters
-/// inside the widget and sends no message; only picking does.
-pub(crate) struct CompareLookups {
-    pub(crate) left: iced::widget::combo_box::State<CompareSide>,
-    pub(crate) right: iced::widget::combo_box::State<CompareSide>,
-    pub(crate) files: iced::widget::combo_box::State<String>,
-    source: LookupSource,
-}
-
-/// What the lookups list depends on: the tab's refs and status (by its generation), and
-/// whether the file is conflicted (which adds the yours, theirs and base stages).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LookupSource {
-    pub(crate) session_path: String,
-    pub(crate) generation: u64,
-    pub(crate) conflicted: bool,
-}
-
-impl CompareLookups {
-    pub(crate) fn build(
-        source: LookupSource,
-        branches: &[Branch],
-        tags: &[Tag],
-        status: Option<&RepoStatus>,
-    ) -> Self {
-        let sides = side_choices(branches, tags, source.conflicted);
-        Self {
-            left: iced::widget::combo_box::State::new(sides.clone()),
-            right: iced::widget::combo_box::State::new(sides),
-            files: iced::widget::combo_box::State::new(changed_paths(status)),
-            source,
-        }
-    }
-
-    /// True when the lists were built from `source` and need no rebuilding.
-    pub(crate) fn is_for(&self, source: &LookupSource) -> bool {
-        &self.source == source
-    }
-}
-
 /// What to ask git for: `(left, right, reversed)`. Git always needs a revision on the left,
 /// so working tree on the left asks the other way round and the patch is reversed afterwards.
 /// `None` when both sides are the working tree.
@@ -164,27 +122,6 @@ pub(crate) fn query(left: &CompareSide, right: &CompareSide) -> Option<(String, 
         (CompareSide::WorkingTree, CompareSide::Revision(r)) => Some((r.clone(), None, true)),
         (CompareSide::WorkingTree, CompareSide::WorkingTree) => None,
     }
-}
-
-/// Every side the pickers offer: the working tree, HEAD, the conflict stages when the file
-/// is conflicted, then local branches, remote branches and tags.
-pub(crate) fn side_choices(branches: &[Branch], tags: &[Tag], conflicted: bool) -> Vec<CompareSide> {
-    let mut choices = vec![CompareSide::WorkingTree, CompareSide::Revision(HEAD.to_string())];
-    if conflicted {
-        for stage in [STAGE_YOURS, STAGE_THEIRS, STAGE_BASE] {
-            choices.push(CompareSide::Revision(stage.to_string()));
-        }
-    }
-    let locals = branches.iter().filter(|branch| !branch.is_remote);
-    let remotes = branches.iter().filter(|branch| branch.is_remote);
-    for branch in locals.chain(remotes) {
-        let side = CompareSide::Revision(branch.name.clone());
-        if !choices.contains(&side) {
-            choices.push(side);
-        }
-    }
-    choices.extend(tags.iter().map(|tag| CompareSide::Revision(tag.name.clone())));
-    choices
 }
 
 /// Changed files, conflicts first, without repeats: what the file picker lists.
@@ -289,6 +226,15 @@ mod tests {
     }
 
     #[test]
+    fn a_full_commit_id_reads_short_but_is_asked_for_in_full() {
+        let id = "0a1b99a000000000000000000000000000000006";
+        let side = CompareSide::Revision(id.into());
+        assert_eq!(side.to_string(), "0a1b99a000");
+        assert_eq!(query(&side, &CompareSide::WorkingTree), Some((id.to_string(), None, false)));
+        assert_eq!(CompareSide::Revision("feature/a".into()).to_string(), "feature/a");
+    }
+
+    #[test]
     fn the_working_tree_on_the_left_asks_git_the_other_way_round() {
         let tree = CompareSide::WorkingTree;
         let main = CompareSide::Revision("main".into());
@@ -325,60 +271,6 @@ mod tests {
                 (DiffLineKind::Added, "old"),
             ]
         );
-    }
-
-    #[test]
-    fn choices_list_stages_only_for_a_conflict_and_never_repeat() {
-        let branch = |name: &str, remote: bool| Branch {
-            name: name.into(),
-            is_remote: remote,
-            is_head: false,
-            tip: String::new(),
-            ahead: 0,
-            behind: 0,
-        };
-        let branches = vec![branch("main", false), branch("origin/main", true), branch("HEAD", false)];
-        let tags = vec![Tag { name: "v1".into(), commit_id: String::new() }];
-        let plain = side_choices(&branches, &tags, false);
-        assert_eq!(
-            plain.iter().map(ToString::to_string).collect::<Vec<_>>(),
-            vec!["Working tree", "HEAD", "main", "origin/main", "v1"]
-        );
-        let conflicted = side_choices(&branches, &tags, true);
-        assert!(conflicted.contains(&CompareSide::Revision(STAGE_THEIRS.into())));
-    }
-
-    #[test]
-    fn the_lookups_list_every_side_and_changed_file_and_know_their_source() {
-        let branches: Vec<Branch> = (0..1_100)
-            .map(|index| Branch {
-                name: format!("feature/area-{index}"),
-                is_remote: index >= 300,
-                is_head: index == 0,
-                tip: String::new(),
-                ahead: 0,
-                behind: 0,
-            })
-            .collect();
-        let source = LookupSource { session_path: "/r".into(), generation: 3, conflicted: false };
-        let status = RepoStatus {
-            staged_files: vec![],
-            unstaged_files: vec!["a.rs".into()],
-            untracked_files: vec![],
-            tracking: None,
-            head_commit_id: None,
-            kinds: Default::default(),
-            operation: None,
-            conflicted_files: vec![],
-        };
-        let lookups = CompareLookups::build(source.clone(), &branches, &[], Some(&status));
-        // Working tree and HEAD, then every branch.
-        assert_eq!(lookups.left.options().len(), 1_102);
-        assert_eq!(lookups.right.options(), lookups.left.options());
-        assert_eq!(lookups.files.options(), ["a.rs".to_string()]);
-        assert!(lookups.is_for(&source));
-        assert!(!lookups.is_for(&LookupSource { generation: 4, ..source.clone() }), "refs changed");
-        assert!(!lookups.is_for(&LookupSource { conflicted: true, ..source }), "stages appear");
     }
 
     #[test]

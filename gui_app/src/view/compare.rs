@@ -7,8 +7,8 @@ use crate::compare::{self, CompareSide, CompareState, MergeTool};
 use crate::icons::Icon;
 use crate::theme::DesignTokens;
 use core_domain::ConflictSide;
-use iced::overlay::menu;
-use iced::widget::{button, column, combo_box, container, horizontal_space, row, scrollable, text, text_input, tooltip, Space};
+use crate::palette::PalettePurpose;
+use iced::widget::{button, column, container, horizontal_space, row, scrollable, text, text_input, tooltip, Space};
 
 use crate::diff_select::Surface;
 use iced::{Alignment, Background, Border, Element, Length, Shadow, Theme};
@@ -27,7 +27,6 @@ pub(super) fn compare_window<'a>(
     let session = app.sessions.iter().find(|session| session.path == state.session_path);
     let status = session.and_then(|session| session.state.current_status.as_ref());
     let conflicted = compare::is_conflicted(status, &state.path);
-    let lookups = app.compare_lookups.as_ref();
 
     let mut title = row![
         glyph(Icon::Compare, reading.size + 2.0, tokens.accent_primary, &reading),
@@ -69,23 +68,14 @@ pub(super) fn compare_window<'a>(
             .on_submit(Message::ComparePathSubmitted)
             .style(field_style(tokens))
             .width(Length::Fill),
-        match lookups {
-            Some(lookups) => combo_box(&lookups.files, "Find a changed file", None, Message::ComparePathPicked)
-                .font(reading.mono)
-                .size(reading.size)
-                .padding([4, 8])
-                .input_style(field_style(tokens))
-                .menu_style(lookup_menu_style(tokens))
-                .width(Length::Fixed(280.0))
-                .into(),
-            None => Element::from(Space::with_width(Length::Fixed(280.0))),
-        },
+        container(finder("Find a changed file…  Ctrl+P", PalettePurpose::CompareFile, tokens, reading))
+            .width(Length::Fixed(280.0)),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
 
     let sides = row![
-        side_picker(true, &state.left, &state.left_draft, lookups.map(|lookups| &lookups.left), tokens, reading),
+        side_picker(true, &state.left, &state.left_draft, tokens, reading),
         button(glyph(Icon::SwitchBranch, reading.size + 1.0, tokens.text_secondary, &reading))
             .padding([4, 8])
             .on_press(Message::CompareSwap)
@@ -102,7 +92,7 @@ pub(super) fn compare_window<'a>(
                     shadow: Shadow::default(),
                 }
             }),
-        side_picker(false, &state.right, &state.right_draft, lookups.map(|lookups| &lookups.right), tokens, reading),
+        side_picker(false, &state.right, &state.right_draft, tokens, reading),
     ]
     .spacing(10)
     .align_y(Alignment::Center);
@@ -169,30 +159,17 @@ fn pill<'a>(value: &'a str, tokens: DesignTokens, reading: Reading) -> Element<'
     .into()
 }
 
-/// One side: a lookup of the working tree, HEAD, stages, branches and tags (type any words of
-/// a name, in any order, then pick with the arrows and Enter or the mouse), and a field for any
-/// other commit or ref (applied with Enter).
+/// One side: what it shows now, on a button that opens the palette to pick another (the
+/// working tree, HEAD, stages, branches, tags and loaded commits, ranked as Ctrl+P ranks
+/// them), and a field for any other commit or ref (applied with Enter).
 fn side_picker<'a>(
     left: bool,
     current: &CompareSide,
     draft: &str,
-    lookup: Option<&'a combo_box::State<CompareSide>>,
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
-    let picker: Element<'a, Message> = match lookup {
-        Some(lookup) => combo_box(lookup, "Find a branch, tag or HEAD", Some(current), move |side| {
-            Message::CompareSidePicked { left, side }
-        })
-        .font(reading.font)
-        .size(reading.size)
-        .padding([4, 8])
-        .input_style(field_style(tokens))
-        .menu_style(lookup_menu_style(tokens))
-        .width(Length::Fill)
-        .into(),
-        None => Space::with_width(Length::Fill).into(),
-    };
+    let picker = finder(current.to_string(), PalettePurpose::CompareSide { left }, tokens, reading);
     let typed = text_input("or type a commit, branch or tag ↵", draft)
         .font(reading.mono)
         .size(reading.size)
@@ -214,19 +191,39 @@ fn side_picker<'a>(
     .into()
 }
 
-/// The open list under a lookup, in the window's colours rather than iced's grey.
-fn lookup_menu_style(tokens: DesignTokens) -> impl Fn(&Theme) -> menu::Style {
-    move |_theme| menu::Style {
-        background: Background::Color(tokens.bg_app),
-        border: Border {
-            color: tokens.chip_border,
-            width: 1.0,
-            radius: 4.0.into(),
-        },
-        text_color: tokens.text_secondary,
-        selected_text_color: tokens.text_primary,
-        selected_background: Background::Color(tokens.bg_raised),
-    }
+/// A field-shaped button: `face` and a search glyph. Pressing it opens the palette to pick
+/// for `purpose`; pressing it again closes it.
+fn finder<'a>(face: impl Into<String>, purpose: PalettePurpose, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let face = text(face.into())
+        .font(reading.font)
+        .size(reading.size)
+        .wrapping(iced::widget::text::Wrapping::None)
+        .style(move |_| text::Style { color: Some(tokens.text_primary) });
+    button(
+        row![
+            container(face).width(Length::Fill).clip(true),
+            glyph(Icon::Search, reading.size, tokens.text_muted, &reading),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding([4, 8])
+    .on_press(Message::OpenComparePicker(purpose))
+    .style(move |_theme, status| {
+        let hot = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(Background::Color(tokens.bg_app)),
+            text_color: tokens.text_primary,
+            border: Border {
+                color: if hot { tokens.accent_primary } else { tokens.border },
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            shadow: Shadow::default(),
+        }
+    })
+    .into()
 }
 
 /// Take a side, resolve it in the merge tool, or say the file was fixed by hand. Each closes

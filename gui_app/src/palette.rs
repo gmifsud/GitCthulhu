@@ -4,6 +4,7 @@
 //! query. No adapter calls, so ranking is deterministic and tested without a window.
 
 use crate::actions::{availability, ActionContext, ActionId, ACTIONS};
+use crate::compare::{self, CompareSide};
 use core_domain::{Branch, Commit, FileDisposition, RepoStatus, Stash, Tag, Worktree};
 
 /// Most rows the palette draws. Ranking still considers every item.
@@ -12,6 +13,8 @@ pub(crate) const PALETTE_LIMIT: usize = 60;
 /// What a palette row names. Order is the tie-break order between kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum PaletteKind {
+    /// A Compare side that is no ref: the working tree, HEAD, a conflict stage.
+    Side,
     Branch,
     Remote,
     Worktree,
@@ -26,6 +29,7 @@ pub(crate) enum PaletteKind {
 impl PaletteKind {
     pub(crate) fn badge(self) -> &'static str {
         match self {
+            Self::Side => "side",
             Self::Branch => "branch",
             Self::Remote => "remote",
             Self::Worktree => "worktree",
@@ -71,6 +75,46 @@ pub(crate) enum PaletteTarget {
         path: String,
     },
     Command(ActionId),
+    /// Put this on the left or right of the open Compare.
+    CompareSide {
+        left: bool,
+        side: CompareSide,
+    },
+    /// Compare this changed file.
+    ComparePath {
+        path: String,
+    },
+}
+
+/// What the palette is open for: going somewhere (Ctrl+P), or picking for the Compare window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum PalettePurpose {
+    #[default]
+    Go,
+    /// A side of the compare: the working tree, HEAD, a stage, a branch, tag or loaded commit.
+    CompareSide { left: bool },
+    /// A changed file to compare.
+    CompareFile,
+}
+
+impl PalettePurpose {
+    pub(crate) fn placeholder(self) -> &'static str {
+        match self {
+            Self::Go => "Go to branch, tag, stash, worktree, file, commit, repository… or > for commands",
+            Self::CompareSide { left: true } => "Compare from: working tree, HEAD, branch, tag or commit",
+            Self::CompareSide { left: false } => "Compare with: working tree, HEAD, branch, tag or commit",
+            Self::CompareFile => "Compare which changed file?",
+        }
+    }
+
+    /// The scope prefixes that mean something here.
+    pub(crate) fn hint(self) -> &'static str {
+        match self {
+            Self::Go => SCOPE_HINT,
+            Self::CompareSide { .. } => "b: branches · t: tags · c: commits",
+            Self::CompareFile => "type any part of a path",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -264,6 +308,94 @@ pub(crate) fn palette_items(source: &PaletteSource<'_>) -> Vec<PaletteItem> {
         }
     }
     items
+}
+
+/// What the Compare window's side picker lists: the working tree, HEAD and (for a conflicted
+/// file) the three stages, then local branches, remote branches, tags and the loaded commits.
+/// A branch named like one of the first few is not listed twice.
+pub(crate) fn compare_side_items(
+    left: bool,
+    branches: &[Branch],
+    tags: &[Tag],
+    commits: &[Commit],
+    conflicted: bool,
+) -> Vec<PaletteItem> {
+    let pick = |side: CompareSide| PaletteTarget::CompareSide { left, side };
+    let mut specials = vec![
+        (CompareSide::WorkingTree, "the file on disk"),
+        (CompareSide::Revision(compare::HEAD.to_string()), "the current commit"),
+    ];
+    if conflicted {
+        specials.push((CompareSide::Revision(compare::STAGE_YOURS.to_string()), compare::STAGE_YOURS));
+        specials.push((CompareSide::Revision(compare::STAGE_THEIRS.to_string()), compare::STAGE_THEIRS));
+        specials.push((CompareSide::Revision(compare::STAGE_BASE.to_string()), compare::STAGE_BASE));
+    }
+    let mut items: Vec<PaletteItem> = specials
+        .into_iter()
+        .map(|(side, detail)| PaletteItem {
+            kind: PaletteKind::Side,
+            label: side.to_string(),
+            detail: detail.to_string(),
+            target: pick(side),
+        })
+        .collect();
+    let locals = branches.iter().filter(|branch| !branch.is_remote);
+    let remotes = branches.iter().filter(|branch| branch.is_remote);
+    for branch in locals.chain(remotes) {
+        let side = CompareSide::Revision(branch.name.clone());
+        if items.iter().any(|item| item.target == pick(side.clone())) {
+            continue;
+        }
+        items.push(PaletteItem {
+            kind: if branch.is_remote { PaletteKind::Remote } else { PaletteKind::Branch },
+            label: branch.name.clone(),
+            detail: branch.tip.chars().take(8).collect(),
+            target: pick(side),
+        });
+    }
+    for tag in tags {
+        items.push(PaletteItem {
+            kind: PaletteKind::Tag,
+            label: tag.name.clone(),
+            detail: tag.commit_id.chars().take(8).collect(),
+            target: pick(CompareSide::Revision(tag.name.clone())),
+        });
+    }
+    for commit in commits {
+        let short: String = commit.id.chars().take(8).collect();
+        items.push(PaletteItem {
+            kind: PaletteKind::Commit,
+            label: commit.message.lines().next().unwrap_or_default().to_string(),
+            detail: format!("{short} · {}", commit.author),
+            target: pick(CompareSide::Revision(commit.id.clone())),
+        });
+    }
+    items
+}
+
+/// What the Compare window's file picker lists: the changed files, conflicts first.
+pub(crate) fn compare_file_items(status: Option<&RepoStatus>) -> Vec<PaletteItem> {
+    let Some(found) = status else {
+        return Vec::new();
+    };
+    compare::changed_paths(status)
+        .into_iter()
+        .map(|path| {
+            let word = if found.conflicted_files.contains(&path) {
+                "conflicted"
+            } else if found.staged_files.contains(&path) || found.unstaged_files.contains(&path) {
+                "changed"
+            } else {
+                "untracked"
+            };
+            PaletteItem {
+                kind: PaletteKind::File,
+                label: path.clone(),
+                detail: word.to_string(),
+                target: PaletteTarget::ComparePath { path },
+            }
+        })
+        .collect()
 }
 
 /// Last path segment, or the whole path when it has none.

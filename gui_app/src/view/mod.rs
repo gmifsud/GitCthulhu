@@ -124,7 +124,15 @@ impl GitApp {
         // it in a stack only while a menu is open reset every scrollable to the top.
         let layer: Element<'_, Message> = if let Some(dialog) = self.dialog(tokens, reading) {
             // `opaque` keeps clicks and hovers from reaching the screen underneath.
-            opaque(dialog)
+            if self.compare.is_some() && self.clone_dialog.is_none() {
+                // Compare's pickers open the palette over it. Always a stack of two while
+                // Compare is up, so opening the palette never resets Compare's scroll.
+                let picker: Element<'_, Message> = palette_overlay(self, tokens, reading)
+                    .unwrap_or_else(|| Space::new(Length::Shrink, Length::Shrink).into());
+                stack![opaque(dialog), picker].into()
+            } else {
+                opaque(dialog)
+            }
         } else if let Some(overlay) = shortcuts::shortcuts_overlay(self, tokens, reading) {
             opaque(overlay)
         } else if let Some(overlay) = lost_stashes::lost_stashes_overlay(self, tokens, reading) {
