@@ -1,7 +1,7 @@
 use crate::app::{GitApp, Message};
 use crate::appearance::UI_FONTS;
 use crate::theme::DesignTokens;
-use core_domain::{AppSettings, WorktreeTabRetention};
+use core_domain::{AppSettings, GitBehaviour, PullMode, WorktreeTabRetention};
 
 /// Wraps [`WorktreeTabRetention`] so the Settings pick list can show friendly labels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +40,51 @@ impl std::fmt::Display for MarkChoice {
     }
 }
 
+/// Wraps [`PullMode`] so the pick list names each mode and its command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PullChoice(PullMode);
+
+const PULL_CHOICES: [PullChoice; 3] = [
+    PullChoice(PullMode::ALL[0]),
+    PullChoice(PullMode::ALL[1]),
+    PullChoice(PullMode::ALL[2]),
+];
+
+impl std::fmt::Display for PullChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self.0 {
+            PullMode::FastForwardOnly => "Fast-forward only (--ff-only)",
+            PullMode::Merge => "Merge (fast-forward when possible)",
+            PullMode::Rebase => "Rebase (--rebase)",
+        })
+    }
+}
+
+/// Wraps the auto-fetch interval in minutes; 0 is off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FetchEvery(u16);
+
+impl std::fmt::Display for FetchEvery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            0 => f.write_str("Off"),
+            1 => f.write_str("Every minute"),
+            minutes => write!(f, "Every {minutes} minutes"),
+        }
+    }
+}
+
+/// The intervals offered, plus one a hand-edited settings file holds, so the list never shows
+/// a blank for a value that is in force.
+fn fetch_choices(current: u16) -> Vec<FetchEvery> {
+    let mut choices: Vec<FetchEvery> = GitBehaviour::AUTO_FETCH_CHOICES.into_iter().map(FetchEvery).collect();
+    if !GitBehaviour::AUTO_FETCH_CHOICES.contains(&current) {
+        choices.push(FetchEvery(current));
+        choices.sort_by_key(|choice| choice.0);
+    }
+    choices
+}
+
 use iced::widget::{button, checkbox, column, container, horizontal_space, pick_list, row, scrollable, slider, text, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Theme};
 
@@ -69,6 +114,7 @@ pub(super) fn settings_dialog<'a>(app: &'a GitApp, tokens: DesignTokens) -> Elem
         .padding([12.0, 20.0]);
     let body = match app.settings_tab {
         SettingsTab::Appearance => appearance_tab(app, tokens, reading),
+        SettingsTab::Git => git_tab(app.settings.git, tokens, reading),
         SettingsTab::Changes => changes_tab(app, tokens, reading),
         SettingsTab::WorktreeTabs => worktree_tabs_tab(app, tokens, reading),
         SettingsTab::Agents => agents_tab(app, tokens, reading),
@@ -175,6 +221,75 @@ fn appearance_tab<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -
             .text_size(reading.size)
             .width(Length::Fill)
             .into(),
+    ])
+}
+
+/// Pull, merge, fetch and push. Each control sends the whole group with its one change.
+fn git_tab<'a>(git: GitBehaviour, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let toggle = |label: &'static str, on: bool, set: fn(&mut GitBehaviour, bool)| {
+        checkbox(label, on)
+            .on_toggle(move |value| {
+                let mut changed = git;
+                set(&mut changed, value);
+                Message::GitBehaviourChanged(changed)
+            })
+            .text_size(reading.size)
+            .font(reading.font)
+    };
+    form(vec![
+        heading("Pull", tokens, reading),
+        pick_list(PULL_CHOICES, Some(PullChoice(git.pull_mode)), move |choice| {
+            Message::GitBehaviourChanged(GitBehaviour { pull_mode: choice.0, ..git })
+        })
+        .text_size(reading.size)
+        .width(Length::Fill)
+        .into(),
+        note(
+            "Fast-forward only never starts a merge or a rebase: a diverged branch is refused. \
+             Merge records a merge commit when the branch has diverged. Rebase replays your \
+             commits onto the upstream. A conflict stops either one for you to resolve.",
+            tokens,
+            reading,
+        ),
+        heading("Merge", tokens, reading),
+        toggle("Always create a merge commit (--no-ff) by default", git.merge_no_ff, |git, on| git.merge_no_ff = on).into(),
+        note("How the box in the Merge dialog starts. Each merge can still change it.", tokens, reading),
+        heading("Fetch", tokens, reading),
+        toggle("Prune remote branches deleted on the remote (--prune)", git.fetch_prune, |git, on| git.fetch_prune = on)
+            .into(),
+        row![
+            text("Fetch automatically")
+                .font(reading.font)
+                .size(reading.size)
+                .style(move |_| text::Style { color: Some(tokens.text_primary) }),
+            pick_list(fetch_choices(git.auto_fetch_minutes), Some(FetchEvery(git.auto_fetch_minutes)), move |choice| {
+                Message::GitBehaviourChanged(GitBehaviour { auto_fetch_minutes: choice.0, ..git })
+            })
+            .text_size(reading.size),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .into(),
+        note(
+            "Fetches the tab in front while nothing else is running and no dialog is open. It never \
+             covers the window, and Activity lists it only when it brought something or failed.",
+            tokens,
+            reading,
+        ),
+        heading("Push", tokens, reading),
+        toggle(
+            "After an amend or rebase, force push with lease without asking",
+            git.push_rewritten_without_asking,
+            |git, on| git.push_rewritten_without_asking = on,
+        )
+        .into(),
+        note(
+            "Only when Push already offers Force push: the branch diverged because you rewrote it \
+             here. The lease still refuses if the remote moved since your last fetch. A branch that \
+             is behind someone else's commits still has to pull first.",
+            tokens,
+            reading,
+        ),
     ])
 }
 

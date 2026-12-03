@@ -653,11 +653,35 @@ fn fetch_brings_new_commits_from_a_local_remote() {
     assert_eq!(remote_tip(dest.path(), &branch), first);
 
     let second = origin.commit("second", &[("a.txt", "two\n")], 60);
-    GitoxideAdapter::new(dest.path().to_str().expect("utf-8 clone"))
-        .fetch()
-        .expect("fetch");
+    let adapter = GitoxideAdapter::new(dest.path().to_str().expect("utf-8 clone"));
+    assert!(adapter.fetch(false).expect("fetch"), "a fetch that moved a ref reports a change");
 
     assert_eq!(remote_tip(dest.path(), &branch), second);
+    assert!(!adapter.fetch(false).expect("fetch again"), "nothing new is no change");
+}
+
+#[test]
+fn fetch_prunes_a_deleted_remote_branch_only_when_asked() {
+    let origin = TestRepo::new();
+    origin.commit("first", &[("a.txt", "one\n")], 0);
+    git_in(origin.workdir(), &["branch", "gone"]);
+    let dest = cloned_from(&origin);
+    let adapter = GitoxideAdapter::new(dest.path().to_str().expect("utf-8 clone"));
+    let has_gone = || {
+        gix::open(dest.path())
+            .expect("open clone")
+            .try_find_reference("refs/remotes/origin/gone")
+            .expect("lookup")
+            .is_some()
+    };
+    assert!(has_gone(), "the clone tracks the branch");
+    git_in(origin.workdir(), &["branch", "-D", "gone"]);
+
+    assert!(!adapter.fetch(false).expect("plain fetch"), "a plain fetch prunes nothing and fetches nothing");
+    assert!(has_gone(), "without --prune the stale remote branch stays");
+
+    assert!(adapter.fetch(true).expect("fetch --prune"), "a pruned ref is a change");
+    assert!(!has_gone(), "--prune drops it");
 }
 
 #[test]
@@ -673,7 +697,7 @@ fn fetch_of_a_missing_remote_reports_git_message() {
     .expect("git remote add");
     assert!(added.success(), "git remote add failed");
 
-    let error = fixture.adapter().fetch().expect_err("missing remote");
+    let error = fixture.adapter().fetch(false).expect_err("missing remote");
 
     match error {
         DomainError::Unknown(message) => {
@@ -852,7 +876,7 @@ fn pull_fast_forwards_and_updates_the_worktree() {
     origin.commit("second", &[("a.txt", "two\n")], 60);
 
     GitoxideAdapter::new(dest.path().to_str().expect("utf-8 clone"))
-        .pull()
+        .pull(PullMode::FastForwardOnly)
         .expect("pull");
 
     assert_eq!(head_at(dest.path()), origin.head_commit());
@@ -873,7 +897,7 @@ fn pull_of_diverged_history_does_not_start_a_merge() {
     let before = head_at(dest.path());
 
     let error = GitoxideAdapter::new(dest.path().to_str().expect("utf-8 clone"))
-        .pull()
+        .pull(PullMode::FastForwardOnly)
         .expect_err("diverged");
 
     match error {
@@ -890,6 +914,52 @@ fn pull_of_diverged_history_does_not_start_a_merge() {
     assert!(!git_dir.join("MERGE_HEAD").exists());
     assert!(!git_dir.join("rebase-merge").exists());
     assert!(!git_dir.join("rebase-apply").exists());
+}
+
+/// A clone whose branch and its upstream have each gained a commit, touching different files.
+fn diverged_clone() -> (TestRepo, tempfile::TempDir, gix::ObjectId) {
+    let origin = TestRepo::new();
+    origin.commit("first", &[("a.txt", "one\n")], 0);
+    let dest = cloned_from(&origin);
+    let theirs = origin.commit("from origin", &[("b.txt", "origin\n")], 60);
+    commit_file(dest.path(), "c.txt", "clone\n", "from the clone");
+    (origin, dest, theirs)
+}
+
+fn parents_of(dir: &std::path::Path, id: gix::ObjectId) -> Vec<gix::ObjectId> {
+    let repo = gix::open(dir).expect("open repository");
+    let commit = repo.find_object(id).expect("commit").try_into_commit().expect("a commit");
+    commit.parent_ids().map(|parent| parent.detach()).collect()
+}
+
+#[test]
+fn pull_in_merge_mode_records_a_merge_commit_whatever_pull_ff_says() {
+    let (_origin, dest, theirs) = diverged_clone();
+    git_in(dest.path(), &["config", "pull.ff", "only"]);
+    git_in(dest.path(), &["config", "pull.rebase", "true"]);
+    let ours = head_at(dest.path());
+
+    GitoxideAdapter::new(dest.path().to_str().expect("utf-8 clone"))
+        .pull(PullMode::Merge)
+        .expect("merge pull");
+
+    let head = head_at(dest.path());
+    assert_eq!(parents_of(dest.path(), head), vec![ours, theirs], "a merge of the upstream into the branch");
+    assert!(dest.path().join("b.txt").exists() && dest.path().join("c.txt").exists());
+}
+
+#[test]
+fn pull_in_rebase_mode_replays_the_branch_onto_the_upstream_whatever_pull_rebase_says() {
+    let (_origin, dest, theirs) = diverged_clone();
+    git_in(dest.path(), &["config", "pull.rebase", "false"]);
+
+    GitoxideAdapter::new(dest.path().to_str().expect("utf-8 clone"))
+        .pull(PullMode::Rebase)
+        .expect("rebase pull");
+
+    let head = head_at(dest.path());
+    assert_eq!(parents_of(dest.path(), head), vec![theirs], "the clone's commit now sits on the upstream's");
+    assert!(dest.path().join("b.txt").exists() && dest.path().join("c.txt").exists());
 }
 
 #[test]
@@ -909,7 +979,7 @@ fn status_reports_ahead_and_behind_the_upstream() {
     assert_eq!((tracking.ahead, tracking.behind), (0, 0));
 
     origin.commit("second", &[("b.txt", "b\n")], 60);
-    adapter.fetch().expect("fetch");
+    adapter.fetch(false).expect("fetch");
     let tracking = adapter
         .status()
         .expect("status")
@@ -1052,9 +1122,9 @@ fn directory_that_is_not_a_repository_is_reported_as_not_found() {
         adapter.commit("hello"),
         Err(DomainError::RepositoryNotFound)
     );
-    assert_eq!(adapter.fetch(), Err(DomainError::RepositoryNotFound));
+    assert_eq!(adapter.fetch(false), Err(DomainError::RepositoryNotFound));
     assert_eq!(adapter.push(), Err(DomainError::RepositoryNotFound));
-    assert_eq!(adapter.pull(), Err(DomainError::RepositoryNotFound));
+    assert_eq!(adapter.pull(PullMode::FastForwardOnly), Err(DomainError::RepositoryNotFound));
 }
 
 // ── stage, unstage, commit ─────────────────────────────────────────

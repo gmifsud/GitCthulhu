@@ -384,18 +384,25 @@ impl HistoryColumn {
 pub(crate) enum SettingsTab {
     #[default]
     Appearance,
+    Git,
     Changes,
     WorktreeTabs,
     Agents,
 }
 
 impl SettingsTab {
-    pub(crate) const ALL: [SettingsTab; 4] =
-        [SettingsTab::Appearance, SettingsTab::Changes, SettingsTab::WorktreeTabs, SettingsTab::Agents];
+    pub(crate) const ALL: [SettingsTab; 5] = [
+        SettingsTab::Appearance,
+        SettingsTab::Git,
+        SettingsTab::Changes,
+        SettingsTab::WorktreeTabs,
+        SettingsTab::Agents,
+    ];
 
     pub(crate) fn label(self) -> &'static str {
         match self {
             SettingsTab::Appearance => "Appearance",
+            SettingsTab::Git => "Git",
             SettingsTab::Changes => "Changes",
             SettingsTab::WorktreeTabs => "Worktree tabs",
             SettingsTab::Agents => "Agents and models",
@@ -425,6 +432,10 @@ pub(crate) enum Message {
     CheckoutFinished(SessionKey, Result<(), DomainError>),
     Fetch,
     FetchFinished(SessionKey, Result<(), DomainError>),
+    /// The auto-fetch interval (Settings → Git) came round: fetch the tab in front if it is idle.
+    AutoFetchTick,
+    /// An automatic fetch ended; `Ok(true)` when git reported a change.
+    AutoFetchFinished(SessionKey, Result<bool, DomainError>),
     Push,
     /// Push a branch that has no upstream to this remote and track it. Ends in `PushFinished`.
     Publish(String),
@@ -684,6 +695,8 @@ pub(crate) enum Message {
     UiSizeChosen(u8),
     /// The user picked a worktree tab retention mode in Settings.
     WorktreeRetentionChosen(WorktreeTabRetention),
+    /// A choice under Settings → Git changed; the whole group as it now stands.
+    GitBehaviourChanged(core_domain::GitBehaviour),
     PatchLoaded {
         session: SessionKey,
         generation: u64,
@@ -916,6 +929,9 @@ enum TabRestore {
 
 /// Work shorter than this never shows the loading card.
 const HOLD_CARD_AFTER: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// The Activity title of a fetch the auto-fetch interval started.
+pub(crate) const AUTO_FETCH_TITLE: &str = "Auto-fetch";
 
 /// The Merge dialog's preview of what the merge would do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2055,6 +2071,13 @@ impl GitApp {
             None => Task::none(),
         };
         let handled = self.handle(message);
+        // A quiet load ends with the load, whichever handler ended it, so the next load the
+        // user starts is covered as usual.
+        for session in &mut self.sessions {
+            if session.quiet_load && !session.state.loading {
+                session.quiet_load = false;
+            }
+        }
         let remembered = self.remember_open_tabs();
         let previewed = self.sync_merge_preview();
         // Before the hold is judged, so a tab brought forward unloaded is covered at once.
@@ -2557,14 +2580,21 @@ impl GitApp {
                 let repo = session.adapter.clone();
                 let key = session.key();
                 let path = key.path.clone();
+                let prune = self.settings.git.fetch_prune;
                 self.session_mut().state.loading = true;
                 self.error = None;
-                self.begin_activity(&path, crate::activity::Action::new("Fetch", "default remote", "git fetch"));
-                Task::perform(fetch_in_background(repo), move |result| {
-                    Message::FetchFinished(key.clone(), result)
+                self.begin_activity(
+                    &path,
+                    crate::activity::Action::new("Fetch", "default remote", crate::activity::fetch_command(prune)),
+                );
+                // Asked for: the reload runs whether or not git reported anything.
+                Task::perform(fetch_in_background(repo, prune), move |result| {
+                    Message::FetchFinished(key.clone(), result.map(|_| ()))
                 })
             }
             Message::FetchFinished(path, result) => self.finish_reload(&path, result),
+            Message::AutoFetchTick => self.auto_fetch(),
+            Message::AutoFetchFinished(key, result) => self.finish_auto_fetch(&key, result),
             Message::Push => {
                 let Some(session) = self.active_session() else {
                     return Task::none();
@@ -2622,14 +2652,15 @@ impl GitApp {
                 let repo = session.adapter.clone();
                 let key = session.key();
                 let path = key.path.clone();
+                let mode = self.settings.git.pull_mode;
                 self.session_mut().state.loading = true;
                 self.error = None;
                 let branch = crate::view::current_branch(&self.session().state.branches);
                 self.begin_activity(
                     &path,
-                    crate::activity::Action::new("Pull", branch, "git pull --no-rebase --ff-only"),
+                    crate::activity::Action::new("Pull", branch, crate::activity::pull_command(mode)),
                 );
-                Task::perform(pull_in_background(repo), move |result| {
+                Task::perform(pull_in_background(repo, mode), move |result| {
                     Message::PullFinished(key.clone(), result)
                 })
             }
@@ -3752,6 +3783,12 @@ impl GitApp {
             }
             Message::WorktreeRetentionChosen(mode) => {
                 self.settings.worktree_tab_retention = mode;
+                self.apply_settings_to_sessions();
+                self.persist_settings(self.settings.clone())
+            }
+            Message::GitBehaviourChanged(git) => {
+                // Read when each command starts, so nothing running changes under the user.
+                self.settings.git = git;
                 self.apply_settings_to_sessions();
                 self.persist_settings(self.settings.clone())
             }
@@ -5176,6 +5213,71 @@ impl GitApp {
         }
     }
 
+    /// The auto-fetch interval came round: fetch the tab in front if nothing else is going on,
+    /// else skip this round (the next comes soon enough). It never covers the window, and it
+    /// skips any round with a dialog open: a fetch under an open force push confirm would move
+    /// the remote-tracking ref the lease compares against.
+    fn auto_fetch(&mut self) -> Task<Message> {
+        if self.settings.git.auto_fetch_minutes == 0
+            || self.modal_open()
+            || self.activity.running().is_some()
+            || self.holding_label().is_some()
+        {
+            return Task::none();
+        }
+        let Some(session) = self.active_session() else {
+            return Task::none();
+        };
+        // No remote (or none read yet): nothing to fetch from.
+        if session.state.loading || session.state.remotes.is_empty() {
+            return Task::none();
+        }
+        let repo = session.adapter.clone();
+        let key = session.key();
+        let path = key.path.clone();
+        let prune = self.settings.git.fetch_prune;
+        let session = self.session_mut();
+        // Held like any git action, so nothing else starts under it; quiet, so not covered.
+        session.state.loading = true;
+        session.quiet_load = true;
+        self.begin_activity(
+            &path,
+            crate::activity::Action::new(AUTO_FETCH_TITLE, "default remote", crate::activity::fetch_command(prune)),
+        );
+        Task::perform(fetch_in_background(repo, prune), move |result| {
+            Message::AutoFetchFinished(key.clone(), result)
+        })
+    }
+
+    /// An automatic fetch ended. Something new: record it and reload, still quietly. Nothing
+    /// new: drop its Activity line and skip the reload. Failed: record git's message in
+    /// Activity, but leave the status bar to what the user is doing.
+    fn finish_auto_fetch(&mut self, key: &SessionKey, result: Result<bool, DomainError>) -> Task<Message> {
+        let lane = crate::activity::Lane::Worktree(key.path.clone());
+        let saved = match &result {
+            Ok(false) => {
+                self.activity.discard_running(&lane);
+                Task::none()
+            }
+            Ok(true) => self.finish_activity(&lane, core_domain::ActivityOutcome::Succeeded),
+            Err(error) => self.finish_activity(&lane, core_domain::ActivityOutcome::Failed(error_message(error))),
+        };
+        let Some(session) = self.session_mut_for(key) else {
+            return saved;
+        };
+        session.state.loading = false;
+        session.quiet_load = false;
+        if result != Ok(true) {
+            return saved;
+        }
+        let reload = self.begin_refresh_for(key, false);
+        // The reload after it is as unasked-for as the fetch.
+        if let Some(session) = self.session_mut_for(key) {
+            session.quiet_load = session.state.loading;
+        }
+        Task::batch([saved, reload])
+    }
+
     /// Reload the active session. UI-triggered refresh only.
     fn begin_refresh(&mut self, clear_error: bool) -> Task<Message> {
         let Some(key) = self.active_session().map(WorktreeSession::key) else {
@@ -6071,7 +6173,7 @@ impl GitApp {
             || self.open_progress.is_some()
             || self.worktree_opening.is_some()
             || matches!(self.tab_restore, TabRestore::Opening { .. })
-            || self.active_session().is_some_and(|session| session.state.loading);
+            || self.active_session().is_some_and(|session| session.state.loading && !session.quiet_load);
         if !held {
             return None;
         }
@@ -6286,7 +6388,8 @@ impl GitApp {
                     (None, _) => return Task::none(),
                 };
                 if matches!(ask, HistoryAsk::Merge) {
-                    HistoryPrompt::Merge { name, no_ff: false }
+                    // The box starts as Settings → Git says; the dialog can still change it.
+                    HistoryPrompt::Merge { name, no_ff: self.settings.git.merge_no_ff }
                 } else {
                     HistoryPrompt::Rebase { name }
                 }
@@ -6540,7 +6643,9 @@ impl GitApp {
     }
 
     /// Open the force push confirm when the active tab's branch has diverged from its
-    /// upstream. Force push never runs without it.
+    /// upstream because it was rewritten here. With Settings → Git → "push with lease without
+    /// asking" on, go straight to the push instead: the same checks below decide it may run, and
+    /// the same lease (and includes check) guards it, so only the question is skipped.
     fn ask_force_push(&mut self) -> Task<Message> {
         let Some(session) = self.active_session() else {
             return Task::none();
@@ -6563,6 +6668,9 @@ impl GitApp {
         };
         self.close_prompts();
         self.history_prompt = Some(prompt);
+        if self.settings.git.push_rewritten_without_asking {
+            return self.confirm_force_push();
+        }
         Task::none()
     }
 
@@ -6806,7 +6914,7 @@ impl GitApp {
                 // The one local branch at this commit names the merge ("Merge branch 'x'").
                 let name = self.only_local_branch_at(&id).unwrap_or(id);
                 self.close_prompts();
-                self.history_prompt = Some(HistoryPrompt::Merge { name, no_ff: false });
+                self.history_prompt = Some(HistoryPrompt::Merge { name, no_ff: self.settings.git.merge_no_ff });
                 Task::none()
             }
             Kind::ResetTo { id } => {
@@ -7081,6 +7189,11 @@ impl GitApp {
         }
         if let Some(shell) = &self.pty {
             subscriptions.push(iced::Subscription::run_with_id(shell.id, shell.subscription()).map(Message::Pty));
+        }
+        // Settings → Git → auto-fetch. A changed interval is a new subscription, so it restarts.
+        if self.settings.git.auto_fetch_minutes > 0 && !self.sessions.is_empty() {
+            let every = iced::time::Duration::from_secs(u64::from(self.settings.git.auto_fetch_minutes) * 60);
+            subscriptions.push(iced::time::every(every).map(|_| Message::AutoFetchTick));
         }
         // Probed worktrees change behind our back; read them again now and then, not on every load.
         if !self.worktree_probes.is_empty() {
@@ -12358,6 +12471,164 @@ mod tests {
         let running = app.activity.running().expect("running");
         assert_eq!(running.record.detail, "origin/main");
         assert_eq!(running.record.command, "git push --force-with-lease -- origin HEAD:refs/heads/main");
+    }
+
+    #[test]
+    fn with_the_git_setting_on_a_branch_rewritten_here_is_force_pushed_without_the_dialog() {
+        let mut app = app_diverged(1, 2);
+        app.settings.git.push_rewritten_without_asking = true;
+
+        let _ = app.update(Message::AskForcePush);
+
+        assert_eq!(app.history_prompt, None, "no question");
+        assert!(app.session().state.loading, "the push runs");
+        let running = app.activity.running().expect("logged");
+        assert_eq!(running.record.title, "Force push");
+        assert_eq!(running.record.command, "git push --force-with-lease -- origin HEAD:refs/heads/main", "still with lease");
+    }
+
+    #[test]
+    fn the_git_setting_never_force_pushes_over_someone_elses_commits_or_a_branch_that_is_only_ahead() {
+        let mut app = app_diverged(1, 2);
+        app.settings.git.push_rewritten_without_asking = true;
+        if let Some(tracking) = app.session_mut().state.current_status.as_mut().and_then(|s| s.tracking.as_mut()) {
+            tracking.rewritten_locally = false;
+        }
+        let _ = app.update(Message::AskForcePush);
+        assert!(!app.session().state.loading, "a colleague's push is never overwritten");
+        assert!(app.activity.running().is_none());
+
+        let mut ahead = app_diverged(2, 0);
+        ahead.settings.git.push_rewritten_without_asking = true;
+        let _ = ahead.update(Message::AskForcePush);
+        assert!(!ahead.session().state.loading, "nothing to overwrite, nothing forced");
+    }
+
+    #[test]
+    fn fetch_and_pull_run_the_commands_settings_chose() {
+        let mut app = app_diverged(0, 1);
+        let _ = app.update(Message::Fetch);
+        assert_eq!(app.activity.running().expect("logged").record.command, "git fetch", "the default is as before");
+        let _ = app.update(Message::FetchFinished(app.active_key(), Ok(())));
+
+        app.settings.git.fetch_prune = true;
+        let _ = app.update(Message::Fetch);
+        assert_eq!(app.activity.running().expect("logged").record.command, "git fetch --prune");
+        let _ = app.update(Message::FetchFinished(app.active_key(), Ok(())));
+
+        for (mode, command) in [
+            (core_domain::PullMode::FastForwardOnly, "git pull --no-rebase --ff-only"),
+            (core_domain::PullMode::Merge, "git pull --no-rebase --ff --no-edit"),
+            (core_domain::PullMode::Rebase, "git pull --rebase"),
+        ] {
+            app.settings.git.pull_mode = mode;
+            let _ = app.update(Message::Pull);
+            assert_eq!(app.activity.running().expect("logged").record.command, command);
+            let _ = app.update(Message::PullFinished(app.active_key(), Ok(())));
+        }
+    }
+
+    #[test]
+    fn the_merge_dialog_starts_from_the_no_ff_setting() {
+        let mut app = GitApp::with_repo(std::sync::Arc::new(FakeGitRepository::ok()));
+        app.settings.git.merge_no_ff = true;
+        let id = "aaaaaaa1".to_string();
+        let _ = app.update(Message::ContextMenuAction(crate::context_menu::ContextActionKind::MergeCommit { id: id.clone() }));
+        assert_eq!(app.history_prompt, Some(HistoryPrompt::Merge { name: id, no_ff: true }));
+        // The dialog's own box still changes it for this merge.
+        let _ = app.update(Message::MergeNoFfToggled(false));
+        assert!(matches!(app.history_prompt, Some(HistoryPrompt::Merge { no_ff: false, .. })));
+        assert!(app.settings.git.merge_no_ff, "and leaves the setting alone");
+    }
+
+    #[test]
+    fn a_git_settings_change_is_kept_and_reaches_every_tab() {
+        let mut app = GitApp::with_repo(std::sync::Arc::new(FakeGitRepository::ok()));
+        let chosen = core_domain::GitBehaviour { pull_mode: core_domain::PullMode::Merge, auto_fetch_minutes: 15, ..Default::default() };
+        let _ = app.update(Message::GitBehaviourChanged(chosen));
+        assert_eq!(app.settings.git, chosen);
+        assert_eq!(app.session().state.settings.git, chosen);
+    }
+
+    #[test]
+    fn auto_fetch_is_off_by_default_and_waits_for_a_remote_and_a_quiet_moment() {
+        let mut app = app_diverged(0, 0);
+        let _ = app.update(Message::AutoFetchTick);
+        assert!(!app.session().state.loading, "off by default");
+
+        app.settings.git.auto_fetch_minutes = 5;
+        app.settings_open = true;
+        let _ = app.update(Message::AutoFetchTick);
+        assert!(!app.session().state.loading, "not under a dialog");
+        app.settings_open = false;
+
+        app.session_mut().state.apply_event(ViewEvent::RemotesUpdated(vec![]));
+        let _ = app.update(Message::AutoFetchTick);
+        assert!(!app.session().state.loading, "no remote, nothing to fetch");
+    }
+
+    #[test]
+    fn an_auto_fetch_holds_git_actions_but_never_covers_the_window() {
+        let mut app = app_diverged(0, 0);
+        app.settings.git.auto_fetch_minutes = 5;
+        app.settings.git.fetch_prune = true;
+
+        let _ = app.update(Message::AutoFetchTick);
+
+        assert!(app.session().state.loading, "other git actions wait for it");
+        assert!(app.session().quiet_load);
+        assert_eq!(app.holding_label(), None, "no loading cover");
+        let running = app.activity.running().expect("shown while it runs");
+        assert_eq!(running.record.title, AUTO_FETCH_TITLE);
+        assert_eq!(running.record.command, "git fetch --prune");
+    }
+
+    #[test]
+    fn an_auto_fetch_that_found_nothing_leaves_no_trace_and_no_reload() {
+        let mut app = app_diverged(0, 0);
+        let repository = app.repository_root().expect("open");
+        app.settings.git.auto_fetch_minutes = 5;
+        let _ = app.update(Message::AutoFetchTick);
+        let _ = app.update(Message::AutoFetchFinished(app.active_key(), Ok(false)));
+        assert!(!app.session().state.loading, "no reload");
+        assert!(!app.session().quiet_load);
+        assert!(app.activity.for_repository(&repository).is_empty(), "nothing in Activity");
+    }
+
+    #[test]
+    fn an_auto_fetch_that_brought_something_is_logged_and_reloads_quietly() {
+        let mut app = app_diverged(0, 0);
+        let repository = app.repository_root().expect("open");
+        app.settings.git.auto_fetch_minutes = 5;
+        let _ = app.update(Message::AutoFetchTick);
+        let _ = app.update(Message::AutoFetchFinished(app.active_key(), Ok(true)));
+        let entries = app.activity.for_repository(&repository);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].record.title, AUTO_FETCH_TITLE);
+        assert_eq!(entries[0].record.outcome, core_domain::ActivityOutcome::Succeeded);
+        assert!(app.session().state.loading, "the reload runs");
+        assert_eq!(app.holding_label(), None, "and is not covered either");
+
+        // Once that load ends, the next one the user starts is covered as usual.
+        app.session_mut().state.loading = false;
+        let _ = app.update(Message::ActivityTick);
+        assert!(!app.session().quiet_load);
+        let _ = app.update(Message::Fetch);
+        assert!(app.holding_label().is_some());
+    }
+
+    #[test]
+    fn a_failed_auto_fetch_is_logged_but_keeps_out_of_the_status_bar() {
+        let mut app = app_diverged(0, 0);
+        let repository = app.repository_root().expect("open");
+        app.settings.git.auto_fetch_minutes = 5;
+        let _ = app.update(Message::AutoFetchTick);
+        let failure = "fatal: unable to access 'https://example.invalid/': Could not resolve host".to_string();
+        let _ = app.update(Message::AutoFetchFinished(app.active_key(), Err(DomainError::Unknown(failure.clone()))));
+        assert_eq!(app.error, None, "the user did not ask for it");
+        assert!(!app.session().state.loading);
+        let entries = app.activity.for_repository(&repository);
+        assert_eq!(entries[0].record.outcome, core_domain::ActivityOutcome::Failed(failure));
     }
 
     #[test]

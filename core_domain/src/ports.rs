@@ -1,6 +1,6 @@
 use super::{MergePreview, 
     ActivityRecord, AppSettings, Branch, Commit, ConflictSide, DagNode, DomainError, FileDisposition, ForceGuard, Hunk, LineCounts, LostStash, Patch,
-    RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
+    PullMode, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
 };
 
 /// Older commits one page at a time, from a walk that continues where the last page ended.
@@ -131,8 +131,11 @@ pub trait GitRepository {
         let _ = commit_id;
         Err(DomainError::Unknown("this repository cannot read a commit message".to_string()))
     }
-    /// `git fetch` of the default remote, using the repository's own credential helper and SSH config.
-    fn fetch(&self) -> Result<(), DomainError>;
+    /// `git fetch [--prune]` of the default remote, using the repository's own credential
+    /// helper and SSH config. Returns true when git reported anything (a ref it updated or
+    /// pruned, or a warning), false when the fetch found nothing new, so an automatic fetch
+    /// can skip the reload.
+    fn fetch(&self, prune: bool) -> Result<bool, DomainError>;
     /// `git push` of the current branch to its upstream, with no refspec.
     fn push(&self) -> Result<(), DomainError>;
     /// The remotes' names, as `git remote` lists them. Empty when there are none.
@@ -155,8 +158,11 @@ pub trait GitRepository {
         let _ = expected_upstream;
         Err(DomainError::Unknown("this repository cannot force push".to_string()))
     }
-    /// `git pull --no-rebase --ff-only`. A diverged branch fails and does not start a merge or rebase.
-    fn pull(&self) -> Result<(), DomainError>;
+    /// Pull the current branch's upstream as `mode` says (see [`PullMode`] for each command).
+    /// With [`PullMode::FastForwardOnly`] a diverged branch fails and starts nothing; with
+    /// `Merge` or `Rebase` a conflict leaves that operation in progress
+    /// ([`RepoStatus::operation`]) and returns git's message.
+    fn pull(&self, mode: PullMode) -> Result<(), DomainError>;
     /// Unified diff of `commit_id` against its first parent. An unknown id is an error.
     fn commit_patch(&self, commit_id: &str) -> Result<Vec<Patch>, DomainError>;
     /// Unified diff of one path. Untracked files are read from the worktree.

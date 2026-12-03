@@ -15,7 +15,7 @@ use std::fmt::Display;
 use command::{run_git, run_git_paths, run_git_stdin, run_git_stdout, BLANK_COMMIT_MESSAGE};
 use core_domain::{
     Branch, CloneRequest, Commit, ConflictSide, DomainError, FileDisposition, ForceGuard, GitRepository, Hunk, LineCounts, LogCursor, LostStash, MergePreview,
-    Patch, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
+    Patch, PullMode, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
 };
 use diff::{parse_patches, patch_from_worktree, render_hunk};
 use gix::bstr::BString;
@@ -849,13 +849,23 @@ impl GitRepository for GitoxideAdapter {
         run_git_stdout(&self.repo_path, &["log", "-1", "--format=%B", commit_id, "--"])
     }
 
-    /// Fetch the default remote with `git fetch`.
+    /// Fetch the default remote with `git fetch [--prune]`.
     ///
     /// Credential helpers, SSH config, and the agent stay the user's. A prompt is refused
     /// (`GIT_TERMINAL_PROMPT=0` in `run_git`) and git's own message is returned.
-    fn fetch(&self) -> Result<(), DomainError> {
+    ///
+    /// git reports each ref it updates or prunes on stderr (`From <url>`, then one line per
+    /// ref) and prints nothing when there was nothing new. So an empty stderr is "nothing
+    /// changed"; anything else, a warning included, counts as changed, which at worst costs
+    /// one reload.
+    fn fetch(&self, prune: bool) -> Result<bool, DomainError> {
         self.open_repo()?;
-        run_git(&self.repo_path, &["fetch"])
+        let args: &[&str] = if prune { &["fetch", "--prune"] } else { &["fetch"] };
+        let output = command::git_output(&self.repo_path, args)?;
+        if !output.status.success() {
+            return Err(DomainError::Unknown(command::git_failure_text(&output)));
+        }
+        Ok(!String::from_utf8_lossy(&output.stderr).trim().is_empty())
     }
 
     /// Push the current branch with `git push` and no refspec.
@@ -917,13 +927,17 @@ impl GitRepository for GitoxideAdapter {
         Ok(guard)
     }
 
-    /// Pull with `git pull --no-rebase --ff-only`.
+    /// Pull as `mode` says. Every mode names its own flags, so `pull.rebase` and `pull.ff` in
+    /// the user's config never change what the chosen mode does.
     ///
-    /// `--no-rebase` wins over `pull.rebase`, so a diverged branch is refused instead of
-    /// replayed. `--ff-only` refuses a merge commit. The worktree moves only for a fast-forward.
-    fn pull(&self) -> Result<(), DomainError> {
+    /// - Fast-forward only: `--no-rebase` wins over `pull.rebase`, so a diverged branch is
+    ///   refused instead of replayed; `--ff-only` refuses a merge commit.
+    /// - Merge: `--ff` wins over `pull.ff=only`; `--no-edit` keeps git's message, since stdin
+    ///   is closed and an editor would wait for ever.
+    /// - Rebase: `--rebase` wins over `pull.rebase=false`. git refuses a dirty worktree itself.
+    fn pull(&self, mode: PullMode) -> Result<(), DomainError> {
         self.open_repo()?;
-        run_git(&self.repo_path, &["pull", "--no-rebase", "--ff-only"])
+        run_git(&self.repo_path, pull_args(mode))
     }
 
     fn commit_patch(&self, commit_id: &str) -> Result<Vec<Patch>, DomainError> {
@@ -1610,6 +1624,15 @@ fn force_guard(version: Option<(u32, u32)>, has_reflog: bool) -> ForceGuard {
     match version {
         Some(version) if version >= (2, 30) && has_reflog => ForceGuard::LeaseAndIncludes,
         _ => ForceGuard::LeaseOnly,
+    }
+}
+
+/// The `git pull` arguments for each [`PullMode`].
+fn pull_args(mode: PullMode) -> &'static [&'static str] {
+    match mode {
+        PullMode::FastForwardOnly => &["pull", "--no-rebase", "--ff-only"],
+        PullMode::Merge => &["pull", "--no-rebase", "--ff", "--no-edit"],
+        PullMode::Rebase => &["pull", "--rebase"],
     }
 }
 

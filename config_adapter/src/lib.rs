@@ -1,7 +1,7 @@
 //! config_adapter
 //! Implements the ConfigStore port for persisting user-defined settings using confy.
 
-use core_domain::{AppSettings, ConfigStore, DomainError, HeaderMark, HistoryColumnWidths, WindowLayout, WindowPlacement, WorkspaceTabs, WorktreeTabRetention};
+use core_domain::{AppSettings, ConfigStore, DomainError, GitBehaviour, HeaderMark, HistoryColumnWidths, WindowLayout, WindowPlacement, WorkspaceTabs, WorktreeTabRetention};
 
 mod activity;
 pub use activity::JsonlActivityStore;
@@ -54,6 +54,10 @@ struct AppSettingsDto {
     pub inspector_open: bool,
     #[serde(default)]
     pub history_columns: HistoryColumnWidths,
+    /// Absent in settings written before Settings → Git existed: every choice is then what
+    /// the app did before.
+    #[serde(default)]
+    pub git: GitBehaviour,
 }
 
 fn default_repositories_pinned() -> bool {
@@ -100,6 +104,7 @@ impl Default for AppSettingsDto {
             window_layout: WindowLayout::default(),
             inspector_open: default_inspector_open(),
             history_columns: HistoryColumnWidths::default(),
+            git: GitBehaviour::default(),
         }
     }
 }
@@ -124,6 +129,7 @@ impl From<AppSettingsDto> for AppSettings {
             window_layout: dto.window_layout,
             inspector_open: dto.inspector_open,
             history_columns: dto.history_columns,
+            git: dto.git,
         }
     }
 }
@@ -148,6 +154,7 @@ impl From<&AppSettings> for AppSettingsDto {
             window_layout: domain.window_layout.clone(),
             inspector_open: domain.inspector_open,
             history_columns: domain.history_columns,
+            git: domain.git,
         }
     }
 }
@@ -273,6 +280,46 @@ mod tests {
             assert!(settings.show_untracked, "an old file shows Unversioned Files as before");
             assert!(settings.inspector_open, "and the Inspector");
             assert_eq!(settings.window_layout, WindowLayout::default());
+            assert_eq!(settings.git, GitBehaviour::default(), "an old file runs git as before");
+        });
+    }
+
+    #[test]
+    fn git_choices_round_trip_beside_the_other_tables() {
+        with_store("git", |store| {
+            let mut settings = store.load_settings().expect("default");
+            assert_eq!(settings.git.pull_mode, core_domain::PullMode::FastForwardOnly);
+            assert!(!settings.git.push_rewritten_without_asking, "the force push confirm is on by default");
+            settings.git = GitBehaviour {
+                pull_mode: core_domain::PullMode::Rebase,
+                merge_no_ff: true,
+                fetch_prune: true,
+                auto_fetch_minutes: 10,
+                push_rewritten_without_asking: true,
+            };
+            // Written as a table beside the others: none may swallow another.
+            settings.history_columns.refs = Some(200);
+            settings.workspace_tabs =
+                vec![WorkspaceTabs { repository: "r".into(), tabs: vec!["r".into()], active: "r".into() }];
+            store.save_settings(&settings).expect("save");
+            assert_eq!(store.load_settings().expect("reload"), settings);
+        });
+    }
+
+    #[test]
+    fn a_git_table_missing_some_choices_keeps_the_defaults_for_them() {
+        with_store("git_partial", |store| {
+            let path = confy::get_configuration_file_path(&store.app_name, None).expect("config path");
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("config dir");
+            }
+            std::fs::write(&path, "theme = \"DeepFocus\"\nrepository_shortcuts = []\n\n[git]\npull_mode = \"merge\"\n")
+                .expect("write partial settings");
+            let settings = store.load_settings().expect("load");
+            assert_eq!(
+                settings.git,
+                GitBehaviour { pull_mode: core_domain::PullMode::Merge, ..GitBehaviour::default() }
+            );
         });
     }
 

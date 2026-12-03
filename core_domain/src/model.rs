@@ -319,6 +319,60 @@ impl HeaderMark {
     ];
 }
 
+/// What Pull does when the branch is behind its upstream. Chosen under Settings → Git.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PullMode {
+    /// `git pull --no-rebase --ff-only`: move only by fast-forward; a diverged branch is
+    /// refused and nothing starts. The default, and what Pull always did before.
+    #[default]
+    FastForwardOnly,
+    /// `git pull --no-rebase --ff --no-edit`: fast-forward when possible, otherwise record a
+    /// merge commit with git's own message.
+    Merge,
+    /// `git pull --rebase`: replay the branch's own commits onto the upstream.
+    Rebase,
+}
+
+impl PullMode {
+    pub const ALL: [PullMode; 3] = [PullMode::FastForwardOnly, PullMode::Merge, PullMode::Rebase];
+}
+
+/// How the app runs git's network and merge commands. Every default is what the app did before
+/// these could be chosen, so an old settings file behaves as it always has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GitBehaviour {
+    pub pull_mode: PullMode,
+    /// The Merge dialog opens with "Always create a merge commit (--no-ff)" ticked.
+    pub merge_no_ff: bool,
+    /// Fetch (and auto-fetch) pass `--prune`, dropping remote branches deleted on the remote.
+    pub fetch_prune: bool,
+    /// Minutes between automatic fetches of the tab in front. 0 is off.
+    pub auto_fetch_minutes: u16,
+    /// Force push with lease without the confirm, but only in the one case the Push button
+    /// already offers it: the branch diverged because it was rewritten here (amend, rebase).
+    /// Never a plain force push, and never over commits the branch did not hold.
+    pub push_rewritten_without_asking: bool,
+}
+
+impl GitBehaviour {
+    /// The auto-fetch choices offered, in minutes; 0 is off.
+    pub const AUTO_FETCH_CHOICES: [u16; 6] = [0, 1, 5, 10, 15, 30];
+}
+
+impl Default for GitBehaviour {
+    fn default() -> Self {
+        Self {
+            pull_mode: PullMode::default(),
+            merge_no_ff: false,
+            fetch_prune: false,
+            auto_fetch_minutes: 0,
+            push_rewritten_without_asking: false,
+        }
+    }
+}
+
 /// The worktree tabs a repository had open, so the next launch can put them back.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct WorkspaceTabs {
@@ -440,6 +494,8 @@ pub struct AppSettings {
     pub inspector_open: bool,
     /// Widths of the history columns the user dragged.
     pub history_columns: HistoryColumnWidths,
+    /// Pull mode, merge, fetch and push choices under Settings → Git.
+    pub git: GitBehaviour,
 }
 
 impl AppSettings {
@@ -617,6 +673,7 @@ impl Default for AppSettings {
             window_layout: WindowLayout::default(),
             inspector_open: true,
             history_columns: HistoryColumnWidths::default(),
+            git: GitBehaviour::default(),
         }
     }
 }

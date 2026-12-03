@@ -114,6 +114,16 @@ impl ActivityLog {
         Some((entry.repository.clone(), entry.record.clone()))
     }
 
+    /// Drop the running entry in `lane` without recording it: for an automatic action that
+    /// turned out to do nothing worth a line in the log. Returns true when there was one.
+    pub(crate) fn discard_running(&mut self, lane: &Lane) -> bool {
+        let Some(index) = self.entries.iter().rposition(|entry| entry.running.as_ref().is_some_and(|(l, _)| l == lane)) else {
+            return false;
+        };
+        self.entries.remove(index);
+        true
+    }
+
     /// Change the running entry in `lane`, for an action that says what it ran only when it
     /// ends. Nothing happens when the lane has no running entry.
     pub(crate) fn restate_running(&mut self, lane: &Lane, change: impl FnOnce(&mut ActivityRecord)) {
@@ -276,6 +286,25 @@ pub(crate) fn force_push_action(upstream: &str, remotes: &[String]) -> Action {
     let branch = upstream.get(remote.len() + 1..).unwrap_or_default();
     let merge = if branch.starts_with("refs/") { branch.to_string() } else { format!("refs/heads/{branch}") };
     Action::new("Force push", upstream, format!("git push --force-with-lease -- {remote} HEAD:{merge}"))
+}
+
+/// The command a fetch runs, as the adapter runs it.
+pub(crate) fn fetch_command(prune: bool) -> &'static str {
+    if prune {
+        "git fetch --prune"
+    } else {
+        "git fetch"
+    }
+}
+
+/// The command a pull runs in each mode, as the adapter runs it.
+pub(crate) fn pull_command(mode: core_domain::PullMode) -> &'static str {
+    use core_domain::PullMode;
+    match mode {
+        PullMode::FastForwardOnly => "git pull --no-rebase --ff-only",
+        PullMode::Merge => "git pull --no-rebase --ff --no-edit",
+        PullMode::Rebase => "git pull --rebase",
+    }
 }
 
 /// Name the exact command and guard a finished force push used.

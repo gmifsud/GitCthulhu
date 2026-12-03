@@ -136,7 +136,7 @@ pub(crate) fn run_git_stdin_stdout(repo_path: &str, args: &[&str], stdin: Vec<u8
 
 /// Both streams, stderr first: `git merge` prints `CONFLICT (…)` on stdout while stderr may hold
 /// only a warning, and `git commit` with a clean index writes its reason to stdout alone.
-fn git_failure_text(output: &std::process::Output) -> String {
+pub(crate) fn git_failure_text(output: &std::process::Output) -> String {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
     [stderr.trim(), stdout.trim()]

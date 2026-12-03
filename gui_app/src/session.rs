@@ -230,6 +230,10 @@ pub(crate) struct WorktreeSession {
     pub(crate) load_on_show: bool,
     /// The changes part of load `load_generation` (status, line counts) has not landed yet.
     pub(crate) changes_pending: bool,
+    /// The work holding this tab (`state.loading`) is an automatic fetch, or the reload after
+    /// it. It keeps git actions waiting like any other, but never covers the window: the user
+    /// did not ask for it. Cleared once `loading` ends.
+    pub(crate) quiet_load: bool,
 }
 
 impl WorktreeSession {
@@ -283,6 +287,7 @@ impl WorktreeSession {
             extras_after_graph: false,
             load_on_show: false,
             changes_pending: false,
+            quiet_load: false,
         }
     }
 

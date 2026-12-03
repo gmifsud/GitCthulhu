@@ -57,6 +57,7 @@ pub fn merge_window_settings(stored: &mut AppSettings, incoming: AppSettings) {
     stored.inspector_open = incoming.inspector_open;
     stored.window_layout = incoming.window_layout;
     stored.window_placement = incoming.window_placement;
+    stored.git = incoming.git;
 }
 
 #[cfg(test)]
@@ -127,6 +128,7 @@ mod tests {
             window_layout: Default::default(),
             inspector_open: true,
             history_columns: Default::default(),
+            git: Default::default(),
         }
     }
 
@@ -146,6 +148,9 @@ mod tests {
         incoming.window_layout.explorer_px = Some(333);
         incoming.window_placement =
             Some(core_domain::WindowPlacement { x: 1, y: 2, width: 800, height: 600, maximised: true });
+        incoming.git.pull_mode = core_domain::PullMode::Rebase;
+        incoming.git.auto_fetch_minutes = 5;
+        incoming.git.push_rewritten_without_asking = true;
 
         merge_window_settings(&mut stored, incoming);
 
@@ -159,6 +164,9 @@ mod tests {
         assert_eq!(stored.window_layout.explorer_px, Some(333));
         assert!(stored.window_placement.is_some_and(|placement| placement.maximised));
         assert!(!stored.show_untracked, "hiding Unversioned Files is kept");
+        assert_eq!(stored.git.pull_mode, core_domain::PullMode::Rebase, "Settings → Git is kept");
+        assert_eq!(stored.git.auto_fetch_minutes, 5);
+        assert!(stored.git.push_rewritten_without_asking);
         assert_eq!(stored.recent_repositories, vec![r"D:\last".to_string()]);
     }
 

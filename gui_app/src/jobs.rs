@@ -743,11 +743,13 @@ pub(crate) fn checkout_detached_in_background(
     )
 }
 
+/// `Ok(true)` when git reported a change.
 pub(crate) fn fetch_in_background(
     repo: SharedRepository,
-) -> impl Future<Output = Result<(), DomainError>> {
+    prune: bool,
+) -> impl Future<Output = Result<bool, DomainError>> {
     in_background(
-        move || repo.fetch(),
+        move || repo.fetch(prune),
         || Err(DomainError::Unknown("fetch was interrupted".to_string())),
     )
 }
@@ -784,9 +786,10 @@ pub(crate) fn force_push_in_background(
 
 pub(crate) fn pull_in_background(
     repo: SharedRepository,
+    mode: core_domain::PullMode,
 ) -> impl Future<Output = Result<(), DomainError>> {
     in_background(
-        move || repo.pull(),
+        move || repo.pull(mode),
         || Err(DomainError::Unknown("pull was interrupted".to_string())),
     )
 }
@@ -1467,13 +1470,13 @@ mod tests {
         fn rebase_onto(&self, _name: &str) -> Result<(), DomainError> {
             unreachable!("not used by load_repository")
         }
-        fn fetch(&self) -> Result<(), DomainError> {
+        fn fetch(&self, _prune: bool) -> Result<bool, DomainError> {
             unreachable!("not used by load_repository")
         }
         fn push(&self) -> Result<(), DomainError> {
             unreachable!("not used by load_repository")
         }
-        fn pull(&self) -> Result<(), DomainError> {
+        fn pull(&self, _mode: core_domain::PullMode) -> Result<(), DomainError> {
             unreachable!("not used by load_repository")
         }
         fn stage_paths(&self, _paths: &[String]) -> Result<(), DomainError> {
@@ -1803,12 +1806,12 @@ mod tests {
             fetch_result: Err(DomainError::Unknown("no remote".to_string())),
             ..FakeGitRepository::ok()
         };
-        let ok = iced::futures::executor::block_on(fetch_in_background(Arc::new(
-            FakeGitRepository::ok(),
-        )));
-        let failed = iced::futures::executor::block_on(fetch_in_background(Arc::new(failing)));
-        assert_eq!(ok, Ok(()));
+        let fine = Arc::new(FakeGitRepository::ok());
+        let ok = iced::futures::executor::block_on(fetch_in_background(fine.clone(), true));
+        let failed = iced::futures::executor::block_on(fetch_in_background(Arc::new(failing), false));
+        assert_eq!(ok, Ok(true));
         assert_eq!(failed, Err(DomainError::Unknown("no remote".to_string())));
+        assert_eq!(fine.fetch_prunes.lock().expect("unpoisoned").as_slice(), [true], "--prune reaches the port");
     }
 
     #[test]
@@ -1865,11 +1868,11 @@ mod tests {
             )),
             ..FakeGitRepository::ok()
         };
-        let ok = iced::futures::executor::block_on(pull_in_background(Arc::new(
-            FakeGitRepository::ok(),
-        )));
-        let failed = iced::futures::executor::block_on(pull_in_background(Arc::new(failing)));
+        let fine = Arc::new(FakeGitRepository::ok());
+        let ok = iced::futures::executor::block_on(pull_in_background(fine.clone(), core_domain::PullMode::Rebase));
+        let failed = iced::futures::executor::block_on(pull_in_background(Arc::new(failing), core_domain::PullMode::FastForwardOnly));
         assert_eq!(ok, Ok(()));
+        assert_eq!(fine.pull_modes.lock().expect("unpoisoned").as_slice(), [core_domain::PullMode::Rebase], "the mode reaches the port");
         assert_eq!(
             failed,
             Err(DomainError::Unknown(

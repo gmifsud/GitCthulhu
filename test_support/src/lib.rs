@@ -4,7 +4,7 @@
 
 use core_domain::{
     Branch, Commit, DomainError, FileDisposition, ForceGuard, GitRepository, Hunk, LineCounts, LostStash, Patch,
-    RepoStatus, Stash, Tag, Worktree,
+    PullMode, RepoStatus, Stash, Tag, Worktree,
 };
 
 /// Pre-configured fake that implements [`GitRepository`].
@@ -51,9 +51,14 @@ pub struct FakeGitRepository {
     pub undo_commit_result: Result<String, DomainError>,
     /// The full message `commit_message` reads.
     pub commit_message_result: Result<String, DomainError>,
-    pub fetch_result: Result<(), DomainError>,
+    /// `Ok(true)`: git reported a change.
+    pub fetch_result: Result<bool, DomainError>,
+    /// Every `prune` `fetch` was called with, oldest first.
+    pub fetch_prunes: std::sync::Mutex<Vec<bool>>,
     pub push_result: Result<(), DomainError>,
     pub pull_result: Result<(), DomainError>,
+    /// Every mode `pull` was called with, oldest first.
+    pub pull_modes: std::sync::Mutex<Vec<PullMode>>,
     pub remotes_result: Result<Vec<String>, DomainError>,
     pub publish_result: Result<(), DomainError>,
     pub force_push_result: Result<ForceGuard, DomainError>,
@@ -120,9 +125,11 @@ impl FakeGitRepository {
             amend_result: Ok(()),
             undo_commit_result: Ok(String::new()),
             commit_message_result: Ok(String::new()),
-            fetch_result: Ok(()),
+            fetch_result: Ok(true),
+            fetch_prunes: Default::default(),
             push_result: Ok(()),
             pull_result: Ok(()),
+            pull_modes: Default::default(),
             remotes_result: Ok(vec![]),
             publish_result: Ok(()),
             force_push_result: Ok(ForceGuard::LeaseAndIncludes),
@@ -270,7 +277,8 @@ impl GitRepository for FakeGitRepository {
         self.commit_message_result.clone()
     }
 
-    fn fetch(&self) -> Result<(), DomainError> {
+    fn fetch(&self, prune: bool) -> Result<bool, DomainError> {
+        self.fetch_prunes.lock().expect("unpoisoned").push(prune);
         self.fetch_result.clone()
     }
 
@@ -278,7 +286,8 @@ impl GitRepository for FakeGitRepository {
         self.push_result.clone()
     }
 
-    fn pull(&self) -> Result<(), DomainError> {
+    fn pull(&self, mode: PullMode) -> Result<(), DomainError> {
+        self.pull_modes.lock().expect("unpoisoned").push(mode);
         self.pull_result.clone()
     }
 
