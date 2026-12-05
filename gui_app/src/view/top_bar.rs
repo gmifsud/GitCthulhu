@@ -25,7 +25,6 @@ const SETTINGS: &str = "Settings";
 const MARK_HEIGHT: f32 = 11.0;
 const MARK_THICKNESS: f32 = 2.0;
 const MARK_GAP: f32 = 1.5;
-const SEG_RADIUS: f32 = 4.0;
 
 pub(super) fn top_bar<'a>(
     app: &'a GitApp,
@@ -217,7 +216,7 @@ fn sync_button<'a>(
                     border: Border {
                         color: tokens.border,
                         width: 1.0,
-                        radius: 4.0.into(),
+                        radius: tokens.radius.tooltip.into(),
                     },
                     shadow: Shadow::default(),
                 }),
@@ -280,7 +279,7 @@ fn hunk_segment<'a>(current: crate::layout::HunkMode, tokens: DesignTokens) -> E
         border: Border {
             color: tokens.chip_border,
             width: 1.0,
-            radius: SEG_RADIUS.into(),
+            radius: tokens.radius.control.into(),
         },
         shadow: Shadow::default(),
     })
@@ -331,7 +330,7 @@ fn hunk_button<'a>(
                     tokens.chip_border
                 },
                 width: 1.0,
-                radius: 0.0.into(),
+                radius: tokens.radius.joined.into(),
             },
             shadow: Shadow::default(),
         }
@@ -362,7 +361,7 @@ fn layout_segment<'a>(
         border: Border {
             color: tokens.chip_border,
             width: 1.0,
-            radius: SEG_RADIUS.into(),
+            radius: tokens.radius.control.into(),
         },
         shadow: Shadow::default(),
     })
@@ -404,7 +403,7 @@ fn layout_button<'a>(
                         tokens.chip_border
                     },
                     width: 1.0,
-                    radius: 0.0.into(),
+                    radius: tokens.radius.joined.into(),
                 },
                 shadow: Shadow::default(),
             }

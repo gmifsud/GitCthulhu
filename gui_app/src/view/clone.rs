@@ -3,7 +3,7 @@
 
 use iced::widget::text::Wrapping;
 use iced::widget::{column, container, progress_bar, row, text, text_input, Space};
-use iced::{Alignment, Background, Border, Element, Length, Shadow, Theme};
+use iced::{Alignment, Background, Border, Element, Length, Theme};
 
 use super::chrome::{accent_button, command_button, field_style, Reading};
 use crate::app::{CloneDialog, Message, CLONE_URL_ID};
@@ -98,11 +98,11 @@ pub(super) fn clone_dialog<'a>(dialog: &'a CloneDialog, tokens: DesignTokens, re
     card = card.push(actions.spacing(8).align_y(Alignment::Center));
 
     container(
-        container(card.padding(20).width(Length::Fixed(WIDTH))).style(move |_theme: &Theme| container::Style {
+        container(card.padding(tokens.space.dialog_inset).width(Length::Fixed(WIDTH))).style(move |_theme: &Theme| container::Style {
             background: Some(Background::Color(tokens.bg_sidebar)),
             text_color: Some(tokens.text_primary),
-            border: Border { color: tokens.border, width: 1.0, radius: 6.0.into() },
-            shadow: Shadow::default(),
+            border: Border { color: tokens.border, width: 1.0, radius: tokens.radius.dialog.into() },
+            shadow: tokens.shadow.popup,
         }),
     )
     .width(Length::Fill)

@@ -67,7 +67,7 @@ pub(super) fn branch_prompt<'a>(
             }),
     ]
     .spacing(12)
-    .padding(20)
+    .padding(tokens.space.dialog_inset)
     .width(Length::Fixed(420.0));
 
     if let Some(field) = field {
@@ -116,9 +116,9 @@ pub(super) fn branch_prompt<'a>(
             border: Border {
                 color: tokens.border,
                 width: 1.0,
-                radius: 6.0.into(),
+                radius: tokens.radius.dialog.into(),
             },
-            shadow: Shadow::default(),
+            shadow: tokens.shadow.popup,
         }),
     )
     .width(Length::Fill)

@@ -2,8 +2,9 @@
 //!
 //! The authored files under `design/system/` — brand book, layout and icon sections, usage notes,
 //! component cards — are copied through unchanged. Everything the code owns is stamped from the
-//! crate itself so the published system cannot drift from what the window draws: every colour in
-//! [`DesignTokens`], the graph lanes, the icon font and its codepoints, and the marks. The result
+//! crate itself so the published system cannot drift from what the window draws: every colour,
+//! radius, shadow and gap in [`DesignTokens`], the graph lanes, the icon font and its codepoints,
+//! and the marks. The result
 //! lands under `<out>/project/`, laid out exactly as the Design System artifact serves it.
 
 use std::fmt::Write as _;
@@ -34,11 +35,11 @@ const WINDOW_ICON_SIZE: u32 = 64;
 /// What a sync changed against the authored `tokens.json`.
 #[derive(Debug, Default)]
 pub struct Report {
-    /// `name: old -> new` for every colour whose value the code moved.
+    /// `name: old -> new` for every colour, radius, shadow or gap whose value the code moved.
     pub changed: Vec<String>,
-    /// Colours the code defines that the authored file lacked; added with an empty usage note.
+    /// Tokens the code defines that the authored file lacked; added with an empty usage note.
     pub added: Vec<String>,
-    /// Colours in the authored file that no code value backs (literals in the views): left as written.
+    /// Tokens in a stamped family that no code value backs (literals in the views): left as written.
     pub authored_only: Vec<String>,
     /// Files written under `<out>/project/`.
     pub written: Vec<String>,
@@ -59,7 +60,11 @@ pub fn sync(repo_root: &Path, out: &Path, git_ref: &str, by: &str) -> io::Result
 
     let tokens_path = project.join("tokens.json");
     let mut tokens: Value = serde_json::from_slice(&fs::read(&tokens_path)?).map_err(invalid)?;
-    stamp_colours(&mut tokens, &mut report)?;
+    let colours = code_colours().into_iter().map(|(name, colour)| (name, hex(colour))).collect();
+    stamp(&mut tokens, "color", colours, &mut report)?;
+    stamp(&mut tokens, "radius", code_radii(), &mut report)?;
+    stamp(&mut tokens, "shadow", code_shadows(), &mut report)?;
+    stamp(&mut tokens, "spacing", code_spacing(), &mut report)?;
     let now = rfc3339_now();
     let meta = tokens
         .get_mut("meta")
@@ -87,8 +92,8 @@ pub fn sync(repo_root: &Path, out: &Path, git_ref: &str, by: &str) -> io::Result
 
 /// Every colour the code defines, by the name `tokens.json` uses for it.
 ///
-/// Scrims, the popup shadow and the like are literals in the views, not fields here: they stay
-/// authored and show up in [`Report::authored_only`].
+/// Scrims and the like are literals in the views, not fields here: they stay authored and show
+/// up in [`Report::authored_only`].
 pub fn code_colours() -> Vec<(String, Color)> {
     let t = DesignTokens::deep_focus();
     let mut colours: Vec<(String, Color)> = [
@@ -134,21 +139,82 @@ pub fn code_colours() -> Vec<(String, Color)> {
     colours
 }
 
-/// Overwrite every code-owned colour's value in `tokens`, keeping the authored usage notes.
-fn stamp_colours(tokens: &mut Value, report: &mut Report) -> io::Result<()> {
+/// Every corner radius in [`DesignTokens::radius`], by role: `radius-<role>`.
+pub fn code_radii() -> Vec<(String, String)> {
+    let r = DesignTokens::deep_focus().radius;
+    [
+        ("pane", r.pane),
+        ("joined", r.joined),
+        ("tag", r.tag),
+        ("row", r.row),
+        ("item", r.item),
+        ("control", r.control),
+        ("tooltip", r.tooltip),
+        ("tab", r.tab),
+        ("tile", r.tile),
+        ("popup", r.popup),
+        ("dialog", r.dialog),
+        ("capsule", r.capsule),
+    ]
+    .into_iter()
+    .map(|(role, value)| (format!("radius-{role}"), px(value)))
+    .collect()
+}
+
+/// Every shadow in [`DesignTokens::shadow`], as a CSS `box-shadow`.
+pub fn code_shadows() -> Vec<(String, String)> {
+    let s = DesignTokens::deep_focus().shadow;
+    [("popup", s.popup), ("drawer", s.drawer)]
+        .into_iter()
+        .map(|(role, shadow)| {
+            let css = format!("{} {} {} {}", px(shadow.offset.x), px(shadow.offset.y), px(shadow.blur_radius), hex(shadow.color));
+            (role.to_string(), css)
+        })
+        .collect()
+}
+
+/// Every gap and inset in [`DesignTokens::space`]. `lane-pitch` belongs to the commit graph's
+/// geometry, not to the tokens, so it stays authored.
+pub fn code_spacing() -> Vec<(String, String)> {
+    let s = DesignTokens::deep_focus().space;
+    [
+        ("pane-gap", s.pane_gap),
+        ("control-gap", s.control_gap),
+        ("cluster-gap", s.cluster_gap),
+        ("column-gap", s.column_gap),
+        ("bar-inset", s.bar_inset),
+        ("tree-indent", s.tree_indent),
+        ("dialog-inset", s.dialog_inset),
+        ("popup-inset", s.popup_inset),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_string(), px(value)))
+    .collect()
+}
+
+/// A length as CSS writes it: `0`, `4px`, `3.5px`.
+fn px(value: f32) -> String {
+    if value == 0.0 {
+        "0".to_string()
+    } else {
+        format!("{value}px")
+    }
+}
+
+/// Overwrite every code-owned value in `family` (`color`, `radius`, …) of `tokens`, keeping the
+/// authored usage notes.
+fn stamp(tokens: &mut Value, family: &str, code: Vec<(String, String)>, report: &mut Report) -> io::Result<()> {
     let list = tokens
-        .pointer_mut("/color/tokens")
+        .pointer_mut(&format!("/{family}/tokens"))
         .and_then(Value::as_array_mut)
-        .ok_or_else(|| invalid("tokens.json has no color.tokens list"))?;
-    let code = code_colours();
-    for (name, colour) in &code {
-        let value = hex(*colour);
+        .ok_or_else(|| invalid(format!("tokens.json has no {family}.tokens list")))?;
+    for (name, value) in &code {
         match list.iter_mut().find(|entry| entry.get("name").and_then(Value::as_str) == Some(name)) {
             Some(entry) => {
                 let old = entry.get("value").and_then(Value::as_str).unwrap_or("").to_string();
-                if old != value {
+                if old != *value {
                     report.changed.push(format!("{name}: {old} -> {value}"));
-                    entry["value"] = Value::String(value);
+                    entry["value"] = Value::String(value.clone());
                 }
             }
             None => {
@@ -520,6 +586,28 @@ mod tests {
         assert_eq!(names.len(), colours.len());
         // 27 DesignTokens fields + on-accent + 6 lanes + 10 worktrees.
         assert_eq!(colours.len(), 44);
+    }
+
+    #[test]
+    fn radii_shadows_and_gaps_are_exported_by_role_in_css_units() {
+        let radii = code_radii();
+        assert_eq!(radii.len(), 12);
+        assert!(radii.contains(&("radius-pane".to_string(), "0".to_string())));
+        assert!(radii.contains(&("radius-dialog".to_string(), "8px".to_string())));
+        let shadows = code_shadows();
+        assert_eq!(shadows[0], ("popup".to_string(), "0 6px 18px #00000080".to_string()));
+        assert!(code_spacing().contains(&("popup-inset".to_string(), "4px".to_string())));
+    }
+
+    #[test]
+    fn every_code_token_is_in_the_authored_file_with_the_same_value() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(AUTHORED_DIR).join("tokens.json");
+        let mut tokens: Value = serde_json::from_slice(&fs::read(path).expect("design/system/tokens.json")).unwrap();
+        let mut report = Report::default();
+        stamp(&mut tokens, "radius", code_radii(), &mut report).unwrap();
+        stamp(&mut tokens, "shadow", code_shadows(), &mut report).unwrap();
+        stamp(&mut tokens, "spacing", code_spacing(), &mut report).unwrap();
+        assert!(report.changed.is_empty() && report.added.is_empty(), "{report:?}");
     }
 
     #[test]

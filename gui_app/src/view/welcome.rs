@@ -130,7 +130,7 @@ fn recent_list<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> E
                         })),
                         text_color: tokens.text_primary,
                         border: Border {
-                            radius: 3.0.into(),
+                            radius: tokens.radius.row.into(),
                             ..Border::default()
                         },
                         shadow: Shadow::default(),

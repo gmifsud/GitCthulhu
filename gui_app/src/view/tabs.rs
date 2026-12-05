@@ -122,7 +122,7 @@ fn tab<'a>(
             border: Border {
                 color: Color::TRANSPARENT,
                 width: 0.0,
-                radius: 3.0.into(),
+                radius: tokens.radius.row.into(),
             },
             shadow: Shadow::default(),
         }
@@ -157,7 +157,7 @@ fn tab<'a>(
                     tokens.chip_border
                 },
                 width: 1.0,
-                radius: 5.0.into(),
+                radius: tokens.radius.tab.into(),
             },
             shadow: Shadow::default(),
         }
@@ -188,7 +188,7 @@ fn tab<'a>(
             border: Border {
                 color: tokens.border,
                 width: 1.0,
-                radius: 4.0.into(),
+                radius: tokens.radius.tooltip.into(),
             },
             shadow: Shadow::default(),
         }),
@@ -219,7 +219,7 @@ fn busy_chip<'a>(label: String, tokens: DesignTokens, reading: Reading) -> Eleme
         border: Border {
             color: tokens.accent_primary,
             width: 1.0,
-            radius: 5.0.into(),
+            radius: tokens.radius.tab.into(),
         },
         shadow: Shadow::default(),
     })
@@ -277,7 +277,7 @@ fn add_button<'a>(open: bool, tokens: DesignTokens, reading: Reading) -> Element
                     tokens.chip_border
                 },
                 width: 1.0,
-                radius: 5.0.into(),
+                radius: tokens.radius.tab.into(),
             },
             shadow: Shadow::default(),
         }

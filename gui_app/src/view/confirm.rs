@@ -222,7 +222,7 @@ fn reset_dialog<'a>(id: &str, tokens: DesignTokens, reading: Reading) -> Element
         .align_y(Alignment::Center),
     ]
     .spacing(12)
-    .padding(20)
+    .padding(tokens.space.dialog_inset)
     .width(Length::Fixed(520.0));
 
     container(
@@ -232,9 +232,9 @@ fn reset_dialog<'a>(id: &str, tokens: DesignTokens, reading: Reading) -> Element
             border: Border {
                 color: tokens.border,
                 width: 1.0,
-                radius: 6.0.into(),
+                radius: tokens.radius.dialog.into(),
             },
-            shadow: Shadow::default(),
+            shadow: tokens.shadow.popup,
         }),
     )
     .width(Length::Fill)
@@ -289,7 +289,7 @@ fn dialog<'a>(
         .align_y(Alignment::Center),
     ]
     .spacing(12)
-    .padding(20)
+    .padding(tokens.space.dialog_inset)
     .width(Length::Fixed(420.0));
 
     container(
@@ -299,9 +299,9 @@ fn dialog<'a>(
             border: Border {
                 color: tokens.border,
                 width: 1.0,
-                radius: 6.0.into(),
+                radius: tokens.radius.dialog.into(),
             },
-            shadow: Shadow::default(),
+            shadow: tokens.shadow.popup,
         }),
     )
     .width(Length::Fill)
@@ -328,12 +328,12 @@ const FORM_WIDTH: f32 = 460.0;
 /// A card centred on the scrim.
 fn modal<'a>(card: iced::widget::Column<'a, Message>, tokens: DesignTokens) -> Element<'a, Message> {
     container(
-        container(card.spacing(12).padding(20).width(Length::Fixed(FORM_WIDTH))).style(move |_theme: &Theme| {
+        container(card.spacing(12).padding(tokens.space.dialog_inset).width(Length::Fixed(FORM_WIDTH))).style(move |_theme: &Theme| {
             container::Style {
                 background: Some(Background::Color(tokens.bg_sidebar)),
                 text_color: Some(tokens.text_primary),
-                border: Border { color: tokens.border, width: 1.0, radius: 6.0.into() },
-                shadow: Shadow::default(),
+                border: Border { color: tokens.border, width: 1.0, radius: tokens.radius.dialog.into() },
+                shadow: tokens.shadow.popup,
             }
         }),
     )
@@ -437,7 +437,7 @@ fn merge_dialog<'a>(
                 placeholder_color: tokens.text_muted,
                 handle_color: tokens.text_secondary,
                 background: Background::Color(tokens.bg_app),
-                border: Border { color: tokens.chip_border, width: 1.0, radius: 4.0.into() },
+                border: Border { color: tokens.chip_border, width: 1.0, radius: tokens.radius.control.into() },
             }),
         checkbox("Always create a merge commit (--no-ff)", no_ff)
             .on_toggle(Message::MergeNoFfToggled)

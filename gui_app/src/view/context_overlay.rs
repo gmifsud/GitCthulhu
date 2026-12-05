@@ -5,21 +5,20 @@ use crate::context_menu::context_actions;
 use crate::reachability::session_head_tip;
 use crate::theme::DesignTokens;
 use iced::widget::{button, column, container, mouse_area, opaque, text};
-use iced::{Background, Border, Color, Element, Length, Padding, Shadow, Size, Theme, Vector};
+use iced::{Background, Border, Element, Length, Padding, Shadow, Size, Theme};
 
 use super::chrome::{one_line_height, Reading};
 
 const PANEL_WIDTH: f32 = 280.0;
-/// Inset around the list, so the rounded hover fills clear the panel's corners.
-const LIST_INSET: f32 = 4.0;
 const ITEM_SPACING: f32 = 2.0;
 const ITEM_PADDING: [f32; 2] = [6.0, 10.0];
 
-/// The panel's height for `items` rows: each row is one line plus its padding.
-fn panel_height(items: usize, reading: Reading) -> f32 {
+/// The panel's height for `items` rows: each row is one line plus its padding, inside the list's
+/// `inset` (the popup inset, which keeps the rounded hover fills clear of the panel's corners).
+fn panel_height(items: usize, inset: f32, reading: Reading) -> f32 {
     let row = one_line_height(reading.size) + ITEM_PADDING[0] * 2.0;
     let gaps = items.saturating_sub(1) as f32 * ITEM_SPACING;
-    items as f32 * row + gaps + LIST_INSET * 2.0 + 2.0
+    items as f32 * row + gaps + inset * 2.0 + 2.0
 }
 
 /// Where the panel's top-left goes: at the pointer, moved left to stay inside the window, and
@@ -56,7 +55,7 @@ pub(super) fn context_menu_overlay<'a>(
         session.state.loading,
     );
     let items = actions.len();
-    let mut list = column![].spacing(ITEM_SPACING).padding(LIST_INSET);
+    let mut list = column![].spacing(ITEM_SPACING).padding(tokens.space.popup_inset);
     for action in actions {
         let kind = action.kind.clone();
         let enabled = action.enabled;
@@ -76,7 +75,7 @@ pub(super) fn context_menu_overlay<'a>(
                 iced::widget::button::Style {
                     background: hot.then_some(Background::Color(tokens.bg_raised)),
                     text_color: ink,
-                    border: Border { radius: 4.0.into(), ..Border::default() },
+                    border: Border { radius: tokens.radius.item.into(), ..Border::default() },
                     shadow: Shadow::default(),
                 }
             }),
@@ -91,19 +90,15 @@ pub(super) fn context_menu_overlay<'a>(
             border: Border {
                 color: tokens.chip_border,
                 width: 1.0,
-                radius: 8.0.into(),
+                radius: tokens.radius.popup.into(),
             },
-            shadow: Shadow {
-                color: Color::from_rgba(0.0, 0.0, 0.0, 0.5),
-                offset: Vector::new(0.0, 6.0),
-                blur_radius: 18.0,
-            },
+            shadow: tokens.shadow.popup,
         });
 
     let (left, top) = menu_origin(
         (menu.x, menu.y),
         app.window_size(),
-        Size::new(PANEL_WIDTH, panel_height(items, reading)),
+        Size::new(PANEL_WIDTH, panel_height(items, tokens.space.popup_inset, reading)),
     );
 
     // A left click or a wheel turn on the backdrop dismisses. A right press is left alone, so

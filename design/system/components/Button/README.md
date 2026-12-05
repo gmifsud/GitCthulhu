@@ -2,7 +2,7 @@
 
 One bordered button in four dressings: command, accent, quiet and icon. Hand-written from `gui_app/src/view/chrome.rs` (`bordered_button`, `command_button`, `accent_button`, `labelled_button`, `quiet_button`, `icon_button`).
 
-**Anatomy.** `body` text (or a `glyph`), `hairline` border, `radius-sm`. Rest is `bg-app` fill, `border` edge, `text-primary` ink. Hover and pressed fill with `border`. Disabled keeps the rest fill and turns the ink `text-muted`. No shadow, no transition.
+**Anatomy.** `body` text (or a `glyph`), `hairline` border, `radius-control`. Rest is `bg-app` fill, `border` edge, `text-primary` ink. Hover and pressed fill with `border`. Disabled keeps the rest fill and turns the ink `text-muted`. No shadow, no transition.
 
 - **Command** — `2px 6px`. Any secondary action: `Cancel`, `Continue`, `Abort`.
 - **Accent** — `2px 8px`, `accent-primary` fill and edge, `on-accent` (black) ink. The one primary action in a dialog or bar: `Merge`, `Stash`, `Commit`. One per group; disabled it falls back to the command dressing.

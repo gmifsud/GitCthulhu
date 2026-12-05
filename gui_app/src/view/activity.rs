@@ -150,7 +150,7 @@ fn entry_row<'a>(entry: &'a Entry, now: i64, small: f32, tokens: DesignTokens, r
         .style(move |_theme: &Theme| container::Style {
             background: failed.then_some(Background::Color(Color { a: 0.35, ..tokens.removed_bg })),
             border: Border {
-                radius: 3.0.into(),
+                radius: tokens.radius.row.into(),
                 ..Border::default()
             },
             ..container::Style::default()

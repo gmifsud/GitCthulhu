@@ -7,7 +7,7 @@ The app name at the left of the header, in one of five styles the user picks und
 **The five marks** (`HeaderMark`, default `TwoTone`):
 
 - `TwoTone` — `Git` in `text-secondary` and `Cthulhu` in `accent-primary`, both `wordmark` (body + 1, bold).
-- `Badge` — a 20 px `accent-primary` tile, `radius-md`, with a `badge-letter` (weight 900) `G` in `on-accent`, then `GitCthulhu` in `text-primary` bold, `cluster-gap` apart.
+- `Badge` — a 20 px `accent-primary` tile, `radius-tile`, with a `badge-letter` (weight 900) `G` in `on-accent`, then `GitCthulhu` in `text-primary` bold, `cluster-gap` apart.
 - `SmallCaps` — `GITCTHULHU` in `wordmark-caps` (body − 1, semibold, `text-muted`), a thin space U+2009 between letters because iced has no letter spacing.
 - `Prompt` — a `chevron-right` glyph in `accent-primary` then `gitcthulhu` in `mono` at body size, `text-primary`, 4 px apart.
 - `BadgeOnly` — the tile alone.

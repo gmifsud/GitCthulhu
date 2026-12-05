@@ -88,7 +88,7 @@ fn pane_surface(tokens: DesignTokens, kind: WorkspacePane) -> container::Style {
             } else {
                 1.0
             },
-            radius: 0.0.into(),
+            radius: tokens.radius.pane.into(),
         },
         shadow: Shadow::default(),
     }
@@ -360,7 +360,7 @@ fn rail_container_style(tokens: DesignTokens) -> container::Style {
         border: Border {
             color: tokens.border,
             width: 1.0,
-            radius: 0.0.into(),
+            radius: tokens.radius.pane.into(),
         },
         shadow: Shadow::default(),
     }
@@ -384,7 +384,7 @@ fn rail_button_style(
         border: Border {
             color: tokens.chip_border,
             width: 1.0,
-            radius: 4.0.into(),
+            radius: tokens.radius.control.into(),
         },
         shadow: Shadow::default(),
     }
@@ -401,7 +401,7 @@ fn step_button<'a>(icon: Icon, message: Option<Message>, tokens: DesignTokens, r
             iced::widget::button::Style {
                 background: Some(Background::Color(if hot { tokens.border } else { iced::Color::TRANSPARENT })),
                 text_color: if enabled { tokens.text_primary } else { tokens.text_muted },
-                border: Border { radius: 3.0.into(), ..Border::default() },
+                border: Border { radius: tokens.radius.row.into(), ..Border::default() },
                 shadow: Shadow::default(),
             }
         })

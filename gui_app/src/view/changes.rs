@@ -136,7 +136,7 @@ fn filter_row<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> El
                         border: Border {
                             color: if on { tokens.accent_primary } else { tokens.chip_border },
                             width: 1.0,
-                            radius: 999.0.into(),
+                            radius: tokens.radius.capsule.into(),
                         },
                         shadow: Shadow::default(),
                     }
@@ -561,7 +561,7 @@ fn check_box<'a>(ticked: Option<bool>, message: Message, tokens: DesignTokens, r
                         tokens.chip_border
                     },
                     width: 1.0,
-                    radius: 3.0.into(),
+                    radius: tokens.radius.tag.into(),
                 },
                 shadow: Shadow::default(),
             }
@@ -580,7 +580,7 @@ fn row_style(tokens: DesignTokens, status: Status, selected: bool) -> iced::widg
             Color::TRANSPARENT
         })),
         text_color: tokens.text_secondary,
-        border: Border { radius: 3.0.into(), ..Border::default() },
+        border: Border { radius: tokens.radius.row.into(), ..Border::default() },
         shadow: Shadow::default(),
     }
 }

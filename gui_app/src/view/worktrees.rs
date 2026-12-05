@@ -182,7 +182,7 @@ fn worktree_row<'a>(
                     Color::TRANSPARENT
                 },
                 width: if active { 1.0 } else { 0.0 },
-                radius: 4.0.into(),
+                radius: tokens.radius.item.into(),
             },
             shadow: Shadow::default(),
         }
@@ -228,7 +228,7 @@ fn tag<'a>(label: &'static str, tokens: DesignTokens, reading: Reading) -> Eleme
         border: Border {
             color: tokens.chip_border,
             width: 1.0,
-            radius: 3.0.into(),
+            radius: tokens.radius.tag.into(),
         },
         shadow: Shadow::default(),
     })
@@ -342,7 +342,7 @@ fn create_card<'a>(
         .align_y(Alignment::Center),
     ]
     .spacing(12)
-    .padding(20)
+    .padding(tokens.space.dialog_inset)
     .width(Length::Fixed(460.0));
     if !path.trim().is_empty() && !absolute {
         card = card.push(body_text(
@@ -442,7 +442,7 @@ fn remove_card<'a>(
         .align_y(Alignment::Center),
     ]
     .spacing(12)
-    .padding(20)
+    .padding(tokens.space.dialog_inset)
     .width(Length::Fixed(460.0))
 }
 
@@ -457,9 +457,9 @@ fn modal<'a>(
             border: Border {
                 color: tokens.border,
                 width: 1.0,
-                radius: 6.0.into(),
+                radius: tokens.radius.dialog.into(),
             },
-            shadow: Shadow::default(),
+            shadow: tokens.shadow.popup,
         }),
     )
     .width(Length::Fill)

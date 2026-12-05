@@ -50,7 +50,7 @@ pub(super) fn loading_cover<'a>(label: String, seconds: u64, tokens: DesignToken
         border: Border {
             color: tokens.accent_primary,
             width: 2.0,
-            radius: 8.0.into(),
+            radius: tokens.radius.dialog.into(),
         },
         ..container::Style::default()
     });
@@ -101,7 +101,7 @@ pub(super) fn open_banner<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Re
             border: Border {
                 color: tokens.border,
                 width: 1.0,
-                radius: 0.0.into(),
+                radius: tokens.radius.pane.into(),
             },
             ..container::Style::default()
         })

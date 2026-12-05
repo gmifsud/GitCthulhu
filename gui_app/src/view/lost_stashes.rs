@@ -6,7 +6,7 @@ use crate::selection::short_hash;
 use crate::theme::DesignTokens;
 use core_domain::LostStash;
 use iced::widget::{column, container, mouse_area, opaque, row, scrollable, text};
-use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Theme};
+use iced::{Alignment, Background, Border, Color, Element, Length, Theme};
 
 use super::chrome::{accent_button, quiet_button, Reading};
 
@@ -68,12 +68,8 @@ pub(super) fn lost_stashes_overlay<'a>(
         .style(move |_theme: &Theme| container::Style {
             background: Some(Background::Color(tokens.bg_chrome)),
             text_color: Some(tokens.text_primary),
-            border: Border { color: tokens.chip_border, width: 1.0, radius: 6.0.into() },
-            shadow: Shadow {
-                color: Color::from_rgba(0.0, 0.0, 0.0, 0.5),
-                offset: iced::Vector::new(0.0, 6.0),
-                blur_radius: 18.0,
-            },
+            border: Border { color: tokens.chip_border, width: 1.0, radius: tokens.radius.popup.into() },
+            shadow: tokens.shadow.popup,
         });
 
     // A click on the dimmed backdrop closes the dialog; `opaque` keeps a click on the panel

@@ -72,7 +72,7 @@ pub(super) fn status_bar<'a>(
             border: Border {
                 color: tokens.border,
                 width: 1.0,
-                radius: 0.0.into(),
+                radius: tokens.radius.pane.into(),
             },
             shadow: Shadow::default(),
         })
@@ -223,7 +223,7 @@ fn activity_status<'a>(app: &'a GitApp, quiet: f32, tokens: DesignTokens, readin
             background: Some(Background::Color(if hot { tokens.border } else { Color::TRANSPARENT })),
             text_color: ink,
             border: Border {
-                radius: 3.0.into(),
+                radius: tokens.radius.row.into(),
                 ..Border::default()
             },
             shadow: Shadow::default(),

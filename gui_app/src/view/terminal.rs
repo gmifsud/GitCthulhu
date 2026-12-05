@@ -76,7 +76,7 @@ pub(super) fn terminal_pane<'a>(
             border: Border {
                 color: tokens.border,
                 width: 1.0,
-                radius: 0.0.into(),
+                radius: tokens.radius.pane.into(),
             },
             shadow: Shadow::default(),
         })
@@ -192,7 +192,7 @@ fn tab<'a>(
                 border: Border {
                     color: if active { tokens.accent_primary } else { Color::TRANSPARENT },
                     width: if active { 1.0 } else { 0.0 },
-                    radius: 4.0.into(),
+                    radius: tokens.radius.control.into(),
                 },
                 shadow: Shadow::default(),
             }
@@ -212,7 +212,7 @@ fn count_badge<'a>(count: usize, tokens: DesignTokens, reading: Reading) -> Elem
     .style(move |_theme: &Theme| container::Style {
         background: Some(Background::Color(tokens.removed)),
         border: Border {
-            radius: 8.0.into(),
+            radius: tokens.radius.capsule.into(),
             ..Border::default()
         },
         ..container::Style::default()

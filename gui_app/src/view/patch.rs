@@ -122,7 +122,7 @@ pub(super) fn find_bar<'a>(app: &'a GitApp, surface: Surface, tokens: DesignToke
         .width(Length::Fill)
         .style(move |_theme: &Theme| container::Style {
             background: Some(Background::Color(tokens.bg_raised)),
-            border: Border { color: tokens.border, width: 1.0, radius: 0.0.into() },
+            border: Border { color: tokens.border, width: 1.0, radius: tokens.radius.pane.into() },
             ..container::Style::default()
         })
         .into(),

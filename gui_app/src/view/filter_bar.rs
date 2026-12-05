@@ -14,7 +14,6 @@ const SEARCH_PLACEHOLDER: &str = "Text or hash";
 const SEARCH_SHORTCUT: &str = "Ctrl K";
 const SEARCH_PORTION: u16 = 1;
 const SEARCH_MAX_WIDTH: f32 = 320.0;
-const FIELD_RADIUS: f32 = 4.0;
 const BAR_SPACING: f32 = 6.0;
 const BAR_PADDING: [f32; 2] = [4.0, 8.0];
 /// Pickers have a fixed width: sized to their longest option they pushed the search box to
@@ -82,7 +81,7 @@ fn picker<'a>(
                     placeholder_color: tokens.text_muted,
                     handle_color: tokens.text_secondary,
                     background: Background::Color(Color::TRANSPARENT),
-                    border: Border { color: tokens.chip_border, width: 1.0, radius: FIELD_RADIUS.into() },
+                    border: Border { color: tokens.chip_border, width: 1.0, radius: tokens.radius.control.into() },
                 }),
         )
         .clip(true),
@@ -130,7 +129,7 @@ fn search_field<'a>(
                 border: Border {
                     color: tokens.chip_border,
                     width: 1.0,
-                    radius: 3.0.into(),
+                    radius: tokens.radius.tag.into(),
                 },
                 shadow: Shadow::default(),
             }),
@@ -147,7 +146,7 @@ fn search_field<'a>(
         border: Border {
             color: tokens.chip_border,
             width: 1.0,
-            radius: FIELD_RADIUS.into(),
+            radius: tokens.radius.control.into(),
         },
         shadow: Shadow::default(),
     })

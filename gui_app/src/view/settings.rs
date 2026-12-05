@@ -111,7 +111,7 @@ pub(super) fn settings_dialog<'a>(app: &'a GitApp, tokens: DesignTokens) -> Elem
         .style(move |_| text::Style { color: Some(tokens.text_primary) });
     let head = row![title, horizontal_space(), accent_button("Done", Message::CloseSettings, true, tokens, reading)]
         .align_y(Alignment::Center)
-        .padding([12.0, 20.0]);
+        .padding([tokens.space.bar_inset, tokens.space.dialog_inset]);
     let body = match app.settings_tab {
         SettingsTab::Appearance => appearance_tab(app, tokens, reading),
         SettingsTab::Git => git_tab(app.settings.git, tokens, reading),
@@ -123,7 +123,7 @@ pub(super) fn settings_dialog<'a>(app: &'a GitApp, tokens: DesignTokens) -> Elem
         head,
         tab_bar(app.settings_tab, tokens, reading),
         hairline(tokens),
-        scrollable(container(body).padding([16.0, 20.0]).width(Length::Fill)).height(Length::Fill),
+        scrollable(container(body).padding([16.0, tokens.space.dialog_inset]).width(Length::Fill)).height(Length::Fill),
     ]
     .width(Length::Fill)
     .height(Length::Fill);
@@ -135,12 +135,8 @@ pub(super) fn settings_dialog<'a>(app: &'a GitApp, tokens: DesignTokens) -> Elem
         .style(move |_theme: &Theme| container::Style {
             background: Some(Background::Color(tokens.bg_sidebar)),
             text_color: Some(tokens.text_primary),
-            border: Border { color: tokens.border, width: 1.0, radius: 8.0.into() },
-            shadow: Shadow {
-                color: Color { a: 0.45, ..Color::BLACK },
-                offset: iced::Vector::new(0.0, 8.0),
-                blur_radius: 24.0,
-            },
+            border: Border { color: tokens.border, width: 1.0, radius: tokens.radius.dialog.into() },
+            shadow: tokens.shadow.popup,
         });
     container(card)
         .width(Length::Fill)
@@ -177,7 +173,7 @@ fn tab_bar<'a>(current: SettingsTab, tokens: DesignTokens, reading: Reading) -> 
             .style(move |_theme, status| button::Style {
                 background: matches!(status, button::Status::Hovered).then_some(Background::Color(tokens.bg_raised)),
                 text_color: ink,
-                border: Border { radius: 4.0.into(), ..Border::default() },
+                border: Border { radius: tokens.radius.control.into(), ..Border::default() },
                 shadow: Shadow::default(),
             })
             .into()

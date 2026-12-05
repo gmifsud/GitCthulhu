@@ -117,7 +117,7 @@ pub(super) fn palette_overlay<'a>(
                                 Color::TRANSPARENT
                             },
                             width: 1.0,
-                            radius: 3.0.into(),
+                            radius: tokens.radius.row.into(),
                         },
                         shadow: Shadow::default(),
                     }
@@ -163,13 +163,9 @@ pub(super) fn palette_overlay<'a>(
         border: Border {
             color: tokens.chip_border,
             width: 1.0,
-            radius: 6.0.into(),
+            radius: tokens.radius.popup.into(),
         },
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.5),
-            offset: iced::Vector::new(0.0, 6.0),
-            blur_radius: 18.0,
-        },
+        shadow: tokens.shadow.popup,
     });
 
     // Clicking the dimmed backdrop closes the palette; clicks on the panel stay on it.

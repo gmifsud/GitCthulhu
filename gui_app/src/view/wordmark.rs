@@ -11,7 +11,6 @@ use iced::{Alignment, Background, Border, Color, Element, Font, Length, Theme};
 use super::chrome::{glyph, Reading};
 
 const BADGE_SIZE: f32 = 20.0;
-const BADGE_RADIUS: f32 = 5.0;
 /// Thin space (U+2009) between small capitals, since iced has no letter spacing.
 const THIN_SPACE: &str = "\u{2009}";
 
@@ -86,7 +85,7 @@ fn badge<'a>(tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     .style(move |_theme: &Theme| container::Style {
         background: Some(Background::Color(tokens.accent_primary)),
         border: Border {
-            radius: BADGE_RADIUS.into(),
+            radius: tokens.radius.tile.into(),
             ..Border::default()
         },
         ..container::Style::default()

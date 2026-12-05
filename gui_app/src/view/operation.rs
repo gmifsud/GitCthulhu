@@ -68,7 +68,7 @@ pub(super) fn operation_banner<'a>(app: &'a GitApp, tokens: DesignTokens, readin
     .style(move |_theme: &Theme| container::Style {
         background: Some(Background::Color(tokens.bg_raised)),
         text_color: Some(tokens.text_primary),
-        border: Border { color: ink, width: 1.0, radius: 0.0.into() },
+        border: Border { color: ink, width: 1.0, radius: tokens.radius.pane.into() },
         shadow: Shadow::default(),
     })
     .into()

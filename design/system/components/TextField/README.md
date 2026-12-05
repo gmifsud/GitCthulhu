@@ -2,7 +2,7 @@
 
 A single-line input, and the pick list that shares its dressing. Hand-written from `gui_app/src/view/chrome.rs` (`field_style`, `embedded_field_style`) and `gui_app/src/view/confirm.rs` (`pick_list`).
 
-**Anatomy.** `body` text in `text-primary`, placeholder in `text-muted`, padding 6 px (`6px 8px` for a pick list), `bg-app` well, `chip-border` edge at `hairline`, `radius-sm`. Selection is `accent-primary`.
+**Anatomy.** `body` text in `text-primary`, placeholder in `text-muted`, padding 6 px (`6px 8px` for a pick list), `bg-app` well, `chip-border` edge at `hairline`, `radius-control`. Selection is `accent-primary`.
 
 **States.** Focused: the border goes `accent-primary`. Nothing else changes: no glow, no shadow, no label movement. Embedded (inside a shell that already draws the border, such as the filter bar's search row): no fill, no border.
 

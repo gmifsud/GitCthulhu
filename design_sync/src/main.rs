@@ -19,10 +19,10 @@ fn main() -> ExitCode {
             println!("Design system built from {reference} into {}", out.display());
             println!("  {} files written", report.written.len());
             for line in &report.changed {
-                println!("  colour changed  {line}");
+                println!("  token changed   {line}");
             }
             for name in &report.added {
-                println!("  colour added    {name}  (usage note needed in design/system/tokens.json)");
+                println!("  token added     {name}  (usage note needed in design/system/tokens.json)");
             }
             if !report.authored_only.is_empty() {
                 println!("  authored only   {}", report.authored_only.join(", "));

@@ -30,7 +30,7 @@ The Diff has three hunk modes. `Beside` is the default; `Wide` clamps `graph` to
 - Tab strip: content-sized tabs on the left, `pane-gap` apart, in a full-width `bg-chrome` bar padded `6px 8px`, a hairline under it.
 - Terminal: `terminal-height` 240 by default, dragged between 110 and 900 by a 4 px grip.
 - Status bar: 24, or 72 with an error open; `bar-inset` horizontal, items `tree-indent` 14 apart.
-- Floating: the branch popup is 420 wide, 44 px from the top, list 460 tall; the command palette 640 wide, 56 px from the top, list 380 tall, rows 22; both carry the `popup` shadow. Dialogs are a 460 card centred on the scrim.
+- Floating: the branch popup is 420 wide, 44 px from the top, list 460 tall; the command palette 640 wide, 56 px from the top, list 380 tall, rows 22; both carry the `popup` shadow at `radius-popup`. Dialogs are a 460 card centred on the scrim, at `radius-dialog` with the same shadow.
 
 ## History row
 

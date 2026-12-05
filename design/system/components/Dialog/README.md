@@ -2,7 +2,7 @@
 
 A modal card centred on a scrim, for confirmations and short forms: discard, detach, drop stash, new branch, merge, stash, worktree, settings. Hand-written from `gui_app/src/view/confirm.rs` (`modal`, `heading`, `note`, `stash_dialog`, `merge_dialog`).
 
-**Anatomy.** The scrim is `scrim-dialog` (`bg-app` at 72 %) over the whole window and swallows clicks. The card is `dialog-width` 460, `dialog-inset` 20 padding, rows `bar-inset` 12 apart, `bg-sidebar` fill, `hairline` `border` edge, `radius-lg`. No shadow.
+**Anatomy.** The scrim is `scrim-dialog` (`bg-app` at 72 %) over the whole window and swallows clicks. The card is `dialog-width` 460, `dialog-inset` 20 padding, rows `bar-inset` 12 apart, `bg-sidebar` fill, `hairline` `border` edge, `radius-dialog`, the `popup` shadow.
 
 **Rows**, top to bottom: a `heading` (body + 2, `text-primary`); the fields (TextField, pick list, checkboxes with `body` labels); a `note` in `text-secondary` saying what will happen; then the actions, `cluster-gap` apart, the accent Button first and `Cancel` as a command Button.
 

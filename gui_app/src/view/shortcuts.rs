@@ -4,7 +4,7 @@ use crate::actions::ACTIONS;
 use crate::app::{GitApp, Message};
 use crate::theme::DesignTokens;
 use iced::widget::{column, container, mouse_area, opaque, row, scrollable, text};
-use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Theme};
+use iced::{Alignment, Background, Border, Color, Element, Length, Theme};
 
 use super::chrome::Reading;
 
@@ -108,13 +108,9 @@ pub(super) fn shortcuts_overlay<'a>(
         border: Border {
             color: tokens.chip_border,
             width: 1.0,
-            radius: 6.0.into(),
+            radius: tokens.radius.popup.into(),
         },
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.5),
-            offset: iced::Vector::new(0.0, 6.0),
-            blur_radius: 18.0,
-        },
+        shadow: tokens.shadow.popup,
     });
 
     // Clicking the dimmed backdrop closes the sheet; `opaque` keeps a click on the panel

@@ -48,7 +48,6 @@ const HEADER_SIZE: f32 = 11.0;
 const HEADER_HEIGHT: f32 = 26.0;
 const PILL_PAD_Y: f32 = 0.0;
 const PILL_PAD_X: f32 = 5.0;
-const PILL_RADIUS: f32 = 3.0;
 const PILL_GAP: f32 = 3.0;
 /// One text line inside a pill. iced 0.13 can still wrap `Wrapping::None` text when
 /// squeezed, so pills are clamped to this height and clipped.
@@ -807,7 +806,7 @@ fn more_chip<'a>(others: usize, tokens: DesignTokens, reading: Reading) -> Eleme
     .style(move |_theme: &Theme| container::Style {
         background: Some(Background::Color(tokens.bg_raised)),
         text_color: Some(tokens.text_secondary),
-        border: Border { color: tokens.border, width: 1.0, radius: PILL_RADIUS.into() },
+        border: Border { color: tokens.border, width: 1.0, radius: tokens.radius.tag.into() },
         shadow: Shadow::default(),
     })
     .into()
@@ -932,7 +931,7 @@ fn wip_refs_cell<'a>(wip: &WipRow, worktree: Color, width: f32, tokens: DesignTo
     .style(move |_theme: &Theme| container::Style {
         background: Some(Background::Color(tokens.bg_raised)),
         text_color: Some(worktree),
-        border: Border { color: worktree, width: 1.0, radius: PILL_RADIUS.into() },
+        border: Border { color: worktree, width: 1.0, radius: tokens.radius.tag.into() },
         shadow: Shadow::default(),
     });
     container(pill)
@@ -991,7 +990,7 @@ pub(super) fn hover_tip_at<'a>(
                 border: Border {
                     color: tokens.border,
                     width: 1.0,
-                    radius: 4.0.into(),
+                    radius: tokens.radius.tooltip.into(),
                 },
                 shadow: Shadow::default(),
             }),
@@ -1046,7 +1045,7 @@ fn ref_pill<'a>(pill: &RefPill, lane: Color, room: f32, tokens: DesignTokens, re
     .style(move |_theme: &Theme| container::Style {
         background: Some(Background::Color(tokens.bg_raised)),
         text_color: Some(ink),
-        border: Border { color: lane, width: 1.0, radius: PILL_RADIUS.into() },
+        border: Border { color: lane, width: 1.0, radius: tokens.radius.tag.into() },
         shadow: Shadow::default(),
     })
     .into()

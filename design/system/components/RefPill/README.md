@@ -2,7 +2,7 @@
 
 A branch or tag label beside the commit that is its tip, in the History row. Hand-written from `gui_app/src/view/history.rs` (`ref_pill`) and `gui_app/src/ref_pills.rs`.
 
-**Anatomy.** `pill-height` 16, padding `0 5px`, `radius-xs`, `hairline` border, a kind mark then the name, then ahead/behind counts when the branch tracks an upstream (`↑` in `outgoing`, `↓` in `incoming`). Names longer than 48 characters are ellipsised; the full name is in the hover text, one ref per line with its worktree folder.
+**Anatomy.** `pill-height` 16, padding `0 5px`, `radius-tag`, `hairline` border, a kind mark then the name, then ahead/behind counts when the branch tracks an upstream (`↑` in `outgoing`, `↓` in `incoming`). Names longer than 48 characters are ellipsised; the full name is in the hover text, one ref per line with its worktree folder.
 
 **Kinds**, in the order they are drawn (head, worktree, local, remote, tag):
 

@@ -21,7 +21,7 @@ One theme, `Deep Focus`. Four grounds step up from the window: `bg-app` (panes),
 - File names in Changes and Explorer take the `vcs-*` inks after the JetBrains changes view: `vcs-modified` blue, `vcs-added` green, `vcs-deleted` grey, `vcs-untracked` brick, `vcs-renamed` teal, `vcs-conflicted` red. A file's status is also its icon and its section, never colour alone.
 - Commit counts are not diffs: `incoming` (blue, `↓`) and `outgoing` (violet, `↑`) deliberately avoid green and red.
 - The commit graph cycles `lane-0` to `lane-5` by lane index; lane 0 is the ember so the tip lane and the brand agree.
-- Modals sit on `scrim-dialog`; the command palette on `scrim-palette`; the branch popup on `scrim-popup`. The only shadow in the app is `popup`, under those two floating lists. Panels, cards and buttons are bordered with `border` at `hairline`, never shadowed.
+- Modals sit on `scrim-dialog`; the command palette on `scrim-palette`; the branch popup on `scrim-popup`. Whatever floats over the app (context menus, the palette, the branch popup, sheets and dialogs) carries the `popup` shadow; the Repositories column sliding over the app casts `drawer`. Panels, rows and buttons are bordered with `border` at `hairline`, never shadowed.
 
 ## Type
 
@@ -42,7 +42,7 @@ One theme, `Deep Focus`. Four grounds step up from the window: `bg-app` (panes),
 
 ## Borders, radii, states
 
-- Every border is `hairline` in `border` or `chip-border`. Radii are small and by kind: `radius-xs` 3 for ref pills, `radius-sm` 4 for buttons, fields and tooltips, `radius-md` 5 for tabs and the badge, `radius-lg` 6 for the dialog card, `radius-pill` for the branch chip.
+- Every border is `hairline` in `border` or `chip-border`. Radii are named for their role, not their size: `radius-pane` 0 for docked panes and bars, `radius-tag` 3 for ref pills and tags, `radius-row` 3 for list-row fills, `radius-item` 4 for menu items, `radius-control` 4 for buttons and fields, `radius-tooltip` 4, `radius-tab` 5 and `radius-tile` 5 for tabs and the badge, `radius-popup` 8 for menus and sheets, `radius-dialog` 8 for dialog cards, `radius-capsule` for the branch chip and filter chips. A menu's items sit `popup-inset` in from its edge, so their corners are concentric with the panel's.
 - Hover on a bordered button fills it with `border`; on a chip, tab or row it fills with `bg-raised`. Pressed looks like hover. There is no transition and no motion anywhere.
 - Focus on a text field is its border going `accent-primary`; the selection colour is `accent-primary` too.
 - Disabled is `text-muted` ink with the resting fill and border; nothing fades.

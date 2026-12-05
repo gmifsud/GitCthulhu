@@ -72,8 +72,8 @@ pub(super) fn branch_popup<'a>(app: &'a GitApp, tokens: DesignTokens, reading: R
     .style(move |_theme: &Theme| container::Style {
         background: Some(Background::Color(tokens.bg_chrome)),
         text_color: Some(tokens.text_primary),
-        border: Border { color: tokens.chip_border, width: 1.0, radius: 6.0.into() },
-        shadow: Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.5), offset: iced::Vector::new(0.0, 6.0), blur_radius: 18.0 },
+        border: Border { color: tokens.chip_border, width: 1.0, radius: tokens.radius.popup.into() },
+        shadow: tokens.shadow.popup,
     });
     // A click on the panel's padding must not reach the backdrop, which closes the popup.
     let panel = mouse_area(panel).on_press(Message::BranchPopupFilterChanged(app.branch_popup_filter.clone()));
@@ -105,7 +105,7 @@ fn row_style(tokens: DesignTokens, status: Status, enabled: bool) -> iced::widge
     iced::widget::button::Style {
         background: Some(Background::Color(if hot { tokens.bg_raised } else { Color::TRANSPARENT })),
         text_color: tokens.text_primary,
-        border: Border { radius: 3.0.into(), ..Border::default() },
+        border: Border { radius: tokens.radius.row.into(), ..Border::default() },
         shadow: Shadow::default(),
     }
 }

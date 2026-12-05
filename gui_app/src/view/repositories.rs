@@ -31,7 +31,7 @@ pub(super) fn repositories_column<'a>(app: &'a GitApp, tokens: DesignTokens, rea
             border: Border {
                 color: tokens.border,
                 width: 1.0,
-                radius: 0.0.into(),
+                radius: tokens.radius.pane.into(),
             },
             shadow: Shadow::default(),
         })
@@ -58,13 +58,9 @@ pub(super) fn repositories_flyout<'a>(
             border: Border {
                 color: tokens.accent_primary,
                 width: 1.0,
-                radius: 0.0.into(),
+                radius: tokens.radius.pane.into(),
             },
-            shadow: Shadow {
-                color: Color { a: 0.5, ..Color::BLACK },
-                offset: iced::Vector::new(4.0, 0.0),
-                blur_radius: 16.0,
-            },
+            shadow: tokens.shadow.drawer,
         });
     let outside = mouse_area(Space::new(Length::Fill, Length::Fill)).on_press(Message::ToggleRepositoriesFlyout);
     Some(
@@ -139,7 +135,7 @@ fn panel<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element
         border: Border {
             color: tokens.chip_border,
             width: 1.0,
-            radius: 4.0.into(),
+            radius: tokens.radius.control.into(),
         },
         ..container::Style::default()
     });
@@ -254,7 +250,7 @@ fn repository_row<'a>(
                 background: Some(Background::Color(if hot { tokens.bg_raised } else { Color::TRANSPARENT })),
                 text_color: tokens.text_primary,
                 border: Border {
-                    radius: 4.0.into(),
+                    radius: tokens.radius.item.into(),
                     ..Border::default()
                 },
                 shadow: Shadow::default(),
@@ -273,7 +269,7 @@ fn repository_row<'a>(
                         background: Some(Background::Color(if hot { tokens.border } else { Color::TRANSPARENT })),
                         text_color: tokens.text_muted,
                         border: Border {
-                            radius: 4.0.into(),
+                            radius: tokens.radius.control.into(),
                             ..Border::default()
                         },
                         shadow: Shadow::default(),
@@ -290,7 +286,7 @@ fn repository_row<'a>(
             border: Border {
                 color: if is_current { tokens.accent_primary } else { Color::TRANSPARENT },
                 width: if is_current { 1.0 } else { 0.0 },
-                radius: 4.0.into(),
+                radius: tokens.radius.item.into(),
             },
             // The row being carried reads as lifted out of the list.
             text_color: dragged.then_some(tokens.text_muted),
@@ -386,7 +382,7 @@ fn tile<'a>(name: &str, is_current: bool, tokens: DesignTokens, reading: Reading
         border: Border {
             color: if is_current { tokens.accent_primary } else { tokens.chip_border },
             width: 1.0,
-            radius: 5.0.into(),
+            radius: tokens.radius.tile.into(),
         },
         ..container::Style::default()
     })

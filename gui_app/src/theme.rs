@@ -1,4 +1,72 @@
-use iced::Color;
+use iced::{Color, Shadow, Vector};
+
+/// Corner radii in pixels, named for what the corner belongs to rather than for its size, so
+/// two roles that share a value today can part later without hunting literals. iced clamps a
+/// radius to half the shorter side, which is what makes `capsule` a full pill at any height.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Radii {
+    /// Docked surfaces that meet the window's edge or a neighbour: panes, rails, bars, banners.
+    pub pane: f32,
+    /// A cell joined to its neighbours (the buttons of a segmented control), or a field inside a
+    /// shell that already draws the outline.
+    pub joined: f32,
+    /// Small bordered labels: ref pills and their "+n" chip, worktree tags, the CONFLICT label,
+    /// a search field's scope chip, check boxes.
+    pub tag: f32,
+    /// The hover or selection fill of a dense list row, and quiet borderless buttons in a row.
+    pub row: f32,
+    /// An item that stands on its own in a list: a context-menu item (inset from the panel's
+    /// edge), a repository, a worktree.
+    pub item: f32,
+    /// Buttons, text fields, pick lists, a segmented control's outline, notices.
+    pub control: f32,
+    /// Hover tips.
+    pub tooltip: f32,
+    /// Worktree tabs and the controls that sit with them in the strip.
+    pub tab: f32,
+    /// The header badge and a repository's initial tile.
+    pub tile: f32,
+    /// Floating lists and sheets: context menus, the palette, the branch popup, the shortcut
+    /// and lost-stash sheets.
+    pub popup: f32,
+    /// Cards over a scrim: confirms, the branch, clone and worktree forms, Settings, Compare,
+    /// and the loading cover.
+    pub dialog: f32,
+    /// A full pill: the branch chip, filter chips, count badges.
+    pub capsule: f32,
+}
+
+/// Shadows, by what casts them. Everything else is bordered, never shadowed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Shadows {
+    /// Under whatever floats over the app: menus, the palette, popups, sheets and dialogs.
+    pub popup: Shadow,
+    /// Cast sideways by the Repositories column while it slides over the app from the left.
+    pub drawer: Shadow,
+}
+
+/// Gaps and insets in pixels, named by where they go (the names `design/system/tokens.json`
+/// uses). Composite paddings stay with their components.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Spacing {
+    /// Between workspace panes; between tabs in the strip; a tip's gap under its control.
+    pub pane_gap: f32,
+    /// Between commands in a toolbar; between a glyph and its label.
+    pub control_gap: f32,
+    /// Between clusters in the header; between dialog buttons.
+    pub cluster_gap: f32,
+    /// Between history columns; between fields in a picker row.
+    pub column_gap: f32,
+    /// Horizontal inset of the header rows and the status bar; between dialog rows.
+    pub bar_inset: f32,
+    /// One level of indent in the Explorer and Changes trees.
+    pub tree_indent: f32,
+    /// Padding inside a dialog card.
+    pub dialog_inset: f32,
+    /// Between a popup's edge and its items, so an item's rounded fill clears the panel's
+    /// corners: `radius.popup - popup_inset` is `radius.item`, and the corners stay concentric.
+    pub popup_inset: f32,
+}
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DesignTokens {
@@ -38,6 +106,9 @@ pub(crate) struct DesignTokens {
     pub incoming: Color,
     /// Commits here not yet on the upstream (↑).
     pub outgoing: Color,
+    pub radius: Radii,
+    pub shadow: Shadows,
+    pub space: Spacing,
 }
 
 impl DesignTokens {
@@ -76,6 +147,42 @@ impl DesignTokens {
             // Colour is kept for meaning elsewhere: green/red are added/removed lines.
             incoming: hex_color(0xC8C8CC),
             outgoing: hex_color(0xC8C8CC),
+            radius: Radii {
+                pane: 0.0,
+                joined: 0.0,
+                tag: 3.0,
+                row: 3.0,
+                item: 4.0,
+                control: 4.0,
+                tooltip: 4.0,
+                tab: 5.0,
+                tile: 5.0,
+                popup: 8.0,
+                dialog: 8.0,
+                capsule: 999.0,
+            },
+            shadow: Shadows {
+                popup: Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.5),
+                    offset: Vector::new(0.0, 6.0),
+                    blur_radius: 18.0,
+                },
+                drawer: Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.5),
+                    offset: Vector::new(4.0, 0.0),
+                    blur_radius: 16.0,
+                },
+            },
+            space: Spacing {
+                pane_gap: 4.0,
+                control_gap: 6.0,
+                cluster_gap: 8.0,
+                column_gap: 10.0,
+                bar_inset: 12.0,
+                tree_indent: 14.0,
+                dialog_inset: 20.0,
+                popup_inset: 4.0,
+            },
         }
     }
 }
@@ -100,5 +207,24 @@ impl DesignTokens {
             ChangeKind::Conflicted => self.vcs_conflicted,
             ChangeKind::Untracked => self.vcs_untracked,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DesignTokens;
+
+    #[test]
+    fn an_item_inset_in_a_popup_keeps_its_corners_concentric() {
+        let tokens = DesignTokens::deep_focus();
+        assert_eq!(tokens.radius.item, tokens.radius.popup - tokens.space.popup_inset);
+    }
+
+    #[test]
+    fn menus_and_dialogs_share_the_lifted_corner_and_the_popup_shadow() {
+        let tokens = DesignTokens::deep_focus();
+        assert_eq!(tokens.radius.popup, 8.0);
+        assert_eq!(tokens.radius.dialog, tokens.radius.popup);
+        assert!(tokens.shadow.popup.blur_radius > 0.0);
     }
 }

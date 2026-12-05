@@ -87,7 +87,7 @@ pub(super) fn compare_window<'a>(
                     border: Border {
                         color: tokens.border,
                         width: 1.0,
-                        radius: 4.0.into(),
+                        radius: tokens.radius.control.into(),
                     },
                     shadow: Shadow::default(),
                 }
@@ -114,9 +114,9 @@ pub(super) fn compare_window<'a>(
                 border: Border {
                     color: tokens.border,
                     width: 1.0,
-                    radius: 8.0.into(),
+                    radius: tokens.radius.dialog.into(),
                 },
-                shadow: Shadow::default(),
+                shadow: tokens.shadow.popup,
             }),
     )
     .padding(28)
@@ -151,7 +151,7 @@ fn pill<'a>(value: &'a str, tokens: DesignTokens, reading: Reading) -> Element<'
     .style(move |_theme: &Theme| container::Style {
         background: Some(Background::Color(tokens.removed)),
         border: Border {
-            radius: 3.0.into(),
+            radius: tokens.radius.tag.into(),
             ..Border::default()
         },
         ..container::Style::default()
@@ -218,7 +218,7 @@ fn finder<'a>(face: impl Into<String>, purpose: PalettePurpose, tokens: DesignTo
             border: Border {
                 color: if hot { tokens.accent_primary } else { tokens.border },
                 width: 1.0,
-                radius: 4.0.into(),
+                radius: tokens.radius.control.into(),
             },
             shadow: Shadow::default(),
         }
@@ -253,7 +253,7 @@ fn conflict_actions<'a>(
                     .style(move |_theme: &Theme| container::Style {
                         background: Some(Background::Color(tokens.bg_app)),
                         text_color: Some(tokens.text_primary),
-                        border: Border { color: tokens.border, width: 1.0, radius: 4.0.into() },
+                        border: Border { color: tokens.border, width: 1.0, radius: tokens.radius.tooltip.into() },
                         ..container::Style::default()
                     }),
                 tooltip::Position::Bottom,
@@ -282,7 +282,7 @@ fn conflict_actions<'a>(
         border: Border {
             color: tokens.removed,
             width: 1.0,
-            radius: 4.0.into(),
+            radius: tokens.radius.control.into(),
         },
         ..container::Style::default()
     })
@@ -360,7 +360,7 @@ fn body<'a>(app: &'a GitApp, state: &'a CompareState, tokens: DesignTokens, read
             border: Border {
                 color: tokens.border,
                 width: 1.0,
-                radius: 0.0.into(),
+                radius: tokens.radius.pane.into(),
             },
             ..container::Style::default()
         })

@@ -150,7 +150,7 @@ pub(super) fn branch_chip<'a>(
                     tokens.chip_border
                 },
                 width: 1.0,
-                radius: 999.0.into(),
+                radius: tokens.radius.capsule.into(),
             },
             shadow: Shadow::default(),
         }
@@ -169,7 +169,7 @@ pub(super) fn panel_style(tokens: DesignTokens, ruled: bool) -> container::Style
         border: Border {
             color: tokens.border,
             width: if ruled { 1.0 } else { 0.0 },
-            radius: 0.0.into(),
+            radius: tokens.radius.pane.into(),
         },
         shadow: Shadow::default(),
     }
@@ -209,7 +209,7 @@ pub(super) fn field_style(
                     tokens.chip_border
                 },
                 width: 1.0,
-                radius: 4.0.into(),
+                radius: tokens.radius.control.into(),
             },
             icon: tokens.text_muted,
             placeholder: tokens.text_muted,
@@ -234,7 +234,7 @@ pub(super) fn editor_style(
                     tokens.chip_border
                 },
                 width: 1.0,
-                radius: 4.0.into(),
+                radius: tokens.radius.control.into(),
             },
             icon: tokens.text_muted,
             placeholder: tokens.text_muted,
@@ -253,7 +253,7 @@ pub(super) fn embedded_field_style(
         border: Border {
             color: Color::TRANSPARENT,
             width: 0.0,
-            radius: 0.0.into(),
+            radius: tokens.radius.joined.into(),
         },
         icon: tokens.text_muted,
         placeholder: tokens.text_muted,
@@ -344,7 +344,7 @@ pub(super) fn icon_button<'a>(
             border: Border {
                 color: tokens.border,
                 width: 1.0,
-                radius: 4.0.into(),
+                radius: tokens.radius.tooltip.into(),
             },
             shadow: Shadow::default(),
         })
@@ -387,7 +387,7 @@ pub(super) fn quiet_button<'a>(
                 border: Border {
                     color: Color::TRANSPARENT,
                     width: 0.0,
-                    radius: 4.0.into(),
+                    radius: tokens.radius.control.into(),
                 },
                 shadow: Shadow::default(),
             }
@@ -483,7 +483,7 @@ fn bordered_button(
                 tokens.border
             },
             width: 1.0,
-            radius: 4.0.into(),
+            radius: tokens.radius.control.into(),
         },
         shadow: Shadow::default(),
     }
