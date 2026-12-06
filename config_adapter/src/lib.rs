@@ -159,28 +159,55 @@ impl From<&AppSettings> for AppSettingsDto {
     }
 }
 
+/// Where the settings file is: the app's folder in the system config directory, or (for tests)
+/// a file given outright.
+enum Location {
+    App(String),
+    #[cfg(test)]
+    File(std::path::PathBuf),
+}
+
 pub struct ConfyConfigStore {
-    app_name: String,
+    location: Location,
 }
 
 impl ConfyConfigStore {
     pub fn new(app_name: &str) -> Self {
         Self {
-            app_name: app_name.to_string(),
+            location: Location::App(app_name.to_string()),
+        }
+    }
+
+    /// A store kept in `file`, outside the system config directory.
+    #[cfg(test)]
+    fn at(file: std::path::PathBuf) -> Self {
+        Self {
+            location: Location::File(file),
+        }
+    }
+
+    /// The settings file. For an app this is confy's own path, so `load_path` and `store_path`
+    /// behave exactly as `confy::load` and `confy::store` do.
+    fn path(&self) -> Result<std::path::PathBuf, DomainError> {
+        match &self.location {
+            Location::App(name) => confy::get_configuration_file_path(name, None)
+                .map_err(|e| DomainError::Unknown(format!("Failed to get config path: {}", e))),
+            #[cfg(test)]
+            Location::File(file) => Ok(file.clone()),
         }
     }
 }
 
 impl ConfigStore for ConfyConfigStore {
     fn load_settings(&self) -> Result<AppSettings, DomainError> {
-        let dto: AppSettingsDto = confy::load(&self.app_name, None)
+        let dto: AppSettingsDto = confy::load_path(self.path()?)
             .map_err(|e| DomainError::Unknown(format!("Failed to load config: {}", e)))?;
 
         Ok(dto.into())
     }
 
     fn save_settings(&self, settings: &AppSettings) -> Result<(), DomainError> {
-        confy::store(&self.app_name, None, AppSettingsDto::from(settings))
+        confy::store_path(self.path()?, AppSettingsDto::from(settings))
             .map_err(|e| DomainError::Unknown(format!("Failed to save config: {}", e)))
     }
 
@@ -191,10 +218,7 @@ impl ConfigStore for ConfyConfigStore {
         use notify::{EventKind, RecursiveMode, Watcher};
         use std::sync::mpsc::channel;
 
-        let path = confy::get_configuration_file_path(&self.app_name, None)
-            .map_err(|e| DomainError::Unknown(format!("Failed to get config path: {}", e)))?;
-
-        let app_name = self.app_name.clone();
+        let path = self.path()?;
 
         std::thread::spawn(move || {
             let (tx, rx) = channel();
@@ -204,7 +228,7 @@ impl ConfigStore for ConfyConfigStore {
 
             for event in rx.into_iter().flatten() {
                 if matches!(event.kind, EventKind::Modify(_)) {
-                    if let Ok(dto) = confy::load::<AppSettingsDto>(&app_name, None) {
+                    if let Ok(dto) = confy::load_path::<AppSettingsDto>(&path) {
                         callback(dto.into());
                     }
                 }
@@ -218,24 +242,28 @@ impl ConfigStore for ConfyConfigStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
-    fn unique_app_name(label: &str) -> String {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        format!("git_cthulhu_{label}_{}_{n}", std::process::id())
+    /// A store in a temporary folder, removed when the test ends, passed or failed. Never the
+    /// real settings folder: a test must leave nothing in `%APPDATA%`.
+    fn with_store(label: &str, body: impl FnOnce(&ConfyConfigStore)) {
+        let folder = tempfile::Builder::new()
+            .prefix(&format!("git_cthulhu_{label}_"))
+            .tempdir()
+            .expect("temp folder");
+        let store = ConfyConfigStore::at(folder.path().join("config").join("default-config.toml"));
+        body(&store);
     }
 
-    fn with_store(label: &str, body: impl FnOnce(&ConfyConfigStore)) {
-        let name = unique_app_name(label);
-        let path = confy::get_configuration_file_path(&name, None).expect("config path");
-        let _ = std::fs::remove_file(&path);
-        let store = ConfyConfigStore::new(&name);
-        body(&store);
-        let _ = std::fs::remove_file(&path);
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::remove_dir(parent);
-        }
+    #[test]
+    fn a_store_at_a_path_keeps_its_settings_in_that_file() {
+        let folder = tempfile::tempdir().expect("temp folder");
+        let file = folder.path().join("nested").join("settings.toml");
+        let store = ConfyConfigStore::at(file.clone());
+        let mut settings = store.load_settings().expect("defaults");
+        settings.theme = "Other".to_string();
+        store.save_settings(&settings).expect("save");
+        assert!(file.is_file(), "written where it was told");
+        assert_eq!(ConfyConfigStore::at(file).load_settings().expect("reload").theme, "Other");
     }
 
     #[test]
@@ -256,8 +284,7 @@ mod tests {
     #[test]
     fn a_settings_file_without_last_repo_path_still_loads() {
         with_store("old_file", |store| {
-            let path =
-                confy::get_configuration_file_path(&store.app_name, None).expect("config path");
+            let path = store.path().expect("config path");
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent).expect("config dir");
             }
@@ -309,7 +336,7 @@ mod tests {
     #[test]
     fn a_git_table_missing_some_choices_keeps_the_defaults_for_them() {
         with_store("git_partial", |store| {
-            let path = confy::get_configuration_file_path(&store.app_name, None).expect("config path");
+            let path = store.path().expect("config path");
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent).expect("config dir");
             }
