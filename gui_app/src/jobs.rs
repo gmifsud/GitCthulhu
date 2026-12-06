@@ -566,49 +566,74 @@ pub(crate) fn list_models_in_background(
     )
 }
 
+/// Reads the patches in `scope` (the last commit's first when amending), caps them into a
+/// request, and asks the provider for a message. No patch text at all means no call.
 pub(crate) fn suggest_commit_in_background(
     repo: SharedRepository,
-    files: Vec<(String, FileDisposition)>,
+    scope: crate::suggestion::Scope,
+    recent_subjects: Vec<String>,
+    branch: Option<String>,
     token: String,
     model: String,
     suggest: crate::CommitSuggester,
 ) -> impl Future<Output = crate::CommitSuggestion> {
     in_background(
         move || {
-            let mut diff = String::new();
-            for (path, place) in files {
-                if diff.len() >= SUGGEST_DIFF_LIMIT {
-                    break;
+            let failed = |error: DomainError| crate::CommitSuggestion::local_failure(error_message(&error));
+            let mut entries = Vec::new();
+            if let Some(head) = &scope.amend_head {
+                match repo.commit_patch(head) {
+                    Ok(patches) => {
+                        for patch in patches {
+                            let file = crate::SuggestionFile {
+                                path: patch.path.clone(),
+                                kind: crate::view::patch_kind(&patch),
+                                lines: suggestion_lines(&patch),
+                            };
+                            entries.push((file, format_patch(&patch.path, &patch)));
+                        }
+                    }
+                    Err(error) => return failed(error),
                 }
-                match repo.file_patch(&path, place) {
+            }
+            for scoped in &scope.files {
+                match repo.file_patch(&scoped.path, scoped.place) {
                     Ok(patch) => {
-                        diff.push_str(&format_patch(&patch));
-                        diff.push('\n');
+                        let file = crate::SuggestionFile {
+                            path: scoped.path.clone(),
+                            kind: scoped.kind,
+                            lines: suggestion_lines(&patch),
+                        };
+                        entries.push((file, format_patch(&scoped.path, &patch)));
                     }
-                    Err(error) => {
-                        return crate::CommitSuggestion::local_failure(error_message(&error))
-                    }
+                    Err(error) => return failed(error),
                 }
             }
-            if diff.trim().is_empty() {
-                return crate::CommitSuggestion::local_failure(
-                    "Those files have no diff to describe.",
-                );
+            // A header alone is not a diff: a file with no hunks has nothing to describe.
+            let described = |text: &String| text.lines().any(|line| !line.starts_with("# "));
+            if !entries.iter().any(|(_, text)| described(text)) {
+                return crate::CommitSuggestion::local_failure("Those files have no diff to describe.");
             }
-            if diff.len() > SUGGEST_DIFF_LIMIT {
-                diff.truncate(SUGGEST_DIFF_LIMIT);
-                diff.push_str("\n[diff truncated]\n");
-            }
-            suggest(token, model, diff)
+            let request = crate::suggestion::assemble(entries, recent_subjects, branch, scope.amend_head.is_some());
+            suggest(token, model, request)
         },
         || crate::CommitSuggestion::local_failure("commit suggestion was interrupted"),
     )
 }
 
-const SUGGEST_DIFF_LIMIT: usize = 12_000;
+/// `(added, removed)` for the suggestion's file list; `None` for a binary file.
+fn suggestion_lines(patch: &Patch) -> Option<(u32, u32)> {
+    if patch.binary {
+        return None;
+    }
+    let (added, removed) = crate::view::patch_stats(patch);
+    Some((u32::try_from(added).unwrap_or(u32::MAX), u32::try_from(removed).unwrap_or(u32::MAX)))
+}
 
-fn format_patch(patch: &Patch) -> String {
-    let mut text = format!("# {}\n", patch.path);
+/// One file's diff as the provider reads it, headed by `path` (the path in scope, which a
+/// rename's patch may name differently).
+fn format_patch(path: &str, patch: &Patch) -> String {
+    let mut text = format!("# {path}\n");
     if patch.binary {
         text.push_str("binary file\n");
         return text;
@@ -1669,6 +1694,113 @@ mod tests {
             &events[0],
             ViewEvent::ErrorOccurred(DomainError::Unknown(_))
         ));
+    }
+
+    fn one_line_patch(path: &str) -> Patch {
+        Patch {
+            path: path.to_string(),
+            hunks: vec![Hunk {
+                header: "@@ -1 +1 @@".to_string(),
+                lines: vec![
+                    core_domain::DiffLine { kind: core_domain::DiffLineKind::Added, text: "a".to_string() },
+                    core_domain::DiffLine { kind: core_domain::DiffLineKind::Removed, text: "b".to_string() },
+                ],
+            }],
+            binary: false,
+        }
+    }
+
+    type Captured = Arc<std::sync::Mutex<Option<crate::SuggestionRequest>>>;
+
+    /// A suggester that keeps the request it was given and answers with a fixed message.
+    fn capturing() -> (crate::CommitSuggester, Captured) {
+        let seen: Captured = Arc::default();
+        let keep = Arc::clone(&seen);
+        let suggester: crate::CommitSuggester = Arc::new(move |_, _, request| {
+            *keep.lock().unwrap() = Some(request);
+            crate::CommitSuggestion { message: Ok("Fix x".to_string()), exchange: crate::ProviderExchange::kilo("ok") }
+        });
+        (suggester, seen)
+    }
+
+    fn staged(path: &str) -> crate::suggestion::ScopedFile {
+        crate::suggestion::ScopedFile {
+            path: path.to_string(),
+            place: FileDisposition::Staged,
+            kind: core_domain::ChangeKind::Modified,
+        }
+    }
+
+    #[test]
+    fn the_suggester_gets_the_staged_files_with_their_counts() {
+        let repo = FakeGitRepository { file_patch_result: Ok(one_line_patch("ignored.rs")), ..FakeGitRepository::ok() };
+        let (suggester, seen) = capturing();
+        let scope = crate::suggestion::Scope { files: vec![staged("src/x.rs")], amend_head: None };
+        let result = iced::futures::executor::block_on(suggest_commit_in_background(
+            Arc::new(repo),
+            scope,
+            vec!["Fix y".to_string()],
+            Some("main".to_string()),
+            "token".to_string(),
+            "model".to_string(),
+            suggester,
+        ));
+        assert_eq!(result.message, Ok("Fix x".to_string()));
+        let request = seen.lock().unwrap().clone().expect("the suggester was asked");
+        assert_eq!(
+            request.files,
+            vec![crate::SuggestionFile {
+                path: "src/x.rs".to_string(),
+                kind: core_domain::ChangeKind::Modified,
+                lines: Some((1, 1)),
+            }]
+        );
+        assert!(request.diff.starts_with("# src/x.rs\n"), "{}", request.diff);
+        assert_eq!(request.recent_subjects, vec!["Fix y".to_string()]);
+        assert_eq!(request.branch.as_deref(), Some("main"));
+        assert!(!request.amending);
+    }
+
+    #[test]
+    fn amending_reads_the_last_commit_first() {
+        let repo = FakeGitRepository {
+            commit_patch_result: Ok(vec![one_line_patch("old.rs")]),
+            file_patch_result: Ok(one_line_patch("ignored.rs")),
+            ..FakeGitRepository::ok()
+        };
+        let (suggester, seen) = capturing();
+        let scope = crate::suggestion::Scope { files: vec![staged("src/x.rs")], amend_head: Some("abc".to_string()) };
+        let _ = iced::futures::executor::block_on(suggest_commit_in_background(
+            Arc::new(repo),
+            scope,
+            vec![],
+            None,
+            String::new(),
+            "model".to_string(),
+            suggester,
+        ));
+        let request = seen.lock().unwrap().clone().expect("the suggester was asked");
+        let paths: Vec<_> = request.files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(paths, vec!["old.rs", "src/x.rs"]);
+        assert!(request.amending);
+    }
+
+    #[test]
+    fn amending_an_empty_commit_with_nothing_staged_does_not_ask_the_model() {
+        let repo = FakeGitRepository { commit_patch_result: Ok(vec![]), ..FakeGitRepository::ok() };
+        let (suggester, seen) = capturing();
+        let scope = crate::suggestion::Scope { files: vec![], amend_head: Some("abc".to_string()) };
+        let result = iced::futures::executor::block_on(suggest_commit_in_background(
+            Arc::new(repo),
+            scope,
+            vec![],
+            None,
+            String::new(),
+            "model".to_string(),
+            suggester,
+        ));
+        assert_eq!(result.message, Err(DomainError::Unknown("Those files have no diff to describe.".to_string())));
+        assert!(seen.lock().unwrap().is_none());
     }
 
     #[test]

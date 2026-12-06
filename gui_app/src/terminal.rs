@@ -43,10 +43,11 @@ pub struct ModelList {
     pub exchange: ProviderExchange,
 }
 
-/// A commit subject plus the reply that produced it.
+/// A commit message (a subject, then optionally a blank line and a body) plus the reply that
+/// produced it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitSuggestion {
-    pub subject: Result<String, DomainError>,
+    pub message: Result<String, DomainError>,
     pub exchange: ProviderExchange,
 }
 
@@ -54,7 +55,7 @@ impl CommitSuggestion {
     pub fn local_failure(message: impl Into<String>) -> Self {
         let message = message.into();
         Self {
-            subject: Err(DomainError::Unknown(message.clone())),
+            message: Err(DomainError::Unknown(message.clone())),
             exchange: ProviderExchange::new(SOURCE_GIT, message),
         }
     }
@@ -355,6 +356,6 @@ mod tests {
     fn a_local_failure_is_labelled_as_git() {
         let suggestion = CommitSuggestion::local_failure("Select a file first.");
         assert_eq!(suggestion.exchange.source, SOURCE_GIT);
-        assert!(suggestion.subject.is_err());
+        assert!(suggestion.message.is_err());
     }
 }

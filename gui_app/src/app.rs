@@ -1928,9 +1928,16 @@ impl GitApp {
         if self.agent_busy || busy {
             return Task::none();
         }
-        let files = self.files_for_suggestion();
-        if files.is_empty() {
-            self.error = Some("Select a file first.".to_string());
+        let Some(session) = self.active_session() else {
+            return Task::none();
+        };
+        // What Commit would commit: marks and the selected file do not steer it.
+        let scope = crate::suggestion::suggestion_scope(
+            session.state.current_status.as_ref(),
+            session.amending.as_deref(),
+        );
+        if scope.is_empty() {
+            self.error = Some("There are no changes to describe.".to_string());
             return Task::none();
         }
         let model = self.settings.agent_model.trim().to_string();
@@ -1938,51 +1945,22 @@ impl GitApp {
             self.error = Some("Choose a model under Settings.".to_string());
             return Task::none();
         }
-        let Some((repo, key)) = self
-            .active_session()
-            .map(|session| (session.adapter.clone(), session.key()))
-        else {
-            return Task::none();
-        };
+        let recent = crate::suggestion::recent_subjects(&session.state.commits);
+        let branch = session
+            .state
+            .branches
+            .iter()
+            .find(|branch| branch.is_head && !branch.is_remote)
+            .map(|branch| branch.name.clone());
+        let (repo, key) = (session.adapter.clone(), session.key());
         self.agent_busy = true;
         self.error = None;
         let token = self.settings.agent_token.clone();
         let suggest = std::sync::Arc::clone(&self.suggest_commit);
         Task::perform(
-            suggest_commit_in_background(repo, files, token, model, suggest),
+            suggest_commit_in_background(repo, scope, recent, branch, token, model, suggest),
             move |result| Message::CommitSuggested(key.clone(), result),
         )
-    }
-
-    fn files_for_suggestion(&self) -> Vec<(String, FileDisposition)> {
-        let Some(session) = self.active_session() else {
-            return Vec::new();
-        };
-        if !session.marked_files.is_empty() {
-            return session
-                .marked_files
-                .iter()
-                .map(|mark| (mark.path.clone(), mark.place))
-                .collect();
-        }
-        if let Some(Selection::File { path, place }) = &session.selection {
-            return vec![(path.clone(), *place)];
-        }
-        // Fall back to the whole working tree so ✦ works without a focused file.
-        let Some(status) = session.state.current_status.as_ref() else {
-            return Vec::new();
-        };
-        let mut files = Vec::new();
-        for path in &status.staged_files {
-            files.push((path.clone(), FileDisposition::Staged));
-        }
-        for path in &status.unstaged_files {
-            files.push((path.clone(), FileDisposition::Unstaged));
-        }
-        for path in &status.untracked_files {
-            files.push((path.clone(), FileDisposition::Untracked));
-        }
-        files
     }
 
     fn store_appearance(&mut self, font: &str, size: u8) -> Task<Message> {
@@ -3225,10 +3203,10 @@ impl GitApp {
                 if self.session_mut_for(&path).is_none() {
                     return Task::none();
                 }
-                match result.subject {
-                    Ok(subject) => {
+                match result.message {
+                    Ok(message) => {
                         if let Some(session) = self.session_mut_for(&path) {
-                            let (summary, body) = crate::session::split_summary_and_body(&subject);
+                            let (summary, body) = crate::session::split_summary_and_body(&message);
                             session.commit_message = summary;
                             session.commit_body = text_editor::Content::with_text(&body);
                         }
@@ -7728,7 +7706,7 @@ fn unavailable_model_lister() -> crate::ModelLister {
 
 fn unavailable_suggester() -> crate::CommitSuggester {
     Arc::new(|_, _, _| crate::CommitSuggestion {
-        subject: Err(DomainError::Unknown("No model is configured.".to_string())),
+        message: Err(DomainError::Unknown("No model is configured.".to_string())),
         exchange: crate::ProviderExchange::kilo("No model is configured."),
     })
 }
@@ -8565,11 +8543,11 @@ mod tests {
     }
 
     #[test]
-    fn suggest_without_a_file_explains_why() {
+    fn suggest_with_no_changes_explains_why() {
         let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
         let _ = app.update(Message::SuggestCommit);
         assert!(!app.agent_busy);
-        assert_eq!(app.error.as_deref(), Some("Select a file first."));
+        assert_eq!(app.error.as_deref(), Some("There are no changes to describe."));
         assert!(app.session_mut().commit_message.is_empty());
     }
 
@@ -9559,7 +9537,7 @@ mod tests {
         let _ = app.update(Message::CommitSuggested(
             app.key_of(SECOND),
             crate::CommitSuggestion {
-                subject: Ok("add the thing\n\nbecause it was missing\n".to_string()),
+                message: Ok("add the thing\n\nbecause it was missing\n".to_string()),
                 exchange: crate::ProviderExchange::kilo("add the thing"),
             },
         ));
@@ -10310,7 +10288,7 @@ mod tests {
         let _ = app.update(Message::CommitSuggested(
             app.key_of(SECOND),
             crate::CommitSuggestion {
-                subject: Ok("add the thing".to_string()),
+                message: Ok("add the thing".to_string()),
                 exchange: crate::ProviderExchange::kilo("add the thing"),
             },
         ));
@@ -10329,7 +10307,7 @@ mod tests {
         let _ = app.update(Message::CommitSuggested(
             app.key_of(r"D:\gone"),
             crate::CommitSuggestion {
-                subject: Ok("add the thing".to_string()),
+                message: Ok("add the thing".to_string()),
                 exchange: crate::ProviderExchange::kilo("add the thing"),
             },
         ));

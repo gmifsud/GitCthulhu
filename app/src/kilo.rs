@@ -19,7 +19,7 @@ pub fn lister() -> ModelLister {
 }
 
 pub fn suggester() -> CommitSuggester {
-    Arc::new(|token, model, diff| suggest(&token, &model, &diff))
+    Arc::new(|token, model, request| suggest(&token, &model, &request.diff))
 }
 
 fn list_models(token: &str) -> ModelList {
@@ -39,7 +39,7 @@ fn suggest(token: &str, model: &str, diff: &str) -> CommitSuggestion {
     let model = model.trim();
     if model.is_empty() {
         return CommitSuggestion {
-            subject: Err(DomainError::Unknown(
+            message: Err(DomainError::Unknown(
                 "Choose a model under Settings.".to_string(),
             )),
             exchange: ProviderExchange::kilo("Choose a model under Settings."),
@@ -62,11 +62,11 @@ fn suggest(token: &str, model: &str, diff: &str) -> CommitSuggestion {
     });
     match post(COMPLETIONS_URL, token, payload) {
         Ok(body) => CommitSuggestion {
-            subject: parse_commit_subject(&body),
+            message: parse_commit_subject(&body),
             exchange: reply("POST", COMPLETIONS_URL, 200, &body, token),
         },
         Err(failure) => CommitSuggestion {
-            subject: Err(failure.error),
+            message: Err(failure.error),
             exchange: reply(
                 "POST",
                 COMPLETIONS_URL,

@@ -35,6 +35,8 @@ mod worktrees;
 
 /// The limits on a dragged history column, which the app enforces as the edge moves.
 pub(crate) use history::{MAX_DRAGGED_COLUMN, MIN_GRAPH_COL_WIDTH};
+/// A patch's kind and line counts, which the commit suggestion lists for the last commit's files.
+pub(crate) use patch::{patch_kind, patch_stats};
 
 use crate::app::{GitApp, Message};
 use crate::selection::visible_selection;

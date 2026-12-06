@@ -83,9 +83,9 @@ pub type ActivityKeeper = Arc<dyn core_domain::ActivityStore + Send + Sync>;
 /// The argument is the saved token, which may be empty.
 pub type ModelLister = Arc<dyn Fn(String) -> ModelList + Send + Sync>;
 
-/// One commit subject for a diff, with the provider reply.
-/// Arguments are the token, the model id, and the diff.
-pub type CommitSuggester = Arc<dyn Fn(String, String, String) -> CommitSuggestion + Send + Sync>;
+/// A commit message for what Commit would commit, with the provider reply.
+/// Arguments are the token, the model id, and the request (files, capped diff, recent subjects).
+pub type CommitSuggester = Arc<dyn Fn(String, String, SuggestionRequest) -> CommitSuggestion + Send + Sync>;
 
 /// Run with a live repository adapter. The repository loads as soon as the window opens.
 #[allow(clippy::too_many_arguments)]

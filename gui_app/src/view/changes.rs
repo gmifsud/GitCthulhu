@@ -31,22 +31,10 @@ const CHECK_SIZE: f32 = 14.0;
 const ROW_PAD: [f32; 2] = [1.0, 4.0];
 const PANEL_PAD: [f32; 2] = [4.0, 8.0];
 
-fn selection_has_suggestable_files(app: &GitApp, selection: &Selection) -> bool {
-    if !app.session().marked_files.is_empty() {
-        return true;
-    }
-    if matches!(selection, Selection::File { .. }) {
-        return true;
-    }
-    app.session()
-        .state
-        .current_status
-        .as_ref()
-        .is_some_and(|status| {
-            !status.staged_files.is_empty()
-                || !status.unstaged_files.is_empty()
-                || !status.untracked_files.is_empty()
-        })
+/// ✦ has something to describe: what Commit would commit (see `suggestion_scope`).
+fn can_suggest(app: &GitApp) -> bool {
+    let session = app.session();
+    !crate::suggestion::suggestion_scope(session.state.current_status.as_ref(), session.amending.as_deref()).is_empty()
 }
 
 /// Toolbar, scrolling file list, commit box. Fills the height it is given.
@@ -71,7 +59,7 @@ pub(crate) fn wip_working_tree_block<'a>(
         hairline(tokens),
         file_list,
         hairline(tokens),
-        container(commit_box(app, selection, tokens, reading)).padding(PANEL_PAD),
+        container(commit_box(app, tokens, reading)).padding(PANEL_PAD),
     ]
     .width(Length::Fill)
     .height(Length::Fill)
@@ -178,7 +166,7 @@ fn body_key_binding(press: text_editor::KeyPress) -> Option<text_editor::Binding
 
 /// Summary, body, and a row with Suggest and Commit. Enter in the summary moves on to the
 /// body; Ctrl+Enter commits from either field.
-fn commit_box<'a>(app: &'a GitApp, selection: &Selection, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+fn commit_box<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let session = app.session();
     let ready = can_commit(app) && !session.state.loading;
     let commit = Message::EditWorktree(session.commit_edit());
@@ -207,7 +195,7 @@ fn commit_box<'a>(app: &'a GitApp, selection: &Selection, tokens: DesignTokens, 
             "changes-suggest",
             app.tip_ready("changes-suggest"),
             Message::SuggestCommit,
-            !app.agent_busy && !session.state.loading && selection_has_suggestable_files(app, selection),
+            !app.agent_busy && !session.state.loading && can_suggest(app),
             false,
             tokens,
             reading,
@@ -612,6 +600,33 @@ mod tests {
     fn counts_read_as_files() {
         assert_eq!(count_label(1), "1 file");
         assert_eq!(count_label(26), "26 files");
+    }
+
+    #[test]
+    fn suggest_is_offered_whenever_there_is_something_to_describe() {
+        let mut app = GitApp::with_repo(std::sync::Arc::new(test_support::FakeGitRepository::ok()));
+        app.session_mut().state.current_status = None;
+        assert!(!can_suggest(&app), "nothing loaded, nothing to describe");
+
+        let changes = |staged: &[&str], unstaged: &[&str]| core_domain::RepoStatus {
+            staged_files: staged.iter().map(|p| p.to_string()).collect(),
+            unstaged_files: unstaged.iter().map(|p| p.to_string()).collect(),
+            untracked_files: vec![],
+            tracking: None,
+            head_commit_id: Some("abc".to_string()),
+            kinds: Default::default(),
+            operation: None,
+            conflicted_files: vec![],
+        };
+        app.session_mut().state.current_status = Some(changes(&[], &[]));
+        assert!(!can_suggest(&app), "a clean tree");
+        app.session_mut().amending = Some("abc".to_string());
+        assert!(can_suggest(&app), "an amend describes the last commit");
+        app.session_mut().amending = None;
+        app.session_mut().state.current_status = Some(changes(&["a.rs"], &[]));
+        assert!(can_suggest(&app), "staged work");
+        app.session_mut().state.current_status = Some(changes(&[], &["b.rs"]));
+        assert!(can_suggest(&app), "nothing staged: all changes, as a draft");
     }
 
     #[test]
