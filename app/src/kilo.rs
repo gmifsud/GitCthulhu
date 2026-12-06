@@ -5,12 +5,19 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use core_domain::DomainError;
-use gui_app::{CommitSuggester, CommitSuggestion, ModelList, ModelLister, ProviderExchange};
+use core_domain::{ChangeKind, DomainError};
+use gui_app::{CommitSuggester, CommitSuggestion, ModelList, ModelLister, ProviderExchange, SuggestionRequest};
 
 const MODELS_URL: &str = "https://ai-gateway.kilo.ai/api/v1/models";
 const COMPLETIONS_URL: &str = "https://ai-gateway.kilo.ai/api/v1/chat/completions";
-const DIFF_IN_PROMPT: usize = 12_000;
+/// Room for a subject and a short body. 120 left a reasoning model nothing to answer with.
+const MAX_TOKENS: u32 = 400;
+/// A subject longer than this is clipped; the body is kept as written.
+const SUBJECT_LIMIT: usize = 72;
+const SYSTEM_PROMPT: &str = "You write git commit messages. Reply with the message only: a subject line of at most 72 characters, \
+in the style of the repository's recent subjects given below (their prefixes, case and tense). Then, only if the change needs \
+explaining, a blank line and a body wrapped at 72 characters that says what changed and why. No markdown, no quotes, no preamble, \
+no sign-off.";
 /// Free / auto models can be slow on a cold route; 45s was timing out as WSAETIMEDOUT.
 const HTTP_TIMEOUT: Duration = Duration::from_secs(90);
 
@@ -19,7 +26,7 @@ pub fn lister() -> ModelLister {
 }
 
 pub fn suggester() -> CommitSuggester {
-    Arc::new(|token, model, request| suggest(&token, &model, &request.diff))
+    Arc::new(|token, model, request| suggest(&token, &model, &request))
 }
 
 fn list_models(token: &str) -> ModelList {
@@ -35,7 +42,7 @@ fn list_models(token: &str) -> ModelList {
     }
 }
 
-fn suggest(token: &str, model: &str, diff: &str) -> CommitSuggestion {
+fn suggest(token: &str, model: &str, request: &SuggestionRequest) -> CommitSuggestion {
     let model = model.trim();
     if model.is_empty() {
         return CommitSuggestion {
@@ -45,24 +52,20 @@ fn suggest(token: &str, model: &str, diff: &str) -> CommitSuggestion {
             exchange: ProviderExchange::kilo("Choose a model under Settings."),
         };
     }
-    let diff = clip(diff, DIFF_IN_PROMPT);
-    let user = format!("Write a one-line subject for this diff:\n\n{diff}");
+    let (system, user) = prompt(request);
     let payload = serde_json::json!({
         "model": model,
         "temperature": 0.2,
-        "max_tokens": 120,
+        "max_tokens": MAX_TOKENS,
         "stream": false,
         "messages": [
-            {
-                "role": "system",
-                "content": "You write git subjects. Reply with exactly one line: at most 72 characters, sentence case, no quotes, no markdown, no trailing period unless needed."
-            },
+            { "role": "system", "content": system },
             { "role": "user", "content": user }
         ]
     });
     match post(COMPLETIONS_URL, token, payload) {
         Ok(body) => CommitSuggestion {
-            message: parse_commit_subject(&body),
+            message: parse_commit_message(&body),
             exchange: reply("POST", COMPLETIONS_URL, 200, &body, token),
         },
         Err(failure) => CommitSuggestion {
@@ -75,6 +78,51 @@ fn suggest(token: &str, model: &str, diff: &str) -> CommitSuggestion {
                 token,
             ),
         },
+    }
+}
+
+/// The system and user messages for `request`: the branch, the recent subjects to copy the
+/// style of, every file with its kind and counts, then the capped diff.
+pub(crate) fn prompt(request: &SuggestionRequest) -> (String, String) {
+    let mut user = String::new();
+    if request.amending {
+        user.push_str("This message replaces the last commit's: describe the last commit and the staged changes together.\n\n");
+    }
+    if let Some(branch) = &request.branch {
+        user.push_str(&format!("Branch: {branch}\n\n"));
+    }
+    if !request.recent_subjects.is_empty() {
+        user.push_str("Recent subjects, newest first:\n");
+        for subject in &request.recent_subjects {
+            user.push_str(subject);
+            user.push('\n');
+        }
+        user.push('\n');
+    }
+    user.push_str("Files:\n");
+    for file in &request.files {
+        let counts = match file.lines {
+            Some((added, removed)) => format!("+{added} \u{2212}{removed}"),
+            None => "binary".to_string(),
+        };
+        user.push_str(&format!("{} {} ({counts})\n", kind_letter(file.kind), file.path));
+    }
+    if request.more_files > 0 {
+        user.push_str(&format!("\u{2026} and {} more files\n", request.more_files));
+    }
+    user.push_str("\nDiff:\n");
+    user.push_str(&request.diff);
+    (SYSTEM_PROMPT.to_string(), user)
+}
+
+fn kind_letter(kind: ChangeKind) -> char {
+    match kind {
+        ChangeKind::Added => 'A',
+        ChangeKind::Modified => 'M',
+        ChangeKind::Deleted => 'D',
+        ChangeKind::Renamed => 'R',
+        ChangeKind::Conflicted => 'C',
+        ChangeKind::Untracked => 'U',
     }
 }
 
@@ -210,13 +258,22 @@ pub(crate) fn parse_model_ids(body: &str) -> Result<Vec<String>, DomainError> {
     }
 }
 
-pub(crate) fn parse_commit_subject(body: &str) -> Result<String, DomainError> {
+/// The whole message from a completion: a subject (clipped to [`SUBJECT_LIMIT`], quotes and
+/// list marks stripped), then the body as written. One surrounding code fence is dropped. An
+/// empty reply, or one that is only the model's reasoning or a refusal, is an error.
+pub(crate) fn parse_commit_message(body: &str) -> Result<String, DomainError> {
     let parsed: serde_json::Value =
         serde_json::from_str(body).map_err(|error| DomainError::Unknown(error.to_string()))?;
     if let Some(message) = gateway_error_message(&parsed) {
         return Err(DomainError::Unknown(clip(&message, 300)));
     }
-    let content = extract_assistant_text(&parsed).ok_or_else(|| {
+    let content = extract_assistant_text(&parsed);
+    if content.is_none() {
+        if let Some(refusal) = parsed.pointer("/choices/0/message/refusal").and_then(value_as_text) {
+            return Err(DomainError::Unknown(clip(&format!("Kilo declined: {refusal}"), 300)));
+        }
+    }
+    let content = content.ok_or_else(|| {
         let reason = parsed
             .pointer("/choices/0/finish_reason")
             .and_then(|value| value.as_str())
@@ -225,16 +282,27 @@ pub(crate) fn parse_commit_subject(body: &str) -> Result<String, DomainError> {
             "Kilo returned no commit message (finish_reason={reason}). Try another model under Settings."
         ))
     })?;
-    let line = content.lines().next().unwrap_or(content.as_str()).trim();
-    let line = line.trim_matches(|ch| ch == '"' || ch == '\'' || ch == '`');
-    let line = line.trim().trim_start_matches(['*', '-', '#']).trim();
-    if line.is_empty() {
-        Err(DomainError::Unknown(
+    let text = unfence(content.trim());
+    let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
+    let subject = first.trim().trim_matches(|ch| ch == '"' || ch == '\'' || ch == '`');
+    let subject = subject.trim().trim_start_matches(['*', '-', '#']).trim();
+    if subject.is_empty() {
+        return Err(DomainError::Unknown(
             "Kilo returned an empty commit message. Try another model under Settings.".to_string(),
-        ))
-    } else {
-        Ok(clip(line, 72))
+        ));
     }
+    let body = rest.trim_end();
+    let subject = clip(subject, SUBJECT_LIMIT);
+    Ok(if body.trim().is_empty() { subject } else { format!("{subject}\n{body}") })
+}
+
+/// `text` without one code fence round all of it (```` ``` ```` or ```` ```text ````).
+fn unfence(text: &str) -> &str {
+    let Some(inner) = text.strip_prefix("```").and_then(|rest| rest.strip_suffix("```")) else {
+        return text;
+    };
+    // The opening fence's line may carry a language name.
+    inner.split_once('\n').map_or(inner, |(_, body)| body).trim()
 }
 
 fn gateway_error_message(parsed: &serde_json::Value) -> Option<String> {
@@ -271,14 +339,13 @@ fn gateway_error_message(parsed: &serde_json::Value) -> Option<String> {
 /// OpenAI-compatible content may be a string or an array of text parts.
 fn extract_assistant_text(parsed: &serde_json::Value) -> Option<String> {
     let message = parsed.pointer("/choices/0/message")?;
-    if let Some(text) = value_as_text(message.get("content")?) {
+    if let Some(text) = message.get("content").and_then(value_as_text) {
         return Some(text);
     }
-    // Fallbacks used by some gateway models.
-    for key in ["text", "reasoning", "refusal"] {
-        if let Some(text) = message.get(key).and_then(value_as_text) {
-            return Some(text);
-        }
+    // A fallback some gateway models use. Never `reasoning`: that is the model thinking, and
+    // taking it gave subjects like "We need to write a subject for this diff".
+    if let Some(text) = message.get("text").and_then(value_as_text) {
+        return Some(text);
     }
     parsed
         .pointer("/choices/0/text")
@@ -348,7 +415,8 @@ fn clip(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_domain::AppSettings;
+    use core_domain::{AppSettings, ChangeKind};
+    use gui_app::{SuggestionFile, SuggestionRequest};
 
     #[test]
     fn model_ids_come_from_the_data_array() {
@@ -359,12 +427,82 @@ mod tests {
         );
     }
 
+    fn request() -> SuggestionRequest {
+        SuggestionRequest {
+            files: vec![
+                SuggestionFile { path: "src/x.rs".into(), kind: ChangeKind::Modified, lines: Some((3, 1)) },
+                SuggestionFile { path: "logo.png".into(), kind: ChangeKind::Added, lines: None },
+            ],
+            more_files: 2,
+            diff: "# src/x.rs\n@@ -1 +1 @@\n+new\n".into(),
+            recent_subjects: vec!["feat(gui): one".into(), "fix(app): two".into()],
+            branch: Some("main".into()),
+            amending: false,
+        }
+    }
+
+    fn completion(content: &str) -> String {
+        serde_json::json!({ "choices": [{ "message": { "content": content } }] }).to_string()
+    }
+
     #[test]
-    fn a_completion_keeps_the_first_line_without_quotes() {
+    fn the_prompt_carries_the_branch_subjects_files_and_diff() {
+        let (system, user) = prompt(&request());
+        assert!(system.contains("72") && system.contains("blank line"), "{system}");
+        assert!(user.contains("Branch: main"), "{user}");
+        assert!(user.lines().any(|line| line == "feat(gui): one"));
+        assert!(user.lines().any(|line| line == "fix(app): two"));
+        assert!(user.contains("M src/x.rs (+3 \u{2212}1)"), "{user}");
+        assert!(user.contains("A logo.png (binary)"), "{user}");
+        assert!(user.contains("\u{2026} and 2 more files"), "{user}");
+        assert!(user.contains("# src/x.rs\n@@ -1 +1 @@\n+new"), "{user}");
+        assert!(!user.contains("replaces"), "not amending");
+
+        let (_, amend) = prompt(&SuggestionRequest { amending: true, ..request() });
+        assert!(amend.contains("replaces the last commit"), "{amend}");
+    }
+
+    #[test]
+    fn a_reply_with_a_body_is_kept_whole() {
+        let message = parse_commit_message(&completion("Add x\n\nWhy it matters.")).expect("message");
+        assert_eq!(message, "Add x\n\nWhy it matters.");
+    }
+
+    #[test]
+    fn only_the_subject_is_clipped() {
+        let body = format!("Body stays {}.", "b".repeat(90));
+        let message = parse_commit_message(&completion(&format!("{}\n\n{body}", "s".repeat(80)))).expect("message");
+        let (first, rest) = message.split_once('\n').expect("a body");
+        assert_eq!(first, format!("{}\u{2026}", "s".repeat(72)));
+        assert_eq!(rest, format!("\n{body}"));
+    }
+
+    #[test]
+    fn a_fenced_reply_is_unwrapped() {
+        let message = parse_commit_message(&completion("```\n\"Add x\"\n\nBody\n```")).expect("message");
+        assert_eq!(message, "Add x\n\nBody");
+    }
+
+    #[test]
+    fn a_reasoning_only_reply_is_an_error() {
+        let body = r#"{"choices":[{"message":{"content":"","reasoning":"We need to"},"finish_reason":"length"}]}"#;
+        let error = parse_commit_message(body).expect_err("no message");
+        assert!(matches!(&error, DomainError::Unknown(text) if text.contains("finish_reason=length")), "{error:?}");
+    }
+
+    #[test]
+    fn a_refusal_is_an_error() {
+        let body = r#"{"choices":[{"message":{"content":null,"refusal":"I can't help with that."}}]}"#;
+        let error = parse_commit_message(body).expect_err("declined");
+        assert!(matches!(&error, DomainError::Unknown(text) if text.contains("I can't help with that.")), "{error:?}");
+    }
+
+    #[test]
+    fn a_completion_drops_quotes_round_the_subject() {
         let body = r#"{"choices":[{"message":{"content":"\"Record the open folder.\"\nmore"}}]}"#;
         assert_eq!(
-            parse_commit_subject(body).expect("subject"),
-            "Record the open folder."
+            parse_commit_message(body).expect("message"),
+            "Record the open folder.\nmore"
         );
     }
 
@@ -372,7 +510,7 @@ mod tests {
     fn a_completion_accepts_array_content_parts() {
         let body = r#"{"choices":[{"message":{"content":[{"type":"text","text":"Update the packages"}]}}]}"#;
         assert_eq!(
-            parse_commit_subject(body).expect("subject"),
+            parse_commit_message(body).expect("subject"),
             "Update the packages"
         );
     }
@@ -380,7 +518,7 @@ mod tests {
     #[test]
     fn a_flat_gateway_error_is_surfaced() {
         let body = r#"{"error":"The upstream provider was unable to process the request","error_type":"upstream_error","message":"The upstream provider was unable to process the request"}"#;
-        let error = parse_commit_subject(body).expect_err("error");
+        let error = parse_commit_message(body).expect_err("error");
         assert!(matches!(
             error,
             DomainError::Unknown(message) if message.contains("upstream provider")
@@ -404,7 +542,7 @@ mod tests {
     #[test]
     fn an_error_body_is_the_message() {
         let body = r#"{"error":{"message":"Rate limit exceeded"}}"#;
-        let error = parse_commit_subject(body).expect_err("error");
+        let error = parse_commit_message(body).expect_err("error");
         assert_eq!(
             error,
             DomainError::Unknown("Rate limit exceeded".to_string())
