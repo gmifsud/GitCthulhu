@@ -579,38 +579,52 @@ pub(crate) fn suggest_commit_in_background(
 ) -> impl Future<Output = crate::CommitSuggestion> {
     in_background(
         move || {
+            use crate::suggestion::{DIFF_LIMIT, FILE_DIFF_LIMIT, FILE_LIST_LIMIT};
             let failed = |error: DomainError| crate::CommitSuggestion::local_failure(error_message(&error));
-            let mut entries = Vec::new();
+            let mut entries: Vec<(crate::SuggestionFile, Option<String>)> = Vec::new();
+            // Patches are read only while diff budget is left and the file will be listed: past
+            // that each read is a git process (or a whole untracked file) whose text is dropped.
+            let mut budget = DIFF_LIMIT;
             if let Some(head) = &scope.amend_head {
                 match repo.commit_patch(head) {
                     Ok(patches) => {
                         for patch in patches {
-                            let file = crate::SuggestionFile {
-                                path: patch.path.clone(),
-                                kind: crate::view::patch_kind(&patch),
-                                lines: suggestion_lines(&patch),
-                            };
-                            entries.push((file, format_patch(&patch.path, &patch)));
+                            let file = read_file(patch.path.clone(), crate::view::patch_kind(&patch), &patch);
+                            let text = format_patch(&patch.path, &patch);
+                            budget = budget.saturating_sub(text.chars().count().min(FILE_DIFF_LIMIT));
+                            entries.push((file, Some(text)));
                         }
                     }
                     Err(error) => return failed(error),
                 }
             }
             for scoped in &scope.files {
+                // An untracked file with no count is binary or too large to count: never read whole.
+                let unreadable = scoped.place == FileDisposition::Untracked && scoped.lines.is_none();
+                if budget == 0 || entries.len() >= FILE_LIST_LIMIT || unreadable {
+                    let file = crate::SuggestionFile {
+                        path: scoped.path.clone(),
+                        kind: scoped.kind,
+                        lines: scoped.lines,
+                        binary: false,
+                    };
+                    entries.push((file, None));
+                    continue;
+                }
                 match repo.file_patch(&scoped.path, scoped.place) {
                     Ok(patch) => {
-                        let file = crate::SuggestionFile {
-                            path: scoped.path.clone(),
-                            kind: scoped.kind,
-                            lines: suggestion_lines(&patch),
-                        };
-                        entries.push((file, format_patch(&scoped.path, &patch)));
+                        let text = format_patch(&scoped.path, &patch);
+                        budget = budget.saturating_sub(text.chars().count().min(FILE_DIFF_LIMIT));
+                        entries.push((read_file(scoped.path.clone(), scoped.kind, &patch), Some(text)));
                     }
                     Err(error) => return failed(error),
                 }
             }
-            // A header alone is not a diff: a file with no hunks has nothing to describe.
-            let described = |text: &String| text.lines().any(|line| !line.starts_with("# "));
+            // A header alone is not a diff: a file with no hunks has nothing to describe. A file
+            // that was not read is assumed to have something.
+            let described = |text: &Option<String>| {
+                text.as_ref().is_none_or(|text| text.lines().any(|line| !line.starts_with("# ")))
+            };
             if !entries.iter().any(|(_, text)| described(text)) {
                 return crate::CommitSuggestion::local_failure("Those files have no diff to describe.");
             }
@@ -621,13 +635,13 @@ pub(crate) fn suggest_commit_in_background(
     )
 }
 
-/// `(added, removed)` for the suggestion's file list; `None` for a binary file.
-fn suggestion_lines(patch: &Patch) -> Option<(u32, u32)> {
-    if patch.binary {
-        return None;
-    }
-    let (added, removed) = crate::view::patch_stats(patch);
-    Some((u32::try_from(added).unwrap_or(u32::MAX), u32::try_from(removed).unwrap_or(u32::MAX)))
+/// A file whose patch was read: counts from the patch, none for a binary file.
+fn read_file(path: String, kind: core_domain::ChangeKind, patch: &Patch) -> crate::SuggestionFile {
+    let lines = (!patch.binary).then(|| {
+        let (added, removed) = crate::view::patch_stats(patch);
+        (u32::try_from(added).unwrap_or(u32::MAX), u32::try_from(removed).unwrap_or(u32::MAX))
+    });
+    crate::SuggestionFile { path, kind, lines, binary: patch.binary }
 }
 
 /// One file's diff as the provider reads it, headed by `path` (the path in scope, which a
@@ -1728,7 +1742,65 @@ mod tests {
             path: path.to_string(),
             place: FileDisposition::Staged,
             kind: core_domain::ChangeKind::Modified,
+            lines: Some((2, 0)),
         }
+    }
+
+    fn patch_of(chars: usize) -> Patch {
+        Patch {
+            path: "ignored.rs".to_string(),
+            hunks: vec![Hunk {
+                header: "@@ -0,0 +1 @@".to_string(),
+                lines: vec![core_domain::DiffLine { kind: core_domain::DiffLineKind::Added, text: "z".repeat(chars) }],
+            }],
+            binary: false,
+        }
+    }
+
+    fn suggest_now(repo: FakeGitRepository, scope: crate::suggestion::Scope) -> (Arc<FakeGitRepository>, Option<crate::SuggestionRequest>) {
+        let repo = Arc::new(repo);
+        let (suggester, seen) = capturing();
+        let _ = iced::futures::executor::block_on(suggest_commit_in_background(
+            repo.clone(),
+            scope,
+            vec![],
+            None,
+            String::new(),
+            "model".to_string(),
+            suggester,
+        ));
+        let request = seen.lock().unwrap().clone();
+        (repo, request)
+    }
+
+    #[test]
+    fn reading_stops_once_the_diff_budget_is_spent() {
+        let repo = FakeGitRepository { file_patch_result: Ok(patch_of(5_000)), ..FakeGitRepository::ok() };
+        let files = (0..300).map(|n| staged(&format!("f{n}.rs"))).collect();
+        let (repo, request) = suggest_now(repo, crate::suggestion::Scope { files, amend_head: None });
+        let request = request.expect("the suggester was asked");
+        // 12,000 characters of budget at 3,000 a file: four reads, then the loaded counts.
+        assert_eq!(*repo.file_patch_calls.lock().unwrap(), 4);
+        assert_eq!(request.files.len(), 200);
+        assert_eq!(request.more_files, 100);
+        assert_eq!(request.files[0].lines, Some((1, 0)), "read from the patch");
+        assert_eq!(request.files[10].lines, Some((2, 0)), "taken from the loaded counts");
+    }
+
+    #[test]
+    fn an_untracked_file_without_a_loaded_count_is_not_read() {
+        let repo = FakeGitRepository { file_patch_result: Ok(patch_of(10)), ..FakeGitRepository::ok() };
+        let big = crate::suggestion::ScopedFile {
+            path: "dump.log".to_string(),
+            place: FileDisposition::Untracked,
+            kind: core_domain::ChangeKind::Untracked,
+            lines: None,
+        };
+        let (repo, request) = suggest_now(repo, crate::suggestion::Scope { files: vec![staged("a.rs"), big], amend_head: None });
+        let request = request.expect("the suggester was asked");
+        assert_eq!(*repo.file_patch_calls.lock().unwrap(), 1, "only a.rs was read");
+        assert_eq!(request.files[1].path, "dump.log");
+        assert_eq!((request.files[1].lines, request.files[1].binary), (None, false));
     }
 
     #[test]
@@ -1753,6 +1825,7 @@ mod tests {
                 path: "src/x.rs".to_string(),
                 kind: core_domain::ChangeKind::Modified,
                 lines: Some((1, 1)),
+                binary: false,
             }]
         );
         assert!(request.diff.starts_with("# src/x.rs\n"), "{}", request.diff);

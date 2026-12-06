@@ -66,6 +66,8 @@ pub struct FakeGitRepository {
     pub force_push_upstreams: std::sync::Mutex<Vec<String>>,
     pub commit_patch_result: Result<Vec<Patch>, DomainError>,
     pub file_patch_result: Result<Patch, DomainError>,
+    /// How many times `file_patch` was called.
+    pub file_patch_calls: std::sync::Mutex<usize>,
     pub compare_result: Result<Patch, DomainError>,
     pub discard_result: Result<(), DomainError>,
     pub stage_hunk_result: Result<(), DomainError>,
@@ -135,6 +137,7 @@ impl FakeGitRepository {
             force_push_result: Ok(ForceGuard::LeaseAndIncludes),
             force_push_upstreams: Default::default(),
             commit_patch_result: Ok(vec![]),
+            file_patch_calls: Default::default(),
             file_patch_result: Ok(Patch {
                 path: String::new(),
                 hunks: vec![],
@@ -312,6 +315,7 @@ impl GitRepository for FakeGitRepository {
     }
 
     fn file_patch(&self, _path: &str, _place: FileDisposition) -> Result<Patch, DomainError> {
+        *self.file_patch_calls.lock().expect("unpoisoned") += 1;
         self.file_patch_result.clone()
     }
 

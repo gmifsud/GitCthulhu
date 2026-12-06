@@ -1934,6 +1934,7 @@ impl GitApp {
         // What Commit would commit: marks and the selected file do not steer it.
         let scope = crate::suggestion::suggestion_scope(
             session.state.current_status.as_ref(),
+            &session.state.line_counts,
             session.amending.as_deref(),
         );
         if scope.is_empty() {

@@ -31,10 +31,10 @@ const CHECK_SIZE: f32 = 14.0;
 const ROW_PAD: [f32; 2] = [1.0, 4.0];
 const PANEL_PAD: [f32; 2] = [4.0, 8.0];
 
-/// ✦ has something to describe: what Commit would commit (see `suggestion_scope`).
+/// ✦ has something to describe: what Commit would commit. Cheap, as the view asks on every rebuild.
 fn can_suggest(app: &GitApp) -> bool {
     let session = app.session();
-    !crate::suggestion::suggestion_scope(session.state.current_status.as_ref(), session.amending.as_deref()).is_empty()
+    crate::suggestion::has_something_to_suggest(session.state.current_status.as_ref(), session.amending.as_deref())
 }
 
 /// Toolbar, scrolling file list, commit box. Fills the height it is given.

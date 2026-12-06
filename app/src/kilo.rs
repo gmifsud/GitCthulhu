@@ -101,9 +101,10 @@ pub(crate) fn prompt(request: &SuggestionRequest) -> (String, String) {
     }
     user.push_str("Files:\n");
     for file in &request.files {
-        let counts = match file.lines {
-            Some((added, removed)) => format!("+{added} \u{2212}{removed}"),
-            None => "binary".to_string(),
+        let counts = match (file.lines, file.binary) {
+            (_, true) => "binary".to_string(),
+            (Some((added, removed)), false) => format!("+{added} \u{2212}{removed}"),
+            (None, false) => "not counted".to_string(),
         };
         user.push_str(&format!("{} {} ({counts})\n", kind_letter(file.kind), file.path));
     }
@@ -430,8 +431,9 @@ mod tests {
     fn request() -> SuggestionRequest {
         SuggestionRequest {
             files: vec![
-                SuggestionFile { path: "src/x.rs".into(), kind: ChangeKind::Modified, lines: Some((3, 1)) },
-                SuggestionFile { path: "logo.png".into(), kind: ChangeKind::Added, lines: None },
+                SuggestionFile { path: "src/x.rs".into(), kind: ChangeKind::Modified, lines: Some((3, 1)), binary: false },
+                SuggestionFile { path: "logo.png".into(), kind: ChangeKind::Added, lines: None, binary: true },
+                SuggestionFile { path: "dump.log".into(), kind: ChangeKind::Untracked, lines: None, binary: false },
             ],
             more_files: 2,
             diff: "# src/x.rs\n@@ -1 +1 @@\n+new\n".into(),
@@ -454,6 +456,7 @@ mod tests {
         assert!(user.lines().any(|line| line == "fix(app): two"));
         assert!(user.contains("M src/x.rs (+3 \u{2212}1)"), "{user}");
         assert!(user.contains("A logo.png (binary)"), "{user}");
+        assert!(user.contains("U dump.log (not counted)"), "{user}");
         assert!(user.contains("\u{2026} and 2 more files"), "{user}");
         assert!(user.contains("# src/x.rs\n@@ -1 +1 @@\n+new"), "{user}");
         assert!(!user.contains("replaces"), "not amending");
