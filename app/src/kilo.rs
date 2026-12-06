@@ -10,8 +10,10 @@ use gui_app::{CommitSuggester, CommitSuggestion, ModelList, ModelLister, Provide
 
 const MODELS_URL: &str = "https://ai-gateway.kilo.ai/api/v1/models";
 const COMPLETIONS_URL: &str = "https://ai-gateway.kilo.ai/api/v1/chat/completions";
-/// Room for a subject and a short body. 120 left a reasoning model nothing to answer with.
-const MAX_TOKENS: u32 = 400;
+/// The reply's token budget. A model that thinks first spends its reasoning from this too:
+/// 120, then 400, left z-ai/glm-5.4 cut off mid-message or with no message at all. A model that
+/// does not think stops at the end of the message, so the headroom costs it nothing.
+const MAX_TOKENS: u32 = 4_000;
 /// A subject longer than this is clipped; the body is kept as written.
 const SUBJECT_LIMIT: usize = 72;
 const SYSTEM_PROMPT: &str = "You write git commit messages. Reply with the message only: a subject line of at most 72 characters, \
@@ -52,18 +54,7 @@ fn suggest(token: &str, model: &str, request: &SuggestionRequest) -> CommitSugge
             exchange: ProviderExchange::kilo("Choose a model under Settings."),
         };
     }
-    let (system, user) = prompt(request);
-    let payload = serde_json::json!({
-        "model": model,
-        "temperature": 0.2,
-        "max_tokens": MAX_TOKENS,
-        "stream": false,
-        "messages": [
-            { "role": "system", "content": system },
-            { "role": "user", "content": user }
-        ]
-    });
-    match post(COMPLETIONS_URL, token, payload) {
+    match post(COMPLETIONS_URL, token, completion_request(model, request)) {
         Ok(body) => CommitSuggestion {
             message: parse_commit_message(&body),
             exchange: reply("POST", COMPLETIONS_URL, 200, &body, token),
@@ -79,6 +70,21 @@ fn suggest(token: &str, model: &str, request: &SuggestionRequest) -> CommitSugge
             ),
         },
     }
+}
+
+/// The chat completion body sent to the gateway for `request`.
+pub(crate) fn completion_request(model: &str, request: &SuggestionRequest) -> serde_json::Value {
+    let (system, user) = prompt(request);
+    serde_json::json!({
+        "model": model,
+        "temperature": 0.2,
+        "max_tokens": MAX_TOKENS,
+        "stream": false,
+        "messages": [
+            { "role": "system", "content": system },
+            { "role": "user", "content": user }
+        ]
+    })
 }
 
 /// The system and user messages for `request`: the branch, the recent subjects to copy the
@@ -463,6 +469,17 @@ mod tests {
 
         let (_, amend) = prompt(&SuggestionRequest { amending: true, ..request() });
         assert!(amend.contains("replaces the last commit"), "{amend}");
+    }
+
+    #[test]
+    fn the_reply_budget_leaves_room_for_a_model_that_thinks_first() {
+        // A thinking model's reasoning counts against max_tokens: 400 left z-ai/glm-5.4 cut off
+        // mid-body on one file and with nothing at all on an amend.
+        let payload = completion_request("z-ai/glm-5.4", &request());
+        assert_eq!(payload["max_tokens"], 4_000);
+        assert_eq!(payload["model"], "z-ai/glm-5.4");
+        assert_eq!(payload["messages"][0]["role"], "system");
+        assert_eq!(payload["messages"][1]["role"], "user");
     }
 
     #[test]
