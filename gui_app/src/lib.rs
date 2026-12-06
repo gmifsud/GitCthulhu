@@ -30,6 +30,7 @@ mod ref_tree;
 mod ref_pills;
 mod selection;
 mod session;
+mod suggestion;
 mod terminal;
 mod theme;
 mod text_measure;
@@ -40,6 +41,7 @@ mod window_place;
 mod worktree_ink;
 
 pub use opening::redact as redact_credentials;
+pub use suggestion::{SuggestionFile, SuggestionRequest};
 pub use terminal::{CommitSuggestion, ModelList, ProviderExchange};
 
 use std::sync::Arc;
