@@ -3211,6 +3211,10 @@ impl GitApp {
                             session.commit_message = summary;
                             session.commit_body = text_editor::Content::with_text(&body);
                         }
+                        // Kept, but with something to say: a cut-off reply lost its body.
+                        if let Some(note) = result.note {
+                            self.error = Some(note);
+                        }
                     }
                     Err(error) => self.error = Some(error_message(&error)),
                 }
@@ -7708,6 +7712,7 @@ fn unavailable_model_lister() -> crate::ModelLister {
 fn unavailable_suggester() -> crate::CommitSuggester {
     Arc::new(|_, _, _| crate::CommitSuggestion {
         message: Err(DomainError::Unknown("No model is configured.".to_string())),
+        note: None,
         exchange: crate::ProviderExchange::kilo("No model is configured."),
     })
 }
@@ -9532,6 +9537,24 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_off_suggestion_fills_the_subject_and_says_why_the_body_is_empty() {
+        let mut app = two_session_app();
+        app.agent_busy = true;
+        let note = "Kilo's reply was cut off: kept the subject, dropped the unfinished body.".to_string();
+        let _ = app.update(Message::CommitSuggested(
+            app.key_of(SECOND),
+            crate::CommitSuggestion {
+                message: Ok("add the thing".to_string()),
+                note: Some(note.clone()),
+                exchange: crate::ProviderExchange::kilo("add the thing"),
+            },
+        ));
+        assert_eq!(app.sessions[1].commit_message, "add the thing");
+        assert_eq!(app.sessions[1].commit_body.text().trim(), "");
+        assert_eq!(app.error, Some(note));
+    }
+
+    #[test]
     fn a_multi_line_suggestion_fills_summary_and_body() {
         let mut app = two_session_app();
         app.agent_busy = true;
@@ -9539,6 +9562,7 @@ mod tests {
             app.key_of(SECOND),
             crate::CommitSuggestion {
                 message: Ok("add the thing\n\nbecause it was missing\n".to_string()),
+                note: None,
                 exchange: crate::ProviderExchange::kilo("add the thing"),
             },
         ));
@@ -10290,6 +10314,7 @@ mod tests {
             app.key_of(SECOND),
             crate::CommitSuggestion {
                 message: Ok("add the thing".to_string()),
+                note: None,
                 exchange: crate::ProviderExchange::kilo("add the thing"),
             },
         ));
@@ -10309,6 +10334,7 @@ mod tests {
             app.key_of(r"D:\gone"),
             crate::CommitSuggestion {
                 message: Ok("add the thing".to_string()),
+                note: None,
                 exchange: crate::ProviderExchange::kilo("add the thing"),
             },
         ));

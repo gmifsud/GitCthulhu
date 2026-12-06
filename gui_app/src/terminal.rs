@@ -48,6 +48,9 @@ pub struct ModelList {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitSuggestion {
     pub message: Result<String, DomainError>,
+    /// Said in the status bar beside a message that was kept, e.g. when the reply was cut off
+    /// and only its subject survived.
+    pub note: Option<String>,
     pub exchange: ProviderExchange,
 }
 
@@ -56,6 +59,7 @@ impl CommitSuggestion {
         let message = message.into();
         Self {
             message: Err(DomainError::Unknown(message.clone())),
+            note: None,
             exchange: ProviderExchange::new(SOURCE_GIT, message),
         }
     }

@@ -51,16 +51,23 @@ fn suggest(token: &str, model: &str, request: &SuggestionRequest) -> CommitSugge
             message: Err(DomainError::Unknown(
                 "Choose a model under Settings.".to_string(),
             )),
+            note: None,
             exchange: ProviderExchange::kilo("Choose a model under Settings."),
         };
     }
     match post(COMPLETIONS_URL, token, completion_request(model, request)) {
-        Ok(body) => CommitSuggestion {
-            message: parse_commit_message(&body),
-            exchange: reply("POST", COMPLETIONS_URL, 200, &body, token),
-        },
+        Ok(body) => {
+            let parsed = parse_commit_message(&body);
+            let note = matches!(&parsed, Ok(reply) if reply.cut).then(|| CUT_OFF_NOTE.to_string());
+            CommitSuggestion {
+                message: parsed.map(|reply| reply.message),
+                note,
+                exchange: reply("POST", COMPLETIONS_URL, 200, &body, token),
+            }
+        }
         Err(failure) => CommitSuggestion {
             message: Err(failure.error),
+            note: None,
             exchange: reply(
                 "POST",
                 COMPLETIONS_URL,
@@ -265,10 +272,27 @@ pub(crate) fn parse_model_ids(body: &str) -> Result<Vec<String>, DomainError> {
     }
 }
 
+/// What a completion yielded: the message, and whether the reply was cut off by the token limit
+/// (so the message is the subject alone, its unfinished body dropped).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Reply {
+    pub message: String,
+    pub cut: bool,
+}
+
+/// The error when the token limit cut the reply before its subject line ended.
+const CUT_IN_SUBJECT: &str =
+    "Kilo's reply was cut off before the subject was finished. Try again, or choose another model under Settings.";
+
+/// Said in the status bar when a cut-off reply kept only its subject.
+const CUT_OFF_NOTE: &str = "Kilo's reply was cut off: kept the subject, dropped the unfinished body.";
+
 /// The whole message from a completion: a subject (clipped to [`SUBJECT_LIMIT`], quotes and
 /// list marks stripped), then the body as written. One surrounding code fence is dropped. An
-/// empty reply, or one that is only the model's reasoning or a refusal, is an error.
-pub(crate) fn parse_commit_message(body: &str) -> Result<String, DomainError> {
+/// empty reply, or one that is only the model's reasoning or a refusal, is an error. A reply cut
+/// off by the token limit keeps its subject if that line was finished, and is an error if not:
+/// an unfinished message is never shown as if it were whole.
+pub(crate) fn parse_commit_message(body: &str) -> Result<Reply, DomainError> {
     let parsed: serde_json::Value =
         serde_json::from_str(body).map_err(|error| DomainError::Unknown(error.to_string()))?;
     if let Some(message) = gateway_error_message(&parsed) {
@@ -289,10 +313,23 @@ pub(crate) fn parse_commit_message(body: &str) -> Result<String, DomainError> {
             "Kilo returned no commit message (finish_reason={reason}). Try another model under Settings."
         ))
     })?;
+    let cut = parsed.pointer("/choices/0/finish_reason").and_then(|value| value.as_str()) == Some("length");
+    if cut {
+        // An opening fence may be all the model wrote before the subject.
+        let start = content.trim_start();
+        let start = if start.starts_with("```") { start.split_once('\n').map_or("", |(_, rest)| rest) } else { start };
+        let Some((first, _)) = start.split_once('\n') else {
+            return Err(DomainError::Unknown(CUT_IN_SUBJECT.to_string()));
+        };
+        let subject = clean_subject(first);
+        if subject.is_empty() {
+            return Err(DomainError::Unknown(CUT_IN_SUBJECT.to_string()));
+        }
+        return Ok(Reply { message: clip(subject, SUBJECT_LIMIT), cut: true });
+    }
     let text = unfence(content.trim());
     let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
-    let subject = first.trim().trim_matches(|ch| ch == '"' || ch == '\'' || ch == '`');
-    let subject = subject.trim().trim_start_matches(['*', '-', '#']).trim();
+    let subject = clean_subject(first);
     if subject.is_empty() {
         return Err(DomainError::Unknown(
             "Kilo returned an empty commit message. Try another model under Settings.".to_string(),
@@ -300,7 +337,14 @@ pub(crate) fn parse_commit_message(body: &str) -> Result<String, DomainError> {
     }
     let body = rest.trim_end();
     let subject = clip(subject, SUBJECT_LIMIT);
-    Ok(if body.trim().is_empty() { subject } else { format!("{subject}\n{body}") })
+    let message = if body.trim().is_empty() { subject } else { format!("{subject}\n{body}") };
+    Ok(Reply { message, cut: false })
+}
+
+/// A subject line without the quotes, backticks and list marks models wrap it in.
+fn clean_subject(line: &str) -> &str {
+    let subject = line.trim().trim_matches(|ch| ch == '"' || ch == '\'' || ch == '`');
+    subject.trim().trim_start_matches(['*', '-', '#']).trim()
 }
 
 /// `text` without one code fence round all of it (```` ``` ```` or ```` ```text ````).
@@ -482,16 +526,39 @@ mod tests {
         assert_eq!(payload["messages"][1]["role"], "user");
     }
 
+    fn cut_off(content: &str) -> String {
+        serde_json::json!({ "choices": [{ "message": { "content": content }, "finish_reason": "length" }] }).to_string()
+    }
+
+    #[test]
+    fn a_cut_off_reply_keeps_the_subject_and_drops_the_unfinished_body() {
+        let reply = parse_commit_message(&cut_off("chore(vam): remove VAM web host\n\nDrop the project; it does not belong"))
+            .expect("the subject is whole");
+        assert_eq!(reply.message, "chore(vam): remove VAM web host");
+        assert!(reply.cut);
+    }
+
+    #[test]
+    fn a_reply_cut_inside_the_subject_is_an_error() {
+        let error = parse_commit_message(&cut_off("chore(vam): remove VA")).expect_err("no whole subject");
+        assert!(matches!(&error, DomainError::Unknown(text) if text.contains("cut off")), "{error:?}");
+    }
+
+    #[test]
+    fn a_finished_reply_is_not_marked_cut() {
+        assert!(!parse_commit_message(&completion("Add x\n\nWhy.")).expect("message").cut);
+    }
+
     #[test]
     fn a_reply_with_a_body_is_kept_whole() {
-        let message = parse_commit_message(&completion("Add x\n\nWhy it matters.")).expect("message");
+        let message = parse_commit_message(&completion("Add x\n\nWhy it matters.")).expect("message").message;
         assert_eq!(message, "Add x\n\nWhy it matters.");
     }
 
     #[test]
     fn only_the_subject_is_clipped() {
         let body = format!("Body stays {}.", "b".repeat(90));
-        let message = parse_commit_message(&completion(&format!("{}\n\n{body}", "s".repeat(80)))).expect("message");
+        let message = parse_commit_message(&completion(&format!("{}\n\n{body}", "s".repeat(80)))).expect("message").message;
         let (first, rest) = message.split_once('\n').expect("a body");
         assert_eq!(first, format!("{}\u{2026}", "s".repeat(72)));
         assert_eq!(rest, format!("\n{body}"));
@@ -499,7 +566,7 @@ mod tests {
 
     #[test]
     fn a_fenced_reply_is_unwrapped() {
-        let message = parse_commit_message(&completion("```\n\"Add x\"\n\nBody\n```")).expect("message");
+        let message = parse_commit_message(&completion("```\n\"Add x\"\n\nBody\n```")).expect("message").message;
         assert_eq!(message, "Add x\n\nBody");
     }
 
@@ -521,7 +588,7 @@ mod tests {
     fn a_completion_drops_quotes_round_the_subject() {
         let body = r#"{"choices":[{"message":{"content":"\"Record the open folder.\"\nmore"}}]}"#;
         assert_eq!(
-            parse_commit_message(body).expect("message"),
+            parse_commit_message(body).expect("message").message,
             "Record the open folder.\nmore"
         );
     }
@@ -530,7 +597,7 @@ mod tests {
     fn a_completion_accepts_array_content_parts() {
         let body = r#"{"choices":[{"message":{"content":[{"type":"text","text":"Update the packages"}]}}]}"#;
         assert_eq!(
-            parse_commit_message(body).expect("subject"),
+            parse_commit_message(body).expect("subject").message,
             "Update the packages"
         );
     }

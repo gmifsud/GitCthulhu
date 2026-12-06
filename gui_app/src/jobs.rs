@@ -1732,7 +1732,7 @@ mod tests {
         let keep = Arc::clone(&seen);
         let suggester: crate::CommitSuggester = Arc::new(move |_, _, request| {
             *keep.lock().unwrap() = Some(request);
-            crate::CommitSuggestion { message: Ok("Fix x".to_string()), exchange: crate::ProviderExchange::kilo("ok") }
+            crate::CommitSuggestion { message: Ok("Fix x".to_string()), note: None, exchange: crate::ProviderExchange::kilo("ok") }
         });
         (suggester, seen)
     }
