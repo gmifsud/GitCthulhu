@@ -4,6 +4,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Resolve.App.Editor;
 using Resolve.App.Panes;
@@ -22,22 +23,31 @@ public sealed class DiffWindow : Window
     private const double Gap = 8;
     private const double FileListWidth = 200;
 
+    /// <summary>How long a status stays unless something replaces it: it may stop being true without word.</summary>
+    internal static readonly TimeSpan StatusLifetime = TimeSpan.FromSeconds(5);
+
     private readonly DiffWindowLink _link;
     private readonly Func<string, Task<bool>> _confirm;
+    private readonly TimeProvider _clock;
     private readonly Grid _body;
     private ToWindow.Show? _show;
     private long? _seq;
     private string _status = string.Empty;
+    /// <summary>Counts the shown status down; disposed when it goes, and when the window closes.</summary>
+    private ITimer? _statusTimer;
+    private long _statusNumber;
     private bool _selecting;
     private bool _linkClosed;
     private bool _closed;
 
     /// <param name="diagnostics">Where bad lines and broken pipes are reported; standard error when null.</param>
-    public DiffWindow(TextReader input, TextWriter output, Func<string, Task<bool>> confirm, TextWriter? diagnostics = null)
+    /// <param name="clock">What times a status out; the system clock when null.</param>
+    public DiffWindow(TextReader input, TextWriter output, Func<string, Task<bool>> confirm, TextWriter? diagnostics = null, TimeProvider? clock = null)
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(output);
         ArgumentNullException.ThrowIfNull(confirm);
+        _clock = clock ?? TimeProvider.System;
         _link = new DiffWindowLink(input, output, diagnostics ?? Console.Error);
         _confirm = confirm;
 
@@ -104,8 +114,7 @@ public sealed class DiffWindow : Window
                 OnPlaceholder(placeholder);
                 break;
             case ToWindow.Status status:
-                _status = status.Text;
-                UpdateStatus();
+                SetStatus(status.Text);
                 break;
             case ToWindow.Close:
                 CloseFromLink();
@@ -156,9 +165,50 @@ public sealed class DiffWindow : Window
     {
         if (_seq != seq)
         {
-            _status = string.Empty;
+            DropStatus();
         }
         _seq = seq;
+    }
+
+    /// <summary>Shows <paramref name="text"/> for <see cref="StatusLifetime"/>, unless replaced or dropped first.</summary>
+    private void SetStatus(string text)
+    {
+        DropStatus();
+        _status = text;
+        var number = _statusNumber;
+        // The timer fires off the UI thread; a status replaced meanwhile has another number and stays.
+        _statusTimer = _clock.CreateTimer(
+            _ => Dispatcher.UIThread.Post(() => ExpireStatus(number)),
+            null,
+            StatusLifetime,
+            Timeout.InfiniteTimeSpan);
+        UpdateStatus();
+    }
+
+    private void ExpireStatus(long number)
+    {
+        if (number != _statusNumber || _closed)
+        {
+            return;
+        }
+        DropStatus();
+        UpdateStatus();
+    }
+
+    /// <summary>No status, and no timer still counting for one.</summary>
+    private void DropStatus()
+    {
+        _statusNumber++;
+        _statusTimer?.Dispose();
+        _statusTimer = null;
+        _status = string.Empty;
+    }
+
+    /// <summary>The user asked for something new: the status answered what they did before, so it goes.</summary>
+    private void ActedAgain()
+    {
+        DropStatus();
+        UpdateStatus();
     }
 
     private void UpdateStatus()
@@ -217,6 +267,7 @@ public sealed class DiffWindow : Window
     private void OnClosed(object? sender, EventArgs e)
     {
         _closed = true;
+        DropStatus();
         if (!_linkClosed)
         {
             _link.Send(Protocol.Closed());
@@ -231,6 +282,7 @@ public sealed class DiffWindow : Window
         {
             return;
         }
+        ActedAgain();
         _link.Send(Protocol.PickFile(show.Seq, path));
     }
 
@@ -253,6 +305,7 @@ public sealed class DiffWindow : Window
         {
             return;
         }
+        ActedAgain();
         _link.Send(Protocol.Request(show.Seq, hunk, action));
         KeepKeysWorking();
     }

@@ -8,6 +8,7 @@ using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using AvaloniaEdit;
+using Microsoft.Extensions.Time.Testing;
 using Resolve.App.Editor;
 using Resolve.App.Shell;
 using Resolve.App.Tests.Support;
@@ -49,9 +50,11 @@ public sealed class DiffWindowTests
     private static object Hunk(int oldStart, int oldLines, int newStart, int newLines, string[] actions) =>
         new { OldStart = oldStart, OldLines = oldLines, NewStart = newStart, NewLines = newLines, Actions = actions };
 
-    private static DiffWindow Open(TextReader input, TextWriter output, Func<string, Task<bool>>? confirm = null)
+    private static string StatusMessage(long seq, string text) => JsonSerializer.Serialize(new { Type = "status", Seq = seq, Text = text }, Snake);
+
+    private static DiffWindow Open(TextReader input, TextWriter output, Func<string, Task<bool>>? confirm = null, TimeProvider? clock = null)
     {
-        var window = new DiffWindow(input, output, confirm ?? (_ => Task.FromResult(true)), TextWriter.Null) { Width = 1000, Height = 600 };
+        var window = new DiffWindow(input, output, confirm ?? (_ => Task.FromResult(true)), TextWriter.Null, clock) { Width = 1000, Height = 600 };
         window.Show();
         window.UpdateLayout();
         return window;
@@ -71,10 +74,13 @@ public sealed class DiffWindowTests
     }
 
     /// <summary>A window showing <paramref name="lines"/>, whose input then stays open until the reader is disposed.</summary>
-    private static (DiffWindow Window, OpenReader Input) Showing(StringWriter output, Func<string, Task<bool>>? confirm, params string[] lines)
+    private static (DiffWindow Window, OpenReader Input) Showing(StringWriter output, Func<string, Task<bool>>? confirm, params string[] lines) =>
+        Showing(output, confirm, null, lines);
+
+    private static (DiffWindow Window, OpenReader Input) Showing(StringWriter output, Func<string, Task<bool>>? confirm, TimeProvider? clock, params string[] lines)
     {
         var input = new OpenReader(lines);
-        var window = Open(input, output, confirm);
+        var window = Open(input, output, confirm, clock);
         Pump(() => window.View is not null);
         window.UpdateLayout();
         Dispatcher.UIThread.RunJobs();
@@ -311,30 +317,105 @@ public sealed class DiffWindowTests
         }
     }
 
-    /// <summary>Hands out its lines, then blocks as an open pipe would until disposed, when it ends.</summary>
+    [AvaloniaFact]
+    public void AStatusClearsAfterFiveSecondsUnlessReplaced()
+    {
+        using var output = new StringWriter();
+        var clock = new FakeTimeProvider();
+        var (window, input) = Showing(output, null, clock, ShowLine(), StatusMessage(7, "Another git action is running"));
+        using (input)
+        {
+            Pump(() => window.StatusLine.Text == "Another git action is running");
+
+            void Wait(int seconds)
+            {
+                clock.Advance(TimeSpan.FromSeconds(seconds));
+                Dispatcher.UIThread.RunJobs();
+            }
+
+            Wait(3);
+            Assert.Equal("Another git action is running", window.StatusLine.Text);
+            // A second status, at the same diff (the show that would have dropped the first was the same diff, so not sent).
+            input.Feed(StatusMessage(7, "The diff changed: try again"));
+            Pump(() => window.StatusLine.Text == "The diff changed: try again");
+            Wait(3);                                                  // past the first one's five seconds
+            Assert.Equal("The diff changed: try again", window.StatusLine.Text);
+            Wait(2);                                                  // the second one's five seconds
+            Assert.Equal(string.Empty, window.StatusLine.Text);
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void AStatusClearsWhenTheUserActsAgain()
+    {
+        using var output = new StringWriter();
+        var clock = new FakeTimeProvider();
+        var show = ShowLine(path: "a.txt", files: ["a.txt", "b.txt"], actions: StageOnly);
+        var (window, input) = Showing(output, null, clock, show, StatusMessage(7, "Another git action is running"));
+        using (input)
+        {
+            Pump(() => window.StatusLine.Text == "Another git action is running");
+
+            Click(VisibleButtons(window.View!).Single(button => (string)button.Content! == "Stage hunk"));
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal("{\"type\":\"request\",\"seq\":7,\"hunk\":0,\"action\":\"stage\"}\n", output.ToString());
+            Assert.Equal(string.Empty, window.StatusLine.Text);       // its answer, if any, comes on its own
+
+            input.Feed(StatusMessage(7, "The diff changed: try again"));
+            Pump(() => window.StatusLine.Text == "The diff changed: try again");
+            window.FileList.SelectedItem = "b.txt";
+
+            Assert.EndsWith("{\"type\":\"pick_file\",\"seq\":7,\"path\":\"b.txt\"}\n", output.ToString(), StringComparison.Ordinal);
+            Assert.Equal(string.Empty, window.StatusLine.Text);
+            window.Close();
+        }
+    }
+
+    /// <summary>Hands out its lines, and any fed later, blocking as an open pipe would until disposed, when it ends.</summary>
     private sealed class OpenReader(IEnumerable<string> lines) : TextReader
     {
         private readonly Queue<string> _lines = new(lines);
-        private readonly TaskCompletionSource _ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private bool _ended;
+
+        public void Feed(string line)
+        {
+            lock (_lines)
+            {
+                _lines.Enqueue(line);
+                Monitor.PulseAll(_lines);
+            }
+        }
 
         public override string? ReadLine()
         {
             lock (_lines)
             {
-                if (_lines.TryDequeue(out var line))
+                while (true)
                 {
-                    return line;
+                    if (_lines.TryDequeue(out var line))
+                    {
+                        return line;
+                    }
+                    if (_ended)
+                    {
+                        return null;
+                    }
+                    Monitor.Wait(_lines);
                 }
             }
-            _ended.Task.Wait();
-            return null;
         }
 
         protected override void Dispose(bool disposing)
         {
             if (disposing)
             {
-                _ended.TrySetResult();
+                lock (_lines)
+                {
+                    _ended = true;
+                    Monitor.PulseAll(_lines);
+                }
             }
             base.Dispose(disposing);
         }
