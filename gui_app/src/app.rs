@@ -770,6 +770,8 @@ pub(crate) enum Message {
     AskCreateBranchFrom(String),
     /// The New Branch dialog's "Checkout branch" box.
     BranchCheckoutToggled(bool),
+    /// The Create dialog's "Publish to <remote>" box.
+    BranchPublishToggled(bool),
     AskRenameBranch,
     AskDeleteBranch,
     BranchNameChanged(String),
@@ -1249,11 +1251,13 @@ pub(crate) struct StashPrompt {
 /// A create, rename, delete, or switch waiting for the user to confirm the name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum BranchPrompt {
-    /// `checkout` switches to the new branch once it exists (JetBrains' default).
+    /// `checkout` switches to the new branch once it exists (JetBrains' default). `publish`
+    /// then pushes it with its upstream set; it is only ever on while `checkout` is.
     Create {
         start: String,
         name: String,
         checkout: bool,
+        publish: bool,
     },
     Rename { from: String, to: String },
     Delete { name: String },
@@ -2544,6 +2548,13 @@ impl GitApp {
             Message::CheckoutFinished(path, result) => {
                 // A checkout moves this worktree's branch, which the explorer lists.
                 let moved = result.is_ok();
+                // A create with Publish ticked publishes once its checkout lands; a failed
+                // checkout drops it. A failed publish leaves the new branch as it is.
+                let publish = self.session_mut_for(&path).and_then(|session| session.pending_publish.take());
+                if let (true, Some(pending)) = (moved, publish) {
+                    let publish = self.start_publish(&path, pending.remote, pending.branch);
+                    return Task::batch([publish, self.load_catalogue_for(&path)]);
+                }
                 let reload = self.finish_reload(&path, result);
                 if moved {
                     Task::batch([reload, self.load_catalogue_for(&path)])
@@ -2601,23 +2612,9 @@ impl GitApp {
                 if session.state.loading {
                     return Task::none();
                 }
-                let repo = session.adapter.clone();
                 let key = session.key();
-                let path = key.path.clone();
-                self.session_mut().state.loading = true;
-                self.error = None;
-                let branch = crate::view::current_branch(&self.session().state.branches);
-                self.begin_activity(
-                    &path,
-                    crate::activity::Action::new(
-                        "Publish",
-                        format!("{branch} to {remote}"),
-                        format!("git push --set-upstream {remote} HEAD"),
-                    ),
-                );
-                Task::perform(publish_in_background(repo, remote), move |result| {
-                    Message::PushFinished(key.clone(), result)
-                })
+                let branch = crate::view::current_branch(&session.state.branches).to_string();
+                self.start_publish(&key, remote, branch)
             }
             Message::PushFinished(path, result) => self.finish_reload(&path, result),
             Message::AskForcePush => self.ask_force_push(),
@@ -3988,12 +3985,22 @@ impl GitApp {
                     start,
                     name: String::new(),
                     checkout: true,
+                    publish: false,
                 });
                 Task::none()
             }
             Message::BranchCheckoutToggled(on) => {
-                if let Some(BranchPrompt::Create { checkout, .. }) = &mut self.branch_prompt {
+                if let Some(BranchPrompt::Create { checkout, publish, .. }) = &mut self.branch_prompt {
                     *checkout = on;
+                    // Publishing pushes HEAD, which is the new branch only after the checkout.
+                    *publish &= on;
+                }
+                Task::none()
+            }
+            Message::BranchPublishToggled(on) => {
+                let allowed = self.publish_box_remote().is_some();
+                if let Some(BranchPrompt::Create { checkout, publish, .. }) = &mut self.branch_prompt {
+                    *publish = on && allowed && *checkout;
                 }
                 Task::none()
             }
@@ -4009,6 +4016,7 @@ impl GitApp {
                 self.branch_prompt = None;
                 if let Some(session) = self.active_session_mut() {
                     session.pending_checkout = None;
+                    session.pending_publish = None;
                 }
                 Task::none()
             }
@@ -4021,6 +4029,10 @@ impl GitApp {
                 };
                 session.state.loading = false;
                 let pending = session.pending_checkout.take();
+                if result.is_err() || pending.is_none() {
+                    // Nothing was checked out, so there is nothing to publish.
+                    session.pending_publish = None;
+                }
                 match result {
                     Ok(()) => match pending {
                         Some(name) => self.checkout_for(&path, name),
@@ -5472,6 +5484,7 @@ impl GitApp {
                     start,
                     name: String::new(),
                     checkout: true,
+                    publish: false,
                 }
             }
             BranchAsk::Rename => {
@@ -6184,6 +6197,7 @@ impl GitApp {
                 start,
                 name,
                 checkout,
+                publish,
             } => {
                 let name = name.trim().to_string();
                 if name.is_empty() {
@@ -6192,7 +6206,15 @@ impl GitApp {
                 if !self.start_point_exists(&start) {
                     return self.branch_is_gone();
                 }
-                return self.run_branch_then(BranchAction::Create { name, start }, checkout);
+                let remote = self.publish_box_remote().map(str::to_string);
+                let branch = name.clone();
+                let task = self.run_branch_then(BranchAction::Create { name, start }, checkout);
+                if let (true, true, Some(remote)) = (checkout, publish, remote) {
+                    if let Some(session) = self.active_session_mut().filter(|session| session.pending_checkout.is_some()) {
+                        session.pending_publish = Some(crate::session::PendingPublish { remote, branch });
+                    }
+                }
+                return task;
             }
             BranchPrompt::Rename { from, to } => {
                 let to = to.trim().to_string();
@@ -6284,6 +6306,36 @@ impl GitApp {
         self.run_branch_then(action, true)
     }
 
+    /// `git push --set-upstream -- <remote> HEAD` in `key`'s worktree, held like any git
+    /// action. `branch` names what is published in the activity entry. Loading is the caller's.
+    fn start_publish(&mut self, key: &SessionKey, remote: String, branch: String) -> Task<Message> {
+        let Some(session) = self.session_mut_for(key) else {
+            return Task::none();
+        };
+        let repo = session.adapter.clone();
+        let key = session.key();
+        let path = key.path.clone();
+        session.state.loading = true;
+        self.error = None;
+        self.begin_activity(
+            &path,
+            crate::activity::Action::new(
+                "Publish",
+                format!("{branch} to {remote}"),
+                format!("git push --set-upstream {remote} HEAD"),
+            ),
+        );
+        Task::perform(publish_in_background(repo, remote), move |result| {
+            Message::PushFinished(key.clone(), result)
+        })
+    }
+
+    /// The remote the Create dialog offers to publish to: none without a remote, or with
+    /// several and none of them `origin` (as Push's Publish).
+    pub(crate) fn publish_box_remote(&self) -> Option<&str> {
+        crate::tracking::publish_remote(&self.active_session()?.state.remotes)
+    }
+
     /// Runs a branch job. A create checks the new branch out afterwards only when `checkout`.
     fn run_branch_then(&mut self, action: BranchAction, checkout: bool) -> Task<Message> {
         let Some(session) = self.active_session() else {
@@ -6300,6 +6352,8 @@ impl GitApp {
             BranchAction::Create { name, .. } if checkout => Some(name.clone()),
             BranchAction::Create { .. } | BranchAction::Rename { .. } | BranchAction::Delete { .. } => None,
         };
+        // A create that publishes sets this again after; nothing else publishes.
+        session.pending_publish = None;
         session.state.loading = true;
         self.branch_prompt = None;
         self.history_prompt = None;
@@ -8500,6 +8554,7 @@ mod tests {
             start: "main".to_string(),
             name: "topic".to_string(),
             checkout: true,
+            publish: false,
         });
 
         let _ = app.update(Message::ConfirmBranch);
@@ -8544,6 +8599,7 @@ mod tests {
                 start: "origin/main".to_string(),
                 name: String::new(),
                 checkout: true,
+                publish: false,
             })
         );
     }
@@ -9863,6 +9919,7 @@ mod tests {
                 start: "main".to_string(),
                 name: String::new(),
                 checkout: true,
+                publish: false,
             })
         );
         assert!(!app.session_mut().state.loading);
@@ -9946,6 +10003,7 @@ mod tests {
             start: "feature".to_string(),
             name: "topic".to_string(),
             checkout: true,
+            publish: false,
         });
         let _ = app.update(Message::ConfirmBranch);
         assert!(!app.session_mut().state.loading);
@@ -13748,6 +13806,87 @@ mod tests {
         assert!(app.session().pending_checkout.is_none(), "checkout was unticked");
     }
 
+    /// A worktree on a detached HEAD: no local branch, `origin/main` only, and `remotes`.
+    fn detached_app(remotes: &[&str]) -> GitApp {
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        let session = app.session_mut();
+        session.state.branches = vec![Branch {
+            name: "origin/main".to_string(),
+            is_remote: true,
+            is_head: false,
+            tip: "abc".to_string(),
+            ahead: 0,
+            behind: 0,
+        }];
+        session.state.apply_event(ViewEvent::RemotesUpdated(remotes.iter().map(|name| name.to_string()).collect()));
+        session.state.loading = false;
+        app
+    }
+
+    fn pending_remote(app: &GitApp) -> Option<&str> {
+        app.session().pending_publish.as_ref().map(|pending| pending.remote.as_str())
+    }
+
+    /// Create from HEAD as "topic" with Publish ticked, then let the create and the checkout finish.
+    fn create_and_publish(app: &mut GitApp) -> SessionKey {
+        let key = app.active_key();
+        let _ = app.update(Message::AskCreateBranchFrom("HEAD".to_string()));
+        let _ = app.update(Message::BranchNameChanged("topic".to_string()));
+        let _ = app.update(Message::BranchPublishToggled(true));
+        let _ = app.update(Message::ConfirmBranch);
+        assert_eq!(pending_remote(app), Some("origin"));
+        let _ = app.update(Message::BranchFinished(key.clone(), Ok(())));
+        let _ = app.update(Message::CheckoutFinished(key.clone(), Ok(())));
+        key
+    }
+
+    #[test]
+    fn creating_with_publish_ticked_publishes_after_the_checkout() {
+        let mut app = detached_app(&["origin"]);
+        let _ = create_and_publish(&mut app);
+        assert_eq!(pending_remote(&app), None);
+        assert!(app.session().state.loading, "the publish is running");
+        let running = app.activity.running().expect("running");
+        assert_eq!(running.record.title, "Publish");
+        assert_eq!(running.record.detail, "topic to origin");
+    }
+
+    #[test]
+    fn the_publish_box_needs_the_checkout() {
+        let mut app = detached_app(&["origin"]);
+        let _ = app.update(Message::AskCreateBranchFrom("HEAD".to_string()));
+        let _ = app.update(Message::BranchNameChanged("topic".to_string()));
+        let _ = app.update(Message::BranchPublishToggled(true));
+        let _ = app.update(Message::BranchCheckoutToggled(false));
+        assert!(
+            matches!(app.branch_prompt, Some(BranchPrompt::Create { publish: false, .. })),
+            "unticking Checkout unticks Publish: {:?}",
+            app.branch_prompt
+        );
+        let _ = app.update(Message::ConfirmBranch);
+        assert!(app.session().state.loading, "the create started");
+        assert_eq!(pending_remote(&app), None);
+    }
+
+    #[test]
+    fn a_failed_publish_keeps_the_new_branch_and_says_why() {
+        let mut app = detached_app(&["origin"]);
+        let key = create_and_publish(&mut app);
+        let _ = app.update(Message::PushFinished(key, Err(DomainError::Unknown("rejected".to_string()))));
+        assert!(app.error.as_deref().is_some_and(|error| error.contains("rejected")), "{:?}", app.error);
+        assert!(!app.session().state.loading);
+        assert!(app.activity.running().is_none(), "nothing was rolled back");
+    }
+
+    #[test]
+    fn no_remote_no_publish_box() {
+        let mut app = detached_app(&[]);
+        let _ = app.update(Message::AskCreateBranchFrom("HEAD".to_string()));
+        let _ = app.update(Message::BranchPublishToggled(true));
+        assert!(matches!(app.branch_prompt, Some(BranchPrompt::Create { publish: false, .. })));
+        assert_eq!(app.publish_box_remote(), None);
+    }
+
     #[test]
     fn checking_out_a_remote_creates_the_tracking_branch_first() {
         let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
@@ -13950,7 +14089,7 @@ mod tests {
     #[test]
     fn a_branch_name_prompt_keeps_its_text_when_arrows_are_pressed() {
         let mut app = app_on_a_graph(&["a", "b"]);
-        app.branch_prompt = Some(BranchPrompt::Create { start: "a".into(), name: "feature/typed".into(), checkout: true });
+        app.branch_prompt = Some(BranchPrompt::Create { start: "a".into(), name: "feature/typed".into(), checkout: true, publish: false });
         let _ = app.update(key(ListKeyName::Down, false));
         let _ = app.update(Message::ShellHistory { step: 1, focus: KeyFocus::Nothing });
         match &app.branch_prompt {

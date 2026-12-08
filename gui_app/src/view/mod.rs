@@ -192,7 +192,7 @@ impl GitApp {
         }
         if let Some(prompt) = &self.branch_prompt {
             let current = refs::current_branch_name(&self.session().state.branches);
-            return Some(branch_prompt(prompt, tokens, reading, &current));
+            return Some(branch_prompt(prompt, tokens, reading, &current, self.publish_box_remote()));
         }
         if let Some(prompt) = &self.history_prompt {
             let branches = &self.session().state.branches;

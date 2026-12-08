@@ -134,6 +134,14 @@ impl HistoryLayout {
     }
 }
 
+/// A publish waiting on a create and its checkout: the remote, and the new branch's name
+/// for the activity entry (the branch list is not yet re-read when the publish starts).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PendingPublish {
+    pub(crate) remote: String,
+    pub(crate) branch: String,
+}
+
 /// Everything bound to one open worktree path.
 pub(crate) struct WorktreeSession {
     /// This session's identity; background results are routed by it, never by path alone.
@@ -166,6 +174,8 @@ pub(crate) struct WorktreeSession {
     pub(crate) diff_lines_limit: usize,
     /// After a successful create, check out this local branch name in this session.
     pub(crate) pending_checkout: Option<String>,
+    /// After that checkout, publish the new branch with its upstream set.
+    pub(crate) pending_publish: Option<PendingPublish>,
     /// When true, the history graph shows only commits reachable from this session's HEAD.
     pub(crate) focus_current_branch: bool,
     /// Which Explorer accordion sections are currently collapsed.
@@ -261,6 +271,7 @@ impl WorktreeSession {
             focused_diff_path: None,
             diff_lines_limit: DIFF_LINES_PER_PAGE,
             pending_checkout: None,
+            pending_publish: None,
             focus_current_branch: false,
             explorer_collapsed: ExplorerCollapsed::default(),
             ref_folders_toggled: HashSet::new(),

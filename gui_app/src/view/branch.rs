@@ -10,6 +10,7 @@ pub(super) fn branch_prompt<'a>(
     tokens: DesignTokens,
     reading: Reading,
     current: &str,
+    publish_remote: Option<&str>,
 ) -> Element<'a, Message> {
     let (title, body, confirm_label, confirm_enabled, detail, field) = match prompt {
         BranchPrompt::Create { start, name, .. } => (
@@ -80,7 +81,7 @@ pub(super) fn branch_prompt<'a>(
                 .style(field_style(tokens)),
         );
     }
-    if let BranchPrompt::Create { checkout, .. } = prompt {
+    if let BranchPrompt::Create { checkout, publish, .. } = prompt {
         card = card.push(
             checkbox("Checkout branch", *checkout)
                 .on_toggle(Message::BranchCheckoutToggled)
@@ -88,6 +89,16 @@ pub(super) fn branch_prompt<'a>(
                 .text_size(reading.size)
                 .font(reading.font),
         );
+        // Publishing pushes HEAD, which is the new branch only once it is checked out.
+        if let (Some(remote), true) = (publish_remote, *checkout) {
+            card = card.push(
+                checkbox(format!("Publish to {remote}"), *publish)
+                    .on_toggle(Message::BranchPublishToggled)
+                    .size(reading.size)
+                    .text_size(reading.size)
+                    .font(reading.font),
+            );
+        }
     }
     let mut buttons = row![accent_button(
         confirm_label,
