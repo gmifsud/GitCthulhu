@@ -1018,11 +1018,14 @@ impl GitRepository for GitoxideAdapter {
                 .status
                 .success();
                 if has_parent {
+                    // The rename pairing `commit_patch`'s `git show` makes: porcelain `diff`
+                    // follows `diff.renames` as `show` does (plumbing `diff-tree` ignores it),
+                    // so the left side is the file the patch's hunks were taken against.
                     let listing = command::git_output(
                         &self.repo_path,
-                        &["diff-tree", "-r", "-M", "-z", "--name-status", "--no-commit-id", &parent, id],
+                        &["diff", "-z", "--name-status", &parent, id],
                     )?;
-                    require_listing(&listing, "diff-tree")?;
+                    require_listing(&listing, "diff")?;
                     let old = old_path_in(&listing.stdout, path);
                     require_safe_path(&old)?;
                     (self.side(Some(&parent), &old)?, self.side(Some(id), path)?)
@@ -1038,20 +1041,15 @@ impl GitRepository for GitoxideAdapter {
                         (self.side(None, path)?, self.disk_bytes(path)?)
                     }
                     FileDisposition::Staged => {
-                        let listing = command::git_output(
-                            &self.repo_path,
-                            &["diff", "--cached", "-M", "-z", "--name-status"],
-                        )?;
-                        require_listing(&listing, "diff --cached")?;
-                        let old = old_path_in(&listing.stdout, path);
-                        require_safe_path(&old)?;
+                        // `file_patch` limits `diff --cached` to `path`, which never pairs a
+                        // rename: its hunks are against `HEAD:<path>` (empty for a new name).
                         let unborn = !command::git_output(
                             &self.repo_path,
                             &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
                         )?
                         .status
                         .success();
-                        let left = if unborn { Some(Vec::new()) } else { self.side(Some("HEAD"), &old)? };
+                        let left = if unborn { Some(Vec::new()) } else { self.side(Some("HEAD"), path)? };
                         (left, self.side(None, path)?)
                     }
                 }
@@ -1507,7 +1505,8 @@ const BINARY_SNIFF: usize = 8_000;
 impl GitoxideAdapter {
     /// One side of a diff through the checkout filters: `<revision>:<path>`, or the index
     /// (`None`). A path that is not there reads as empty; anything else that stops git reading
-    /// it (an unmerged index entry, a bad object, a failing filter) is an error.
+    /// it (an unmerged index entry, a bad object, a failing filter) is an error. `None` means the
+    /// blob is over the size limit, and was not read.
     fn side(&self, revision: Option<&str>, path: &str) -> Result<Option<Vec<u8>>, DomainError> {
         let present = match revision {
             Some(revision) => {
@@ -1538,6 +1537,17 @@ impl GitoxideAdapter {
             return Ok(Some(Vec::new()));
         }
         let spec = format!("{}:{path}", revision.unwrap_or(""));
+        // Its size first: a blob over the limit is never read into memory. The filters can still
+        // grow a smaller one past it, which `diff_texts` checks once read.
+        let size = command::git_output(&self.repo_path, &["cat-file", "-s", &spec])?;
+        require_listing(&size, "cat-file -s")?;
+        let size: u64 = String::from_utf8_lossy(&size.stdout)
+            .trim()
+            .parse()
+            .map_err(|_| DomainError::Unknown(format!("git cat-file -s gave no size for {spec}")))?;
+        if size > MAX_DIFF_SIDE as u64 {
+            return Ok(None);
+        }
         let output = command::git_output(&self.repo_path, &["cat-file", "--filters", &spec])?;
         require_listing(&output, "cat-file")?;
         Ok(Some(output.stdout))

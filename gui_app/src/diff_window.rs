@@ -140,6 +140,14 @@ impl DiffWindowState {
         *last = Some(message);
     }
 
+    /// A request on the diff on show went to git: no later request acts on what it was built
+    /// from, since the hunk it named may be applied already. The next `show` sets it again.
+    pub(crate) fn spend(&mut self) {
+        if let Self::On { basis, .. } = self {
+            *basis = None;
+        }
+    }
+
     /// Say `text` on the window's status line, about the diff it shows.
     pub(crate) fn say(&self, text: &str) {
         if let Self::On { outbox, seq, .. } = self {

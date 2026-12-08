@@ -1847,14 +1847,25 @@ impl GitApp {
             self.diff_window.say(STALE);
             return Task::none();
         };
-        if self.active_session().is_some_and(|session| session.state.loading) {
+        // A load's changes, or the patch, still on their way may be about to replace what is
+        // shown: wait for them, as for any git action.
+        if self
+            .active_session()
+            .is_some_and(|session| session.state.loading || session.changes_pending || session.patch_pending)
+        {
             self.diff_window.say(crate::tracking::BUSY_REASON);
             return Task::none();
         }
         if !hunks.get(index).is_some_and(|hunk| hunk.actions.contains(&action)) {
             return Task::none();
         }
-        self.edit_hunk(path, index, action == HunkAction::Stage)
+        let edit = self.edit_hunk(path, index, action == HunkAction::Stage);
+        // It ran: the hunks shown may be applied already, so a second request on this show is
+        // stale, even after the reload's graph ends `loading` with the patches not yet read.
+        if self.active_session().is_some_and(|session| session.state.loading) {
+            self.diff_window.spend();
+        }
+        edit
     }
 
     /// Show the Diff window the active tab's selection: read its two texts in the background,
@@ -4236,7 +4247,14 @@ impl GitApp {
             Message::IgnoreFinished(path, result) => self.finish_reload(&path, result),
             Message::StageHunk { path, index } => self.edit_hunk(path, index, true),
             Message::DiscardHunk { path, index } => self.edit_hunk(path, index, false),
-            Message::HunkFinished(path, result) => self.finish_reload(&path, result),
+            Message::HunkFinished(path, result) => {
+                let failed = result.is_err();
+                let reload = self.finish_reload(&path, result);
+                // A window request spends the diff it was made on. One that failed changed
+                // nothing and reloads nothing: read the diff again, so it can be tried again.
+                let again = if failed { self.follow_selection() } else { Task::none() };
+                Task::batch([reload, again])
+            }
             Message::StashPush => self.update(Message::AskStash(Vec::new())),
             Message::AskStash(paths) => {
                 self.stash_prompt = Some(StashPrompt { message: String::new(), include_untracked: false, paths });
@@ -15202,6 +15220,77 @@ mod diff_window_tests {
         let status = ToWindow::Status { seq: 2, text: crate::tracking::BUSY_REASON.into() };
         assert!(sent_once(&window, &status).contains(&status));
         assert!(app.activity.running().is_none(), "nothing ran");
+    }
+
+    #[test]
+    fn a_second_request_after_the_hunk_ran_is_stale() {
+        let (mut app, window) = on_with(FakeGitRepository::ok());
+        let repository = app.repository_root().expect("open");
+        // Changed on disk, so the reload's graph keeps the file selected.
+        app.session_mut().state.current_status = Some(core_domain::RepoStatus {
+            staged_files: vec![],
+            unstaged_files: vec!["a.txt".into()],
+            untracked_files: vec![],
+            tracking: None,
+            head_commit_id: None,
+            kinds: Default::default(),
+            operation: None,
+            conflicted_files: vec![],
+        });
+        select(&mut app, file("a.txt", FileDisposition::Unstaged), vec![patch("a.txt", &["@@ -1 +1 @@"])]);
+        let _ = app.update(request(2, 0, HunkAction::Stage));
+        assert!(app.session().state.loading, "the stage runs");
+        let key = app.session().key();
+        let _ = app.update(Message::HunkFinished(key.clone(), Ok(())));
+        // The reload it starts: the graph lands first and ends `loading`; the changes, and so the
+        // patches the window's hunks came from, are still on their way.
+        let _ = app.update(Message::RefreshSession(key.clone()));
+        let graph = crate::jobs::load_part(&FakeGitRepository::ok(), crate::jobs::LoadPart::Graph, 100, "");
+        let _ = app.update(Message::RepositoryLoaded(key, graph));
+        assert!(!app.session().state.loading, "the graph ended the load");
+        assert_eq!(app.session().selection, Some(file("a.txt", FileDisposition::Unstaged)), "still on the file");
+        assert_eq!(shown(&app).0, 2, "no new show yet");
+
+        let _ = app.update(request(2, 0, HunkAction::Stage));
+        assert!(!app.session().state.loading, "the hunk already staged was sent again");
+        assert_eq!(app.activity.for_repository(&repository).len(), 1, "one Stage hunk in Activity");
+        let status = ToWindow::Status { seq: 2, text: "The diff changed: try again".into() };
+        assert!(sent_once(&window, &status).contains(&status));
+    }
+
+    #[test]
+    fn a_hunk_edit_that_failed_can_be_tried_again() {
+        let (mut app, _window) = on_with(FakeGitRepository::ok());
+        select(&mut app, file("a.txt", FileDisposition::Unstaged), vec![patch("a.txt", &["@@ -1 +1 @@"])]);
+        let _ = app.update(request(2, 0, HunkAction::Stage));
+        let key = app.session().key();
+        // Nothing changed, so no reload: the window's diff is read again to act on.
+        let generation = app.diff_texts_generation;
+        let _ = app.update(Message::HunkFinished(key, Err(DomainError::Unknown("patch does not apply".into()))));
+        assert_ne!(app.diff_texts_generation, generation, "the texts are read again");
+        finish_texts(&mut app);
+        assert_eq!(shown(&app).0, 2, "the same diff, not sent again");
+        let _ = app.update(request(2, 0, HunkAction::Stage));
+        assert!(app.session().state.loading, "the second try runs");
+    }
+
+    #[test]
+    fn a_request_while_the_changes_are_read_is_refused_aloud() {
+        let (mut app, window) = on_with(FakeGitRepository::ok());
+        select(&mut app, file("a.txt", FileDisposition::Unstaged), vec![patch("a.txt", &["@@ -1 +1 @@"])]);
+        let busy = ToWindow::Status { seq: 2, text: crate::tracking::BUSY_REASON.into() };
+        for pending in [|session: &mut WorktreeSession| session.changes_pending = true, |session: &mut WorktreeSession| {
+            session.patch_pending = true
+        }] {
+            pending(app.session_mut());
+            let _ = app.update(request(2, 0, HunkAction::Stage));
+            assert!(!app.session().state.loading, "nothing runs while what is shown is being read again");
+            assert!(app.activity.running().is_none());
+            assert!(sent_once(&window, &busy).contains(&busy));
+            window.sent.lock().expect("unpoisoned").clear();
+            app.session_mut().changes_pending = false;
+            app.session_mut().patch_pending = false;
+        }
     }
 
     #[test]

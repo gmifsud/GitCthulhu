@@ -2999,6 +2999,84 @@ fn diff_texts_cover_new_deleted_and_renamed() {
     assert_eq!(text_of(from_root), (String::new(), "one\ntwo\nthree\nfour\nfive\n".to_string()));
 }
 
+/// `left` with `patch`'s hunks applied, line for line, as the window aligns them: `None` when a
+/// hunk's removed or context lines are not the left text's at its old range.
+fn apply_hunks(left: &str, patch: &Patch) -> Option<Vec<String>> {
+    let left: Vec<&str> = left.lines().collect();
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    for hunk in &patch.hunks {
+        let ranges = hunk.ranges()?;
+        // A range of no lines names the line before it.
+        let start = if ranges.old_lines == 0 { ranges.old_start as usize } else { ranges.old_start as usize - 1 };
+        if start < at || start > left.len() {
+            return None;
+        }
+        out.extend(left[at..start].iter().map(|line| line.to_string()));
+        at = start;
+        for line in &hunk.lines {
+            match line.kind {
+                core_domain::DiffLineKind::Added => out.push(line.text.clone()),
+                kind => {
+                    if left.get(at) != Some(&line.text.as_str()) {
+                        return None;
+                    }
+                    at += 1;
+                    if kind == core_domain::DiffLineKind::Context {
+                        out.push(line.text.clone());
+                    }
+                }
+            }
+        }
+    }
+    out.extend(left[at..].iter().map(|line| line.to_string()));
+    Some(out)
+}
+
+/// The window's two texts and the Diff pane's patch for the same file agree: the hunks turn
+/// the left text into the right one.
+fn assert_texts_fit_patch(texts: core_domain::DiffTexts, patch: &Patch) {
+    let (left, right) = text_of(texts);
+    let right: Vec<String> = right.lines().map(str::to_string).collect();
+    assert_eq!(apply_hunks(&left, patch), Some(right), "{patch:?} on {left:?}");
+}
+
+#[test]
+fn diff_texts_of_a_staged_rename_fit_its_patch() {
+    let repo = TestRepo::new();
+    let dir = repo.workdir().to_path_buf();
+    commit_file(&dir, "a.txt", "one\ntwo\nthree\nfour\nfive\n", "first");
+    git_in(&dir, &["mv", "a.txt", "b.txt"]);
+    std::fs::write(dir.join("b.txt"), "one\ntwo\nTHREE\nfour\nfive\n").unwrap();
+    git_in(&dir, &["add", "b.txt"]);
+    let adapter = repo.adapter();
+
+    let patch = adapter.file_patch("b.txt", FileDisposition::Staged).unwrap();
+    let texts = adapter.diff_texts(&file_source("b.txt", FileDisposition::Staged)).unwrap();
+    assert_texts_fit_patch(texts, &patch);
+}
+
+#[test]
+fn diff_texts_of_a_committed_rename_fit_its_patch_whatever_diff_renames_says() {
+    let repo = TestRepo::new();
+    let dir = repo.workdir().to_path_buf();
+    commit_file(&dir, "a.txt", "one\ntwo\nthree\nfour\nfive\n", "first");
+    git_in(&dir, &["mv", "a.txt", "b.txt"]);
+    std::fs::write(dir.join("b.txt"), "one\ntwo\nTHREE\nfour\nfive\n").unwrap();
+    git_in(&dir, &["add", "b.txt"]);
+    git_in(&dir, &["-c", "commit.gpgsign=false", "commit", "-m", "rename"]);
+    let id = head_id_text(&dir);
+    let adapter = repo.adapter();
+
+    for renames in ["true", "false", "copies"] {
+        git_in(&dir, &["config", "diff.renames", renames]);
+        let patches = adapter.commit_patch(&id).unwrap();
+        let patch = patches.iter().find(|patch| patch.path == "b.txt").expect("b.txt in the commit");
+        let texts = adapter.diff_texts(&commit_source(&id, "b.txt")).unwrap();
+        assert_texts_fit_patch(texts, patch);
+    }
+}
+
 #[test]
 fn diff_texts_reads_index_and_disk() {
     let repo = TestRepo::new();
@@ -3031,6 +3109,25 @@ fn diff_texts_says_binary_and_too_large() {
     assert_eq!(binary, core_domain::DiffTexts::Binary);
     let big = adapter.diff_texts(&file_source("big.txt", FileDisposition::Untracked)).unwrap();
     assert_eq!(big, core_domain::DiffTexts::TooLarge);
+}
+
+#[test]
+fn a_committed_blob_over_the_limit_is_too_large_without_being_read() {
+    let repo = TestRepo::new();
+    let dir = repo.workdir().to_path_buf();
+    commit_file(&dir, "a.txt", "text\n", "first");
+    std::fs::write(dir.join("big.txt"), vec![b'x'; 4 * 1024 * 1024 + 1]).unwrap();
+    git_in(&dir, &["add", "big.txt"]);
+    git_in(&dir, &["-c", "commit.gpgsign=false", "commit", "-m", "big"]);
+    let id = head_id_text(&dir);
+    let adapter = repo.adapter();
+
+    let big = adapter.diff_texts(&commit_source(&id, "big.txt")).unwrap();
+    assert_eq!(big, core_domain::DiffTexts::TooLarge);
+    // Its size is asked first: the side comes back as over the limit, not as its bytes.
+    assert!(adapter.side(Some(&id), "big.txt").unwrap().is_none(), "the commit's blob was read");
+    assert!(adapter.side(None, "big.txt").unwrap().is_none(), "the index's blob was read");
+    assert_eq!(adapter.side(Some(&id), "a.txt").unwrap(), Some(b"text\n".to_vec()));
 }
 
 #[test]
