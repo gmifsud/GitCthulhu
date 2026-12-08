@@ -91,6 +91,18 @@ public sealed class ProgramTests
         Assert.Equal(before, File.ReadAllBytes(call.Merged));
     }
 
+    [Fact]
+    public async Task DiffWindowPreparesTheWindowAndWritesNothing()
+    {
+        var (prepared, output, err) = await PrepareAsync("diff-window");
+
+        Assert.True(prepared.DiffWindow);
+        Assert.Null(prepared.ExitCode);
+        Assert.Null(prepared.Session);
+        Assert.Empty(output);   // hello is the window's first line, written by Main
+        Assert.Empty(err);
+    }
+
     private sealed class FakeGit(Func<GitResult> respond) : IGitRunner
     {
         public Task<GitResult> RunAsync(GitInvocation invocation, CancellationToken cancellationToken) => Task.FromResult(respond());

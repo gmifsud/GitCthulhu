@@ -3,9 +3,11 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Media;
+using Avalonia.VisualTree;
 using AvaloniaEdit;
 using AvaloniaEdit.Document;
 using AvaloniaEdit.Rendering;
+using AvaloniaEdit.Search;
 using Resolve.Core.Resolution;
 
 namespace Resolve.App.Editor;
@@ -228,10 +230,14 @@ public sealed class AvaloniaEditSurface : IEditorSurface
         _editor.CaretOffset = Math.Min(caret, text.Length);
     }
 
-    /// <summary>Enter inserts the configured line ending; AvaloniaEdit would insert the document's own default.</summary>
+    /// <summary>
+    /// Enter inserts the configured line ending; AvaloniaEdit would insert the document's own default. Enter in the
+    /// search panel (which lives inside the editor) is the panel's own: it finds the next match.
+    /// </summary>
     private void OnKeyDown(object? sender, KeyEventArgs e)
     {
-        if (e.Key is not (Key.Enter or Key.Return) || e.KeyModifiers != KeyModifiers.None)
+        if (e.Key is not (Key.Enter or Key.Return) || e.KeyModifiers != KeyModifiers.None
+            || (e.Source as Visual)?.FindAncestorOfType<SearchPanel>(includeSelf: true) is not null)
         {
             return;
         }

@@ -1,9 +1,11 @@
 using System.ComponentModel;
+using System.Text;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Resolve.App.Shell;
 using Resolve.Core.Cli;
+using Resolve.Core.DiffWindow;
 using Resolve.Core.Git;
 using Resolve.Core.Persistence;
 using Resolve.Core.Session;
@@ -45,8 +47,7 @@ internal static class Program
                 await stdout.WriteLineAsync(version.Text);
                 return new Prepared(0, null, false);
             case ParseOutcome.DiffWindow:
-                // The window itself arrives with a later task; until then the command exits as a usage error.
-                return new Prepared((int)ExitCode.Usage, null, true);
+                return new Prepared(null, null, true);
             case ParseOutcome.Parsed parsed:
                 return await OpenAsync(parsed.Arguments, stderr, runner);
             default:
@@ -80,6 +81,10 @@ internal static class Program
         try
         {
             var prepared = PrepareAsync(args, Console.Out, Console.Error).GetAwaiter().GetResult();
+            if (prepared.DiffWindow)
+            {
+                return RunDiffWindow(args);
+            }
             return prepared.ExitCode ?? RunWindow(prepared.Session!, session => Show(args, session), Console.Error);
         }
 #pragma warning disable CA1031 // Last net: git must see a defined exit code, never an unhandled-exception code.
@@ -107,6 +112,38 @@ internal static class Program
         lifetime.MainWindow = window;
         lifetime.Start(args);
         return window.Result;
+    }
+
+    /// <summary>
+    /// <c>diff-window</c>: says hello on stdout, then runs the window until GitCthulhu or the user closes it (exit 0).
+    /// stdout carries protocol lines only, so the console's own writer is pointed at stderr for anything else that writes
+    /// there; both pipes are UTF-8 whatever the console's code page.
+    /// </summary>
+    private static int RunDiffWindow(string[] args)
+    {
+        var utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+        using var output = new StreamWriter(Console.OpenStandardOutput(), utf8) { AutoFlush = false };
+#pragma warning disable CA2000 // Never disposed: the reading thread may still be blocked in it when the window closes, and the process ends next.
+        var input = new StreamReader(Console.OpenStandardInput(), utf8, detectEncodingFromByteOrderMarks: false);
+#pragma warning restore CA2000
+        Console.SetOut(Console.Error);
+        // The first line, before anything else can write: GitCthulhu checks the protocol version.
+        output.Write(Protocol.Hello());
+        output.Write('\n');
+        output.Flush();
+
+        var lifetime = new ClassicDesktopStyleApplicationLifetime
+        {
+            Args = args,
+            ShutdownMode = ShutdownMode.OnMainWindowClose,
+        };
+        BuildAvaloniaApp().SetupWithLifetime(lifetime);
+
+        DiffWindow? window = null;
+        window = new DiffWindow(input, output, message => ConfirmDialog.ShowAsync(window!, message), Console.Error);
+        lifetime.MainWindow = window;
+        lifetime.Start(args);
+        return 0;
     }
 
     private static async Task<Prepared> OpenAsync(MergeToolArguments arguments, TextWriter stderr, IGitRunner runner)

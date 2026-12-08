@@ -1,0 +1,342 @@
+using System.Diagnostics;
+using System.Text.Json;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Headless.XUnit;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using AvaloniaEdit;
+using Resolve.App.Editor;
+using Resolve.App.Shell;
+using Resolve.App.Tests.Support;
+
+namespace Resolve.App.Tests;
+
+public sealed class DiffWindowTests
+{
+    private static readonly string[] StageOnly = ["stage"];
+
+    private static readonly JsonSerializerOptions Snake = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
+
+    /// <summary>A show line as GitCthulhu writes it: one hunk changing line 2 ("b" to "B"), offering <paramref name="actions"/>.</summary>
+    private static string ShowLine(
+        long seq = 7,
+        string path = "src/file.txt",
+        string left = "a\nb\nc\n",
+        string right = "a\nB\nc\n",
+        string[]? actions = null,
+        string[]? files = null,
+        object[]? hunks = null,
+        string repository = "D:\\work\\repo") =>
+        JsonSerializer.Serialize(
+            new
+            {
+                Type = "show",
+                Seq = seq,
+                Repository = repository,
+                Path = path,
+                LeftLabel = "Index",
+                RightLabel = "Working tree",
+                LeftText = left,
+                RightText = right,
+                Hunks = hunks ?? [Hunk(2, 1, 2, 1, actions ?? ["stage", "discard"])],
+                Files = files ?? [path],
+            },
+            Snake);
+
+    private static object Hunk(int oldStart, int oldLines, int newStart, int newLines, string[] actions) =>
+        new { OldStart = oldStart, OldLines = oldLines, NewStart = newStart, NewLines = newLines, Actions = actions };
+
+    private static DiffWindow Open(TextReader input, TextWriter output, Func<string, Task<bool>>? confirm = null)
+    {
+        var window = new DiffWindow(input, output, confirm ?? (_ => Task.FromResult(true)), TextWriter.Null) { Width = 1000, Height = 600 };
+        window.Show();
+        window.UpdateLayout();
+        return window;
+    }
+
+    /// <summary>Runs the UI thread's jobs until <paramref name="done"/> holds: the link posts from its own thread.</summary>
+    private static void Pump(Func<bool> done)
+    {
+        var clock = Stopwatch.StartNew();
+        while (!done())
+        {
+            Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), "Timed out waiting for the diff window.");
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(1);
+        }
+        Dispatcher.UIThread.RunJobs();
+    }
+
+    /// <summary>A window showing <paramref name="lines"/>, whose input then stays open until the reader is disposed.</summary>
+    private static (DiffWindow Window, OpenReader Input) Showing(StringWriter output, Func<string, Task<bool>>? confirm, params string[] lines)
+    {
+        var input = new OpenReader(lines);
+        var window = Open(input, output, confirm);
+        Pump(() => window.View is not null);
+        window.UpdateLayout();
+        Dispatcher.UIThread.RunJobs();
+        return (window, input);
+    }
+
+    private static List<Button> VisibleButtons(Control root) =>
+        [.. root.GetVisualDescendants().OfType<Button>().Where(button => button.IsEffectivelyVisible && button.Content is string)];
+
+    private static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+    [AvaloniaFact]
+    public void AShowLoadsTheView()
+    {
+        using var output = new StringWriter();
+        var window = Open(new StringReader(ShowLine() + "\n"), output);
+
+        Pump(() => window.View is not null);
+
+        Assert.Equal("repo — src/file.txt", window.Title);
+        Assert.Equal("a\nb\nc\n", ((AvaloniaEditSurface)window.View!.Left).Text);
+        Assert.Equal("a\nB\nc\n", ((AvaloniaEditSurface)window.View.Right).Text);
+        Assert.False(window.FileList.IsVisible);
+        Assert.False(window.ShowActivated);
+        Assert.Equal(string.Empty, output.ToString());
+    }
+
+    [AvaloniaFact]
+    public void EndOfInputCloses()
+    {
+        using var output = new StringWriter();
+        var window = Open(new StringReader(string.Empty), output);
+        var closed = false;
+        window.Closed += (_, _) => closed = true;
+
+        Pump(() => closed);
+
+        // GitCthulhu closed the pipe itself: nothing is written back.
+        Assert.Equal(string.Empty, output.ToString());
+    }
+
+    [AvaloniaFact]
+    public async Task DiscardAsksThenSends()
+    {
+        foreach (var answer in new[] { true, false })
+        {
+            using var output = new StringWriter();
+            List<string> asked = [];
+            var (window, input) = Showing(output, MergeWindows.Answering(answer, asked), ShowLine());
+            using (input)
+            {
+                Click(VisibleButtons(window.View!).Single(button => (string)button.Content! == "Discard hunk"));
+                await Task.Yield();
+                Dispatcher.UIThread.RunJobs();
+
+                Assert.Equal(["Discard this hunk from src/file.txt? This cannot be undone."], asked);
+                Assert.Equal(answer ? "{\"type\":\"request\",\"seq\":7,\"hunk\":0,\"action\":\"discard\"}\n" : string.Empty, output.ToString());
+                window.Close();
+            }
+        }
+    }
+
+    [AvaloniaFact]
+    public void PickingAFileSends()
+    {
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, ShowLine(path: "a.txt", files: ["a.txt", "b.txt", "c.txt"]));
+        using (input)
+        {
+            Assert.True(window.FileList.IsVisible);
+            Assert.Equal("a.txt", window.FileList.SelectedItem);
+            Assert.Equal(string.Empty, output.ToString());   // showing a file never asks for it
+
+            window.FileList.SelectedItem = "c.txt";
+
+            Assert.Equal("{\"type\":\"pick_file\",\"seq\":7,\"path\":\"c.txt\"}\n", output.ToString());
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void UnstageNeedsNoConfirmation()
+    {
+        using var output = new StringWriter();
+        List<string> asked = [];
+        var (window, input) = Showing(output, MergeWindows.Answering(true, asked), ShowLine(seq: 9, actions: ["unstage"]));
+        using (input)
+        {
+            Assert.Equal(["Unstage hunk"], VisibleButtons(window.View!).Select(button => (string)button.Content!));
+            window.View!.Right.MoveCaretToLine(1);
+
+            // Alt+S stages or unstages, whichever the hunk at the caret offers.
+            window.KeyPressQwerty(PhysicalKey.S, Keys.Exit);
+            window.KeyReleaseQwerty(PhysicalKey.S, Keys.Exit);
+
+            Assert.Empty(asked);
+            Assert.Equal("{\"type\":\"request\",\"seq\":9,\"hunk\":0,\"action\":\"unstage\"}\n", output.ToString());
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void EnterInTheSearchBoxIsNotSwallowed()
+    {
+        using var output = new StringWriter();
+        const string text = "needle one\nhay\nneedle two\nhay\n";
+        var (window, input) = Showing(output, null, ShowLine(left: text, right: text, files: ["src/file.txt"]));
+        using (input)
+        {
+            var editor = (TextEditor)window.View!.Right.View;
+            ((AvaloniaEditSurface)window.View.Right).Focus();
+
+            // Ctrl+F (Cmd+F on macOS) opens AvaloniaEdit's own search panel.
+            window.KeyPressQwerty(PhysicalKey.F, Keys.Command);
+            window.KeyReleaseQwerty(PhysicalKey.F, Keys.Command);
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(editor.SearchPanel.IsOpened);
+
+            editor.SearchPanel.SearchPattern = "needle";
+            Dispatcher.UIThread.RunJobs();
+            var first = editor.SelectionStart;
+
+            window.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+            window.KeyReleaseQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+            Dispatcher.UIThread.RunJobs();
+
+            // Enter in the search box finds the next match instead of being eaten by the pane.
+            Assert.NotEqual(first, editor.SelectionStart);
+            Assert.Equal("needle", editor.SelectedText);
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void TheUserClosingSaysClosed()
+    {
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, ShowLine());
+        using (input)
+        {
+            window.Close();
+
+            Assert.Equal("{\"type\":\"closed\"}\n", output.ToString());
+        }
+    }
+
+    [AvaloniaFact]
+    public void KeysWalkTheHunksAndTheFiles()
+    {
+        using var output = new StringWriter();
+        var show = ShowLine(
+            seq: 3,
+            path: "b.txt",
+            left: "1\n2\n3\n4\n5\n6\n7\n8\n",
+            right: "1\nTWO\n3\n4\n5\n6\nSEVEN\n8\n",
+            files: ["a.txt", "b.txt"],
+            hunks: [Hunk(2, 1, 2, 1, StageOnly), Hunk(7, 1, 7, 1, StageOnly)],
+            repository: "/home/me/repo/");
+        var (window, input) = Showing(output, null, show);
+        using (input)
+        {
+            Assert.Equal("repo — b.txt", window.Title);
+            var right = window.View!.Right;
+            right.MoveCaretToLine(0);
+
+            void Press(PhysicalKey key, RawInputModifiers modifiers = RawInputModifiers.None)
+            {
+                window.KeyPressQwerty(key, modifiers);
+                window.KeyReleaseQwerty(key, modifiers);
+            }
+
+            Press(PhysicalKey.F7);
+            Assert.Equal(1, right.CaretLine);
+            Press(PhysicalKey.F7);
+            Assert.Equal(6, right.CaretLine);
+            Press(PhysicalKey.F7);                              // past the last hunk, wrap
+            Assert.Equal(1, right.CaretLine);
+            Press(PhysicalKey.F7, RawInputModifiers.Shift);     // before the first, wrap
+            Assert.Equal(6, right.CaretLine);
+
+            Press(PhysicalKey.F8);                              // past the last file, wrap
+            Assert.Equal("{\"type\":\"pick_file\",\"seq\":3,\"path\":\"a.txt\"}\n", output.ToString());
+            window.Close();
+        }
+    }
+
+    [Fact]
+    public void DiffKeysFollowEachPlatformsConventions()
+    {
+        Assert.Equal(DiffCommand.StageOrUnstage, Keymap.ForDiff(Key.S, KeyModifiers.Alt, KeyStyle.Standard));
+        Assert.Equal(DiffCommand.Discard, Keymap.ForDiff(Key.D, KeyModifiers.Alt, KeyStyle.Standard));
+        Assert.Equal(DiffCommand.PreviousFile, Keymap.ForDiff(Key.F8, KeyModifiers.Shift, KeyStyle.Standard));
+        Assert.Null(Keymap.ForDiff(Key.S, KeyModifiers.Control, KeyStyle.Standard));
+
+        // macOS: Cmd+Option for the Alt chords; Option+letter alone is typing.
+        Assert.Equal(DiffCommand.StageOrUnstage, Keymap.ForDiff(Key.S, KeyModifiers.Meta | KeyModifiers.Alt, KeyStyle.Mac));
+        Assert.Equal(DiffCommand.Discard, Keymap.ForDiff(Key.D, KeyModifiers.Meta | KeyModifiers.Alt, KeyStyle.Mac));
+        Assert.Null(Keymap.ForDiff(Key.S, KeyModifiers.Alt, KeyStyle.Mac));
+        Assert.Equal(DiffCommand.PreviousHunk, Keymap.ForDiff(Key.F7, KeyModifiers.Shift, KeyStyle.Mac));
+    }
+
+    [AvaloniaFact]
+    public void StatusAndPlaceholderShowTheirText()
+    {
+        using var output = new StringWriter();
+        var status = JsonSerializer.Serialize(new { Type = "status", Seq = 7, Text = "The diff changed: try again" }, Snake);
+        var placeholder = JsonSerializer.Serialize(new { Type = "placeholder", Seq = 8, Text = "Binary file: no text diff." }, Snake);
+        var input = new OpenReader([ShowLine(), "not json", status, placeholder]);
+        using (input)
+        {
+            var window = Open(input, output);
+
+            Pump(() => window.PlaceholderText.IsVisible);
+
+            Assert.Equal("Binary file: no text diff.", window.PlaceholderText.Text);
+            Assert.False(window.View!.IsVisible);
+            Assert.False(window.FileList.IsVisible);
+            Assert.Equal(string.Empty, window.StatusLine.Text);   // a new diff drops the old one's status
+            Assert.True(window.IsVisible);                        // a malformed line never closes the window
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void AStatusShowsUntilTheNextDiff()
+    {
+        using var output = new StringWriter();
+        var status = JsonSerializer.Serialize(new { Type = "status", Seq = 7, Text = "The diff changed: try again" }, Snake);
+        var (window, input) = Showing(output, null, ShowLine(), status);
+        using (input)
+        {
+            Pump(() => window.StatusLine.Text == "The diff changed: try again");
+            window.Close();
+        }
+    }
+
+    /// <summary>Hands out its lines, then blocks as an open pipe would until disposed, when it ends.</summary>
+    private sealed class OpenReader(IEnumerable<string> lines) : TextReader
+    {
+        private readonly Queue<string> _lines = new(lines);
+        private readonly TaskCompletionSource _ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override string? ReadLine()
+        {
+            lock (_lines)
+            {
+                if (_lines.TryDequeue(out var line))
+                {
+                    return line;
+                }
+            }
+            _ended.Task.Wait();
+            return null;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _ended.TrySetResult();
+            }
+            base.Dispose(disposing);
+        }
+    }
+}

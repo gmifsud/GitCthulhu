@@ -112,6 +112,12 @@ public sealed class TwoPaneView : Grid
         return line < range.End || (range.IsEmpty && line == Anchor(index)) ? index : -1;
     }
 
+    /// <summary>The hunks on show: none while <see cref="Note"/> is set.</summary>
+    internal int HunkCount => _blocks.Length;
+
+    /// <summary>The right pane's line where hunk <paramref name="index"/> sits (where <see cref="GoToHunk"/> puts the caret).</summary>
+    internal int HunkLine(int index) => Anchor(index);
+
     /// <summary>Puts the right pane's caret on the hunk's first line and scrolls it into view; does nothing for an index that is not a hunk on show.</summary>
     public void GoToHunk(int index)
     {

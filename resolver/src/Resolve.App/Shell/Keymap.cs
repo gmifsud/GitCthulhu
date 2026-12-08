@@ -25,6 +25,18 @@ public enum WindowCommand
     Cancel,
 }
 
+/// <summary>What a key press asks the diff window to do.</summary>
+public enum DiffCommand
+{
+    NextHunk,
+    PreviousHunk,
+    NextFile,
+    PreviousFile,
+    /// <summary>Stage or unstage the hunk at the caret, whichever it offers.</summary>
+    StageOrUnstage,
+    Discard,
+}
+
 /// <summary>Which keyboard conventions the window follows.</summary>
 public enum KeyStyle
 {
@@ -67,6 +79,23 @@ public static class Keymap
         return Standard(key, modifiers);
     }
 
+    /// <summary>The diff window's command for a key in the window's own conventions (<see cref="Current"/>).</summary>
+    public static DiffCommand? ForDiff(Key key, KeyModifiers modifiers) => ForDiff(key, modifiers, Current);
+
+    /// <summary>
+    /// The diff window's command for a key under <paramref name="style"/>, with the same macOS reading as
+    /// <see cref="For(Key, KeyModifiers, KeyStyle)"/>: Alt+S is Cmd+Option+S there. Ctrl+F is AvaloniaEdit's own.
+    /// </summary>
+    public static DiffCommand? ForDiff(Key key, KeyModifiers modifiers, KeyStyle style)
+    {
+        if (style == KeyStyle.Mac)
+        {
+            var standard = AsStandard(modifiers);
+            return standard is { } translated ? Diff(key, translated) : null;
+        }
+        return Diff(key, modifiers);
+    }
+
     private static KeyModifiers? AsStandard(KeyModifiers mac)
     {
         const KeyModifiers command = KeyModifiers.Meta;
@@ -106,6 +135,17 @@ public static class Keymap
         (Key.S, KeyModifiers.Alt) => WindowCommand.SaveAndExit,      // ruling R29: the footer's access keys
         (Key.U, KeyModifiers.Alt) => WindowCommand.ExitUnresolved,
         (Key.C, KeyModifiers.Alt) => WindowCommand.Cancel,
+        _ => null,
+    };
+
+    private static DiffCommand? Diff(Key key, KeyModifiers modifiers) => (key, modifiers) switch
+    {
+        (Key.F7, KeyModifiers.None) => DiffCommand.NextHunk,         // as in the merge window
+        (Key.F7, KeyModifiers.Shift) => DiffCommand.PreviousHunk,
+        (Key.F8, KeyModifiers.None) => DiffCommand.NextFile,
+        (Key.F8, KeyModifiers.Shift) => DiffCommand.PreviousFile,
+        (Key.S, KeyModifiers.Alt) => DiffCommand.StageOrUnstage,
+        (Key.D, KeyModifiers.Alt) => DiffCommand.Discard,
         _ => null,
     };
 }
