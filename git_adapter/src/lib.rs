@@ -3,6 +3,7 @@
 
 mod command;
 mod diff;
+mod diff_window;
 mod stash;
 mod status;
 mod worktree;
@@ -236,7 +237,7 @@ pub(crate) const BUILTIN_MERGE_TOOL: &str = "cthulhu-resolve";
 /// Cthulhu Resolve, when it is installed beside the app or built in this checkout.
 /// `GITCTHULHU_RESOLVER` names it outright. Tests see only that variable, so what they find
 /// never depends on what happens to be built on the machine.
-fn bundled_resolver() -> Option<std::path::PathBuf> {
+pub(crate) fn bundled_resolver() -> Option<std::path::PathBuf> {
     if let Some(named) = std::env::var_os("GITCTHULHU_RESOLVER") {
         let named = std::path::PathBuf::from(named);
         return named.is_file().then_some(named);
@@ -255,6 +256,16 @@ fn bundled_resolver() -> Option<std::path::PathBuf> {
         .into_iter()
         .find(|candidate| candidate.is_file())
     })
+}
+
+/// Starts the diff window: Cthulhu Resolve in `diff-window` mode, found as `bundled_resolver` does.
+pub fn diff_window_launcher() -> impl core_domain::DiffWindowLauncher {
+    diff_window::launcher_for(bundled_resolver())
+}
+
+/// The same, for the resolver at `path`; tests use it so they never depend on what is built.
+pub fn diff_window_launcher_at(path: std::path::PathBuf) -> impl core_domain::DiffWindowLauncher {
+    diff_window::launcher_for(Some(path))
 }
 
 /// The tool to run: the one the user chose in `merge.tool`; otherwise the built-in resolver

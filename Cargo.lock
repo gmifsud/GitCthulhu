@@ -1721,6 +1721,7 @@ version = "0.1.0"
 dependencies = [
  "core_domain",
  "gix",
+ "serde_json",
  "tempfile",
 ]
 
