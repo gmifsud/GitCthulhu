@@ -165,7 +165,7 @@ pub(super) fn selectable<'a>(
     stack![rows, canvas(overlay).width(Length::Fill).height(Length::Fill)].into()
 }
 
-/// The rows of a laid-out diff. `hunk_place` adds Stage / Discard hunk buttons for a
+/// The rows of a laid-out diff. `hunk_place` adds Stage / Discard (or Unstage) hunk buttons for a
 /// working-tree file; `None` draws a read-only diff (commits, compare).
 pub(super) fn diff_rows<'a>(
     layout: &diff_view::Layout,
@@ -256,22 +256,9 @@ fn hunk_row<'a>(
     .spacing(8)
     .align_y(Alignment::Center);
     if let Some(place) = place {
-        if place != FileDisposition::Staged {
-            line = line.push(command_button(
-                "Stage hunk",
-                Message::StageHunk { path: path.to_string(), index },
-                !busy,
-                tokens,
-                reading,
-            ));
+        for (label, message) in hunk_buttons(path, index, place) {
+            line = line.push(command_button(label, message, !busy, tokens, reading));
         }
-        line = line.push(command_button(
-            "Discard hunk",
-            Message::DiscardHunk { path: path.to_string(), index },
-            !busy,
-            tokens,
-            reading,
-        ));
     }
     container(line)
         .height(Length::Fixed(HUNK_HEIGHT))
@@ -281,6 +268,18 @@ fn hunk_row<'a>(
         .clip(true)
         .style(wash(tokens.bg_chrome))
         .into()
+}
+
+/// A working-tree hunk's buttons. A staged hunk's discard only unstages it (`git apply --cached
+/// --reverse`), so it is called that.
+fn hunk_buttons(path: &str, index: usize, place: FileDisposition) -> Vec<(&'static str, Message)> {
+    let discard = Message::DiscardHunk { path: path.to_string(), index };
+    match place {
+        FileDisposition::Staged => vec![("Unstage hunk", discard)],
+        FileDisposition::Unstaged | FileDisposition::Untracked => {
+            vec![("Stage hunk", Message::StageHunk { path: path.to_string(), index }), ("Discard hunk", discard)]
+        }
+    }
 }
 
 fn line_number<'a>(number: Option<u32>, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
@@ -497,6 +496,17 @@ mod tests {
         assert_eq!(from_column(&pieces, 6), vec![piece("tal", true), piece(" = 1;", false)]);
         assert_eq!(from_column(&pieces, 9), vec![piece(" = 1;", false)], "a piece scrolled away whole is dropped");
         assert_eq!(from_column(&pieces, 99), vec![]);
+    }
+
+    #[test]
+    fn the_pane_says_unstage_on_a_staged_file() {
+        let labels = |place| hunk_buttons("a.txt", 0, place).into_iter().map(|(label, _)| label).collect::<Vec<_>>();
+        assert_eq!(labels(FileDisposition::Staged), vec!["Unstage hunk"]);
+        assert_eq!(labels(FileDisposition::Unstaged), vec!["Stage hunk", "Discard hunk"]);
+        assert_eq!(labels(FileDisposition::Untracked), vec!["Stage hunk", "Discard hunk"]);
+        // Unstaging is the hunk discard, which for a staged file only unstages.
+        let staged = hunk_buttons("a.txt", 2, FileDisposition::Staged);
+        assert!(matches!(&staged[0].1, Message::DiscardHunk { path, index: 2 } if path == "a.txt"));
     }
 
     #[test]

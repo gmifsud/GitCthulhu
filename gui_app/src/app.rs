@@ -300,6 +300,9 @@ pub(crate) struct GitApp {
     pub(crate) diff_window: crate::diff_window::DiffWindowState,
     /// Where a finished launch leaves the window's ends: see [`Message::DiffWindowStarted`].
     pub(crate) diff_window_handoff: crate::diff_window::Handoff,
+    /// Numbers the Diff window's text reads: bumped each time it follows the selection, so a
+    /// read for an older selection is dropped when it lands.
+    pub(crate) diff_texts_generation: u64,
     pub(crate) error: Option<String>,
     /// Status-bar error shows full text when true; first line only when false.
     pub(crate) error_expanded: bool,
@@ -728,6 +731,13 @@ pub(crate) enum Message {
     DiffWindowStarted(Result<(), DomainError>),
     /// What the window said; `None` when its output ended.
     DiffWindowEvent(Option<Result<core_domain::FromWindow, DomainError>>),
+    /// The two texts of the diff the Diff window is to show. `generation` is the read's
+    /// `diff_texts_generation`: an older read is dropped.
+    DiffTextsLoaded {
+        session: SessionKey,
+        generation: u64,
+        result: Result<core_domain::DiffTexts, DomainError>,
+    },
     /// Jump to the next (true) or previous difference.
     StepDiffChange(bool),
     AskDiscard,
@@ -1430,6 +1440,7 @@ impl GitApp {
             diff_window_found: false,
             diff_window: crate::diff_window::DiffWindowState::Off,
             diff_window_handoff: Default::default(),
+            diff_texts_generation: 0,
             error: None,
             error_expanded: false,
             tokens: DesignTokens::deep_focus(),
@@ -1763,7 +1774,8 @@ impl GitApp {
                 let outbox = spawn_writer(sender);
                 let stream = receiver_stream(receiver, Arc::clone(&outbox));
                 self.diff_window = DiffWindowState::On { outbox, seq: 0, last: None };
-                Task::run(stream, Message::DiffWindowEvent)
+                // It starts empty: show it what is selected now.
+                Task::batch([Task::run(stream, Message::DiffWindowEvent), self.follow_selection()])
             }
             (Ok(()), None) => self.diff_window_off(Some(crate::diff_window::stopped(IT_CLOSED))),
             (Err(error), launched) => {
@@ -1775,18 +1787,117 @@ impl GitApp {
         }
     }
 
-    /// What the window said. Its requests are Task 8's; here only its going away.
+    /// What the window said: a hunk request, a file picked from its list, or its going away.
     fn diff_window_event(&mut self, event: Option<Result<core_domain::FromWindow, DomainError>>) -> Task<Message> {
         use crate::diff_window::{stopped, DiffWindowState, IT_CLOSED};
+        use core_domain::FromWindow;
         if !matches!(self.diff_window, DiffWindowState::On { .. }) {
             return Task::none();
         }
         match event {
-            Some(Ok(core_domain::FromWindow::Closed)) => self.diff_window_off(None),
-            Some(Ok(_)) => Task::none(),
+            Some(Ok(FromWindow::Request { seq, hunk, action })) => self.window_request(seq, hunk, action),
+            // A path from a list the tab no longer has (it moved on) would focus nothing.
+            Some(Ok(FromWindow::PickFile { path, .. }))
+                if self.active_session().is_some_and(|session| session.patches.iter().any(|patch| patch.path == path)) =>
+            {
+                self.update(Message::FocusDiffPath(path))
+            }
+            Some(Ok(FromWindow::PickFile { .. })) => Task::none(),
+            Some(Ok(FromWindow::Closed)) => self.diff_window_off(None),
+            // `hello` was read by the launch; another is nothing to act on.
+            Some(Ok(FromWindow::Hello { .. })) => Task::none(),
             Some(Err(error)) => self.diff_window_off(Some(stopped(&error_message(&error)))),
             None => self.diff_window_off(Some(stopped(IT_CLOSED))),
         }
+    }
+
+    /// A hunk button pressed in the window. It runs only on the diff on show: a request made on
+    /// an older one (or on hunks the active tab no longer has) is refused, as is one while git is
+    /// busy, and the window is told why. Otherwise it is the Diff pane's own hunk edit.
+    fn window_request(&mut self, seq: u64, index: usize, action: core_domain::HunkAction) -> Task<Message> {
+        use crate::diff_window::{window_hunks, STALE};
+        use core_domain::{HunkAction, ToWindow};
+        let Some((current, last)) = self.diff_window.current() else {
+            return Task::none();
+        };
+        let shown = match last {
+            Some(ToWindow::Show { path, hunks, .. }) if seq == current => Some((path.clone(), hunks.clone())),
+            _ => None,
+        };
+        // The active tab still has the hunks that were shown, in the same place: the index
+        // names the same hunk.
+        let place = match self.active_session().and_then(|session| session.selection.as_ref()) {
+            Some(Selection::File { place, .. }) => Some(*place),
+            _ => None,
+        };
+        let still_there = shown.as_ref().is_some_and(|(path, hunks)| {
+            self.active_session()
+                .and_then(|session| session.patches.iter().find(|patch| &patch.path == path))
+                .is_some_and(|patch| window_hunks(patch, place) == *hunks)
+        });
+        let Some((path, hunks)) = shown.filter(|_| still_there) else {
+            self.diff_window.say(STALE);
+            return Task::none();
+        };
+        if self.active_session().is_some_and(|session| session.state.loading) {
+            self.diff_window.say(crate::tracking::BUSY_REASON);
+            return Task::none();
+        }
+        if !hunks.get(index).is_some_and(|hunk| hunk.actions.contains(&action)) {
+            return Task::none();
+        }
+        self.edit_hunk(path, index, action == HunkAction::Stage)
+    }
+
+    /// Show the Diff window the active tab's selection: read its two texts in the background,
+    /// or say there is nothing to show. Nothing while the window is not on.
+    fn follow_selection(&mut self) -> Task<Message> {
+        use crate::diff_window::{DiffWindowState, PLACEHOLDER};
+        if !matches!(self.diff_window, DiffWindowState::On { .. }) {
+            return Task::none();
+        }
+        // Whatever was being read is for an older selection now.
+        self.diff_texts_generation = self.diff_texts_generation.wrapping_add(1);
+        let generation = self.diff_texts_generation;
+        let Some(session) = self.active_session() else {
+            return Task::none();
+        };
+        if session.patch_pending {
+            // The patch load ends in `PatchLoaded`, which follows again.
+            return Task::none();
+        }
+        let Some(source) = crate::diff_window::diff_source(session) else {
+            self.diff_window.show(core_domain::ToWindow::Placeholder { seq: 0, text: PLACEHOLDER.to_string() }, None);
+            return Task::none();
+        };
+        let key = session.key();
+        Task::perform(crate::jobs::diff_texts_in_background(session.adapter.clone(), source), move |result| {
+            Message::DiffTextsLoaded { session: key.clone(), generation, result }
+        })
+    }
+
+    /// The texts `follow_selection` asked for: send them, unless the selection moved on since.
+    fn diff_texts_loaded(
+        &mut self,
+        key: &SessionKey,
+        generation: u64,
+        result: Result<core_domain::DiffTexts, DomainError>,
+    ) -> Task<Message> {
+        if generation != self.diff_texts_generation {
+            return Task::none();
+        }
+        // A patch load under way changes what the texts belong to; it follows again when it lands.
+        let Some(session) = self.active_session().filter(|session| session.id == key.id && !session.patch_pending) else {
+            return Task::none();
+        };
+        let (message, status) = match result {
+            Ok(texts) => {
+                crate::diff_window::show_for(session, texts, 0, crate::session::basename(&session.path))
+            }
+            Err(error) => (core_domain::ToWindow::Placeholder { seq: 0, text: error_message(&error) }, None),
+        };
+        self.diff_window.show(message, status);
+        Task::none()
     }
 
     /// Close the window if it is open, give the Diff pane back and save that. `error` is put
@@ -2013,6 +2124,8 @@ impl GitApp {
     }
 
     fn start_patch(&mut self) -> Task<Message> {
+        // A Diff window text read still on its way is for the selection being left.
+        self.diff_texts_generation = self.diff_texts_generation.wrapping_add(1);
         let Some(session) = self.active_session_mut() else {
             return Task::none();
         };
@@ -2022,7 +2135,8 @@ impl GitApp {
             session.patches.clear();
             session.patch_error = None;
             session.patch_pending = false;
-            return Task::none();
+            // No diff: the Diff window says so.
+            return self.follow_selection();
         };
         let repo = session.adapter.clone();
         session.patch_generation = session.patch_generation.wrapping_add(1);
@@ -2496,14 +2610,14 @@ impl GitApp {
                     session.focused_diff_path = Some(path);
                     session.diff_change = None;
                 }
-                Task::none()
+                self.follow_selection()
             }
             Message::ClearDiffFocus => {
                 if let Some(session) = self.active_session_mut() {
                     session.focused_diff_path = None;
                     session.diff_change = None;
                 }
-                Task::none()
+                self.follow_selection()
             }
             Message::ToggleDiffSplit => {
                 self.diff_split = !self.diff_split;
@@ -2516,6 +2630,7 @@ impl GitApp {
             Message::ToggleDiffWindow => self.toggle_diff_window(),
             Message::DiffWindowStarted(result) => self.diff_window_started(result),
             Message::DiffWindowEvent(event) => self.diff_window_event(event),
+            Message::DiffTextsLoaded { session, generation, result } => self.diff_texts_loaded(&session, generation, result),
             Message::ClearError => {
                 self.error = None;
                 self.error_expanded = false;
@@ -3172,11 +3287,14 @@ impl GitApp {
                 // repository (and a top bar to turn it off). One already on or starting stays.
                 let saved_window = self.start_saved_diff_window();
                 if let Some(workspace) = returning {
-                    return Task::batch([saved_window, self.take_back(workspace, repo, events)]);
+                    let back = self.take_back(workspace, repo, events);
+                    // A window already on leaves the last repository's diff for this one's.
+                    return Task::batch([saved_window, back, self.follow_selection()]);
                 }
+                let follow = self.follow_selection();
                 let key = self.session().key();
                 let loaded = self.update(Message::RepositoryLoaded(key, events));
-                Task::batch([saved_window, loaded, self.load_catalogue()])
+                Task::batch([saved_window, follow, loaded, self.load_catalogue()])
             }
             Message::RepositoryOpened(_, Err(mut failure)) => {
                 self.opening = false;
@@ -4020,14 +4138,23 @@ impl GitApp {
                         session.patch_error = Some(error_message(&error));
                     }
                 }
-                if restoring {
-                    let offset = session.diff_offset;
-                    return iced::widget::scrollable::scroll_to(
-                        iced::widget::scrollable::Id::new(DIFF_SCROLL_ID),
-                        iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: offset },
-                    );
+                let offset = restoring.then_some(session.diff_offset);
+                // The Diff window shows the active tab's selection only.
+                let window = if self.active_session().is_some_and(|session| session.id == path.id) {
+                    self.follow_selection()
+                } else {
+                    Task::none()
+                };
+                if let Some(offset) = offset {
+                    return Task::batch([
+                        iced::widget::scrollable::scroll_to(
+                            iced::widget::scrollable::Id::new(DIFF_SCROLL_ID),
+                            iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: offset },
+                        ),
+                        window,
+                    ]);
                 }
-                Task::none()
+                window
             }
             Message::ShowMoreDiff => {
                 if let Some(session) = self.active_session_mut() {
@@ -4338,7 +4465,8 @@ impl GitApp {
             Message::SelectWorktreeTab(index) => {
                 self.activate(index);
                 self.tab_picker_open = false;
-                Task::none()
+                // The Diff window shows the active tab's selection.
+                self.follow_selection()
             }
             Message::WorktreeClicked(path) => {
                 let now = std::time::Instant::now();
@@ -7326,6 +7454,9 @@ impl GitApp {
             &session_path,
             if stage {
                 crate::activity::Action::new("Stage hunk", path.clone(), "git apply --cached")
+            } else if place == FileDisposition::Staged {
+                // For a staged file the hunk discard only takes the hunk out of the index.
+                crate::activity::Action::new("Unstage hunk", path.clone(), "git apply --cached --reverse")
             } else {
                 crate::activity::Action::new("Discard hunk", path.clone(), "git apply --reverse")
             },
@@ -14533,7 +14664,8 @@ mod diff_window_tests {
         assert!(app.settings.window_layout.diff_window, "the choice is saved");
 
         finish_launch(&mut app);
-        assert!(matches!(app.diff_window, DiffWindowState::On { seq: 0, last: None, .. }));
+        // It shows the selection at once: nothing is selected, so the placeholder.
+        assert!(matches!(app.diff_window, DiffWindowState::On { seq: 1, last: Some(ToWindow::Placeholder { .. }), .. }));
         assert!(app.diff_window_toggle().on);
         assert!(app.diff_window_toggle().enabled);
         assert!(!shows_the_diff_pane(&app));
@@ -14542,7 +14674,7 @@ mod diff_window_tests {
         assert!(matches!(app.diff_window, DiffWindowState::Off));
         assert!(shows_the_diff_pane(&app));
         assert!(!app.settings.window_layout.diff_window);
-        assert_eq!(sent_once(&window, &ToWindow::Close), vec![ToWindow::Close], "turning it off closes the window");
+        assert_eq!(sent_once(&window, &ToWindow::Close).last(), Some(&ToWindow::Close), "turning it off closes the window");
     }
 
     #[test]
@@ -14796,5 +14928,282 @@ mod diff_window_tests {
         assert!(matches!(app.diff_window, DiffWindowState::On { .. }));
         assert!(app.diff_window_toggle().on);
         assert!(!shows_the_diff_pane(&app));
+    }
+
+    // ---- Following the selection, and the window's requests ----
+
+    use core_domain::{DiffTexts, FromWindow, HunkAction, WindowHunk};
+
+    const PLACEHOLDER: &str = "Select a changed file or a commit to see its diff.";
+
+    /// A window that is on, over `repo`. With nothing selected it was sent the placeholder.
+    fn on_with(repo: FakeGitRepository) -> (GitApp, Arc<FakeDiffWindow>) {
+        let window = Arc::new(FakeDiffWindow::new(true));
+        let mut app = GitApp::with_repo(Arc::new(repo));
+        app.set_diff_window_launcher(Arc::clone(&window) as crate::DiffWindowKeeper);
+        let _ = app.update(Message::ToggleDiffWindow);
+        finish_launch(&mut app);
+        (app, window)
+    }
+
+    fn text(left: &str, right: &str) -> DiffTexts {
+        DiffTexts::Text { left: left.into(), right: right.into() }
+    }
+
+    fn patch(path: &str, headers: &[&str]) -> core_domain::Patch {
+        core_domain::Patch {
+            path: path.into(),
+            hunks: headers.iter().map(|header| core_domain::Hunk { header: (*header).into(), lines: Vec::new() }).collect(),
+            binary: false,
+        }
+    }
+
+    /// Runs the texts read the app asked for, here rather than on a thread, and reports it.
+    fn finish_texts(app: &mut GitApp) {
+        let source = crate::diff_window::diff_source(app.session()).expect("a diff to read");
+        let result = app.session().adapter.diff_texts(&source);
+        let _ = app.update(Message::DiffTextsLoaded {
+            session: app.session().key(),
+            generation: app.diff_texts_generation,
+            result,
+        });
+    }
+
+    /// The patch load a selection started lands with `patches`.
+    fn land_patches(app: &mut GitApp, patches: Vec<core_domain::Patch>) {
+        let session = app.session().key();
+        let generation = app.session().patch_generation;
+        let _ = app.update(Message::PatchLoaded { session, generation, result: Ok(patches) });
+    }
+
+    fn select(app: &mut GitApp, selection: Selection, patches: Vec<core_domain::Patch>) {
+        let _ = app.update(Message::Select(selection));
+        land_patches(app, patches);
+        finish_texts(app);
+    }
+
+    /// What was last sent, and its number.
+    fn shown(app: &GitApp) -> (u64, Option<ToWindow>) {
+        match &app.diff_window {
+            DiffWindowState::On { seq, last, .. } => (*seq, last.clone()),
+            _ => panic!("the window is not on"),
+        }
+    }
+
+    fn repository(app: &GitApp) -> String {
+        crate::session::basename(&app.session().path).to_string()
+    }
+
+    fn file(path: &str, place: FileDisposition) -> Selection {
+        Selection::File { path: path.into(), place }
+    }
+
+    fn request(seq: u64, hunk: usize, action: HunkAction) -> Message {
+        Message::DiffWindowEvent(Some(Ok(FromWindow::Request { seq, hunk, action })))
+    }
+
+    #[test]
+    fn a_selected_file_sends_its_show() {
+        let mut repo = FakeGitRepository::ok();
+        repo.diff_texts_result = Ok(text("one\n", "one\ntwo\n"));
+        let (mut app, window) = on_with(repo);
+        assert_eq!(shown(&app), (1, Some(ToWindow::Placeholder { seq: 1, text: PLACEHOLDER.into() })), "nothing selected yet");
+
+        select(&mut app, file("a.txt", FileDisposition::Unstaged), vec![patch("a.txt", &["@@ -1 +1,2 @@"])]);
+        let expected = ToWindow::Show {
+            seq: 2,
+            repository: repository(&app),
+            path: "a.txt".into(),
+            left_label: "Index".into(),
+            right_label: "Working tree".into(),
+            left_text: "one\n".into(),
+            right_text: "one\ntwo\n".into(),
+            hunks: vec![WindowHunk {
+                old_start: 1,
+                old_lines: 1,
+                new_start: 1,
+                new_lines: 2,
+                actions: vec![HunkAction::Stage, HunkAction::Discard],
+            }],
+            files: vec!["a.txt".into()],
+        };
+        assert_eq!(shown(&app), (2, Some(expected.clone())));
+        assert!(sent_once(&window, &expected).contains(&expected));
+
+        // Untracked: nothing on the left.
+        select(&mut app, file("new.txt", FileDisposition::Untracked), vec![patch("new.txt", &["@@ -0,0 +1,2 @@"])]);
+        let Some(ToWindow::Show { left_label, right_label, hunks, .. }) = shown(&app).1 else { panic!("a show") };
+        assert_eq!((left_label.as_str(), right_label.as_str()), ("(none)", "Working tree"));
+        assert_eq!(hunks[0].actions, vec![HunkAction::Stage, HunkAction::Discard]);
+    }
+
+    #[test]
+    fn turning_it_on_shows_what_is_selected() {
+        let window = Arc::new(FakeDiffWindow::new(true));
+        let mut app = app_with(&window);
+        let _ = app.update(Message::Select(file("a.txt", FileDisposition::Unstaged)));
+        land_patches(&mut app, vec![patch("a.txt", &["@@ -1 +1 @@"])]);
+        let _ = app.update(Message::ToggleDiffWindow);
+        finish_launch(&mut app);
+        finish_texts(&mut app);
+        assert!(matches!(shown(&app), (1, Some(ToWindow::Show { path, .. })) if path == "a.txt"));
+    }
+
+    #[test]
+    fn a_staged_file_offers_unstage_only() {
+        let mut repo = FakeGitRepository::ok();
+        repo.diff_texts_result = Ok(text("one\ntwo\n", "one\n"));
+        let (mut app, _window) = on_with(repo);
+        select(&mut app, file("a.txt", FileDisposition::Staged), vec![patch("a.txt", &["@@ -1,2 +1 @@"])]);
+        let Some(ToWindow::Show { seq, left_label, right_label, hunks, .. }) = shown(&app).1 else { panic!("a show") };
+        assert_eq!((left_label.as_str(), right_label.as_str()), ("HEAD", "Index"));
+        assert_eq!(hunks[0].actions, vec![HunkAction::Unstage]);
+
+        let _ = app.update(request(seq, 0, HunkAction::Unstage));
+        assert!(app.session().state.loading, "the unstage runs");
+        assert_eq!(app.activity.running().expect("logged").record.title, "Unstage hunk");
+    }
+
+    #[test]
+    fn a_commit_sends_its_files_and_the_focused_one() {
+        let mut repo = FakeGitRepository::ok();
+        repo.diff_texts_result = Ok(text("old\n", "new\n"));
+        let (mut app, window) = on_with(repo);
+        let id = "abcdef0123456789";
+        select(
+            &mut app,
+            Selection::Commit { id: id.into() },
+            vec![patch("a.txt", &["@@ -1 +1 @@"]), patch("b.txt", &["@@ -3 +3 @@"])],
+        );
+        let Some(ToWindow::Show { seq, path, left_label, right_label, hunks, files, .. }) = shown(&app).1 else {
+            panic!("a show")
+        };
+        assert_eq!(seq, 2);
+        assert_eq!(path, "a.txt", "nothing focused: the first file");
+        assert_eq!((left_label.as_str(), right_label.as_str()), ("abcdef0^", "abcdef0"));
+        assert_eq!(hunks[0].actions, Vec::<HunkAction>::new(), "a commit's hunks have no actions");
+        assert_eq!(files, vec!["a.txt".to_string(), "b.txt".to_string()]);
+
+        let _ = app.update(Message::FocusDiffPath("b.txt".into()));
+        finish_texts(&mut app);
+        let (seq, last) = shown(&app);
+        let Some(ToWindow::Show { path, files, .. }) = last.clone() else { panic!("a show") };
+        assert_eq!((seq, path.as_str()), (3, "b.txt"));
+        assert_eq!(files.len(), 2);
+        let last = last.expect("sent");
+        assert!(sent_once(&window, &last).contains(&last));
+
+        // The window's own list picks a file the same way.
+        let _ = app.update(Message::DiffWindowEvent(Some(Ok(FromWindow::PickFile { seq, path: "a.txt".into() }))));
+        assert_eq!(app.session().focused_diff_path.as_deref(), Some("a.txt"));
+        finish_texts(&mut app);
+        let Some(ToWindow::Show { path, .. }) = shown(&app).1 else { panic!("a show") };
+        assert_eq!(path, "a.txt");
+    }
+
+    #[test]
+    fn a_binary_file_in_a_commit_keeps_the_file_list() {
+        let mut repo = FakeGitRepository::ok();
+        repo.diff_texts_result = Ok(DiffTexts::Binary);
+        let (mut app, window) = on_with(repo);
+        select(
+            &mut app,
+            Selection::Commit { id: "abcdef0123".into() },
+            vec![patch("img.png", &[]), patch("b.txt", &["@@ -3 +3 @@"])],
+        );
+        let (seq, last) = shown(&app);
+        let Some(ToWindow::Show { left_text, right_text, hunks, files, .. }) = last else { panic!("a show, for its list") };
+        assert!(left_text.is_empty() && right_text.is_empty() && hunks.is_empty());
+        assert_eq!(files.len(), 2);
+        let status = ToWindow::Status { seq, text: "Binary file: no text diff.".into() };
+        assert!(sent_once(&window, &status).contains(&status));
+
+        // A lone file has no list to keep: the placeholder says it.
+        select(&mut app, file("big.bin", FileDisposition::Unstaged), vec![patch("big.bin", &[])]);
+        assert_eq!(shown(&app).1, Some(ToWindow::Placeholder { seq: seq + 1, text: "Binary file: no text diff.".into() }));
+    }
+
+    #[test]
+    fn a_branch_sends_the_placeholder() {
+        let (mut app, window) = on_with(FakeGitRepository::ok());
+        select(&mut app, file("a.txt", FileDisposition::Unstaged), vec![patch("a.txt", &["@@ -1 +1 @@"])]);
+        assert_eq!(shown(&app).0, 2);
+
+        let _ = app.update(Message::Select(Selection::Branch { name: "main".into(), current: false }));
+        let placeholder = ToWindow::Placeholder { seq: 3, text: PLACEHOLDER.into() };
+        assert_eq!(shown(&app), (3, Some(placeholder.clone())));
+        assert!(sent_once(&window, &placeholder).contains(&placeholder));
+    }
+
+    #[test]
+    fn the_same_diff_is_not_sent_twice() {
+        let mut repo = FakeGitRepository::ok();
+        repo.diff_texts_result = Ok(text("a\n", "b\n"));
+        let (mut app, window) = on_with(repo);
+        let patches = vec![patch("a.txt", &["@@ -1 +1 @@"])];
+        select(&mut app, file("a.txt", FileDisposition::Unstaged), patches.clone());
+        let first = shown(&app);
+        assert_eq!(first.0, 2);
+
+        // A refresh that changed nothing: no new number, nothing sent.
+        land_patches(&mut app, patches.clone());
+        finish_texts(&mut app);
+        assert_eq!(shown(&app), first);
+        let show = first.1.clone().expect("sent");
+        let sent = sent_once(&window, &show);
+        assert_eq!(sent.iter().filter(|message| matches!(message, ToWindow::Show { .. })).count(), 1, "{sent:?}");
+
+        // A request made on that show is still current.
+        let _ = app.update(request(2, 0, HunkAction::Stage));
+        assert!(app.session().state.loading);
+    }
+
+    #[test]
+    fn a_stale_stage_is_dropped_and_said() {
+        let (mut app, window) = on_with(FakeGitRepository::ok());
+        select(&mut app, file("a.txt", FileDisposition::Unstaged), vec![patch("a.txt", &["@@ -1 +1 @@"])]);
+        let _ = app.update(request(1, 0, HunkAction::Stage));
+        assert!(!app.session().state.loading, "a stale request runs nothing");
+        let status = ToWindow::Status { seq: 2, text: "The diff changed: try again".into() };
+        assert!(sent_once(&window, &status).contains(&status));
+        assert_eq!(shown(&app).0, 2, "a status takes no number of its own");
+    }
+
+    #[test]
+    fn a_request_while_busy_is_refused_aloud() {
+        let (mut app, window) = on_with(FakeGitRepository::ok());
+        select(&mut app, file("a.txt", FileDisposition::Unstaged), vec![patch("a.txt", &["@@ -1 +1 @@"])]);
+        app.session_mut().state.loading = true;
+        let _ = app.update(request(2, 0, HunkAction::Discard));
+        let status = ToWindow::Status { seq: 2, text: crate::tracking::BUSY_REASON.into() };
+        assert!(sent_once(&window, &status).contains(&status));
+        assert!(app.activity.running().is_none(), "nothing ran");
+    }
+
+    #[test]
+    fn a_window_discard_runs_the_hunk_discard() {
+        let (mut app, _window) = on_with(FakeGitRepository::ok());
+        select(&mut app, file("a.txt", FileDisposition::Unstaged), vec![patch("a.txt", &["@@ -1 +1 @@"])]);
+        let _ = app.update(request(2, 0, HunkAction::Discard));
+        assert!(app.session().state.loading);
+        assert_eq!(app.activity.running().expect("logged").record.title, "Discard hunk");
+    }
+
+    #[test]
+    fn a_dead_window_brings_the_pane_back() {
+        let (mut app, _window) = on_with(FakeGitRepository::ok());
+        let _ = app.update(Message::DiffWindowEvent(Some(Err(DomainError::Unknown("the pipe broke".into())))));
+        assert!(matches!(app.diff_window, DiffWindowState::Off));
+        assert_eq!(app.error.as_deref(), Some("The diff window stopped: the pipe broke"));
+        assert!(shows_the_diff_pane(&app));
+        assert!(!app.diff_window_toggle().on);
+
+        // A load that lands after it stopped goes nowhere.
+        let _ = app.update(Message::DiffTextsLoaded {
+            session: app.session().key(),
+            generation: app.diff_texts_generation,
+            result: Ok(text("a", "b")),
+        });
+        assert!(matches!(app.diff_window, DiffWindowState::Off));
     }
 }

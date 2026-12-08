@@ -1127,6 +1127,17 @@ pub(crate) fn load_patch_in_background(
     )
 }
 
+/// Both whole texts of one file's diff, for the Diff window.
+pub(crate) fn diff_texts_in_background(
+    repo: SharedRepository,
+    source: core_domain::DiffSource,
+) -> impl Future<Output = Result<core_domain::DiffTexts, DomainError>> {
+    in_background(
+        move || repo.diff_texts(&source),
+        || Err(DomainError::Unknown("reading the diff was interrupted".to_string())),
+    )
+}
+
 /// Push, apply, pop, or drop. The index is the `stash@{n}` slot from the last list.
 #[derive(Debug, Clone)]
 pub(crate) enum StashAction {

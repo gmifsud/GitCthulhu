@@ -10,8 +10,14 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
-use core_domain::{DiffWindowLauncher, DiffWindowReceiver, DiffWindowSender, DomainError, FromWindow, ToWindow};
+use core_domain::{
+    DiffSource, DiffTexts, DiffWindowLauncher, DiffWindowReceiver, DiffWindowSender, DomainError, FileDisposition, FromWindow,
+    HunkAction, Patch, ToWindow, WindowHunk,
+};
 use iced::futures::channel::{mpsc, oneshot};
+
+use crate::jobs::PatchQuery;
+use crate::session::WorktreeSession;
 
 /// The toggle, when Cthulhu Resolve is not there to start.
 pub(crate) const NOT_BUILT: &str = "Cthulhu Resolve is not built: dotnet build resolver/src/Resolve.App -c Release";
@@ -58,9 +64,7 @@ pub(crate) enum DiffWindowState {
     /// Both start empty; following the selection fills them.
     On {
         outbox: Arc<Outbox>,
-        #[allow(dead_code)]
         seq: u64,
-        #[allow(dead_code)]
         last: Option<ToWindow>,
     },
 }
@@ -69,6 +73,168 @@ impl DiffWindowState {
     /// No window, nor one starting: the diff is in the Diff pane.
     pub(crate) fn is_off(&self) -> bool {
         matches!(self, Self::Off)
+    }
+
+    /// Send `message` (a `Show` or `Placeholder`; its `seq` is ignored), then `status` at the same
+    /// number, unless the window already shows the same diff: then nothing is sent and `seq`
+    /// stays, so a request made on what is shown is still current.
+    pub(crate) fn show(&mut self, message: ToWindow, status: Option<&str>) {
+        let Self::On { outbox, seq, last } = self else {
+            return;
+        };
+        // `last` carries `seq`: numbered alike, the two compare on their content alone.
+        let message = numbered(message, *seq);
+        if last.as_ref() == Some(&message) {
+            return;
+        }
+        *seq += 1;
+        let message = numbered(message, *seq);
+        outbox.push(message.clone());
+        if let Some(text) = status {
+            outbox.push(ToWindow::Status { seq: *seq, text: text.to_string() });
+        }
+        *last = Some(message);
+    }
+
+    /// Say `text` on the window's status line, about the diff it shows.
+    pub(crate) fn say(&self, text: &str) {
+        if let Self::On { outbox, seq, .. } = self {
+            outbox.push(ToWindow::Status { seq: *seq, text: text.to_string() });
+        }
+    }
+
+    /// The number of the diff on show, while the window is on.
+    pub(crate) fn current(&self) -> Option<(u64, Option<&ToWindow>)> {
+        match self {
+            Self::On { seq, last, .. } => Some((*seq, last.as_ref())),
+            _ => None,
+        }
+    }
+}
+
+/// `message` with its number set to `seq`.
+fn numbered(message: ToWindow, seq: u64) -> ToWindow {
+    match message {
+        ToWindow::Show { repository, path, left_label, right_label, left_text, right_text, hunks, files, .. } => {
+            ToWindow::Show { seq, repository, path, left_label, right_label, left_text, right_text, hunks, files }
+        }
+        ToWindow::Placeholder { text, .. } => ToWindow::Placeholder { seq, text },
+        ToWindow::Status { text, .. } => ToWindow::Status { seq, text },
+        ToWindow::Close => ToWindow::Close,
+    }
+}
+
+/// The window, with nothing selected or a selection that has no diff (a branch, a remote).
+pub(crate) const PLACEHOLDER: &str = "Select a changed file or a commit to see its diff.";
+pub(crate) const BINARY: &str = "Binary file: no text diff.";
+pub(crate) const TOO_LARGE: &str = "Too large to show here (over 4 MiB).";
+/// A request made on a diff the window no longer shows.
+pub(crate) const STALE: &str = "The diff changed: try again";
+
+/// A short commit id, as the panes' labels show it.
+const SHORT_ID: usize = 7;
+
+/// What each of `patch`'s hunks offers, in order, so a hunk's index is the patch's. `place` is
+/// where a working-tree file sits; `None` (a commit, stash or tag) offers nothing. The rules are
+/// `edit_hunk`'s: a staged hunk can only be unstaged.
+pub(crate) fn window_hunks(patch: &Patch, place: Option<FileDisposition>) -> Vec<WindowHunk> {
+    let actions = match place {
+        Some(FileDisposition::Unstaged | FileDisposition::Untracked) => vec![HunkAction::Stage, HunkAction::Discard],
+        Some(FileDisposition::Staged) => vec![HunkAction::Unstage],
+        None => Vec::new(),
+    };
+    patch
+        .hunks
+        .iter()
+        .map(|hunk| match hunk.ranges() {
+            Some(ranges) => WindowHunk {
+                old_start: ranges.old_start,
+                old_lines: ranges.old_lines,
+                new_start: ranges.new_start,
+                new_lines: ranges.new_lines,
+                actions: actions.clone(),
+            },
+            // Not a header the window can place: kept, so the indices stay the patch's, but
+            // offering nothing.
+            None => WindowHunk { old_start: 0, old_lines: 0, new_start: 0, new_lines: 0, actions: Vec::new() },
+        })
+        .collect()
+}
+
+/// Which file of the selection the window shows: the focused one, else the first. `None` when
+/// the selection has no diff, or its patches are not here (yet).
+pub(crate) fn diff_source(session: &WorktreeSession) -> Option<DiffSource> {
+    match session.patch_query()? {
+        PatchQuery::File { path, place } => Some(DiffSource::File { path, place }),
+        PatchQuery::Commit(id) => {
+            let focused = session
+                .focused_diff_path
+                .as_deref()
+                .and_then(|focused| session.patches.iter().find(|patch| patch.path == focused));
+            let patch = focused.or_else(|| session.patches.first())?;
+            Some(DiffSource::Commit { id, path: patch.path.clone() })
+        }
+    }
+}
+
+/// The message for `session`'s selection, read as `texts`, and the status line that goes with
+/// it. A binary or too-large file is a placeholder saying so; inside a commit of several files
+/// it is a `Show` with no text instead, so the window keeps the list, and the status says it.
+pub(crate) fn show_for(
+    session: &WorktreeSession,
+    texts: DiffTexts,
+    seq: u64,
+    repository: &str,
+) -> (ToWindow, Option<&'static str>) {
+    let Some(source) = diff_source(session) else {
+        return (ToWindow::Placeholder { seq, text: PLACEHOLDER.to_string() }, None);
+    };
+    let (path, place, left_label, right_label) = match &source {
+        DiffSource::File { path, place } => {
+            let (left, right) = match place {
+                FileDisposition::Staged => ("HEAD", "Index"),
+                FileDisposition::Unstaged => ("Index", "Working tree"),
+                FileDisposition::Untracked => ("(none)", "Working tree"),
+            };
+            (path.clone(), Some(*place), left.to_string(), right.to_string())
+        }
+        DiffSource::Commit { id, path } => {
+            let short: String = id.chars().take(SHORT_ID).collect();
+            (path.clone(), None, format!("{short}^"), short)
+        }
+    };
+    let mut files: Vec<String> = session.patches.iter().map(|patch| patch.path.clone()).collect();
+    if files.is_empty() {
+        files.push(path.clone());
+    }
+    let show = |left_text: String, right_text: String, hunks: Vec<WindowHunk>| ToWindow::Show {
+        seq,
+        repository: repository.to_string(),
+        path: path.clone(),
+        left_label: left_label.clone(),
+        right_label: right_label.clone(),
+        left_text,
+        right_text,
+        hunks,
+        files: files.clone(),
+    };
+    let note = match texts {
+        DiffTexts::Text { left, right } => {
+            let hunks = session
+                .patches
+                .iter()
+                .find(|patch| patch.path == path)
+                .map(|patch| window_hunks(patch, place))
+                .unwrap_or_default();
+            return (show(left, right, hunks), None);
+        }
+        DiffTexts::Binary => BINARY,
+        DiffTexts::TooLarge => TOO_LARGE,
+    };
+    if files.len() > 1 {
+        (show(String::new(), String::new(), Vec::new()), Some(note))
+    } else {
+        (ToWindow::Placeholder { seq, text: note.to_string() }, None)
     }
 }
 
