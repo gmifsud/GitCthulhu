@@ -376,6 +376,7 @@ mod tests {
                     core_domain::PaneSplits { preset: "log".into(), graph: Some(700), ..Default::default() },
                     core_domain::PaneSplits { preset: "stacked".into(), files: Some(200), middle: Some(555), graph: None },
                 ],
+                diff_window: true,
             };
             settings.history_columns.refs = Some(200);
             settings.window_placement =
@@ -384,6 +385,29 @@ mod tests {
                 vec![WorkspaceTabs { repository: "r".into(), tabs: vec!["r".into()], active: "r".into() }];
             store.save_settings(&settings).expect("save");
             assert_eq!(store.load_settings().expect("reload"), settings);
+        });
+    }
+
+    #[test]
+    fn diff_window_round_trips() {
+        with_store("diff_window", |store| {
+            let mut settings = store.load_settings().expect("default");
+            assert!(!settings.window_layout.diff_window);
+            settings.window_layout.diff_window = true;
+            store.save_settings(&settings).expect("save");
+            assert_eq!(store.load_settings().expect("reload"), settings);
+            assert!(store.load_settings().expect("reload").window_layout.diff_window);
+
+            // A file from before the window: its layout table has no such key.
+            let path = store.path().expect("config path");
+            std::fs::write(
+                &path,
+                "theme = \"DeepFocus\"\nrepository_shortcuts = []\n\n[window_layout]\npreset = \"columns\"\nexplorer_open = true\nsplits = []\n",
+            )
+            .expect("write old settings");
+            let old = store.load_settings().expect("load old settings");
+            assert_eq!(old.window_layout.preset, "columns");
+            assert!(!old.window_layout.diff_window);
         });
     }
 

@@ -459,11 +459,21 @@ pub struct WindowLayout {
     pub terminal_px: Option<u16>,
     /// The splits of each arrangement the user has sized; the others are standard.
     pub splits: Vec<PaneSplits>,
+    /// The diff is shown in its own window (Cthulhu Resolve) instead of the Diff pane, and
+    /// that window starts with the app.
+    pub diff_window: bool,
 }
 
 impl Default for WindowLayout {
     fn default() -> Self {
-        Self { preset: String::new(), explorer_open: true, explorer_px: None, terminal_px: None, splits: Vec::new() }
+        Self {
+            preset: String::new(),
+            explorer_open: true,
+            explorer_px: None,
+            terminal_px: None,
+            splits: Vec::new(),
+            diff_window: false,
+        }
     }
 }
 

@@ -141,9 +141,11 @@ fn branch_row<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> El
                 tokens,
                 reading,
             ),
-            hunk_segment(app.hunk_mode, tokens),
-            layout_segment(app.layout, tokens),
+            diff_window_toggle(app, tokens, reading),
         ]
+        // Beside, Wide and Focus place the Diff pane, which is not there while the window is.
+        .push_maybe(app.diff_window.is_off().then(|| hunk_segment(app.hunk_mode, tokens)))
+        .push(layout_segment(app.layout, tokens))
         .spacing(COMMAND_SPACING)
         .align_y(Alignment::Center),
     )
@@ -255,6 +257,27 @@ fn repository_folder<'a>(path: &str, tokens: DesignTokens, reading: Reading) -> 
 
 fn tracking<'a>(summary: String, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     super::chrome::full_text(summary, reading.font, reading.size, tokens.text_secondary)
+}
+
+/// Starts the Diff window or closes it: filled while it is on, disabled (saying why) when
+/// Cthulhu Resolve is not built, and while it starts.
+fn diff_window_toggle<'a>(app: &GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let toggle = app.diff_window_toggle();
+    super::chrome::with_reason(
+        super::chrome::labelled_button(
+            crate::icons::Icon::SplitView,
+            toggle.label.to_string(),
+            Message::ToggleDiffWindow,
+            toggle.enabled,
+            toggle.on && toggle.enabled,
+            tokens,
+            reading,
+        ),
+        toggle.reason,
+        toggle.enabled,
+        tokens,
+        reading,
+    )
 }
 
 fn hunk_segment<'a>(current: crate::layout::HunkMode, tokens: DesignTokens) -> Element<'a, Message> {

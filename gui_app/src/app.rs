@@ -291,6 +291,11 @@ pub(crate) struct GitApp {
     shell_stopped: bool,
     pub(crate) list_models: crate::ModelLister,
     pub(crate) suggest_commit: crate::CommitSuggester,
+    /// Finds and starts the Diff window. Not found until the composition root sets one.
+    pub(crate) diff_window_launcher: crate::DiffWindowKeeper,
+    pub(crate) diff_window: crate::diff_window::DiffWindowState,
+    /// Where a finished launch leaves the window's ends: see [`Message::DiffWindowStarted`].
+    pub(crate) diff_window_handoff: crate::diff_window::Handoff,
     pub(crate) error: Option<String>,
     /// Status-bar error shows full text when true; first line only when false.
     pub(crate) error_expanded: bool,
@@ -713,6 +718,12 @@ pub(crate) enum Message {
     ShowMoreDiff,
     /// Side by side ↔ unified.
     ToggleDiffSplit,
+    /// Start the Diff window, or close it. The Diff pane steps aside while it is on.
+    ToggleDiffWindow,
+    /// The window started and said `hello` (its ends wait in `diff_window_handoff`), or why not.
+    DiffWindowStarted(Result<(), DomainError>),
+    /// What the window said; `None` when its output ended.
+    DiffWindowEvent(Option<Result<core_domain::FromWindow, DomainError>>),
     /// Jump to the next (true) or previous difference.
     StepDiffChange(bool),
     AskDiscard,
@@ -1315,7 +1326,8 @@ impl GitApp {
             saved.terminal_px.map_or(TERMINAL_HEIGHT, f32::from).clamp(TERMINAL_MIN_HEIGHT, TERMINAL_MAX_HEIGHT);
         let files_rail_open = saved.explorer_open;
         let inspector_open = settings.inspector_open;
-        let panes = layout::new_panes(layout, &ratios[layout.index()], files_rail_open, inspector_open);
+        // The Diff window is off until something starts it: see `start_saved_diff_window`.
+        let panes = layout::new_panes(layout, &ratios[layout.index()], files_rail_open, inspector_open, true);
         let split_slots = layout::split_slots(&panes);
         Self {
             sessions,
@@ -1410,6 +1422,9 @@ impl GitApp {
             shell_stopped: false,
             list_models: unavailable_model_lister(),
             suggest_commit: unavailable_suggester(),
+            diff_window_launcher: Arc::new(crate::diff_window::NoDiffWindow),
+            diff_window: crate::diff_window::DiffWindowState::Off,
+            diff_window_handoff: Default::default(),
             error: None,
             error_expanded: false,
             tokens: DesignTokens::deep_focus(),
@@ -1572,6 +1587,7 @@ impl GitApp {
             &ratios,
             self.files_rail_open,
             self.inspector_open,
+            self.diff_window.is_off(),
         );
         self.split_slots = layout::split_slots(&self.panes);
     }
@@ -1596,6 +1612,7 @@ impl GitApp {
             explorer_px: px(self.files_px, layout::FILES_PX),
             terminal_px: px(self.terminal_height, TERMINAL_HEIGHT),
             splits: layout::saved_splits(&self.ratios),
+            diff_window: !self.diff_window.is_off(),
         }
     }
 
@@ -1651,6 +1668,109 @@ impl GitApp {
         }
         self.install_layout();
         true
+    }
+
+    /// How the top bar draws the Diff window toggle.
+    pub(crate) fn diff_window_toggle(&self) -> crate::diff_window::Toggle {
+        crate::diff_window::toggle(self.diff_window_launcher.found(), &self.diff_window)
+    }
+
+    /// At launch: start the Diff window if it was on when the app last closed.
+    pub(crate) fn start_saved_diff_window(&mut self) -> Task<Message> {
+        if self.settings.window_layout.diff_window && self.diff_window.is_off() && self.diff_window_launcher.found() {
+            return self.start_diff_window();
+        }
+        Task::none()
+    }
+
+    fn toggle_diff_window(&mut self) -> Task<Message> {
+        use crate::diff_window::DiffWindowState;
+        match self.diff_window {
+            DiffWindowState::Off if !self.diff_window_launcher.found() => {
+                self.error = Some(crate::diff_window::NOT_BUILT.to_string());
+                Task::none()
+            }
+            DiffWindowState::Off => self.start_diff_window(),
+            // Pressed again before the window said hello: the button is disabled, so a stray
+            // press waits for the launch like the button does.
+            DiffWindowState::Starting => Task::none(),
+            DiffWindowState::On { .. } => self.diff_window_off(None),
+        }
+    }
+
+    /// Hide the Diff pane (leaving Focus, which is the Diff pane's), save the choice, and
+    /// launch the window off the UI thread.
+    fn start_diff_window(&mut self) -> Task<Message> {
+        self.diff_window = crate::diff_window::DiffWindowState::Starting;
+        self.restore_focus_mode();
+        self.install_layout();
+        let launch = crate::diff_window::launch_in_background(
+            Arc::clone(&self.diff_window_launcher),
+            Arc::clone(&self.diff_window_handoff),
+        );
+        Task::batch([self.remember_layout(), Task::perform(launch, Message::DiffWindowStarted)])
+    }
+
+    fn diff_window_started(&mut self, result: Result<(), DomainError>) -> Task<Message> {
+        use crate::diff_window::{receiver_stream, release, spawn_writer, DiffWindowState, IT_CLOSED};
+        let launched = self
+            .diff_window_handoff
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if !matches!(self.diff_window, DiffWindowState::Starting) {
+            // Nobody is waiting for this window any more.
+            if let Some(launched) = launched {
+                release(launched);
+            }
+            return Task::none();
+        }
+        match (result, launched) {
+            (Ok(()), Some((sender, receiver))) => {
+                let outbox = spawn_writer(sender);
+                let stream = receiver_stream(receiver, Arc::clone(&outbox));
+                self.diff_window = DiffWindowState::On { outbox, seq: 0, last: None };
+                Task::run(stream, Message::DiffWindowEvent)
+            }
+            (Ok(()), None) => self.diff_window_off(Some(crate::diff_window::stopped(IT_CLOSED))),
+            (Err(error), launched) => {
+                if let Some(launched) = launched {
+                    release(launched);
+                }
+                self.diff_window_off(Some(error_message(&error)))
+            }
+        }
+    }
+
+    /// What the window said. Its requests are Task 8's; here only its going away.
+    fn diff_window_event(&mut self, event: Option<Result<core_domain::FromWindow, DomainError>>) -> Task<Message> {
+        use crate::diff_window::{stopped, DiffWindowState, IT_CLOSED};
+        if !matches!(self.diff_window, DiffWindowState::On { .. }) {
+            return Task::none();
+        }
+        match event {
+            Some(Ok(core_domain::FromWindow::Closed)) => self.diff_window_off(None),
+            Some(Ok(_)) => Task::none(),
+            Some(Err(error)) => self.diff_window_off(Some(stopped(&error_message(&error)))),
+            None => self.diff_window_off(Some(stopped(IT_CLOSED))),
+        }
+    }
+
+    /// Close the window if it is open, give the Diff pane back and save that. `error` is put
+    /// on the status line as it is.
+    fn diff_window_off(&mut self, error: Option<String>) -> Task<Message> {
+        use crate::diff_window::DiffWindowState;
+        if let DiffWindowState::On { outbox, .. } =
+            std::mem::replace(&mut self.diff_window, DiffWindowState::Off)
+        {
+            // The writer sends it, then drops the sender on its own thread and exits.
+            outbox.push(core_domain::ToWindow::Close);
+        }
+        if error.is_some() {
+            self.error = error;
+        }
+        self.install_layout();
+        self.remember_layout()
     }
 
     /// A diff's lines, as it draws them.
@@ -2360,6 +2480,9 @@ impl GitApp {
                 Task::none()
             }
             Message::StepDiffChange(forward) => self.step_diff_change(forward),
+            Message::ToggleDiffWindow => self.toggle_diff_window(),
+            Message::DiffWindowStarted(result) => self.diff_window_started(result),
+            Message::DiffWindowEvent(event) => self.diff_window_event(event),
             Message::ClearError => {
                 self.error = None;
                 self.error_expanded = false;
@@ -2960,6 +3083,10 @@ impl GitApp {
                 settings.remember_recent(&path);
                 let list_models = Arc::clone(&self.list_models);
                 let suggest_commit = Arc::clone(&self.suggest_commit);
+                // The Diff window is the app's, not the repository's: it stays open.
+                let diff_window_launcher = Arc::clone(&self.diff_window_launcher);
+                let diff_window = std::mem::replace(&mut self.diff_window, crate::diff_window::DiffWindowState::Off);
+                let diff_window_handoff = Arc::clone(&self.diff_window_handoff);
                 let terminal = self.take_terminal();
                 // This repository's tabs are parked, not dropped, and the one being opened is
                 // taken back if it was parked earlier: A → B → A finds A as it was left.
@@ -2994,6 +3121,9 @@ impl GitApp {
                 );
                 self.window_width = window.width;
                 self.window_height = window.height;
+                self.diff_window_launcher = diff_window_launcher;
+                self.diff_window = diff_window;
+                self.diff_window_handoff = diff_window_handoff;
                 self.install_layout();
                 self.list_models = list_models;
                 self.suggest_commit = suggest_commit;
@@ -7682,6 +7812,7 @@ impl GitApp {
             inspecting_other: self.inspected_path().is_some(),
             palette_open: self.palette.is_some(),
             modal_open: self.modal_open(),
+            diff_window_on: !self.diff_window.is_off(),
             amending: session.amending.is_some(),
             head_is_merge: session.head_is_merge(),
             operation: status.and_then(|status| status.operation),
@@ -14293,5 +14424,196 @@ mod tests {
         assert_eq!(app.session().history_generation, generation);
         let _ = app.update(key(ListKeyName::Up, false));
         assert_eq!(app.history_scroll, 2.0 * row, "a row still in view does not scroll");
+    }
+}
+
+#[cfg(test)]
+mod diff_window_tests {
+    use super::*;
+    use crate::diff_window::{DiffWindowState, DIFF_IN_ITS_OWN_WINDOW, NOT_BUILT};
+    use core_domain::ToWindow;
+    use test_support::{FakeDiffWindow, FakeGitRepository};
+
+    fn app_with(window: &Arc<FakeDiffWindow>) -> GitApp {
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        app.diff_window_launcher = Arc::clone(window) as crate::DiffWindowKeeper;
+        app
+    }
+
+    fn shows_the_diff_pane(app: &GitApp) -> bool {
+        app.panes.iter().any(|(_, pane)| *pane == WorkspacePane::Diff)
+    }
+
+    /// Runs the launch the toggle asked for, here rather than on a thread, and reports it.
+    fn finish_launch(app: &mut GitApp) {
+        let launched = crate::diff_window::launch_into(app.diff_window_launcher.as_ref(), &app.diff_window_handoff);
+        let _ = app.update(Message::DiffWindowStarted(launched));
+    }
+
+    /// What the fake window has been sent, once `wanted` is among it (the writer is a thread).
+    fn sent_once(window: &FakeDiffWindow, wanted: &ToWindow) -> Vec<ToWindow> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let sent = window.sent.lock().expect("unpoisoned").clone();
+            if sent.contains(wanted) || std::time::Instant::now() > deadline {
+                return sent;
+            }
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn the_toggle_is_disabled_when_resolve_is_not_built() {
+        let window = Arc::new(FakeDiffWindow::new(false));
+        let mut app = app_with(&window);
+        let toggle = app.diff_window_toggle();
+        assert!(!toggle.enabled);
+        assert!(!toggle.on);
+        assert_eq!(toggle.label, "Diff window");
+        assert_eq!(toggle.reason, Some("Cthulhu Resolve is not built: dotnet build resolver/src/Resolve.App -c Release"));
+        assert_eq!(toggle.reason, Some(NOT_BUILT));
+
+        let _ = app.update(Message::ToggleDiffWindow);
+        assert!(matches!(app.diff_window, DiffWindowState::Off));
+        assert!(shows_the_diff_pane(&app));
+    }
+
+    #[test]
+    fn turning_it_on_hides_the_diff_pane_and_saves_it() {
+        let window = Arc::new(FakeDiffWindow::new(true));
+        let mut app = app_with(&window);
+        assert!(shows_the_diff_pane(&app));
+        assert!(!app.window_layout().diff_window);
+
+        let _ = app.update(Message::ToggleDiffWindow);
+        assert!(matches!(app.diff_window, DiffWindowState::Starting));
+        let toggle = app.diff_window_toggle();
+        assert!(!toggle.enabled, "it cannot be pressed again while it starts");
+        assert_ne!(toggle.label, "Diff window", "it says it is starting");
+        assert!(!shows_the_diff_pane(&app));
+        assert!(app.window_layout().diff_window);
+        assert!(app.settings.window_layout.diff_window, "the choice is saved");
+
+        finish_launch(&mut app);
+        assert!(matches!(app.diff_window, DiffWindowState::On { seq: 0, last: None, .. }));
+        assert!(app.diff_window_toggle().on);
+        assert!(app.diff_window_toggle().enabled);
+        assert!(!shows_the_diff_pane(&app));
+
+        let _ = app.update(Message::ToggleDiffWindow);
+        assert!(matches!(app.diff_window, DiffWindowState::Off));
+        assert!(shows_the_diff_pane(&app));
+        assert!(!app.settings.window_layout.diff_window);
+        assert_eq!(sent_once(&window, &ToWindow::Close), vec![ToWindow::Close], "turning it off closes the window");
+    }
+
+    #[test]
+    fn turning_it_on_leaves_focus_mode() {
+        let window = Arc::new(FakeDiffWindow::new(true));
+        let mut app = app_with(&window);
+        let _ = app.update(Message::SetHunkMode(HunkMode::Focus));
+        assert!(!app.files_rail_open);
+
+        let _ = app.update(Message::ToggleDiffWindow);
+        assert_eq!(app.hunk_mode, HunkMode::Beside);
+        assert!(app.files_rail_open);
+        assert!(app.inspector_open);
+        assert!(!shows_the_diff_pane(&app));
+    }
+
+    #[test]
+    fn diff_actions_say_where_the_diff_is() {
+        use crate::actions::{availability, ActionId};
+        let window = Arc::new(FakeDiffWindow::new(true));
+        let mut app = app_with(&window);
+        assert!(!app.action_context().diff_window_on);
+        assert_eq!(availability(ActionId::ToggleDiffSplit, &app.action_context()), Ok(()));
+
+        let _ = app.update(Message::ToggleDiffWindow);
+        assert!(app.action_context().diff_window_on);
+        assert_eq!(availability(ActionId::ToggleDiffSplit, &app.action_context()), Err("The diff is in its own window"));
+        assert_eq!(availability(ActionId::CycleHunkMode, &app.action_context()), Err(DIFF_IN_ITS_OWN_WINDOW));
+        let split = app.diff_split;
+        let _ = app.update(Message::RunAction(ActionId::ToggleDiffSplit));
+        assert_eq!(app.diff_split, split);
+        assert_eq!(app.error.as_deref(), Some(DIFF_IN_ITS_OWN_WINDOW));
+    }
+
+    #[test]
+    fn a_saved_window_starts_at_launch() {
+        let window = Arc::new(FakeDiffWindow::new(true));
+        let mut settings = AppSettings::default();
+        settings.window_layout.diff_window = true;
+        let mut app = GitApp::with_repo_opener(
+            Arc::new(FakeGitRepository::ok()),
+            None,
+            unavailable_opener(),
+            unavailable_opener(),
+            unavailable_initialiser(),
+            unavailable_cloner(),
+            settings,
+            ignore_settings(),
+        );
+        app.diff_window_launcher = Arc::clone(&window) as crate::DiffWindowKeeper;
+        let _ = app.start_saved_diff_window();
+        assert!(matches!(app.diff_window, DiffWindowState::Starting));
+        assert!(!shows_the_diff_pane(&app));
+
+        // Not saved: nothing starts.
+        let mut plain = app_with(&window);
+        let _ = plain.start_saved_diff_window();
+        assert!(matches!(plain.diff_window, DiffWindowState::Off));
+    }
+
+    #[test]
+    fn a_window_that_stops_says_why_and_gives_the_diff_back() {
+        let window = Arc::new(FakeDiffWindow::new(true));
+        let mut app = app_with(&window);
+        let _ = app.update(Message::ToggleDiffWindow);
+        finish_launch(&mut app);
+
+        let _ = app.update(Message::DiffWindowEvent(None));
+        assert!(matches!(app.diff_window, DiffWindowState::Off));
+        assert_eq!(app.error.as_deref(), Some("The diff window stopped: it closed"));
+        assert!(shows_the_diff_pane(&app));
+
+        // Closed by the user in the window itself: off, and nothing went wrong.
+        app.error = None;
+        let _ = app.update(Message::ToggleDiffWindow);
+        finish_launch(&mut app);
+        let _ = app.update(Message::DiffWindowEvent(Some(Ok(core_domain::FromWindow::Closed))));
+        assert!(matches!(app.diff_window, DiffWindowState::Off));
+        assert_eq!(app.error, None);
+
+        // An event once it is off changes nothing.
+        let _ = app.update(Message::DiffWindowEvent(Some(Err(DomainError::Unknown("late".into())))));
+        assert_eq!(app.error, None);
+    }
+
+    #[test]
+    fn a_launch_that_fails_says_why_and_gives_the_diff_back() {
+        let mut window = FakeDiffWindow::new(true);
+        window.launch_result = Err(DomainError::Unknown("Cthulhu Resolve is out of date: rebuild it".into()));
+        let window = Arc::new(window);
+        let mut app = app_with(&window);
+        let _ = app.update(Message::ToggleDiffWindow);
+        finish_launch(&mut app);
+        assert!(matches!(app.diff_window, DiffWindowState::Off));
+        assert_eq!(app.error.as_deref(), Some("Cthulhu Resolve is out of date: rebuild it"));
+        assert!(shows_the_diff_pane(&app));
+        assert!(!app.settings.window_layout.diff_window);
+    }
+
+    #[test]
+    fn opening_another_repository_keeps_the_window() {
+        let window = Arc::new(FakeDiffWindow::new(true));
+        let mut app = app_with(&window);
+        let _ = app.update(Message::ToggleDiffWindow);
+        finish_launch(&mut app);
+        let opened = crate::opening::OpenedWorkspace { repo: Arc::new(FakeGitRepository::ok()), events: Vec::new() };
+        let _ = app.update(Message::RepositoryOpened(r"D:\Repos\Other".into(), Ok(opened)));
+        assert!(matches!(app.diff_window, DiffWindowState::On { .. }));
+        assert!(app.diff_window_toggle().on);
+        assert!(!shows_the_diff_pane(&app));
     }
 }

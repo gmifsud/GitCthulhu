@@ -339,6 +339,8 @@ pub(crate) struct ActionContext {
     /// A prompt, dialog, menu or sheet is open (`GitApp::modal_open`; the palette is not one).
     /// Git actions wait until it closes.
     pub modal_open: bool,
+    /// The Diff window is on or starting: the Diff pane, and what acts on it, is not shown.
+    pub diff_window_on: bool,
     /// The Amend box is ticked: committing replaces HEAD, so nothing need be staged.
     pub amending: bool,
     /// The HEAD commit has more than one parent (false while it is not loaded).
@@ -365,6 +367,7 @@ impl Default for ActionContext {
             inspecting_other: false,
             palette_open: false,
             modal_open: false,
+            diff_window_on: false,
             amending: false,
             head_is_merge: false,
             operation: None,
@@ -426,6 +429,9 @@ pub(crate) fn availability(id: ActionId, cx: &ActionContext) -> Result<(), &'sta
         }
         ActionId::AmendLastCommit if cx.amending => Err("Amend is already ticked"),
         ActionId::UndoLastCommit if cx.head_is_merge => Err(MERGE_HEAD_REASON),
+        ActionId::ToggleDiffSplit | ActionId::CycleHunkMode if cx.diff_window_on => {
+            Err(crate::diff_window::DIFF_IN_ITS_OWN_WINDOW)
+        }
         _ => Ok(()),
     }
 }

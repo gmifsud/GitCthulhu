@@ -241,17 +241,21 @@ pub(crate) enum RatioSlot {
     Files,
 }
 
+/// The panes of `preset`. Without the Diff (it is in its own window) the panes around it
+/// close up: Columns becomes Graph | Inspector, the rest lose the Graph/Diff split.
 pub(crate) fn new_panes(
     preset: LayoutPreset,
     ratios: &LayoutRatios,
     show_files: bool,
     show_inspector: bool,
+    show_diff: bool,
 ) -> State<WorkspacePane> {
     State::with_configuration(configuration(
         preset,
         ratios,
         show_files,
         show_inspector,
+        show_diff,
     ))
 }
 
@@ -267,6 +271,7 @@ fn configuration(
     ratios: &LayoutRatios,
     show_files: bool,
     show_inspector: bool,
+    show_diff: bool,
 ) -> Configuration<WorkspacePane> {
     if preset == LayoutPreset::Log {
         let top = if show_inspector {
@@ -279,7 +284,11 @@ fn configuration(
         } else {
             Configuration::Pane(WorkspacePane::Graph)
         };
-        let centre = split(Axis::Horizontal, ratios.middle, top, Configuration::Pane(WorkspacePane::Diff));
+        let centre = if show_diff {
+            split(Axis::Horizontal, ratios.middle, top, Configuration::Pane(WorkspacePane::Diff))
+        } else {
+            top
+        };
         return if show_files {
             split(Axis::Vertical, ratios.files, Configuration::Pane(WorkspacePane::Files), centre)
         } else {
@@ -287,34 +296,38 @@ fn configuration(
         };
     }
     let history = match preset {
-        LayoutPreset::Columns => {
-            if show_inspector {
-                split(
-                    Axis::Vertical,
-                    ratios.middle,
-                    Configuration::Pane(WorkspacePane::Diff),
-                    Configuration::Pane(WorkspacePane::Inspector),
-                )
-            } else {
-                Configuration::Pane(WorkspacePane::Diff)
-            }
-        }
-        LayoutPreset::Log | LayoutPreset::InspectorOverDiff | LayoutPreset::Stacked => split(
-            middle_axis(preset),
-            ratios.middle,
-            Configuration::Pane(WorkspacePane::Graph),
-            Configuration::Pane(WorkspacePane::Diff),
-        ),
+        LayoutPreset::Columns => match (show_diff, show_inspector) {
+            (true, true) => Some(split(
+                Axis::Vertical,
+                ratios.middle,
+                Configuration::Pane(WorkspacePane::Diff),
+                Configuration::Pane(WorkspacePane::Inspector),
+            )),
+            (true, false) => Some(Configuration::Pane(WorkspacePane::Diff)),
+            (false, true) => Some(Configuration::Pane(WorkspacePane::Inspector)),
+            (false, false) => None,
+        },
+        LayoutPreset::Log | LayoutPreset::InspectorOverDiff | LayoutPreset::Stacked => Some(if show_diff {
+            split(
+                middle_axis(preset),
+                ratios.middle,
+                Configuration::Pane(WorkspacePane::Graph),
+                Configuration::Pane(WorkspacePane::Diff),
+            )
+        } else {
+            Configuration::Pane(WorkspacePane::Graph)
+        }),
     };
 
-    let centre = match preset {
-        LayoutPreset::Columns => split(
+    let centre = match (preset, history) {
+        (LayoutPreset::Columns, Some(right)) => split(
             Axis::Vertical,
             ratios.graph,
             Configuration::Pane(WorkspacePane::Graph),
-            history,
+            right,
         ),
-        LayoutPreset::Log | LayoutPreset::InspectorOverDiff | LayoutPreset::Stacked => {
+        (_, None) => Configuration::Pane(WorkspacePane::Graph),
+        (LayoutPreset::Log | LayoutPreset::InspectorOverDiff | LayoutPreset::Stacked, Some(history)) => {
             if show_inspector {
                 split(
                     outer_axis(preset),
@@ -425,6 +438,40 @@ mod tests {
         assert_eq!(files_ratio_for(280.0, 400.0), MAX_FILES_RATIO);
         assert_eq!(files_ratio_for(280.0, 4000.0), MIN_FILES_RATIO);
         assert_eq!(files_ratio_for(280.0, 0.0), FILES_RATIO);
+    }
+
+    fn panes_of(state: &State<WorkspacePane>) -> Vec<WorkspacePane> {
+        let mut panes: Vec<_> = state.iter().map(|(_, pane)| *pane).collect();
+        panes.sort_by_key(|pane| *pane as u8);
+        panes
+    }
+
+    #[test]
+    fn columns_without_the_diff_keep_graph_and_inspector() {
+        let ratios = LayoutRatios::for_preset(LayoutPreset::Columns);
+        let state = new_panes(LayoutPreset::Columns, &ratios, false, true, false);
+        assert_eq!(panes_of(&state), [WorkspacePane::Graph, WorkspacePane::Inspector]);
+        let Node::Split { axis, ratio, .. } = state.layout() else {
+            panic!("Graph | Inspector is one split");
+        };
+        assert_eq!(*axis, Axis::Vertical);
+        assert_eq!(*ratio, ratios.graph);
+        assert_eq!(split_slots(&state).iter().map(|(_, slot)| *slot).collect::<Vec<_>>(), [RatioSlot::Graph]);
+
+        // Every preset loses only the Diff.
+        for preset in LayoutPreset::ALL {
+            let ratios = LayoutRatios::for_preset(preset);
+            let without = new_panes(preset, &ratios, true, true, false);
+            assert_eq!(
+                panes_of(&without),
+                [WorkspacePane::Graph, WorkspacePane::Inspector, WorkspacePane::Files],
+                "{preset:?}"
+            );
+            let with = new_panes(preset, &ratios, true, true, true);
+            assert!(panes_of(&with).contains(&WorkspacePane::Diff), "{preset:?}");
+            let bare = new_panes(preset, &ratios, false, false, false);
+            assert_eq!(panes_of(&bare), [WorkspacePane::Graph], "{preset:?}");
+        }
     }
 }
 

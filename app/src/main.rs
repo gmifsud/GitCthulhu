@@ -65,6 +65,7 @@ fn main() -> iced::Result {
     let list_models = kilo::lister();
     let suggest_commit = kilo::suggester();
     let activity = activity_keeper();
+    let diff_window: gui_app::DiffWindowKeeper = Arc::new(git_adapter::diff_window_launcher());
     let argument = std::env::args().nth(1);
     if let Some(path) = argument.as_deref() {
         remember(store.as_ref(), path);
@@ -83,6 +84,7 @@ fn main() -> iced::Result {
             list_models,
             suggest_commit,
             activity,
+            diff_window,
         ),
         None => gui_app::run_welcome(
             open,
@@ -94,6 +96,7 @@ fn main() -> iced::Result {
             list_models,
             suggest_commit,
             activity,
+            diff_window,
         ),
     }
 }

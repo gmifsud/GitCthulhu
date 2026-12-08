@@ -146,6 +146,7 @@ mod tests {
         incoming.history_columns.date = Some(90);
         incoming.inspector_open = false;
         incoming.window_layout.explorer_px = Some(333);
+        incoming.window_layout.diff_window = true;
         incoming.window_placement =
             Some(core_domain::WindowPlacement { x: 1, y: 2, width: 800, height: 600, maximised: true });
         incoming.git.pull_mode = core_domain::PullMode::Rebase;
@@ -162,6 +163,7 @@ mod tests {
         assert_eq!(stored.history_columns.date, Some(90));
         assert!(!stored.inspector_open);
         assert_eq!(stored.window_layout.explorer_px, Some(333));
+        assert!(stored.window_layout.diff_window, "the Diff window choice is kept");
         assert!(stored.window_placement.is_some_and(|placement| placement.maximised));
         assert!(!stored.show_untracked, "hiding Unversioned Files is kept");
         assert_eq!(stored.git.pull_mode, core_domain::PullMode::Rebase, "Settings → Git is kept");

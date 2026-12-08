@@ -17,6 +17,7 @@ mod dates;
 #[cfg(feature = "design-export")]
 pub mod design_export;
 mod diff_select;
+mod diff_window;
 mod diff_view;
 mod jobs;
 mod layout;
@@ -79,6 +80,9 @@ pub type SettingsSaver = Arc<dyn Fn(AppSettings) + Send + Sync>;
 /// Keeps each repository's activity log between runs. Built by the composition root.
 pub type ActivityKeeper = Arc<dyn core_domain::ActivityStore + Send + Sync>;
 
+/// Finds and starts the Diff window (Cthulhu Resolve). Built by the composition root.
+pub type DiffWindowKeeper = Arc<dyn core_domain::DiffWindowLauncher>;
+
 /// Model ids from the gateway, with the reply that produced them.
 /// The argument is the saved token, which may be empty.
 pub type ModelLister = Arc<dyn Fn(String) -> ModelList + Send + Sync>;
@@ -101,6 +105,7 @@ pub fn run(
     list_models: ModelLister,
     suggest_commit: CommitSuggester,
     activity: ActivityKeeper,
+    diff_window: DiffWindowKeeper,
 ) -> iced::Result {
     perf::mark("startup", format_args!("run {repository_path}"));
     iced::application("GitCthulhu", perf::update, perf::view)
@@ -111,25 +116,22 @@ pub fn run(
         .subscription(GitApp::subscription)
         .font(icons::FONT_BYTES)
         .run_with(move || {
-            (
-                {
-                    let mut app = GitApp::with_repo_opener(
-                        Arc::from(repo),
-                        Some(repository_path),
-                        Arc::clone(&open),
-                        Arc::clone(&open_worktree),
-                        Arc::clone(&initialise),
-                        Arc::clone(&clone_repository),
-                        settings.clone(),
-                        Arc::clone(&save_settings),
-                    );
-                    app.list_models = Arc::clone(&list_models);
-                    app.suggest_commit = Arc::clone(&suggest_commit);
-                    app.activity_store = Arc::clone(&activity);
-                    app
-                },
-                Task::done(Message::RefreshRepository),
-            )
+            let mut app = GitApp::with_repo_opener(
+                Arc::from(repo),
+                Some(repository_path),
+                Arc::clone(&open),
+                Arc::clone(&open_worktree),
+                Arc::clone(&initialise),
+                Arc::clone(&clone_repository),
+                settings.clone(),
+                Arc::clone(&save_settings),
+            );
+            app.list_models = Arc::clone(&list_models);
+            app.suggest_commit = Arc::clone(&suggest_commit);
+            app.activity_store = Arc::clone(&activity);
+            app.diff_window_launcher = Arc::clone(&diff_window);
+            let diff_window = app.start_saved_diff_window();
+            (app, Task::batch([Task::done(Message::RefreshRepository), diff_window]))
         })
 }
 
@@ -145,6 +147,7 @@ pub fn run_welcome(
     list_models: ModelLister,
     suggest_commit: CommitSuggester,
     activity: ActivityKeeper,
+    diff_window: DiffWindowKeeper,
 ) -> iced::Result {
     perf::mark("startup", "welcome");
     iced::application("GitCthulhu", perf::update, perf::view)
@@ -155,23 +158,20 @@ pub fn run_welcome(
         .subscription(GitApp::subscription)
         .font(icons::FONT_BYTES)
         .run_with(move || {
-            (
-                {
-                    let mut app = GitApp::welcome_with(
-                        open,
-                        open_worktree,
-                        initialise,
-                        clone_repository,
-                        settings,
-                        save_settings,
-                    );
-                    app.list_models = list_models;
-                    app.suggest_commit = suggest_commit;
-                    app.activity_store = activity;
-                    app
-                },
-                Task::none(),
-            )
+            let mut app = GitApp::welcome_with(
+                open,
+                open_worktree,
+                initialise,
+                clone_repository,
+                settings,
+                save_settings,
+            );
+            app.list_models = list_models;
+            app.suggest_commit = suggest_commit;
+            app.activity_store = activity;
+            app.diff_window_launcher = diff_window;
+            let diff_window = app.start_saved_diff_window();
+            (app, diff_window)
         })
 }
 
