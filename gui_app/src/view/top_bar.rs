@@ -102,7 +102,11 @@ fn title_row<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Ele
 
 fn branch_row<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let branch_name = current_branch_name(&app.session().state.branches);
-    let summary = crate::tracking::tracking_summary(app.session().state.current_status.as_ref(), app.session().state.loading);
+    let summary = crate::tracking::tracking_summary(
+        app.session().state.current_status.as_ref(),
+        app.session().state.loading,
+        on_branch(app),
+    );
 
     // Three slots: the two sides share the spare width equally, so the sync group sits on the
     // window's centre line whatever the branch name or path. Each side clips rather than push.
@@ -160,7 +164,7 @@ fn sync_group<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> El
     let session = app.session();
     let status = session.state.current_status.as_ref();
     let running = running_in(app).or(session.state.loading.then_some("Refresh"));
-    let [fetch, pull, push] = crate::tracking::sync_buttons(status, &session.state.remotes, running);
+    let [fetch, pull, push] = crate::tracking::sync_buttons(status, &session.state.remotes, running, on_branch(app));
     let stash = crate::tracking::stash_button(status, running);
     row![
         sync_button(crate::icons::Icon::Fetch, fetch, tokens, reading),
@@ -171,6 +175,11 @@ fn sync_group<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> El
     .spacing(COMMAND_SPACING)
     .align_y(Alignment::Center)
     .into()
+}
+
+/// Whether the active tab has a local branch checked out; false on a detached HEAD.
+fn on_branch(app: &GitApp) -> bool {
+    app.session().state.branches.iter().any(|branch| branch.is_head && !branch.is_remote)
 }
 
 /// The git action running in the active tab's worktree, by title ("Fetch", "Pull"…).
@@ -193,6 +202,7 @@ fn sync_message(action: crate::tracking::SyncAction) -> Message {
         SyncAction::Push => Message::Push,
         SyncAction::Publish(remote) => Message::Publish(remote),
         SyncAction::ForcePush => Message::AskForcePush,
+        SyncAction::CreateBranch => Message::AskCreateBranchFrom("HEAD".to_string()),
         SyncAction::Stash => Message::StashPush,
     }
 }
@@ -203,28 +213,11 @@ fn sync_button<'a>(
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
+    // Create branch… carries Create's own mark, as in the Inspector head.
+    let icon = if button.action == crate::tracking::SyncAction::CreateBranch { crate::icons::Icon::Add } else { icon };
     let message = sync_message(button.action);
     let drawn = super::chrome::labelled_button(icon, button.label, message, button.enabled, false, tokens, reading);
-    match button.reason {
-        Some(reason) if !button.enabled => iced::widget::tooltip(
-            drawn,
-            container(text(reason).font(reading.font).size((reading.size - 1.0).max(11.0)))
-                .padding([4, 8])
-                .style(move |_theme: &Theme| container::Style {
-                    background: Some(Background::Color(tokens.bg_raised)),
-                    text_color: Some(tokens.text_primary),
-                    border: Border {
-                        color: tokens.border,
-                        width: 1.0,
-                        radius: tokens.radius.tooltip.into(),
-                    },
-                    shadow: Shadow::default(),
-                }),
-            iced::widget::tooltip::Position::Bottom,
-        )
-        .into(),
-        _ => drawn,
-    }
+    super::chrome::with_reason(drawn, button.reason, button.enabled, tokens, reading)
 }
 
 /// A thin upright rule between the mark and the repository.

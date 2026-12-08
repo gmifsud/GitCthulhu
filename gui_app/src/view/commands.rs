@@ -13,7 +13,7 @@ use crate::theme::DesignTokens;
 use core_domain::FileDisposition;
 use iced::Element;
 
-use super::chrome::{labelled_button, Reading};
+use super::chrome::{labelled_button, with_reason, Reading};
 
 /// Where a command is drawn. The rules stay in `ribbon_commands`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,7 +119,7 @@ pub(super) fn labelled_command_buttons(
         .iter()
         .map(|item| {
             let enabled = item.enabled && !app.session().state.loading;
-            labelled_button(
+            let drawn = labelled_button(
                 command_mark(item.command),
                 item.label.to_string(),
                 command_message(item.command, selection, app),
@@ -127,7 +127,8 @@ pub(super) fn labelled_command_buttons(
                 item.primary,
                 tokens,
                 reading,
-            )
+            );
+            with_reason(drawn, item.reason, enabled, tokens, reading)
         })
         .collect()
 }

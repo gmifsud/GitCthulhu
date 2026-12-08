@@ -668,7 +668,7 @@ mod tests {
             (status(Some((0, 0, false)), true), remotes(&["origin"])),
         ];
         for (status, remotes) in cases {
-            let [_, _, button] = sync_buttons(Some(&status), &remotes, None);
+            let [_, _, button] = sync_buttons(Some(&status), &remotes, None, true);
             let cx = ActionContext {
                 has_session: true,
                 head_born: status.head_commit_id.is_some(),

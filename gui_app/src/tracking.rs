@@ -3,17 +3,29 @@ use core_domain::{RepoStatus, TrackingStatus};
 /// One line for the current branch. Counts are already computed by git.
 ///
 /// `reading` is whether a read is in flight: with no status and nothing running, the last
-/// read failed, and saying "Loading…" for ever would be a lie.
-pub(crate) fn tracking_summary(status: Option<&RepoStatus>, reading: bool) -> String {
+/// read failed, and saying "Loading…" for ever would be a lie. `on_branch` is whether a local
+/// branch is checked out; without one, on a HEAD with commits, the line says how to get one.
+pub(crate) fn tracking_summary(status: Option<&RepoStatus>, reading: bool, on_branch: bool) -> String {
     match status {
         None if reading => "Loading…".to_string(),
         None => "Not read: press Refresh".to_string(),
+        Some(status) if detached(status, on_branch) => DETACHED_LINE.to_string(),
         Some(RepoStatus { tracking: None, .. }) => "No upstream".to_string(),
         Some(RepoStatus {
             tracking: Some(tracking),
             ..
         }) => describe(tracking),
     }
+}
+
+/// The branch line on a detached HEAD, and the label Push takes there.
+pub(crate) const DETACHED_LINE: &str = "Detached HEAD: create a branch to push";
+pub(crate) const CREATE_BRANCH_LABEL: &str = "Create branch…";
+
+/// A HEAD with commits and no local branch checked out. An unborn branch has no commits and
+/// is not detached: it keeps "No commits yet".
+fn detached(status: &RepoStatus, on_branch: bool) -> bool {
+    !on_branch && status.head_commit_id.is_some()
 }
 
 fn describe(tracking: &TrackingStatus) -> String {
@@ -57,6 +69,8 @@ pub(crate) enum SyncAction {
     Publish(String),
     /// Ask first, then force push with a lease.
     ForcePush,
+    /// On a detached HEAD: open the Create dialog at `HEAD`.
+    CreateBranch,
     Stash,
 }
 
@@ -115,7 +129,14 @@ pub(crate) fn push_kind(status: Option<&RepoStatus>, remotes: &[String]) -> Resu
 /// ("…"), never as 0; a branch without an upstream says so instead of showing 0. Push turns
 /// into "Publish to <remote>" without an upstream and "Force push ↑n" once a branch you
 /// rewrote has diverged. `running` is the title of the git action in progress, which every button waits for.
-pub(crate) fn sync_buttons(status: Option<&RepoStatus>, remotes: &[String], running: Option<&str>) -> [SyncButton; 3] {
+/// With no local branch checked out (`on_branch` false), Push becomes "Create branch…": git
+/// cannot push a detached HEAD, and a new branch is the way out.
+pub(crate) fn sync_buttons(
+    status: Option<&RepoStatus>,
+    remotes: &[String],
+    running: Option<&str>,
+    on_branch: bool,
+) -> [SyncButton; 3] {
     let busy = running.is_some();
     let progress = |title: &str, doing: &str, idle: String| match running {
         Some(now) if now == title => format!("{doing}…"),
@@ -147,6 +168,21 @@ pub(crate) fn sync_buttons(status: Option<&RepoStatus>, remotes: &[String], runn
         _ => push_label,
     };
     let busy_reason = busy.then_some(BUSY_REASON);
+    let push = if status.is_some_and(|status| detached(status, on_branch)) {
+        SyncButton {
+            label: CREATE_BRANCH_LABEL.to_string(),
+            enabled: !busy,
+            reason: busy_reason,
+            action: SyncAction::CreateBranch,
+        }
+    } else {
+        SyncButton {
+            label: push_label,
+            enabled: !busy && plan.is_ok(),
+            reason: busy_reason.or(plan.err()),
+            action: push_action,
+        }
+    };
     [
         SyncButton {
             label: progress("Fetch", "Fetching", "Fetch".to_string()),
@@ -160,12 +196,7 @@ pub(crate) fn sync_buttons(status: Option<&RepoStatus>, remotes: &[String], runn
             reason: busy_reason.or(upstream_reason),
             action: SyncAction::Pull,
         },
-        SyncButton {
-            label: push_label,
-            enabled: !busy && plan.is_ok(),
-            reason: busy_reason.or(plan.err()),
-            action: push_action,
-        },
+        push,
     ]
 }
 
@@ -229,23 +260,23 @@ mod tests {
 
     #[test]
     fn phrases_match_the_counts() {
-        assert_eq!(tracking_summary(None, true), "Loading…");
-        assert_eq!(tracking_summary(None, false), "Not read: press Refresh", "a failed read is not loading");
-        assert_eq!(tracking_summary(Some(&status(None)), false), "No upstream");
+        assert_eq!(tracking_summary(None, true, true), "Loading…");
+        assert_eq!(tracking_summary(None, false, true), "Not read: press Refresh", "a failed read is not loading");
+        assert_eq!(tracking_summary(Some(&status(None)), false, true), "No upstream");
         assert_eq!(
-            tracking_summary(Some(&status(Some(tracked(0, 0)))), false),
+            tracking_summary(Some(&status(Some(tracked(0, 0)))), false, true),
             "Up to date with origin/main"
         );
         assert_eq!(
-            tracking_summary(Some(&status(Some(tracked(2, 0)))), false),
+            tracking_summary(Some(&status(Some(tracked(2, 0)))), false, true),
             "↑2 outgoing to origin/main"
         );
         assert_eq!(
-            tracking_summary(Some(&status(Some(tracked(0, 1)))), false),
+            tracking_summary(Some(&status(Some(tracked(0, 1)))), false, true),
             "↓1 incoming from origin/main"
         );
         assert_eq!(
-            tracking_summary(Some(&status(Some(tracked(1, 3)))), false),
+            tracking_summary(Some(&status(Some(tracked(1, 3)))), false, true),
             "↓3 incoming · ↑1 outgoing · origin/main"
         );
     }
@@ -267,23 +298,23 @@ mod tests {
 
     #[test]
     fn sync_labels_show_counts_with_arrows_and_tell_loading_from_zero() {
-        let [_, pull, push] = sync_buttons(Some(&born(Some(tracked(2, 0)))), &origin(), None);
+        let [_, pull, push] = sync_buttons(Some(&born(Some(tracked(2, 0)))), &origin(), None, true);
         assert_eq!((pull.label.as_str(), push.label.as_str()), ("Pull", "Push ↑2"));
         assert!(pull.enabled && push.enabled);
-        let [_, pull, _] = sync_buttons(Some(&born(Some(tracked(0, 5)))), &origin(), None);
+        let [_, pull, _] = sync_buttons(Some(&born(Some(tracked(0, 5)))), &origin(), None, true);
         assert_eq!(pull.label, "Pull ↓5");
 
-        let [_, pull, push] = sync_buttons(Some(&born(Some(tracked(0, 0)))), &origin(), None);
+        let [_, pull, push] = sync_buttons(Some(&born(Some(tracked(0, 0)))), &origin(), None, true);
         assert_eq!((pull.label.as_str(), push.label.as_str()), ("Pull", "Push"));
 
-        let [fetch, pull, push] = sync_buttons(None, &origin(), None);
+        let [fetch, pull, push] = sync_buttons(None, &origin(), None, true);
         assert_eq!((pull.label.as_str(), push.label.as_str()), ("Pull ↓…", "Push ↑…"));
         assert!(!fetch.enabled && !pull.enabled && !push.enabled);
     }
 
     #[test]
     fn no_upstream_disables_pull_and_says_why() {
-        let [fetch, pull, _] = sync_buttons(Some(&born(None)), &origin(), None);
+        let [fetch, pull, _] = sync_buttons(Some(&born(None)), &origin(), None, true);
         assert!(fetch.enabled);
         assert_eq!(pull.label, "Pull");
         assert!(!pull.enabled);
@@ -324,7 +355,7 @@ mod tests {
             Case { tracking: Some(tracked(0, 4)), remotes: &["origin"], label: "Push", action: SyncAction::Push, reason: None },
         ];
         for case in cases {
-            let [_, _, push] = sync_buttons(Some(&born(case.tracking.clone())), &names(case.remotes), None);
+            let [_, _, push] = sync_buttons(Some(&born(case.tracking.clone())), &names(case.remotes), None, true);
             assert_eq!(push.label, case.label, "{:?} {:?}", case.tracking, case.remotes);
             assert_eq!(push.action, case.action, "{}", case.label);
             assert_eq!(push.enabled, case.reason.is_none(), "{}", case.label);
@@ -335,7 +366,7 @@ mod tests {
     #[test]
     fn publish_is_unavailable_before_the_first_commit() {
         let unborn = status(None);
-        let [_, _, push] = sync_buttons(Some(&unborn), &origin(), None);
+        let [_, _, push] = sync_buttons(Some(&unborn), &origin(), None, true);
         assert!(!push.enabled);
         assert_eq!(push.reason, Some("No commits yet"));
         assert_eq!(push_kind(Some(&unborn), &origin()), Err("No commits yet"));
@@ -343,9 +374,9 @@ mod tests {
 
     #[test]
     fn publish_and_force_push_say_what_is_running() {
-        let [_, _, push] = sync_buttons(Some(&born(None)), &origin(), Some("Publish"));
+        let [_, _, push] = sync_buttons(Some(&born(None)), &origin(), Some("Publish"), true);
         assert_eq!(push.label, "Publishing…");
-        let [_, _, push] = sync_buttons(Some(&born(Some(rewritten(1, 1)))), &origin(), Some("Force push"));
+        let [_, _, push] = sync_buttons(Some(&born(Some(rewritten(1, 1)))), &origin(), Some("Force push"), true);
         assert_eq!(push.label, "Force pushing…");
         assert!(!push.enabled);
         assert_eq!(push.reason, Some(BUSY_REASON));
@@ -353,7 +384,7 @@ mod tests {
 
     #[test]
     fn a_running_action_names_itself_and_blocks_the_others() {
-        let [fetch, pull, push] = sync_buttons(Some(&born(Some(tracked(1, 1)))), &origin(), Some("Pull"));
+        let [fetch, pull, push] = sync_buttons(Some(&born(Some(tracked(1, 1)))), &origin(), Some("Pull"), true);
         assert_eq!(pull.label, "Pulling…");
         assert_eq!(fetch.label, "Fetch");
         assert!(!fetch.enabled && !pull.enabled && !push.enabled);
@@ -362,9 +393,38 @@ mod tests {
 
     #[test]
     fn each_button_carries_its_action() {
-        let [fetch, pull, push] = sync_buttons(Some(&born(Some(tracked(0, 0)))), &origin(), None);
+        let [fetch, pull, push] = sync_buttons(Some(&born(Some(tracked(0, 0)))), &origin(), None, true);
         assert_eq!((fetch.action, pull.action, push.action), (SyncAction::Fetch, SyncAction::Pull, SyncAction::Push));
         assert_eq!(stash_button(Some(&born(None)), None).action, SyncAction::Stash);
+    }
+
+    #[test]
+    fn a_detached_head_offers_create_branch_in_place_of_push() {
+        let [_, _, push] = sync_buttons(Some(&born(None)), &origin(), None, false);
+        assert_eq!(push.label, "Create branch…");
+        assert!(push.enabled);
+        assert_eq!(push.reason, None);
+        assert_eq!(push.action, SyncAction::CreateBranch);
+
+        let [_, _, push] = sync_buttons(Some(&born(None)), &origin(), None, true);
+        assert_eq!(push.label, "Publish to origin", "on a branch the same status publishes");
+    }
+
+    #[test]
+    fn create_branch_waits_while_git_runs() {
+        let [_, _, push] = sync_buttons(Some(&born(None)), &origin(), Some("Fetch"), false);
+        assert_eq!(push.label, "Create branch…");
+        assert!(!push.enabled);
+        assert_eq!(push.reason, Some(BUSY_REASON));
+    }
+
+    #[test]
+    fn the_branch_line_says_what_to_do_on_a_detached_head() {
+        assert_eq!(tracking_summary(Some(&born(None)), false, false), "Detached HEAD: create a branch to push");
+        // A fresh `git init` lists no branch either, but it is unborn, not detached.
+        assert_eq!(tracking_summary(Some(&status(None)), false, false), "No upstream");
+        let [_, _, push] = sync_buttons(Some(&status(None)), &origin(), None, false);
+        assert_eq!(push.reason, Some(NO_COMMITS_REASON), "an unborn branch keeps No commits yet");
     }
 
     #[test]

@@ -62,6 +62,8 @@ pub(crate) struct RibbonItem {
     pub command: RibbonCommand,
     pub enabled: bool,
     pub primary: bool,
+    /// Why a disabled command is off, shown on hover. `None` where the state says enough.
+    pub reason: Option<&'static str>,
 }
 
 /// The selection still on screen. A missing branch, commit, file, or stash falls back to
@@ -190,12 +192,10 @@ pub(crate) fn ribbon_commands(
             item("Refresh", RibbonCommand::Refresh, true, false),
             item("Stash", RibbonCommand::Stash, can_stash, false),
             item("Create", RibbonCommand::CreateBranch, true, false),
-            item(
-                "Rename",
-                RibbonCommand::RenameBranch,
-                name.as_str() != DETACHED_HEAD,
-                false,
-            ),
+            RibbonItem {
+                reason: (name.as_str() == DETACHED_HEAD).then_some(NO_BRANCH_TO_RENAME),
+                ..item("Rename", RibbonCommand::RenameBranch, name.as_str() != DETACHED_HEAD, false)
+            },
             item(
                 "Delete",
                 RibbonCommand::DeleteBranch,
@@ -251,10 +251,13 @@ fn item(label: &'static str, command: RibbonCommand, enabled: bool, primary: boo
         command,
         enabled,
         primary,
+        reason: None,
     }
 }
 
 const DETACHED_HEAD: &str = "Detached HEAD";
+/// Rename on a detached HEAD: there is no branch, and Create is the way to make one.
+const NO_BRANCH_TO_RENAME: &str = "No branch to rename here: Create makes one at this commit.";
 
 fn current_branch_name(branches: &[Branch]) -> String {
     branches
@@ -368,6 +371,19 @@ mod tests {
         assert!(!items[8].enabled);
         assert!(!items[9].enabled);
         assert!(!items[10].enabled);
+    }
+
+    #[test]
+    fn rename_on_a_detached_head_says_create_instead() {
+        let selection = Selection::Branch {
+            name: "Detached HEAD".to_string(),
+            current: true,
+        };
+        let items = ribbon_commands(&selection, false, false);
+        let rename = items.iter().find(|item| item.label == "Rename").expect("Rename");
+        assert!(!rename.enabled);
+        assert_eq!(rename.reason, Some("No branch to rename here: Create makes one at this commit."));
+        assert!(items.iter().filter(|item| item.label != "Rename").all(|item| item.reason.is_none()));
     }
 
     #[test]

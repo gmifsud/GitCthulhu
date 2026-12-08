@@ -423,6 +423,37 @@ pub(super) fn accent_button<'a>(
         .into()
 }
 
+/// A disabled control that explains itself: `reason` as a tooltip under it on hover. An
+/// enabled control, or one with no reason, is drawn as it is.
+pub(super) fn with_reason<'a>(
+    drawn: Element<'a, Message>,
+    reason: Option<&'static str>,
+    enabled: bool,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
+    match reason {
+        Some(reason) if !enabled => iced::widget::tooltip(
+            drawn,
+            container(text(reason).font(reading.font).size((reading.size - 1.0).max(11.0)))
+                .padding([4, 8])
+                .style(move |_theme: &Theme| container::Style {
+                    background: Some(Background::Color(tokens.bg_raised)),
+                    text_color: Some(tokens.text_primary),
+                    border: Border {
+                        color: tokens.border,
+                        width: 1.0,
+                        radius: tokens.radius.tooltip.into(),
+                    },
+                    shadow: Shadow::default(),
+                }),
+            iced::widget::tooltip::Position::Bottom,
+        )
+        .into(),
+        _ => drawn,
+    }
+}
+
 /// Bordered "icon Label" button; `accent` fills it for the primary command.
 pub(super) fn labelled_button<'a>(
     icon: Icon,
