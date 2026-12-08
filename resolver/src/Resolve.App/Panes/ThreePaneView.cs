@@ -16,7 +16,6 @@ namespace Resolve.App.Panes;
 public sealed class ThreePaneView : Grid
 {
     private const double SplitterWidth = 3;
-    private const double ScrollEpsilon = 0.5;
 
     private static readonly IBrush SplitterBrush = new ImmutableSolidColorBrush(Color.FromArgb(70, 148, 163, 184));
 
@@ -254,41 +253,24 @@ public sealed class ThreePaneView : Grid
         _syncing = true;
         try
         {
-            var line = FractionalLine(master);
+            var line = ScrollSync.FractionalLine(master);
             var resultLine = master == _result ? line : (master == _left ? _leftMap : _rightMap).ToResult(line);
             if (master != _result)
             {
-                Follow(_result, resultLine);
+                ScrollSync.Follow(_result, resultLine);
             }
             if (master != _left)
             {
-                Follow(_left, _leftMap.ToSide(resultLine));
+                ScrollSync.Follow(_left, _leftMap.ToSide(resultLine));
             }
             if (master != _right)
             {
-                Follow(_right, _rightMap.ToSide(resultLine));
+                ScrollSync.Follow(_right, _rightMap.ToSide(resultLine));
             }
         }
         finally
         {
             _syncing = false;
-        }
-    }
-
-    private static double FractionalLine(AvaloniaEditSurface surface)
-    {
-        var line = surface.YToLine(surface.VerticalOffset);
-        var height = surface.LineToY(line + 1) - surface.LineToY(line);
-        return height <= 0 ? line : line + ((surface.VerticalOffset - surface.LineToY(line)) / height);
-    }
-
-    private static void Follow(AvaloniaEditSurface surface, double line)
-    {
-        var whole = (int)Math.Floor(line);
-        var target = surface.LineToY(whole) + ((line - whole) * (surface.LineToY(whole + 1) - surface.LineToY(whole)));
-        if (Math.Abs(target - surface.VerticalOffset) > ScrollEpsilon)
-        {
-            surface.ScrollTo(target);
         }
     }
 }

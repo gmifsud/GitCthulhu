@@ -61,6 +61,16 @@ public sealed class LineMap
         return new LineMap([.. blocks], segments, sideLines, resultLines);
     }
 
+    /// <summary>
+    /// The line count a map is built with: one per <c>'\n'</c> (so <c>"\r\n"</c> counts once), plus one for a last line
+    /// with no newline. An empty text has no lines.
+    /// </summary>
+    public static int LineCount(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        return text.Length == 0 ? 0 : text.AsSpan().Count('\n') + (text[^1] == '\n' ? 0 : 1);
+    }
+
     public double ToResult(double sideLine) =>
         Map(sideLine, _sideLines, _resultLines, _bySide, static segment => segment.Side, static segment => segment.Result);
 
@@ -144,7 +154,7 @@ public static class PaneMaps
                 throw new ArgumentException("The document does not belong to this plan.", nameof(document));
             }
         }
-        var resultLines = LineCount(document.Text);
+        var resultLines = LineMap.LineCount(document.Text);
         var bounds = ResultBounds(views, resultLines);
         return (Build(plan, bounds, resultLines, static region => region.Left), Build(plan, bounds, resultLines, static region => region.Right));
     }
@@ -198,7 +208,4 @@ public static class PaneMaps
         }
         return LineMap.Build(blocks, sideEnd, resultLines);
     }
-
-    private static int LineCount(string text) =>
-        text.Length == 0 ? 0 : text.AsSpan().Count('\n') + (text[^1] == '\n' ? 0 : 1);
 }
