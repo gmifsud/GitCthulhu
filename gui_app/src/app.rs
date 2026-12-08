@@ -1620,8 +1620,19 @@ impl GitApp {
             explorer_px: px(self.files_px, layout::FILES_PX),
             terminal_px: px(self.terminal_height, TERMINAL_HEIGHT),
             splits: layout::saved_splits(&self.ratios),
-            diff_window: !self.diff_window.is_off(),
+            diff_window: self.diff_window_saved_as(),
         }
+    }
+
+    /// Whether the Diff window is saved as on. With no repository open a window saved as on is
+    /// waiting to start with the first one (`start_saved_diff_window`): that is not off, so the
+    /// saved choice stands. Only a toggle-off, a failed launch, or the window closing or
+    /// stopping (all with a repository open) save it as off.
+    fn diff_window_saved_as(&self) -> bool {
+        if self.sessions.is_empty() && self.diff_window.is_off() {
+            return self.settings.window_layout.diff_window;
+        }
+        !self.diff_window.is_off()
     }
 
     /// Save the panes' arrangement and sizes when they changed.
@@ -14739,6 +14750,39 @@ mod diff_window_tests {
         let _ = app.update(Message::RepositoryOpened(r"D:\Repos\First".into(), Ok(opened)));
         assert!(matches!(app.diff_window, DiffWindowState::Starting));
         assert!(!shows_the_diff_pane(&app));
+    }
+
+    #[test]
+    fn a_welcome_click_keeps_the_saved_window() {
+        let window = Arc::new(FakeDiffWindow::new(true));
+        let mut settings = AppSettings::default();
+        settings.window_layout.diff_window = true;
+        let mut app = GitApp::welcome_with(
+            unavailable_opener(),
+            unavailable_opener(),
+            unavailable_initialiser(),
+            unavailable_cloner(),
+            settings,
+            ignore_settings(),
+        );
+        app.set_diff_window_launcher(Arc::clone(&window) as crate::DiffWindowKeeper);
+        // Any left click on the welcome screen (Open Repository, a recent tile) ends in this.
+        let _ = app.update(Message::PointerReleased);
+        assert!(app.window_layout().diff_window, "waiting for a repository is not off");
+        assert!(app.settings.window_layout.diff_window, "the saved choice survives the click");
+
+        let opened = crate::opening::OpenedWorkspace { repo: Arc::new(FakeGitRepository::ok()), events: Vec::new() };
+        let _ = app.update(Message::RepositoryOpened(r"D:\Repos\First".into(), Ok(opened)));
+        assert!(matches!(app.diff_window, DiffWindowState::Starting));
+    }
+
+    #[test]
+    fn with_a_repository_off_is_saved_as_off() {
+        let window = Arc::new(FakeDiffWindow::new(true));
+        let mut app = app_with(&window);
+        app.settings.window_layout.diff_window = true;
+        let _ = app.update(Message::PointerReleased);
+        assert!(!app.window_layout().diff_window);
     }
 
     #[test]
