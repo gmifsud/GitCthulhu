@@ -179,7 +179,7 @@ fn sync_group<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> El
 
 /// Whether the active tab has a local branch checked out; false on a detached HEAD.
 fn on_branch(app: &GitApp) -> bool {
-    app.session().state.branches.iter().any(|branch| branch.is_head && !branch.is_remote)
+    crate::tracking::on_branch(&app.session().state.branches)
 }
 
 /// The git action running in the active tab's worktree, by title ("Fetch", "Pull"…).

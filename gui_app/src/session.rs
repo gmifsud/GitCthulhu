@@ -176,6 +176,8 @@ pub(crate) struct WorktreeSession {
     pub(crate) pending_checkout: Option<String>,
     /// After that checkout, publish the new branch with its upstream set.
     pub(crate) pending_publish: Option<PendingPublish>,
+    /// The push running is that publish: if it fails, the new branch is still re-read.
+    pub(crate) chained_publish: bool,
     /// When true, the history graph shows only commits reachable from this session's HEAD.
     pub(crate) focus_current_branch: bool,
     /// Which Explorer accordion sections are currently collapsed.
@@ -272,6 +274,7 @@ impl WorktreeSession {
             diff_lines_limit: DIFF_LINES_PER_PAGE,
             pending_checkout: None,
             pending_publish: None,
+            chained_publish: false,
             focus_current_branch: false,
             explorer_collapsed: ExplorerCollapsed::default(),
             ref_folders_toggled: HashSet::new(),

@@ -2471,6 +2471,19 @@ impl GitApp {
                     self.error = Some("No branch is checked out.".to_string());
                     return Task::none();
                 };
+                // The menu offers this only without an upstream; a pick from a palette left
+                // open, or a status re-read since, must not replace one.
+                match session.state.current_status.as_ref() {
+                    None => {
+                        self.error = Some(crate::tracking::LOADING_REASON.to_string());
+                        return Task::none();
+                    }
+                    Some(status) if status.tracking.is_some() => {
+                        self.error = Some(crate::tracking::HAS_UPSTREAM_REASON.to_string());
+                        return Task::none();
+                    }
+                    Some(_) => {}
+                }
                 let branch = branch.name.clone();
                 self.run_branch_then(BranchAction::SetUpstream { branch, upstream }, false)
             }
@@ -2573,6 +2586,9 @@ impl GitApp {
                 // checkout drops it. A failed publish leaves the new branch as it is.
                 let publish = self.session_mut_for(&path).and_then(|session| session.pending_publish.take());
                 if let (true, Some(pending)) = (moved, publish) {
+                    if let Some(session) = self.session_mut_for(&path) {
+                        session.chained_publish = true;
+                    }
                     let publish = self.start_publish(&path, pending.remote, pending.branch);
                     return Task::batch([publish, self.load_catalogue_for(&path)]);
                 }
@@ -2637,7 +2653,19 @@ impl GitApp {
                 let branch = crate::view::current_branch(&session.state.branches).to_string();
                 self.start_publish(&key, remote, branch)
             }
-            Message::PushFinished(path, result) => self.finish_reload(&path, result),
+            Message::PushFinished(path, result) => {
+                let chained = self.session_mut_for(&path).is_some_and(|session| std::mem::take(&mut session.chained_publish));
+                match result {
+                    // A publish chained after a create fails with the new branch already
+                    // checked out: re-read anyway, keeping the error, or the screen still says
+                    // detached. Any other failed push leaves the repository as it was.
+                    Err(error) if chained => {
+                        let _ = self.finish_reload(&path, Err(error));
+                        self.begin_refresh_for(&path, false)
+                    }
+                    result => self.finish_reload(&path, result),
+                }
+            }
             Message::AskForcePush => self.ask_force_push(),
             Message::ConfirmForcePush => self.confirm_force_push(),
             Message::ForcePushFinished(path, result) => self.finish_reload(&path, result.map(|_| ())),
@@ -6328,7 +6356,8 @@ impl GitApp {
     }
 
     /// `git push --set-upstream -- <remote> HEAD` in `key`'s worktree, held like any git
-    /// action. `branch` names what is published in the activity entry. Loading is the caller's.
+    /// action. `branch` names what is published in the activity entry. The caller checks
+    /// that no git action is running; this sets `loading` for the publish.
     fn start_publish(&mut self, key: &SessionKey, remote: String, branch: String) -> Task<Message> {
         let Some(session) = self.session_mut_for(key) else {
             return Task::none();
@@ -7659,7 +7688,13 @@ impl GitApp {
             has_changes: status.is_some_and(|status| {
                 !status.staged_files.is_empty() || !status.unstaged_files.is_empty()
             }),
-            push: crate::tracking::push_kind(status, &session.state.remotes),
+            // On a detached HEAD the palette's Push, Publish and Force push say what the top
+            // bar does: git cannot push it, Create makes a branch to push.
+            push: if status.is_some_and(|status| crate::tracking::detached(status, crate::tracking::on_branch(&session.state.branches))) {
+                Err(crate::tracking::DETACHED_LINE)
+            } else {
+                crate::tracking::push_kind(status, &session.state.remotes)
+            },
         }
     }
 
@@ -13908,8 +13943,56 @@ mod tests {
         let key = create_and_publish(&mut app);
         let _ = app.update(Message::PushFinished(key, Err(DomainError::Unknown("rejected".to_string()))));
         assert!(app.error.as_deref().is_some_and(|error| error.contains("rejected")), "{:?}", app.error);
-        assert!(!app.session().state.loading);
         assert!(app.activity.running().is_none(), "nothing was rolled back");
+        // The new branch exists and is checked out: re-read, or the screen still says detached.
+        assert!(app.session().state.loading, "a failed push re-reads the repository");
+    }
+
+    #[test]
+    fn the_palette_does_not_publish_a_detached_head() {
+        use crate::actions::{availability, ActionId};
+        let mut app = detached_app(&["origin"]);
+        app.session_mut().state.apply_event(ViewEvent::StatusUpdated(core_domain::RepoStatus {
+            staged_files: vec![],
+            unstaged_files: vec![],
+            untracked_files: vec![],
+            tracking: None,
+            head_commit_id: Some("abc".to_string()),
+            kinds: Default::default(),
+            operation: None,
+            conflicted_files: vec![],
+        }));
+        assert_eq!(
+            availability(ActionId::Publish, &app.action_context()),
+            Err(crate::tracking::DETACHED_LINE)
+        );
+    }
+
+    #[test]
+    fn set_upstream_never_replaces_one_the_branch_has() {
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        let session = app.session_mut();
+        session.state.branches = vec![branch("topic", true)];
+        session.state.apply_event(ViewEvent::StatusUpdated(core_domain::RepoStatus {
+            staged_files: vec![],
+            unstaged_files: vec![],
+            untracked_files: vec![],
+            tracking: Some(core_domain::TrackingStatus {
+                upstream: "origin/topic".to_string(),
+                ahead: 0,
+                behind: 0,
+                rewritten_locally: false,
+            }),
+            head_commit_id: Some("abc".to_string()),
+            kinds: Default::default(),
+            operation: None,
+            conflicted_files: vec![],
+        }));
+        session.state.loading = false;
+        let _ = app.update(Message::SetUpstream { upstream: "origin/other".to_string() });
+        assert_eq!(app.error.as_deref(), Some(crate::tracking::HAS_UPSTREAM_REASON));
+        assert!(!app.session().state.loading);
+        assert!(app.activity.running().is_none());
     }
 
     #[test]
@@ -13917,6 +14000,16 @@ mod tests {
         let repo = Arc::new(FakeGitRepository::ok());
         let mut app = GitApp::with_repo(repo.clone());
         let session = app.session_mut();
+        session.state.apply_event(ViewEvent::StatusUpdated(core_domain::RepoStatus {
+            staged_files: vec![],
+            unstaged_files: vec![],
+            untracked_files: vec![],
+            tracking: None,
+            head_commit_id: Some("abc".to_string()),
+            kinds: Default::default(),
+            operation: None,
+            conflicted_files: vec![],
+        }));
         session.state.branches = vec![
             branch("topic", true),
             Branch {

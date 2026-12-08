@@ -1,4 +1,4 @@
-use core_domain::{RepoStatus, TrackingStatus};
+use core_domain::{Branch, RepoStatus, TrackingStatus};
 
 /// One line for the current branch. Counts are already computed by git.
 ///
@@ -22,9 +22,15 @@ pub(crate) fn tracking_summary(status: Option<&RepoStatus>, reading: bool, on_br
 pub(crate) const DETACHED_LINE: &str = "Detached HEAD: create a branch to push";
 pub(crate) const CREATE_BRANCH_LABEL: &str = "Create branch…";
 
+/// Whether a local branch is checked out, as far as `branches` can tell. An empty list is
+/// not read yet (status can land first on a tab's first load), so it is not called detached.
+pub(crate) fn on_branch(branches: &[Branch]) -> bool {
+    branches.is_empty() || branches.iter().any(|branch| branch.is_head && !branch.is_remote)
+}
+
 /// A HEAD with commits and no local branch checked out. An unborn branch has no commits and
 /// is not detached: it keeps "No commits yet".
-fn detached(status: &RepoStatus, on_branch: bool) -> bool {
+pub(crate) fn detached(status: &RepoStatus, on_branch: bool) -> bool {
     !on_branch && status.head_commit_id.is_some()
 }
 
@@ -425,6 +431,21 @@ mod tests {
         assert_eq!(tracking_summary(Some(&status(None)), false, false), "No upstream");
         let [_, _, push] = sync_buttons(Some(&status(None)), &origin(), None, false);
         assert_eq!(push.reason, Some(NO_COMMITS_REASON), "an unborn branch keeps No commits yet");
+    }
+
+    #[test]
+    fn an_unread_branch_list_is_not_a_detached_head() {
+        let branch = |name: &str, is_remote: bool, is_head: bool| core_domain::Branch {
+            name: name.to_string(),
+            is_remote,
+            is_head,
+            tip: String::new(),
+            ahead: 0,
+            behind: 0,
+        };
+        assert!(on_branch(&[]), "status can land before the branch list on a tab's first load");
+        assert!(!on_branch(&[branch("main", false, false), branch("origin/main", true, false)]));
+        assert!(on_branch(&[branch("main", false, true)]));
     }
 
     #[test]
