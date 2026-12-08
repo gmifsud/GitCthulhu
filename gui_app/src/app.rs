@@ -622,6 +622,10 @@ pub(crate) enum Message {
     /// Open the palette to pick a Compare side or file (Ctrl+P over Compare picks the file).
     /// Pressed again for the same pick, it closes.
     OpenComparePicker(crate::palette::PalettePurpose),
+    /// "Set upstream…": open the palette on the remote branches.
+    OpenUpstreamPicker,
+    /// Make the current branch track `upstream`, a remote branch.
+    SetUpstream { upstream: String },
     /// What `git mergetool` would run in the tab Compare was opened from.
     MergeToolFound { session_path: String, result: Result<Option<String>, DomainError> },
     /// What merging `name` would do, for the Merge dialog.
@@ -2452,6 +2456,23 @@ impl GitApp {
                     return Task::none();
                 }
                 self.open_palette(prefill, crate::palette::PalettePurpose::Go)
+            }
+            Message::OpenUpstreamPicker => {
+                if self.active_session().is_none_or(|session| session.state.loading) {
+                    return Task::none();
+                }
+                self.open_palette(String::new(), crate::palette::PalettePurpose::Upstream)
+            }
+            Message::SetUpstream { upstream } => {
+                let Some(session) = self.active_session() else {
+                    return Task::none();
+                };
+                let Some(branch) = session.state.branches.iter().find(|branch| branch.is_head && !branch.is_remote) else {
+                    self.error = Some("No branch is checked out.".to_string());
+                    return Task::none();
+                };
+                let branch = branch.name.clone();
+                self.run_branch_then(BranchAction::SetUpstream { branch, upstream }, false)
             }
             Message::OpenComparePicker(purpose) => {
                 if self.compare.is_none() || self.palette.take().is_some_and(|open| open.purpose == purpose) {
@@ -6037,7 +6058,7 @@ impl GitApp {
 
     /// Close the Compare window, and the palette when it was picking for it.
     fn close_compare(&mut self) {
-        if self.palette.as_ref().is_some_and(|palette| palette.purpose != crate::palette::PalettePurpose::Go) {
+        if self.palette.as_ref().is_some_and(|palette| palette.purpose.for_compare()) {
             self.palette = None;
         }
         if self.diff_focus == Some(crate::diff_select::Surface::Compare) {
@@ -6350,7 +6371,10 @@ impl GitApp {
         let session = self.session_mut();
         session.pending_checkout = match &action {
             BranchAction::Create { name, .. } if checkout => Some(name.clone()),
-            BranchAction::Create { .. } | BranchAction::Rename { .. } | BranchAction::Delete { .. } => None,
+            BranchAction::Create { .. }
+            | BranchAction::Rename { .. }
+            | BranchAction::Delete { .. }
+            | BranchAction::SetUpstream { .. } => None,
         };
         // A create that publishes sets this again after; nothing else publishes.
         session.pending_publish = None;
@@ -6916,6 +6940,7 @@ impl GitApp {
                 select(self, Selection::Branch { name, current: false });
                 self.update(Message::AskDeleteBranch)
             }
+            Kind::SetUpstream => self.update(Message::OpenUpstreamPicker),
             Kind::CherryPick { id } => {
                 select(self, Selection::Commit { id });
                 self.update(Message::AskCherryPick)
@@ -7599,6 +7624,7 @@ fn palette_message(target: crate::palette::PaletteTarget) -> Message {
         PaletteTarget::Command(id) => Message::RunAction(id),
         PaletteTarget::CompareSide { left, side } => Message::CompareSidePicked { left, side },
         PaletteTarget::ComparePath { path } => Message::ComparePathPicked(path),
+        PaletteTarget::Upstream { name } => Message::SetUpstream { upstream: name },
     }
 }
 
@@ -7704,6 +7730,14 @@ impl GitApp {
         let Some(palette) = self.palette.as_ref() else {
             return (Vec::new(), Vec::new());
         };
+        if palette.purpose == PalettePurpose::Upstream {
+            let Some(session) = self.active_session() else {
+                return (Vec::new(), Vec::new());
+            };
+            let items = crate::palette::upstream_items(&session.state.branches);
+            let ranked = crate::palette::rank(&items, &palette.query);
+            return (items, ranked);
+        }
         if palette.purpose != PalettePurpose::Go {
             let Some(compare) = &self.compare else {
                 return (Vec::new(), Vec::new());
@@ -13876,6 +13910,52 @@ mod tests {
         assert!(app.error.as_deref().is_some_and(|error| error.contains("rejected")), "{:?}", app.error);
         assert!(!app.session().state.loading);
         assert!(app.activity.running().is_none(), "nothing was rolled back");
+    }
+
+    #[test]
+    fn picking_an_upstream_sets_it_on_the_current_branch() {
+        let repo = Arc::new(FakeGitRepository::ok());
+        let mut app = GitApp::with_repo(repo.clone());
+        let session = app.session_mut();
+        session.state.branches = vec![
+            branch("topic", true),
+            Branch {
+                name: "origin/topic".to_string(),
+                is_remote: true,
+                is_head: false,
+                tip: "abc".to_string(),
+                ahead: 0,
+                behind: 0,
+            },
+        ];
+        session.state.loading = false;
+
+        let _ = app.update(Message::OpenUpstreamPicker);
+        assert_eq!(app.palette.as_ref().map(|palette| palette.purpose), Some(crate::palette::PalettePurpose::Upstream));
+        let labels: Vec<String> = app.palette_results().0.into_iter().map(|item| item.label).collect();
+        assert_eq!(labels, ["origin/topic"]);
+
+        let _ = app.update(Message::SetUpstream { upstream: "origin/topic".to_string() });
+        assert!(app.session().state.loading);
+        let running = app.activity.running().expect("running");
+        assert_eq!(running.record.title, "Set upstream");
+        assert_eq!(running.record.command, "git branch --set-upstream-to=origin/topic topic");
+
+        // The job's thread starts when the task is built: wait for its one call to reach the fake.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while repo.set_upstreams.lock().expect("unpoisoned").is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(*repo.set_upstreams.lock().expect("unpoisoned"), [("topic".to_string(), "origin/topic".to_string())]);
+    }
+
+    #[test]
+    fn set_upstream_without_a_branch_checked_out_runs_nothing() {
+        let mut app = detached_app(&["origin"]);
+        let _ = app.update(Message::SetUpstream { upstream: "origin/main".to_string() });
+        assert_eq!(app.error.as_deref(), Some("No branch is checked out."));
+        assert!(!app.session().state.loading);
+        assert!(app.activity.running().is_none());
     }
 
     #[test]

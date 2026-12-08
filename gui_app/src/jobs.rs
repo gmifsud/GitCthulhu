@@ -1139,12 +1139,14 @@ pub(crate) enum StashAction {
     Drop(usize),
 }
 
-/// Create, rename, or delete one local branch.
+/// Create, rename, or delete one local branch, or set the upstream it tracks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum BranchAction {
     Create { name: String, start: String },
     Rename { from: String, to: String },
     Delete { name: String },
+    /// `git branch --set-upstream-to=<upstream> -- <branch>`.
+    SetUpstream { branch: String, upstream: String },
 }
 
 /// Cherry-pick, reset, merge, or rebase the commit or branch the user confirmed.
@@ -1229,6 +1231,7 @@ pub(crate) fn branch_in_background(
             BranchAction::Create { name, start } => repo.create_branch(&name, &start),
             BranchAction::Rename { from, to } => repo.rename_branch(&from, &to),
             BranchAction::Delete { name } => repo.delete_branch(&name),
+            BranchAction::SetUpstream { branch, upstream } => repo.set_upstream(&branch, &upstream),
         },
         || {
             Err(DomainError::Unknown(

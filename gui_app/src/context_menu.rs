@@ -87,6 +87,8 @@ pub(crate) enum ContextActionKind {
     RebaseCurrentOnto { name: String },
     RenameBranch { name: String },
     DeleteBranch { name: String },
+    /// Pick a remote branch for the current branch to track.
+    SetUpstream,
     CherryPick { id: String },
     /// Record a new commit that undoes this one.
     Revert { id: String },
@@ -151,7 +153,8 @@ pub(crate) fn gitignore_pattern(path: &str, is_dir: bool) -> String {
 }
 
 /// Build menu rows for `target`. Pure; unit-tested. `head_is_merge`: the HEAD commit has more
-/// than one parent.
+/// than one parent. `current_lacks_upstream`: the current branch's status is read and it
+/// tracks nothing, so its menu offers "Set upstream…".
 pub(crate) fn context_actions(
     target: &ContextTarget,
     catalogue: &[Worktree],
@@ -159,6 +162,7 @@ pub(crate) fn context_actions(
     active_head: Option<&str>,
     head_is_merge: bool,
     loading: bool,
+    current_lacks_upstream: bool,
 ) -> Vec<ContextAction> {
     let idle = !loading;
     match target {
@@ -226,7 +230,7 @@ pub(crate) fn context_actions(
                 .iter()
                 .any(|branch| !branch.is_remote && branch.is_head && branch.name == *name);
             let elsewhere = branch_checked_out_elsewhere(catalogue, name);
-            vec![
+            let mut actions = vec![
                 action(
                     format!("Checkout '{name}'"),
                     idle && !current && !elsewhere,
@@ -264,7 +268,13 @@ pub(crate) fn context_actions(
                 action("Rename…", idle, ContextActionKind::RenameBranch { name: name.clone() }),
                 action("Delete…", idle && !current, ContextActionKind::DeleteBranch { name: name.clone() }),
                 action("Copy name", true, ContextActionKind::CopyText { text: name.clone() }),
-            ]
+            ];
+            // Only adds an upstream: changing or removing one stays in the terminal.
+            if current && current_lacks_upstream {
+                let trackable = branches.iter().any(crate::palette::is_upstream_candidate);
+                actions.insert(actions.len() - 3, action("Set upstream…", idle && trackable, ContextActionKind::SetUpstream));
+            }
+            actions
         }
         ContextTarget::RemoteBranch { name, tip } => {
             let local = local_name_for_remote(name).to_string();
@@ -592,7 +602,7 @@ mod tests {
         let mut remote = branch("origin/feature/x", true, false);
         remote.tip = "abcdef0123456789".into();
         let elsewhere = branch("main", false, false);
-        let actions = context_actions(&target, &[], &[remote, elsewhere, here], Some("other"), false, false);
+        let actions = context_actions(&target, &[], &[remote, elsewhere, here], Some("other"), false, false, false);
         let copied = |label: &str| match &find(&actions, label).kind {
             ContextActionKind::CopyText { text } => text.clone(),
             other => panic!("{label} does not copy: {other:?}"),
@@ -608,7 +618,7 @@ mod tests {
     #[test]
     fn a_stash_copies_its_message_and_the_name_git_takes() {
         let target = ContextTarget::Stash { index: 2, message: "WIP on main: tidy".into() };
-        let actions = context_actions(&target, &[], &[], None, false, false);
+        let actions = context_actions(&target, &[], &[], None, false, false, false);
         assert!(matches!(&find(&actions, "Copy message").kind, ContextActionKind::CopyText { text } if text == "WIP on main: tidy"));
         assert!(matches!(&find(&actions, "Copy name (stash@{2})").kind, ContextActionKind::CopyText { text } if text == "stash@{2}"));
     }
@@ -620,7 +630,7 @@ mod tests {
             subject: "Fix the parser".into(),
             parents: 1,
         };
-        let actions = context_actions(&target, &[], &[], Some("other"), false, false);
+        let actions = context_actions(&target, &[], &[], Some("other"), false, false, false);
         assert!(matches!(
             &find(&actions, "New branch from here").kind,
             ContextActionKind::NewBranchFrom { start } if start == "abcdef0123456789"
@@ -650,7 +660,7 @@ mod tests {
             behind: 0,
         }];
         let catalogue = vec![Worktree { path: "D:/wt/x".into(), branch: "feature/x".into(), is_main: false, locked: false }];
-        let actions = context_actions(&target, &catalogue, &branches, Some("other"), false, false);
+        let actions = context_actions(&target, &catalogue, &branches, Some("other"), false, false, false);
         assert!(
             matches!(&actions[0].kind, ContextActionKind::OpenWorktreeTab { path } if path == "D:/wt/x"),
             "the existing worktree comes first: {:?}",
@@ -663,15 +673,15 @@ mod tests {
     fn only_the_head_row_offers_to_undo_its_commit() {
         let id = "abcdef0123456789";
         let target = ContextTarget::Commit { id: id.into(), subject: String::new(), parents: 1 };
-        let on_head = context_actions(&target, &[], &[], Some(id), false, false);
+        let on_head = context_actions(&target, &[], &[], Some(id), false, false, false);
         let undo = find(&on_head, "Undo commit (keep changes)");
         assert!(undo.enabled);
         assert_eq!(undo.kind, ContextActionKind::UndoCommit { id: id.into() });
-        let busy = context_actions(&target, &[], &[], Some(id), false, true);
+        let busy = context_actions(&target, &[], &[], Some(id), false, true, false);
         assert!(!find(&busy, "Undo commit").enabled);
-        let elsewhere = context_actions(&target, &[], &[], Some("other"), false, false);
+        let elsewhere = context_actions(&target, &[], &[], Some("other"), false, false, false);
         assert!(!elsewhere.iter().any(|action| action.label.starts_with("Undo commit")));
-        let merge = context_actions(&target, &[], &[], Some(id), true, false);
+        let merge = context_actions(&target, &[], &[], Some(id), true, false, false);
         assert!(!find(&merge, "Undo commit").enabled, "a merge commit is not undone here");
     }
 
@@ -679,7 +689,7 @@ mod tests {
     fn revert_of_a_merge_commit_is_disabled_with_a_reason() {
         let id = "abcdef0123456789";
         let merge = ContextTarget::Commit { id: id.into(), subject: String::new(), parents: 2 };
-        let actions = context_actions(&merge, &[], &[], Some("other"), false, false);
+        let actions = context_actions(&merge, &[], &[], Some("other"), false, false, false);
         let revert = find(&actions, "Revert");
         assert_eq!(revert.label, "Revert… (merge commit: use git revert -m in the terminal)");
         assert!(!revert.enabled);
@@ -690,13 +700,13 @@ mod tests {
         let id = "abcdef0123456789";
         let target = ContextTarget::Commit { id: id.into(), subject: String::new(), parents: 1 };
         for head in [Some("other"), Some(id)] {
-            let revert = context_actions(&target, &[], &[], head, false, false);
+            let revert = context_actions(&target, &[], &[], head, false, false, false);
             let revert = find(&revert, "Revert");
             assert_eq!(revert.label, "Revert…");
             assert!(revert.enabled);
             assert_eq!(revert.kind, ContextActionKind::Revert { id: id.into() });
         }
-        let busy = context_actions(&target, &[], &[], Some("other"), false, true);
+        let busy = context_actions(&target, &[], &[], Some("other"), false, true, false);
         assert!(!find(&busy, "Revert").enabled);
     }
 
@@ -704,7 +714,7 @@ mod tests {
     fn detach_disabled_when_already_on_commit() {
         let id = "abcdef0123456789";
         let target = ContextTarget::Commit { id: id.into(), subject: String::new(), parents: 1 };
-        let actions = context_actions(&target, &[], &[], Some(id), false, false);
+        let actions = context_actions(&target, &[], &[], Some(id), false, false, false);
         assert!(!find(&actions, "Detach HEAD here").enabled);
         assert!(!find(&actions, "Cherry-pick").enabled);
     }
@@ -716,7 +726,7 @@ mod tests {
             tip: "tip1".into(),
         };
         let catalogue = vec![wt(r"D:\repo-feature", "feature")];
-        let actions = context_actions(&target, &catalogue, &[], Some("main-tip"), false, false);
+        let actions = context_actions(&target, &catalogue, &[], Some("main-tip"), false, false, false);
         assert!(!find(&actions, "Open as worktree").enabled);
         assert!(!find(&actions, "Checkout").enabled);
         assert!(find(&actions, "New branch from").enabled);
@@ -729,7 +739,7 @@ mod tests {
             tip: "tip1".into(),
         };
         let branches = [branch("main", false, true)];
-        let actions = context_actions(&target, &[], &branches, Some("tip1"), false, false);
+        let actions = context_actions(&target, &[], &branches, Some("tip1"), false, false, false);
         assert!(!find(&actions, "Checkout").enabled);
         assert!(!find(&actions, "Merge").enabled);
         assert!(!find(&actions, "Delete").enabled);
@@ -742,7 +752,7 @@ mod tests {
             name: "origin/feature/x".into(),
             tip: "tip9".into(),
         };
-        let actions = context_actions(&target, &[], &[branch("main", false, true)], Some("tip1"), false, false);
+        let actions = context_actions(&target, &[], &[branch("main", false, true)], Some("tip1"), false, false, false);
         let checkout = find(&actions, "Checkout as new local branch 'feature/x'");
         assert!(checkout.enabled);
         assert!(matches!(
@@ -767,7 +777,7 @@ mod tests {
             tip: "tip9".into(),
         };
         let branches = [branch("main", false, true), branch("dev", false, false)];
-        let actions = context_actions(&target, &[], &branches, Some("tip1"), false, false);
+        let actions = context_actions(&target, &[], &branches, Some("tip1"), false, false, false);
         assert!(find(&actions, "Checkout 'dev'").enabled);
         assert!(!find(&actions, "Open as worktree").enabled, "the local branch already exists");
     }
@@ -784,9 +794,9 @@ mod tests {
             branch: "feature".into(),
             is_main: false,
         };
-        assert!(!find(&context_actions(&main, &[], &[], None, false, false), "Remove worktree").enabled);
-        assert!(find(&context_actions(&linked, &[], &[], None, false, false), "Remove worktree").enabled);
-        assert!(find(&context_actions(&linked, &[], &[], None, false, false), "Open in tab").enabled);
+        assert!(!find(&context_actions(&main, &[], &[], None, false, false, false), "Remove worktree").enabled);
+        assert!(find(&context_actions(&linked, &[], &[], None, false, false, false), "Remove worktree").enabled);
+        assert!(find(&context_actions(&linked, &[], &[], None, false, false, false), "Open in tab").enabled);
     }
 
     #[test]
@@ -801,7 +811,7 @@ mod tests {
             name: "feature".into(),
             tip: "tip1".into(),
         };
-        let actions = context_actions(&target, &[], &[], Some("other"), false, true);
+        let actions = context_actions(&target, &[], &[], Some("other"), false, true, false);
         assert!(actions
             .iter()
             .all(|a| !a.enabled || matches!(a.kind, ContextActionKind::CopyText { .. })));
@@ -814,7 +824,7 @@ mod tests {
             place: FileDisposition::Unstaged,
             is_dir: true,
         };
-        let actions = context_actions(&target, &[], &[], None, false, false);
+        let actions = context_actions(&target, &[], &[], None, false, false, false);
         assert_eq!(actions.len(), 7);
         assert_eq!(actions[6].label, "Open folder", "open stays last");
         assert_eq!(actions[0].label, "Stage folder");
@@ -834,14 +844,14 @@ mod tests {
                 .filter(|action| matches!(action.kind, ContextActionKind::Untrack { .. }))
                 .collect::<Vec<_>>()
         };
-        let tracked = untrack(context_actions(&row(FileDisposition::Unstaged), &[], &[], None, false, false));
+        let tracked = untrack(context_actions(&row(FileDisposition::Unstaged), &[], &[], None, false, false, false));
         assert_eq!(tracked.len(), 2);
         assert!(tracked.iter().all(|action| action.enabled));
         assert!(matches!(
             &tracked[1].kind,
             ContextActionKind::Untrack { paths, ignore } if paths == &vec!["bin".to_string()] && ignore == &vec!["bin/".to_string()]
         ));
-        let unversioned = untrack(context_actions(&row(FileDisposition::Untracked), &[], &[], None, false, false));
+        let unversioned = untrack(context_actions(&row(FileDisposition::Untracked), &[], &[], None, false, false, false));
         assert!(unversioned.iter().all(|action| !action.enabled));
     }
 
@@ -852,7 +862,7 @@ mod tests {
             place: FileDisposition::Staged,
             is_dir: false,
         };
-        let actions = context_actions(&target, &[], &[], None, false, false);
+        let actions = context_actions(&target, &[], &[], None, false, false, false);
         assert_eq!(actions[0].label, "Unstage file");
         assert!(matches!(
             &actions[0].kind,
@@ -899,5 +909,35 @@ mod tests {
     fn gitignore_pattern_adds_slash_for_dirs() {
         assert_eq!(gitignore_pattern("scripts", true), "scripts/");
         assert_eq!(gitignore_pattern("a.rs", false), "a.rs");
+    }
+
+    fn local(name: &str) -> ContextTarget {
+        ContextTarget::LocalBranch { name: name.into(), tip: "tip1".into() }
+    }
+
+    fn offers_set_upstream(actions: &[ContextAction]) -> bool {
+        actions.iter().any(|action| action.label == "Set upstream…")
+    }
+
+    #[test]
+    fn set_upstream_is_offered_on_the_current_branch_without_one() {
+        let branches = [branch("topic", false, true), branch("main", false, false), branch("origin/topic", true, false)];
+        let actions = context_actions(&local("topic"), &[], &branches, None, false, false, true);
+        let set = find(&actions, "Set upstream…");
+        assert!(set.enabled);
+        assert_eq!(set.kind, ContextActionKind::SetUpstream);
+
+        let other = context_actions(&local("main"), &[], &branches, None, false, false, true);
+        assert!(!offers_set_upstream(&other), "only the current branch");
+        let tracked = context_actions(&local("topic"), &[], &branches, None, false, false, false);
+        assert!(!offers_set_upstream(&tracked), "never over an upstream it already has");
+    }
+
+    #[test]
+    fn set_upstream_needs_a_remote_branch() {
+        // origin/HEAD is a pointer, not a branch to track.
+        let branches = [branch("topic", false, true), branch("origin/HEAD", true, false)];
+        let actions = context_actions(&local("topic"), &[], &branches, None, false, false, true);
+        assert!(!find(&actions, "Set upstream…").enabled);
     }
 }

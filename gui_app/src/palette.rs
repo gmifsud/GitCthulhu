@@ -84,6 +84,10 @@ pub(crate) enum PaletteTarget {
     ComparePath {
         path: String,
     },
+    /// Track this remote branch from the current branch.
+    Upstream {
+        name: String,
+    },
 }
 
 /// What the palette is open for: going somewhere (Ctrl+P), or picking for the Compare window.
@@ -95,6 +99,9 @@ pub(crate) enum PalettePurpose {
     CompareSide { left: bool },
     /// A changed file to compare.
     CompareFile,
+    /// The remote branch the current branch should track. The branch is the current one at
+    /// pick time, so the purpose carries nothing.
+    Upstream,
 }
 
 impl PalettePurpose {
@@ -104,6 +111,7 @@ impl PalettePurpose {
             Self::CompareSide { left: true } => "Compare from: working tree, HEAD, branch, tag or commit",
             Self::CompareSide { left: false } => "Compare with: working tree, HEAD, branch, tag or commit",
             Self::CompareFile => "Compare which changed file?",
+            Self::Upstream => "Track which remote branch?",
         }
     }
 
@@ -113,7 +121,13 @@ impl PalettePurpose {
             Self::Go => SCOPE_HINT,
             Self::CompareSide { .. } => "b: branches · t: tags · c: commits",
             Self::CompareFile => "type any part of a path",
+            Self::Upstream => "",
         }
+    }
+
+    /// Whether this palette picks for the Compare window, and so closes with it.
+    pub(crate) fn for_compare(self) -> bool {
+        matches!(self, Self::CompareSide { .. } | Self::CompareFile)
     }
 }
 
@@ -371,6 +385,25 @@ pub(crate) fn compare_side_items(
         });
     }
     items
+}
+
+/// A remote branch a local branch can track: not `<remote>/HEAD`, which only points at one.
+pub(crate) fn is_upstream_candidate(branch: &Branch) -> bool {
+    branch.is_remote && !branch.name.ends_with("/HEAD")
+}
+
+/// What "Set upstream…" lists: every remote branch but the `<remote>/HEAD` pointers.
+pub(crate) fn upstream_items(branches: &[Branch]) -> Vec<PaletteItem> {
+    branches
+        .iter()
+        .filter(|branch| is_upstream_candidate(branch))
+        .map(|branch| PaletteItem {
+            kind: PaletteKind::Remote,
+            label: branch.name.clone(),
+            detail: branch.tip.chars().take(8).collect(),
+            target: PaletteTarget::Upstream { name: branch.name.clone() },
+        })
+        .collect()
 }
 
 /// What the Compare window's file picker lists: the changed files, conflicts first.
@@ -676,5 +709,21 @@ mod tests {
             !commit_matches(&commit, &[], "2046"),
             "hash matches by prefix only"
         );
+    }
+
+    #[test]
+    fn upstream_choices_are_remote_branches_without_head() {
+        let branches = [
+            branch("main", false, true),
+            branch("origin/main", true, false),
+            branch("origin/HEAD", true, false),
+            branch("origin/topic", true, false),
+        ];
+        let items = upstream_items(&branches);
+        let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+        assert_eq!(labels, ["origin/main", "origin/topic"]);
+        for item in &items {
+            assert_eq!(item.target, PaletteTarget::Upstream { name: item.label.clone() });
+        }
     }
 }
