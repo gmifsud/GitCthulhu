@@ -19,6 +19,7 @@ namespace Resolve.App.Panes;
 public sealed class TwoPaneView : Grid
 {
     internal const string MismatchNote = "The file changed while it was read: refresh to align it.";
+    internal const string LoneCarriageReturnNote = "Lone carriage returns in this file stop the panes aligning: hunk actions are off.";
     internal const string StageLabel = "Stage hunk";
     internal const string UnstageLabel = "Unstage hunk";
     internal const string DiscardLabel = "Discard hunk";
@@ -147,8 +148,10 @@ public sealed class TwoPaneView : Grid
     private static string NewLineOf(string text) => text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
 
     /// <summary>
-    /// Builds the map, tints, bands and action strip for <paramref name="show"/>. Never throws for texts and hunks that
-    /// disagree: they are shown without alignment and <see cref="Note"/> is set.
+    /// Builds the map, tints, bands and action strip for <paramref name="show"/>, whose texts the surfaces already hold.
+    /// Never throws for texts and hunks that disagree: they are shown without alignment or actions and <see cref="Note"/>
+    /// is set. A lone CR is checked first: git does not break a line there but the editor does, so every line after it
+    /// would sit below the hunk ranges, and refreshing would not help.
     /// </summary>
     private void Align(ToWindow.Show show)
     {
@@ -157,17 +160,22 @@ public sealed class TwoPaneView : Grid
         _rows = [];
         _shown = (0, 0);
         var blocks = Protocol.Blocks(show.Hunks);
-        try
+        if (!BreaksAgree(_left, show.LeftText) || !BreaksAgree(_right, show.RightText))
         {
-            _map = LineMap.Build(blocks, LineMap.LineCount(show.LeftText), LineMap.LineCount(show.RightText));
-            _blocks = [.. blocks];
-            Note = null;
+            Unalign(LoneCarriageReturnNote);
         }
-        catch (ArgumentException)
+        else
         {
-            _map = null;
-            _blocks = [];
-            Note = MismatchNote;
+            try
+            {
+                _map = LineMap.Build(blocks, LineMap.LineCount(show.LeftText), LineMap.LineCount(show.RightText));
+                _blocks = [.. blocks];
+                Note = null;
+            }
+            catch (ArgumentException)
+            {
+                Unalign(MismatchNote);
+            }
         }
         _rightLastLine = show.RightText.AsSpan().Count('\n');
 
@@ -187,6 +195,17 @@ public sealed class TwoPaneView : Grid
         BuildStrip(_map is null ? [] : show.Hunks);
         OnScrolled(_left);
     }
+
+    private void Unalign(string note)
+    {
+        _map = null;
+        _blocks = [];
+        Note = note;
+    }
+
+    /// <summary>True when the editor broke the text exactly where git does: once per <c>'\n'</c> and nowhere else.</summary>
+    private static bool BreaksAgree(AvaloniaEditSurface surface, string text) =>
+        surface.LineCount - 1 == text.AsSpan().Count('\n');
 
     private static RegionTint TintOf(WindowHunk hunk) => (hunk.OldLines > 0, hunk.NewLines > 0) switch
     {

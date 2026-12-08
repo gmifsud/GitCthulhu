@@ -15,6 +15,7 @@ namespace Resolve.App.Tests;
 public class TwoPaneViewTests
 {
     private const string MismatchNote = "The file changed while it was read: refresh to align it.";
+    private const string LoneCarriageReturnNote = "Lone carriage returns in this file stop the panes aligning: hunk actions are off.";
 
     private static ToWindow.Show Show(string left, string right, params WindowHunk[] hunks) =>
         new(1, "repo", "file.txt", "Index", "Working tree", left, right, hunks, ["file.txt"]);
@@ -128,6 +129,35 @@ public class TwoPaneViewTests
         Assert.Null(view.Note);
         Assert.Single(view.Band.Blocks);
         Assert.Equal(RegionTint.Both, ((AvaloniaEditSurface)view.Right).TintAt(2));
+        Assert.Equal(0, view.HunkAt(2));
+    }
+
+    [AvaloniaFact]
+    public void ALoneCarriageReturnTurnsActionsOff()
+    {
+        // Git counts two lines before "c"; the editor breaks at the lone CR too and shows "c" on line 2, not 1.
+        var stray = Show("a\rb\nc\n", "a\rb\nC\n", new WindowHunk(2, 1, 2, 1, [HunkAction.Stage, HunkAction.Discard]));
+
+        var (window, view) = Host(stray);
+
+        Assert.Equal(LoneCarriageReturnNote, view.Note);
+        Assert.Empty(VisibleButtons(view));
+        Assert.Empty(view.Band.Blocks);
+        Assert.All(Enumerable.Range(0, 4), line =>
+        {
+            Assert.Null(((AvaloniaEditSurface)view.Left).TintAt(line));
+            Assert.Null(((AvaloniaEditSurface)view.Right).TintAt(line));
+        });
+        Assert.All(Enumerable.Range(0, 4), line => Assert.Equal(-1, view.HunkAt(line)));
+        view.GoToHunk(0);
+        Assert.Equal(0, view.Right.CaretLine);
+
+        view.Load(Show("a\nb\nc\n", "a\nb\nC\n", new WindowHunk(3, 1, 3, 1, [HunkAction.Stage])));
+        window.UpdateLayout();
+
+        Assert.Null(view.Note);
+        Assert.Single(view.Band.Blocks);
+        Assert.Equal(["Stage hunk"], VisibleButtons(view).Select(button => button.Content as string));
         Assert.Equal(0, view.HunkAt(2));
     }
 

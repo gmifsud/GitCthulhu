@@ -65,6 +65,9 @@ public sealed class AvaloniaEditSurface : IEditorSurface
 
     internal string Text => _editor.Document.Text;
 
+    /// <summary>The editor's own line count: one more than the line breaks it found, a lone <c>'\r'</c> included.</summary>
+    internal int LineCount => _editor.Document.LineCount;
+
     internal RegionTint? TintAt(int line) => _background.TintAt(line);
 
     /// <summary>Gives keyboard focus to the text area (the TextEditor itself is not focusable).</summary>
