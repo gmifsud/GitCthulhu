@@ -2938,3 +2938,150 @@ fn a_conflicting_revert_leaves_the_revert_in_progress() {
     assert_eq!(status.operation, Some(core_domain::RepoOperation::Revert));
     assert_eq!(status.conflicted_files, vec!["a.txt".to_string()]);
 }
+
+fn head_id_text(dir: &std::path::Path) -> String {
+    head_at(dir).to_string()
+}
+
+fn text_of(texts: core_domain::DiffTexts) -> (String, String) {
+    match texts {
+        core_domain::DiffTexts::Text { left, right } => (left, right),
+        other => panic!("expected text, got {other:?}"),
+    }
+}
+
+fn commit_source(id: &str, path: &str) -> core_domain::DiffSource {
+    core_domain::DiffSource::Commit { id: id.to_string(), path: path.to_string() }
+}
+
+fn file_source(path: &str, place: FileDisposition) -> core_domain::DiffSource {
+    core_domain::DiffSource::File { path: path.to_string(), place }
+}
+
+#[test]
+fn diff_texts_cover_new_deleted_and_renamed() {
+    let repo = TestRepo::new();
+    let dir = repo.workdir().to_path_buf();
+    std::fs::write(dir.join("d.txt"), "gone
+").unwrap();
+    commit_file(&dir, "a.txt", "one
+two
+three
+four
+five
+", "first");
+    git_in(&dir, &["-c", "commit.gpgsign=false", "add", "d.txt"]);
+    git_in(&dir, &["-c", "commit.gpgsign=false", "commit", "-m", "second"]);
+    let root = head_id_text(&dir);
+    std::fs::write(dir.join("n.txt"), "new
+").unwrap();
+    git_in(&dir, &["add", "n.txt"]);
+    git_in(&dir, &["rm", "-q", "d.txt"]);
+    git_in(&dir, &["mv", "a.txt", "b.txt"]);
+    std::fs::write(dir.join("b.txt"), "one
+two
+THREE
+four
+five
+").unwrap();
+    git_in(&dir, &["add", "b.txt"]);
+    git_in(&dir, &["-c", "commit.gpgsign=false", "commit", "-m", "third"]);
+    let id = head_id_text(&dir);
+    let adapter = repo.adapter();
+
+    let added = adapter.diff_texts(&commit_source(&id, "n.txt")).unwrap();
+    assert_eq!(text_of(added), (String::new(), "new
+".to_string()));
+    let deleted = adapter.diff_texts(&commit_source(&id, "d.txt")).unwrap();
+    assert_eq!(text_of(deleted), ("gone
+".to_string(), String::new()));
+    let renamed = adapter.diff_texts(&commit_source(&id, "b.txt")).unwrap();
+    assert_eq!(
+        text_of(renamed),
+        ("one
+two
+three
+four
+five
+".to_string(), "one
+two
+THREE
+four
+five
+".to_string())
+    );
+    // A root commit has no parent: its left side is empty.
+    let first_root = String::from_utf8(
+        super::command::git_output(dir.to_str().unwrap(), &["rev-list", "--max-parents=0", "HEAD"])
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let first_root = first_root.trim();
+    assert_ne!(first_root, root);
+    let from_root = adapter.diff_texts(&commit_source(first_root, "a.txt")).unwrap();
+    assert_eq!(text_of(from_root), (String::new(), "one
+two
+three
+four
+five
+".to_string()));
+}
+
+#[test]
+fn diff_texts_reads_index_and_disk() {
+    let repo = TestRepo::new();
+    let dir = repo.workdir().to_path_buf();
+    commit_file(&dir, "a.txt", "head
+", "first");
+    std::fs::write(dir.join("a.txt"), "index
+").unwrap();
+    git_in(&dir, &["add", "a.txt"]);
+    std::fs::write(dir.join("a.txt"), "disk
+").unwrap();
+    std::fs::write(dir.join("u.txt"), "loose
+").unwrap();
+    let adapter = repo.adapter();
+
+    let unstaged = adapter.diff_texts(&file_source("a.txt", FileDisposition::Unstaged)).unwrap();
+    assert_eq!(text_of(unstaged), ("index
+".to_string(), "disk
+".to_string()));
+    let staged = adapter.diff_texts(&file_source("a.txt", FileDisposition::Staged)).unwrap();
+    assert_eq!(text_of(staged), ("head
+".to_string(), "index
+".to_string()));
+    let untracked = adapter.diff_texts(&file_source("u.txt", FileDisposition::Untracked)).unwrap();
+    assert_eq!(text_of(untracked), (String::new(), "loose
+".to_string()));
+}
+
+#[test]
+fn diff_texts_says_binary_and_too_large() {
+    let repo = TestRepo::new();
+    let dir = repo.workdir().to_path_buf();
+    commit_file(&dir, "a.txt", "text
+", "first");
+    std::fs::write(dir.join("bin.dat"), b"ab cd").unwrap();
+    std::fs::write(dir.join("big.txt"), vec![b'x'; 4 * 1024 * 1024 + 1]).unwrap();
+    let adapter = repo.adapter();
+
+    let binary = adapter.diff_texts(&file_source("bin.dat", FileDisposition::Untracked)).unwrap();
+    assert_eq!(binary, core_domain::DiffTexts::Binary);
+    let big = adapter.diff_texts(&file_source("big.txt", FileDisposition::Untracked)).unwrap();
+    assert_eq!(big, core_domain::DiffTexts::TooLarge);
+}
+
+#[test]
+fn diff_texts_refuses_option_like_input() {
+    let repo = TestRepo::new();
+    let dir = repo.workdir().to_path_buf();
+    commit_file(&dir, "a.txt", "text
+", "first");
+    let id = head_id_text(&dir);
+    let adapter = repo.adapter();
+
+    assert!(adapter.diff_texts(&file_source("-x", FileDisposition::Unstaged)).is_err());
+    assert!(adapter.diff_texts(&commit_source("--all", "a.txt")).is_err());
+    assert!(adapter.diff_texts(&commit_source(&id, "-x")).is_err());
+}

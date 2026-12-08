@@ -14,7 +14,7 @@ use std::fmt::Display;
 
 use command::{run_git, run_git_paths, run_git_stdin, run_git_stdout, BLANK_COMMIT_MESSAGE};
 use core_domain::{
-    Branch, CloneRequest, Commit, ConflictSide, DomainError, FileDisposition, ForceGuard, GitRepository, Hunk, LineCounts, LogCursor, LostStash, MergePreview,
+    Branch, CloneRequest, Commit, ConflictSide, DiffSource, DiffTexts, DomainError, FileDisposition, ForceGuard, GitRepository, Hunk, LineCounts, LogCursor, LostStash, MergePreview,
     Patch, PullMode, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
 };
 use diff::{parse_patches, patch_from_worktree, render_hunk};
@@ -986,6 +986,73 @@ impl GitRepository for GitoxideAdapter {
         }))
     }
 
+    fn diff_texts(&self, source: &DiffSource) -> Result<DiffTexts, DomainError> {
+        self.open_repo()?;
+        let (left, right) = match source {
+            DiffSource::Commit { id, path } => {
+                require_diff_commit_id(id)?;
+                require_safe_path(path)?;
+                let known = command::git_output(
+                    &self.repo_path,
+                    &["rev-parse", "--verify", "--quiet", &format!("{id}^{{commit}}")],
+                )?;
+                if !known.status.success() {
+                    return Err(DomainError::Unknown(format!("unknown commit: {id}")));
+                }
+                let parent = format!("{id}^");
+                let has_parent = command::git_output(
+                    &self.repo_path,
+                    &["rev-parse", "--verify", "--quiet", &format!("{parent}^{{commit}}")],
+                )?
+                .status
+                .success();
+                if has_parent {
+                    let listing = command::git_output(
+                        &self.repo_path,
+                        &["diff-tree", "-r", "-M", "-z", "--name-status", "--no-commit-id", &parent, id],
+                    )?;
+                    let old = old_path_in(&listing.stdout, path);
+                    require_safe_path(&old)?;
+                    (self.filtered_blob(&format!("{parent}:{old}"))?, self.filtered_blob(&format!("{id}:{path}"))?)
+                } else {
+                    (Some(Vec::new()), self.filtered_blob(&format!("{id}:{path}"))?)
+                }
+            }
+            DiffSource::File { path, place } => {
+                require_safe_path(path)?;
+                match place {
+                    FileDisposition::Untracked => (Some(Vec::new()), self.disk_bytes(path)?),
+                    FileDisposition::Unstaged => {
+                        (self.filtered_blob(&format!(":{path}"))?, self.disk_bytes(path)?)
+                    }
+                    FileDisposition::Staged => {
+                        let listing = command::git_output(
+                            &self.repo_path,
+                            &["diff", "--cached", "-M", "-z", "--name-status"],
+                        )?;
+                        let old = old_path_in(&listing.stdout, path);
+                        require_safe_path(&old)?;
+                        (self.filtered_blob(&format!("HEAD:{old}"))?, self.filtered_blob(&format!(":{path}"))?)
+                    }
+                }
+            }
+        };
+        let (Some(left), Some(right)) = (left, right) else {
+            return Ok(DiffTexts::TooLarge);
+        };
+        if left.len() > MAX_DIFF_SIDE || right.len() > MAX_DIFF_SIDE {
+            return Ok(DiffTexts::TooLarge);
+        }
+        let binary = |bytes: &[u8]| bytes.iter().take(BINARY_SNIFF).any(|byte| *byte == 0);
+        if binary(&left) || binary(&right) {
+            return Ok(DiffTexts::Binary);
+        }
+        Ok(DiffTexts::Text {
+            left: String::from_utf8_lossy(&left).into_owned(),
+            right: String::from_utf8_lossy(&right).into_owned(),
+        })
+    }
+
     fn discard_path(&self, path: &str, place: FileDisposition) -> Result<(), DomainError> {
         self.open_repo()?;
         require_safe_path(path)?;
@@ -1409,6 +1476,67 @@ impl GitoxideAdapter {
         } else {
             Err(DomainError::Unknown(format!("unknown revision: {revision}")))
         }
+    }
+}
+
+/// The most bytes of one side a diff window will take.
+const MAX_DIFF_SIDE: usize = 4 * 1024 * 1024;
+/// A NUL within this many leading bytes marks a side as binary.
+const BINARY_SNIFF: usize = 8_000;
+
+impl GitoxideAdapter {
+    /// `git cat-file --filters <spec>`; a spec that names nothing (a file absent on that side)
+    /// reads as empty.
+    fn filtered_blob(&self, spec: &str) -> Result<Option<Vec<u8>>, DomainError> {
+        let output = command::git_output(&self.repo_path, &["cat-file", "--filters", spec])?;
+        Ok(Some(if output.status.success() { output.stdout } else { Vec::new() }))
+    }
+
+    /// The file on disk; a missing file is empty, and `None` means over the size limit.
+    fn disk_bytes(&self, path: &str) -> Result<Option<Vec<u8>>, DomainError> {
+        let full = std::path::Path::new(&self.repo_path).join(path);
+        match std::fs::metadata(&full) {
+            Ok(meta) if meta.len() > MAX_DIFF_SIDE as u64 => return Ok(None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Some(Vec::new()));
+            }
+            _ => {}
+        }
+        match std::fs::read(&full) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) => Err(DomainError::Unknown(format!("could not read {path}: {error}"))),
+        }
+    }
+}
+
+/// Where `path` was before a rename or copy, from `--name-status -z` output; `path` itself
+/// when the listing does not rename it.
+fn old_path_in(listing: &[u8], path: &str) -> String {
+    let mut fields = listing.split(|byte| *byte == 0).map(|field| String::from_utf8_lossy(field).into_owned());
+    while let Some(status) = fields.next() {
+        if status.is_empty() {
+            break;
+        }
+        if status.starts_with('R') || status.starts_with('C') {
+            let (Some(old), Some(new)) = (fields.next(), fields.next()) else {
+                break;
+            };
+            if new == path {
+                return old;
+            }
+        } else if fields.next().is_none() {
+            break;
+        }
+    }
+    path.to_string()
+}
+
+/// A commit id for the diff window: never option-like, never with control characters or a colon.
+fn require_diff_commit_id(id: &str) -> Result<(), DomainError> {
+    if id.is_empty() || id.starts_with('-') || id.contains(':') || id.chars().any(char::is_control) {
+        Err(DomainError::Unknown(format!("invalid commit: {id:?}")))
+    } else {
+        Ok(())
     }
 }
 
