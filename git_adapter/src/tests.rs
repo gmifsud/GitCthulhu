@@ -3062,7 +3062,7 @@ fn diff_texts_says_binary_and_too_large() {
     let dir = repo.workdir().to_path_buf();
     commit_file(&dir, "a.txt", "text
 ", "first");
-    std::fs::write(dir.join("bin.dat"), b"ab cd").unwrap();
+    std::fs::write(dir.join("bin.dat"), b"ab\0cd").unwrap();
     std::fs::write(dir.join("big.txt"), vec![b'x'; 4 * 1024 * 1024 + 1]).unwrap();
     let adapter = repo.adapter();
 
