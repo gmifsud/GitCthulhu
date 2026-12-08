@@ -154,6 +154,51 @@ pub struct Patch {
     pub binary: bool,
 }
 
+/// The line ranges in a hunk header: `@@ -old_start,old_lines +new_start,new_lines @@`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HunkRanges {
+    pub old_start: u32,
+    pub old_lines: u32,
+    pub new_start: u32,
+    pub new_lines: u32,
+}
+
+impl Hunk {
+    /// The ranges the header names; a missing count means 1. `None` when the header is not a
+    /// unified-diff `@@` header.
+    pub fn ranges(&self) -> Option<HunkRanges> {
+        fn range(part: &str, sign: char) -> Option<(u32, u32)> {
+            let body = part.strip_prefix(sign)?;
+            match body.split_once(',') {
+                Some((start, lines)) => Some((start.parse().ok()?, lines.parse().ok()?)),
+                None => Some((body.parse().ok()?, 1)),
+            }
+        }
+        let mut parts = self.header.strip_prefix("@@ ")?.split(' ');
+        let (old_start, old_lines) = range(parts.next()?, '-')?;
+        let (new_start, new_lines) = range(parts.next()?, '+')?;
+        Some(HunkRanges { old_start, old_lines, new_start, new_lines })
+    }
+}
+
+/// Which two versions of one file a diff window compares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiffSource {
+    /// A changed file: staged (`HEAD` | index), unstaged (index | working tree) or untracked.
+    File { path: String, place: FileDisposition },
+    /// A file in a commit (also a stash or tag target): its first parent | the commit.
+    Commit { id: String, path: String },
+}
+
+/// The two texts of a [`DiffSource`], or why there are none to show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiffTexts {
+    Text { left: String, right: String },
+    Binary,
+    /// Either side is over 4 MiB.
+    TooLarge,
+}
+
 /// How far `git reset` moves the current branch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResetMode {

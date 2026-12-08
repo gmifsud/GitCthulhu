@@ -3,9 +3,11 @@
 //! Add as `[dev-dependencies]` only — never in `[dependencies]`.
 
 use core_domain::{
-    Branch, Commit, DomainError, FileDisposition, ForceGuard, GitRepository, Hunk, LineCounts, LostStash, Patch,
+    Branch, Commit, DiffSource, DiffTexts, DiffWindowLauncher, DiffWindowReceiver, DiffWindowSender, FromWindow, ToWindow, DomainError, FileDisposition, ForceGuard, GitRepository, Hunk, LineCounts, LostStash, Patch,
     PullMode, RepoStatus, Stash, Tag, Worktree,
 };
+use std::collections::VecDeque;
+use std::sync::{Arc, Condvar, Mutex};
 
 /// Pre-configured fake that implements [`GitRepository`].
 ///
@@ -69,6 +71,7 @@ pub struct FakeGitRepository {
     pub force_push_upstreams: std::sync::Mutex<Vec<String>>,
     pub commit_patch_result: Result<Vec<Patch>, DomainError>,
     pub file_patch_result: Result<Patch, DomainError>,
+    pub diff_texts_result: Result<DiffTexts, DomainError>,
     /// How many times `file_patch` was called.
     pub file_patch_calls: std::sync::Mutex<usize>,
     pub compare_result: Result<Patch, DomainError>,
@@ -143,6 +146,7 @@ impl FakeGitRepository {
             force_push_upstreams: Default::default(),
             commit_patch_result: Ok(vec![]),
             file_patch_calls: Default::default(),
+            diff_texts_result: Ok(DiffTexts::Text { left: String::new(), right: String::new() }),
             file_patch_result: Ok(Patch {
                 path: String::new(),
                 hunks: vec![],
@@ -327,6 +331,10 @@ impl GitRepository for FakeGitRepository {
         self.commit_patch_result.clone()
     }
 
+    fn diff_texts(&self, _source: &DiffSource) -> Result<DiffTexts, DomainError> {
+        self.diff_texts_result.clone()
+    }
+
     fn file_patch(&self, _path: &str, _place: FileDisposition) -> Result<Patch, DomainError> {
         *self.file_patch_calls.lock().expect("unpoisoned") += 1;
         self.file_patch_result.clone()
@@ -408,5 +416,75 @@ impl GitRepository for FakeGitRepository {
             patch.path = path.to_string();
             patch
         })
+    }
+}
+
+/// A diff window that lives in memory. `launch` hands back a sender that records into
+/// `sent` and a receiver that pops `inbox`, blocking while it is empty until [`Self::push`].
+pub struct FakeDiffWindow {
+    pub found: bool,
+    pub sent: Arc<Mutex<Vec<ToWindow>>>,
+    pub inbox: Arc<Mutex<VecDeque<Option<Result<FromWindow, DomainError>>>>>,
+    pub launch_result: Result<(), DomainError>,
+    wake: Arc<Condvar>,
+}
+
+impl FakeDiffWindow {
+    pub fn new(found: bool) -> Self {
+        Self {
+            found,
+            sent: Default::default(),
+            inbox: Default::default(),
+            launch_result: Ok(()),
+            wake: Default::default(),
+        }
+    }
+
+    /// Queue what the window "sends" next (`None` ends the stream) and wake the receiver.
+    pub fn push(&self, item: Option<Result<FromWindow, DomainError>>) {
+        self.inbox.lock().expect("unpoisoned").push_back(item);
+        self.wake.notify_all();
+    }
+}
+
+impl DiffWindowLauncher for FakeDiffWindow {
+    fn found(&self) -> bool {
+        self.found
+    }
+
+    fn launch(&self) -> Result<(Box<dyn DiffWindowSender>, Box<dyn DiffWindowReceiver>), DomainError> {
+        self.launch_result.clone()?;
+        Ok((
+            Box::new(FakeDiffWindowSender { sent: Arc::clone(&self.sent) }),
+            Box::new(FakeDiffWindowReceiver { inbox: Arc::clone(&self.inbox), wake: Arc::clone(&self.wake) }),
+        ))
+    }
+}
+
+struct FakeDiffWindowSender {
+    sent: Arc<Mutex<Vec<ToWindow>>>,
+}
+
+impl DiffWindowSender for FakeDiffWindowSender {
+    fn send(&mut self, message: &ToWindow) -> Result<(), DomainError> {
+        self.sent.lock().expect("unpoisoned").push(message.clone());
+        Ok(())
+    }
+}
+
+struct FakeDiffWindowReceiver {
+    inbox: Arc<Mutex<VecDeque<Option<Result<FromWindow, DomainError>>>>>,
+    wake: Arc<Condvar>,
+}
+
+impl DiffWindowReceiver for FakeDiffWindowReceiver {
+    fn receive(&mut self) -> Option<Result<FromWindow, DomainError>> {
+        let mut inbox = self.inbox.lock().expect("unpoisoned");
+        loop {
+            if let Some(item) = inbox.pop_front() {
+                return item;
+            }
+            inbox = self.wake.wait(inbox).expect("unpoisoned");
+        }
     }
 }

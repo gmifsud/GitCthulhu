@@ -1,5 +1,5 @@
 use super::{MergePreview, 
-    ActivityRecord, AppSettings, Branch, Commit, ConflictSide, DagNode, DomainError, FileDisposition, ForceGuard, Hunk, LineCounts, LostStash, Patch,
+    ActivityRecord, AppSettings, Branch, Commit, ConflictSide, DagNode, DomainError, FileDisposition, ForceGuard, Hunk, DiffSource, DiffTexts, LineCounts, LostStash, Patch,
     PullMode, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
 };
 
@@ -174,6 +174,11 @@ pub trait GitRepository {
     fn commit_patch(&self, commit_id: &str) -> Result<Vec<Patch>, DomainError>;
     /// Unified diff of one path. Untracked files are read from the worktree.
     fn file_patch(&self, path: &str, place: FileDisposition) -> Result<Patch, DomainError>;
+    /// Both texts of one file version pair, for the diff window. Adapters that cannot read
+    /// file versions keep the default.
+    fn diff_texts(&self, _source: &DiffSource) -> Result<DiffTexts, DomainError> {
+        Err(DomainError::Unknown("this repository cannot read file versions".to_string()))
+    }
     /// Drop the worktree change for one path. Untracked files are deleted. Tracked files are restored to `HEAD`.
     fn discard_path(&self, path: &str, place: FileDisposition) -> Result<(), DomainError>;
     /// Apply one hunk to the index.

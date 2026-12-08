@@ -1,10 +1,12 @@
 //! Pure business logic and ports. No UI framework and no Git implementation.
 
+mod diff_window;
 mod graph_layout;
 mod model;
 mod ports;
 mod state;
 
+pub use diff_window::*;
 pub use graph_layout::build_dag;
 pub use model::*;
 pub use ports::*;
