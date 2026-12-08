@@ -49,10 +49,16 @@ public static class Protocol
     private static readonly JsonSerializerOptions Options = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+        RespectNullableAnnotations = true,
+        RespectRequiredConstructorParameters = true,
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.SnakeCaseLower) },
     };
 
-    /// <summary>Reads one line from GitCthulhu. An unknown <c>type</c> gives null; malformed JSON throws <see cref="FormatException"/>.</summary>
+    /// <summary>
+    /// Reads one line from GitCthulhu. Returns null for an unknown or missing <c>type</c> and for a root that is not an object.
+    /// Throws <see cref="FormatException"/> for malformed JSON, for a known type with a missing or null required field
+    /// (including null elements in <c>hunks</c> and <c>actions</c>), and for an unknown action string.
+    /// </summary>
     public static ToWindow? Parse(string line)
     {
         ArgumentNullException.ThrowIfNull(line);
@@ -69,7 +75,7 @@ public static class Protocol
             var root = document.RootElement;
             return type.GetString() switch
             {
-                "show" => root.Deserialize<ToWindow.Show>(Options),
+                "show" => CheckedShow(root.Deserialize<ToWindow.Show>(Options)),
                 "placeholder" => root.Deserialize<ToWindow.Placeholder>(Options),
                 "status" => root.Deserialize<ToWindow.Status>(Options),
                 "close" => new ToWindow.Close(),
@@ -80,6 +86,17 @@ public static class Protocol
         {
             throw new FormatException($"Not a protocol line: {error.Message}", error);
         }
+    }
+
+    // The serialiser does not look inside collections for null elements, so check them here.
+    private static ToWindow.Show CheckedShow(ToWindow.Show? show)
+    {
+        if (show is null || show.Hunks.Any(hunk => hunk is null) || show.Files.Any(file => file is null))
+        {
+            throw new FormatException("Not a protocol line: a show has a null where a value is required.");
+        }
+
+        return show;
     }
 
     public static string Hello() => JsonSerializer.Serialize(new HelloLine("hello", Version), Options);

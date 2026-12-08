@@ -73,4 +73,46 @@ public class DiffWindowProtocolTests
         Assert.Equal((new LineRange(9, 12), new LineRange(11, 15)), blocks[0]);
         Assert.Equal((new LineRange(5, 5), new LineRange(5, 7)), blocks[1]);
     }
+
+    [Fact]
+    public void ShowMissingLeftTextThrows()
+    {
+        var line = RustShow.Replace("\"left_text\":\"one\\ntwo\\n\",", string.Empty, StringComparison.Ordinal);
+        Assert.Throws<FormatException>(() => Protocol.Parse(line));
+    }
+
+    [Fact]
+    public void ShowWithNullHunkThrows()
+    {
+        var line = "{\"type\":\"show\",\"seq\":1,\"repository\":\"r\",\"path\":\"a\",\"left_label\":\"l\",\"right_label\":\"r\"," +
+            "\"left_text\":\"\",\"right_text\":\"\",\"hunks\":[null],\"files\":[]}";
+        Assert.Throws<FormatException>(() => Protocol.Parse(line));
+    }
+
+    [Theory]
+    [InlineData("{\"type\":\"show\",\"seq\":1,\"repository\":\"r\",\"path\":\"a\",\"left_label\":\"l\",\"right_label\":\"r\",\"left_text\":\"\",\"right_text\":\"\",\"hunks\":[],\"files\":null}")]
+    [InlineData("{\"type\":\"show\",\"seq\":1,\"repository\":\"r\",\"path\":\"a\",\"left_label\":\"l\",\"right_label\":\"r\",\"left_text\":\"\",\"right_text\":\"\",\"hunks\":[{\"old_start\":1,\"old_lines\":1,\"new_start\":1,\"new_lines\":1}],\"files\":[]}")]
+    [InlineData("{\"type\":\"show\",\"seq\":1,\"repository\":\"r\",\"path\":\"a\",\"left_label\":\"l\",\"right_label\":\"r\",\"left_text\":\"\",\"right_text\":\"\",\"hunks\":[{\"old_start\":1,\"old_lines\":1,\"new_start\":1,\"new_lines\":1,\"actions\":null}],\"files\":[]}")]
+    [InlineData("{\"type\":\"show\",\"seq\":1,\"repository\":\"r\",\"path\":\"a\",\"left_label\":\"l\",\"right_label\":\"r\",\"left_text\":\"\",\"right_text\":\"\",\"hunks\":[{\"old_lines\":1,\"new_start\":1,\"new_lines\":1,\"actions\":[]}],\"files\":[]}")]
+    [InlineData("{\"type\":\"show\",\"seq\":1,\"repository\":\"r\",\"path\":\"a\",\"left_label\":\"l\",\"right_label\":\"r\",\"left_text\":\"\",\"right_text\":\"\",\"hunks\":[{\"old_start\":1,\"old_lines\":1,\"new_start\":1,\"new_lines\":1,\"actions\":[\"explode\"]}],\"files\":[]}")]
+    [InlineData("{\"type\":\"status\",\"text\":\"x\"}")]
+    [InlineData("{\"type\":\"status\",\"seq\":1,\"text\":null}")]
+    public void MissingOrNullRequiredFieldsThrow(string line)
+    {
+        Assert.Throws<FormatException>(() => Protocol.Parse(line));
+    }
+
+    [Fact]
+    public void PlaceholderMissingTextThrows()
+    {
+        Assert.Throws<FormatException>(() => Protocol.Parse("{\"type\":\"placeholder\",\"seq\":2}"));
+    }
+
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("{\"seq\":1}")]
+    public void NonObjectOrTypelessLinesAreNull(string line)
+    {
+        Assert.Null(Protocol.Parse(line));
+    }
 }
