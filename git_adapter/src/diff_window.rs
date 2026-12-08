@@ -12,12 +12,17 @@ use core_domain::{
 
 /// Said when the window speaks another protocol than this build.
 pub(crate) const WINDOW_OUT_OF_DATE: &str = "Cthulhu Resolve is out of date: rebuild it";
+/// How long a window gets to say hello before it is given up on.
+const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+/// Said when the window never says hello.
+pub(crate) const WINDOW_DID_NOT_START: &str = "The diff window did not start";
 /// How long a closed window gets to exit before it is killed.
 const EXIT_GRACE: Duration = Duration::from_secs(2);
 
 /// Runs the resolver at `resolver` in its `diff-window` mode; with no path, nothing is found.
 pub(crate) struct ProcessLauncher {
     resolver: Option<PathBuf>,
+    hello_timeout: Duration,
     #[cfg(test)]
     env: Vec<(String, String)>,
 }
@@ -26,6 +31,7 @@ impl ProcessLauncher {
     pub(crate) fn new(resolver: Option<PathBuf>) -> Self {
         Self {
             resolver,
+            hello_timeout: HELLO_TIMEOUT,
             #[cfg(test)]
             env: Vec::new(),
         }
@@ -65,7 +71,19 @@ impl DiffWindowLauncher for ProcessLauncher {
         // From here the sender owns the child, so every early return stops and reaps it.
         let mut sender = ProcessSender { child, stdin: Some(stdin) };
         let mut receiver = ProcessReceiver { reader: BufReader::new(stdout), finished: false };
-        match receiver.receive() {
+        // The hello is read on a helper thread so a window that never speaks cannot block us.
+        // The thread hands the receiver back, so the same line stream carries on afterwards.
+        let (hand_back, hello) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let first = receiver.receive();
+            let _ = hand_back.send((receiver, first));
+        });
+        let Ok((receiver, first)) = hello.recv_timeout(self.hello_timeout) else {
+            // Killing the child ends its output, which lets the helper thread finish.
+            sender.kill();
+            return Err(unknown(WINDOW_DID_NOT_START.to_string()));
+        };
+        match first {
             Some(Ok(FromWindow::Hello { protocol })) if protocol == DIFF_WINDOW_PROTOCOL => {
                 Ok((Box::new(sender), Box::new(receiver)))
             }
@@ -92,13 +110,35 @@ struct ProcessSender {
 }
 
 impl ProcessSender {
-    /// Why the window is gone, for a message; waits for it, so call only once its output ended.
+    /// Why the window is gone, for a message. Its output ended, but it may still run: it gets
+    /// the usual grace to exit and is killed after that.
     fn exit_reason(&mut self) -> String {
-        drop(self.stdin.take());
-        match self.child.wait() {
-            Ok(status) => format!("it exited with {status} before saying hello"),
-            Err(error) => format!("could not tell how it ended: {error}"),
+        match self.stop() {
+            Some(status) => format!("it exited with {status} before saying hello"),
+            None => "it did not exit and was killed".to_string(),
         }
+    }
+
+    fn kill(&mut self) {
+        drop(self.stdin.take());
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
+    /// Closes the window's input and waits a bounded time for it to exit, killing it if it
+    /// does not. The status is `None` when it had to be killed.
+    fn stop(&mut self) -> Option<std::process::ExitStatus> {
+        drop(self.stdin.take());
+        let deadline = Instant::now() + EXIT_GRACE;
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(status)) => return Some(status),
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+                _ => break,
+            }
+        }
+        self.kill();
+        None
     }
 }
 
@@ -117,17 +157,7 @@ impl DiffWindowSender for ProcessSender {
 impl Drop for ProcessSender {
     fn drop(&mut self) {
         // End of input is the window's cue to exit; kill it only if it does not.
-        drop(self.stdin.take());
-        let deadline = Instant::now() + EXIT_GRACE;
-        loop {
-            match self.child.try_wait() {
-                Ok(Some(_)) => return,
-                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-                _ => break,
-            }
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.stop();
     }
 }
 
@@ -203,6 +233,16 @@ mod tests {
         let error = launcher(Some("2")).launch().err().expect("refused");
         assert_eq!(error, DomainError::Unknown(WINDOW_OUT_OF_DATE.to_string()));
         assert_eq!(WINDOW_OUT_OF_DATE, "Cthulhu Resolve is out of date: rebuild it");
+    }
+
+    #[test]
+    fn a_window_that_never_says_hello_is_given_up_on() {
+        let mut launcher = launcher(Some("silent"));
+        launcher.hello_timeout = Duration::from_millis(300);
+        let started = Instant::now();
+        let error = launcher.launch().err().expect("gives up");
+        assert_eq!(error, DomainError::Unknown("The diff window did not start".to_string()));
+        assert!(started.elapsed() < Duration::from_secs(15), "{:?}", started.elapsed());
     }
 
     #[test]

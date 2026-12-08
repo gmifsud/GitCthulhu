@@ -5,6 +5,11 @@
 use std::io::{BufRead, Write};
 
 fn main() {
+    if std::env::var("FAKE_PROTOCOL").as_deref() == Ok("silent") {
+        // Never says hello, and ignores its input, as a stalled start-up would.
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        return;
+    }
     let protocol = std::env::var("FAKE_PROTOCOL").ok().and_then(|value| value.parse::<u32>().ok()).unwrap_or(1);
     let stdout = std::io::stdout();
     let say = |line: &str| {
