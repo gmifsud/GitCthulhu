@@ -61,6 +61,9 @@ pub struct FakeGitRepository {
     pub pull_modes: std::sync::Mutex<Vec<PullMode>>,
     pub remotes_result: Result<Vec<String>, DomainError>,
     pub publish_result: Result<(), DomainError>,
+    pub set_upstream_result: Result<(), DomainError>,
+    /// Every `(branch, upstream)` `set_upstream` was called with, oldest first.
+    pub set_upstreams: std::sync::Mutex<Vec<(String, String)>>,
     pub force_push_result: Result<ForceGuard, DomainError>,
     /// Every `expected_upstream` `force_push` was called with, oldest first.
     pub force_push_upstreams: std::sync::Mutex<Vec<String>>,
@@ -134,6 +137,8 @@ impl FakeGitRepository {
             pull_modes: Default::default(),
             remotes_result: Ok(vec![]),
             publish_result: Ok(()),
+            set_upstream_result: Ok(()),
+            set_upstreams: Default::default(),
             force_push_result: Ok(ForceGuard::LeaseAndIncludes),
             force_push_upstreams: Default::default(),
             commit_patch_result: Ok(vec![]),
@@ -300,6 +305,14 @@ impl GitRepository for FakeGitRepository {
 
     fn publish(&self, _remote: &str) -> Result<(), DomainError> {
         self.publish_result.clone()
+    }
+
+    fn set_upstream(&self, branch: &str, upstream: &str) -> Result<(), DomainError> {
+        self.set_upstreams
+            .lock()
+            .expect("unpoisoned")
+            .push((branch.to_string(), upstream.to_string()));
+        self.set_upstream_result.clone()
     }
 
     fn force_push(&self, expected_upstream: &str) -> Result<ForceGuard, DomainError> {

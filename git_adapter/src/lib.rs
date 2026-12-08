@@ -891,6 +891,13 @@ impl GitRepository for GitoxideAdapter {
         run_git(&self.repo_path, &["push", "--set-upstream", "--", remote, "HEAD"])
     }
 
+    fn set_upstream(&self, branch: &str, upstream: &str) -> Result<(), DomainError> {
+        self.open_repo()?;
+        require_ref_name(branch)?;
+        require_ref_name(upstream)?;
+        run_git(&self.repo_path, &["branch", &format!("--set-upstream-to={upstream}"), "--", branch])
+    }
+
     /// `git push --force-with-lease [--force-if-includes] -- <remote> HEAD:<merge>`, with the
     /// remote and branch read from the branch's own upstream config. Naming both keeps
     /// `push.default`, `remote.*.push` and `pushRemote` from widening or moving the push.
@@ -1640,6 +1647,16 @@ fn pull_args(mode: PullMode) -> &'static [&'static str] {
 fn require_remote_name(remote: &str) -> Result<(), DomainError> {
     if remote.is_empty() || remote.starts_with('-') || remote.contains(['\0', '\n', '\r']) {
         Err(DomainError::Unknown(format!("invalid remote: {remote:?}")))
+    } else {
+        Ok(())
+    }
+}
+
+/// A branch or remote-branch name handed to git as an argument: refused when empty,
+/// option-like or carrying a control character, as `require_remote_name` does.
+fn require_ref_name(name: &str) -> Result<(), DomainError> {
+    if name.is_empty() || name.starts_with('-') || name.contains(['\0', '\n', '\r']) {
+        Err(DomainError::Unknown(format!("invalid branch name: {name:?}")))
     } else {
         Ok(())
     }

@@ -148,6 +148,13 @@ pub trait GitRepository {
         let _ = remote;
         Err(DomainError::Unknown("this repository cannot publish a branch".to_string()))
     }
+    /// `git branch --set-upstream-to=<upstream> -- <branch>`: make the local `branch` track
+    /// `upstream` (a remote branch such as `origin/main`). Refuses an empty or option-like
+    /// branch or upstream, running nothing.
+    fn set_upstream(&self, branch: &str, upstream: &str) -> Result<(), DomainError> {
+        let _ = (branch, upstream);
+        Err(DomainError::Unknown("this repository cannot set an upstream".to_string()))
+    }
     /// Replace the current branch's upstream with the local branch:
     /// `git push --force-with-lease [--force-if-includes] -- <remote> HEAD:<merge>`, naming the
     /// remote and branch from `branch.<name>.remote` and `.merge`, so no push configuration

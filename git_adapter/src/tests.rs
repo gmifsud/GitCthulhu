@@ -2718,6 +2718,32 @@ fn publish_and_force_push_refuse_a_detached_head() {
 }
 
 #[test]
+fn set_upstream_tracks_an_existing_remote_branch() {
+    let (_origin, dest) = origin_and_clone();
+    let adapter = GitoxideAdapter::new(dest.path().to_str().expect("utf-8 clone"));
+    let remote_head = adapter.status().expect("status").tracking.expect("clone tracks origin").upstream;
+    git_in(dest.path(), &["checkout", "-b", "topic"]);
+    assert_eq!(adapter.status().expect("status").tracking, None);
+
+    adapter.set_upstream("topic", &remote_head).expect("set upstream");
+
+    let tracking = adapter.status().expect("status").tracking.expect("upstream");
+    assert_eq!(tracking.upstream, remote_head);
+}
+
+#[test]
+fn set_upstream_refuses_empty_or_option_like_names() {
+    let (_origin, dest) = origin_and_clone();
+    git_in(dest.path(), &["checkout", "-b", "topic"]);
+    let adapter = GitoxideAdapter::new(dest.path().to_str().expect("utf-8 clone"));
+
+    for (branch, upstream) in [("", "origin/x"), ("-f", "origin/x"), ("topic", ""), ("topic", "--unset-upstream")] {
+        assert!(adapter.set_upstream(branch, upstream).is_err(), "{branch:?} {upstream:?}");
+    }
+    assert_eq!(adapter.status().expect("status").tracking, None, "no upstream was set");
+}
+
+#[test]
 fn force_push_replaces_a_diverged_remote_branch() {
     let (origin, dest) = origin_and_clone();
     let branch = origin.head_branch();
