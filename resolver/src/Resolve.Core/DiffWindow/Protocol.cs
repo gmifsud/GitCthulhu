@@ -1,0 +1,118 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Resolve.Core.Merge;
+
+namespace Resolve.Core.DiffWindow;
+
+/// <summary>What a hunk's buttons can do. Serialised as snake_case strings.</summary>
+public enum HunkAction
+{
+    Stage,
+    Unstage,
+    Discard,
+}
+
+/// <summary>One hunk of the diff on show, with the 1-based ranges from its <c>@@</c> header.</summary>
+public sealed record WindowHunk(int OldStart, int OldLines, int NewStart, int NewLines, IReadOnlyList<HunkAction> Actions);
+
+/// <summary>GitCthulhu to the window.</summary>
+public abstract record ToWindow
+{
+    private ToWindow() { }
+
+    public sealed record Show(
+        long Seq,
+        string Repository,
+        string Path,
+        string LeftLabel,
+        string RightLabel,
+        string LeftText,
+        string RightText,
+        IReadOnlyList<WindowHunk> Hunks,
+        IReadOnlyList<string> Files) : ToWindow;
+
+    public sealed record Placeholder(long Seq, string Text) : ToWindow;
+
+    public sealed record Status(long Seq, string Text) : ToWindow;
+
+    public sealed record Close : ToWindow;
+}
+
+/// <summary>
+/// The JSON-lines protocol between GitCthulhu and the diff window: one object per line, <c>"type"</c> first,
+/// snake_case names. The Rust side (<c>core_domain/src/diff_window.rs</c>) is the reference.
+/// </summary>
+public static class Protocol
+{
+    public const int Version = 1;
+
+    private static readonly JsonSerializerOptions Options = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.SnakeCaseLower) },
+    };
+
+    /// <summary>Reads one line from GitCthulhu. An unknown <c>type</c> gives null; malformed JSON throws <see cref="FormatException"/>.</summary>
+    public static ToWindow? Parse(string line)
+    {
+        ArgumentNullException.ThrowIfNull(line);
+        try
+        {
+            using var document = JsonDocument.Parse(line);
+            if (document.RootElement.ValueKind != JsonValueKind.Object
+                || !document.RootElement.TryGetProperty("type", out var type)
+                || type.ValueKind != JsonValueKind.String)
+            {
+                return null;
+            }
+
+            var root = document.RootElement;
+            return type.GetString() switch
+            {
+                "show" => root.Deserialize<ToWindow.Show>(Options),
+                "placeholder" => root.Deserialize<ToWindow.Placeholder>(Options),
+                "status" => root.Deserialize<ToWindow.Status>(Options),
+                "close" => new ToWindow.Close(),
+                _ => null,
+            };
+        }
+        catch (JsonException error)
+        {
+            throw new FormatException($"Not a protocol line: {error.Message}", error);
+        }
+    }
+
+    public static string Hello() => JsonSerializer.Serialize(new HelloLine("hello", Version), Options);
+
+    public static string Request(long seq, int hunk, HunkAction action) =>
+        JsonSerializer.Serialize(new RequestLine("request", seq, hunk, action), Options);
+
+    public static string PickFile(long seq, string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        return JsonSerializer.Serialize(new PickFileLine("pick_file", seq, path), Options);
+    }
+
+    public static string Closed() => JsonSerializer.Serialize(new ClosedLine("closed"), Options);
+
+    /// <summary>
+    /// The aligned blocks of a diff: per hunk, its line range on the left (<c>Side</c>) and on the right (<c>Result</c>),
+    /// 0-based and half-open. A count of 0 puts the hunk after line <c>start</c>, so the range is empty there.
+    /// </summary>
+    public static IReadOnlyList<(LineRange Side, LineRange Result)> Blocks(IReadOnlyList<WindowHunk> hunks)
+    {
+        ArgumentNullException.ThrowIfNull(hunks);
+        return [.. hunks.Select(hunk => (Range(hunk.OldStart, hunk.OldLines), Range(hunk.NewStart, hunk.NewLines)))];
+    }
+
+    private static LineRange Range(int start, int count) =>
+        count == 0 ? new LineRange(start, start) : new LineRange(start - 1, start - 1 + count);
+
+    private sealed record HelloLine(string Type, int Protocol);
+
+    private sealed record RequestLine(string Type, long Seq, int Hunk, HunkAction Action);
+
+    private sealed record PickFileLine(string Type, long Seq, string Path);
+
+    private sealed record ClosedLine(string Type);
+}

@@ -12,8 +12,8 @@ namespace Resolve.App;
 
 internal static class Program
 {
-    /// <summary>Exactly one member is set: an exit code to return now, or a session to show in the window.</summary>
-    internal sealed record Prepared(int? ExitCode, MergeToolSession? Session);
+    /// <summary>Exactly one is set: an exit code to return now, a session to show in the merge window, or <c>DiffWindow</c> for the diff window.</summary>
+    internal sealed record Prepared(int? ExitCode, MergeToolSession? Session, bool DiffWindow);
 
     /// <summary>The window result as a process exit code; closing without a result leaves the file unresolved.</summary>
     internal static int ExitCodeOf(ExitCode? windowResult) => (int)(windowResult ?? ExitCode.Unresolved);
@@ -37,13 +37,16 @@ internal static class Program
             case ParseOutcome.Invalid invalid:
                 await stderr.WriteLineAsync(invalid.Message);
                 await stderr.WriteLineAsync(CommandLine.Usage);
-                return new Prepared((int)ExitCode.Usage, null);
+                return new Prepared((int)ExitCode.Usage, null, false);
             case ParseOutcome.Help help:
                 await stdout.WriteLineAsync(help.Text);
-                return new Prepared(0, null);
+                return new Prepared(0, null, false);
             case ParseOutcome.Version version:
                 await stdout.WriteLineAsync(version.Text);
-                return new Prepared(0, null);
+                return new Prepared(0, null, false);
+            case ParseOutcome.DiffWindow:
+                // The window itself arrives with a later task; until then the command exits as a usage error.
+                return new Prepared((int)ExitCode.Usage, null, true);
             case ParseOutcome.Parsed parsed:
                 return await OpenAsync(parsed.Arguments, stderr, runner);
             default:
@@ -116,13 +119,13 @@ internal static class Program
         catch (Exception error) when (error is Win32Exception or GitCommandException or FormatException or IOException)
         {
             await stderr.WriteLineAsync($"Could not run git: {error.Message}");
-            return new Prepared((int)ExitCode.Usage, null);
+            return new Prepared((int)ExitCode.Usage, null, false);
         }
 
         if (git < GitVersion.Minimum)
         {
             await stderr.WriteLineAsync($"git {GitVersion.Minimum.Major}.{GitVersion.Minimum.Minor} or later is required (found {git}).");
-            return new Prepared((int)ExitCode.Usage, null);
+            return new Prepared((int)ExitCode.Usage, null, false);
         }
 
         var directory = Path.GetDirectoryName(Path.GetFullPath(arguments.Merged));
@@ -135,10 +138,10 @@ internal static class Program
         switch (outcome)
         {
             case OpenOutcome.Opened opened:
-                return new Prepared(null, opened.Session);
+                return new Prepared(null, opened.Session, false);
             case OpenOutcome.Failed failed:
                 await stderr.WriteLineAsync(failed.Message);
-                return new Prepared((int)failed.Code, null);
+                return new Prepared((int)failed.Code, null, false);
             default:
                 throw new InvalidOperationException("Unhandled open outcome.");
         }

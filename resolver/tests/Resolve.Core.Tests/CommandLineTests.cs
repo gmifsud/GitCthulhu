@@ -68,6 +68,19 @@ public class CommandLineTests
         Assert.Contains(command, invalid.Message);
     }
 
+    [Fact]
+    public void DiffWindowParses()
+    {
+        Assert.IsType<ParseOutcome.DiffWindow>(CommandLine.Parse(["diff-window"]));
+    }
+
+    [Fact]
+    public void DiffWindowTakesNoArguments()
+    {
+        Assert.IsType<ParseOutcome.Invalid>(CommandLine.Parse(["diff-window", "extra"]));
+        Assert.IsType<ParseOutcome.Invalid>(CommandLine.Parse(["diff-window", "--help"]));
+    }
+
     [Theory]
     [InlineData("--no-wait")]
     [InlineData("--reuse-window")]
