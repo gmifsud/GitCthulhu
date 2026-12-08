@@ -129,7 +129,7 @@ pub fn run(
             app.list_models = Arc::clone(&list_models);
             app.suggest_commit = Arc::clone(&suggest_commit);
             app.activity_store = Arc::clone(&activity);
-            app.diff_window_launcher = Arc::clone(&diff_window);
+            app.set_diff_window_launcher(Arc::clone(&diff_window));
             let diff_window = app.start_saved_diff_window();
             (app, Task::batch([Task::done(Message::RefreshRepository), diff_window]))
         })
@@ -169,9 +169,9 @@ pub fn run_welcome(
             app.list_models = list_models;
             app.suggest_commit = suggest_commit;
             app.activity_store = activity;
-            app.diff_window_launcher = diff_window;
-            let diff_window = app.start_saved_diff_window();
-            (app, diff_window)
+            // A saved window waits for the first repository: see `start_saved_diff_window`.
+            app.set_diff_window_launcher(diff_window);
+            (app, Task::none())
         })
 }
 

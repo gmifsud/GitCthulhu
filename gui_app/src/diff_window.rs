@@ -35,9 +35,18 @@ pub(crate) const IT_CLOSED: &str = "it closed";
 /// Both ends of a started window.
 pub(crate) type Launched = (Box<dyn DiffWindowSender>, Box<dyn DiffWindowReceiver>);
 
-/// Where the launch thread leaves the window's ends for the UI thread to take when
-/// [`crate::app::Message::DiffWindowStarted`] arrives. A message must be `Clone`; these are not.
-pub(crate) type Handoff = Arc<Mutex<Option<Launched>>>;
+/// What a launch leaves for the UI thread to take when
+/// [`crate::app::Message::DiffWindowStarted`] arrives. A message must be `Clone`; the window's
+/// ends are not.
+#[derive(Default)]
+pub(crate) struct Landing {
+    pub launched: Option<Launched>,
+    /// After a failed launch: whether the window is still there to start, asked on the launch
+    /// thread so the UI thread never looks at the disk.
+    pub found: Option<bool>,
+}
+
+pub(crate) type Handoff = Arc<Mutex<Landing>>;
 
 /// Where the window stands. There is one, on the app, so `On` being the large one costs nothing.
 #[allow(clippy::large_enum_variant)]
@@ -105,12 +114,20 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Starts the window and leaves its ends in `handoff`. Blocking: the launch waits for `hello`.
 pub(crate) fn launch_into(launcher: &dyn DiffWindowLauncher, handoff: &Handoff) -> Result<(), DomainError> {
-    let launched = launcher.launch()?;
-    // A launch nobody took (it cannot happen while the toggle waits) is let go off this thread.
-    if let Some(stale) = lock(handoff).replace(launched) {
-        release(stale);
+    match launcher.launch() {
+        Ok(launched) => {
+            // A launch nobody took (it cannot happen while the toggle waits) is let go off this thread.
+            if let Some(stale) = lock(handoff).launched.replace(launched) {
+                release(stale);
+            }
+            Ok(())
+        }
+        Err(error) => {
+            let found = launcher.found();
+            lock(handoff).found = Some(found);
+            Err(error)
+        }
     }
-    Ok(())
 }
 
 /// [`launch_into`] on a thread of its own. Nothing starts until the task is run.

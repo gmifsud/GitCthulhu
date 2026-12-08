@@ -293,6 +293,10 @@ pub(crate) struct GitApp {
     pub(crate) suggest_commit: crate::CommitSuggester,
     /// Finds and starts the Diff window. Not found until the composition root sets one.
     pub(crate) diff_window_launcher: crate::DiffWindowKeeper,
+    /// `diff_window_launcher.found()`, asked once when the launcher is set and again only after
+    /// a failed launch (on its thread): the real answer is a look at the disk, which `view`
+    /// must never do (ADR 0007).
+    pub(crate) diff_window_found: bool,
     pub(crate) diff_window: crate::diff_window::DiffWindowState,
     /// Where a finished launch leaves the window's ends: see [`Message::DiffWindowStarted`].
     pub(crate) diff_window_handoff: crate::diff_window::Handoff,
@@ -1423,6 +1427,7 @@ impl GitApp {
             list_models: unavailable_model_lister(),
             suggest_commit: unavailable_suggester(),
             diff_window_launcher: Arc::new(crate::diff_window::NoDiffWindow),
+            diff_window_found: false,
             diff_window: crate::diff_window::DiffWindowState::Off,
             diff_window_handoff: Default::default(),
             error: None,
@@ -1581,7 +1586,10 @@ impl GitApp {
             self.ratios[self.layout.index()].files = layout::files_ratio_for(self.files_px, grid);
         }
         let base = self.ratios[self.layout.index()];
-        let ratios = base.for_hunk_mode(self.hunk_mode);
+        // Wide widens the Diff pane's share. Without the pane (the window is on) the hunk
+        // segment is hidden and Wide cannot be left, so it must not squeeze the Inspector; it
+        // applies again when the pane comes back.
+        let ratios = if self.diff_window.is_off() { base.for_hunk_mode(self.hunk_mode) } else { base };
         self.panes = layout::new_panes(
             self.layout,
             &ratios,
@@ -1670,14 +1678,26 @@ impl GitApp {
         true
     }
 
-    /// How the top bar draws the Diff window toggle.
-    pub(crate) fn diff_window_toggle(&self) -> crate::diff_window::Toggle {
-        crate::diff_window::toggle(self.diff_window_launcher.found(), &self.diff_window)
+    /// Hand over the launcher, and ask it once whether the window is built.
+    pub(crate) fn set_diff_window_launcher(&mut self, launcher: crate::DiffWindowKeeper) {
+        self.diff_window_found = launcher.found();
+        self.diff_window_launcher = launcher;
     }
 
-    /// At launch: start the Diff window if it was on when the app last closed.
+    /// How the top bar draws the Diff window toggle.
+    pub(crate) fn diff_window_toggle(&self) -> crate::diff_window::Toggle {
+        crate::diff_window::toggle(self.diff_window_found, &self.diff_window)
+    }
+
+    /// Start the Diff window if it was on when the app last closed: at launch with a repository,
+    /// else when the first one opens. Never on the welcome screen, which has no top bar to
+    /// turn it off.
     pub(crate) fn start_saved_diff_window(&mut self) -> Task<Message> {
-        if self.settings.window_layout.diff_window && self.diff_window.is_off() && self.diff_window_launcher.found() {
+        if self.settings.window_layout.diff_window
+            && self.diff_window.is_off()
+            && self.diff_window_found
+            && !self.sessions.is_empty()
+        {
             return self.start_diff_window();
         }
         Task::none()
@@ -1686,7 +1706,7 @@ impl GitApp {
     fn toggle_diff_window(&mut self) -> Task<Message> {
         use crate::diff_window::DiffWindowState;
         match self.diff_window {
-            DiffWindowState::Off if !self.diff_window_launcher.found() => {
+            DiffWindowState::Off if !self.diff_window_found => {
                 self.error = Some(crate::diff_window::NOT_BUILT.to_string());
                 Task::none()
             }
@@ -1713,11 +1733,13 @@ impl GitApp {
 
     fn diff_window_started(&mut self, result: Result<(), DomainError>) -> Task<Message> {
         use crate::diff_window::{receiver_stream, release, spawn_writer, DiffWindowState, IT_CLOSED};
-        let launched = self
-            .diff_window_handoff
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        let (launched, found) = {
+            let mut landing = self.diff_window_handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            (landing.launched.take(), landing.found.take())
+        };
+        if let Some(found) = found {
+            self.diff_window_found = found;
+        }
         if !matches!(self.diff_window, DiffWindowState::Starting) {
             // Nobody is waiting for this window any more.
             if let Some(launched) = launched {
@@ -3085,6 +3107,7 @@ impl GitApp {
                 let suggest_commit = Arc::clone(&self.suggest_commit);
                 // The Diff window is the app's, not the repository's: it stays open.
                 let diff_window_launcher = Arc::clone(&self.diff_window_launcher);
+                let diff_window_found = self.diff_window_found;
                 let diff_window = std::mem::replace(&mut self.diff_window, crate::diff_window::DiffWindowState::Off);
                 let diff_window_handoff = Arc::clone(&self.diff_window_handoff);
                 let terminal = self.take_terminal();
@@ -3122,6 +3145,7 @@ impl GitApp {
                 self.window_width = window.width;
                 self.window_height = window.height;
                 self.diff_window_launcher = diff_window_launcher;
+                self.diff_window_found = diff_window_found;
                 self.diff_window = diff_window;
                 self.diff_window_handoff = diff_window_handoff;
                 self.install_layout();
@@ -3133,12 +3157,15 @@ impl GitApp {
                 self.activity_requested = activity_requested;
                 self.bottom_tab = bottom_tab;
                 self.parked = parked;
+                // Opened from the welcome screen: a window saved as on starts now there is a
+                // repository (and a top bar to turn it off). One already on or starting stays.
+                let saved_window = self.start_saved_diff_window();
                 if let Some(workspace) = returning {
-                    return self.take_back(workspace, repo, events);
+                    return Task::batch([saved_window, self.take_back(workspace, repo, events)]);
                 }
                 let key = self.session().key();
                 let loaded = self.update(Message::RepositoryLoaded(key, events));
-                Task::batch([loaded, self.load_catalogue()])
+                Task::batch([saved_window, loaded, self.load_catalogue()])
             }
             Message::RepositoryOpened(_, Err(mut failure)) => {
                 self.opening = false;
@@ -14436,7 +14463,7 @@ mod diff_window_tests {
 
     fn app_with(window: &Arc<FakeDiffWindow>) -> GitApp {
         let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
-        app.diff_window_launcher = Arc::clone(window) as crate::DiffWindowKeeper;
+        app.set_diff_window_launcher(Arc::clone(window) as crate::DiffWindowKeeper);
         app
     }
 
@@ -14554,7 +14581,7 @@ mod diff_window_tests {
             settings,
             ignore_settings(),
         );
-        app.diff_window_launcher = Arc::clone(&window) as crate::DiffWindowKeeper;
+        app.set_diff_window_launcher(Arc::clone(&window) as crate::DiffWindowKeeper);
         let _ = app.start_saved_diff_window();
         assert!(matches!(app.diff_window, DiffWindowState::Starting));
         assert!(!shows_the_diff_pane(&app));
@@ -14602,6 +14629,116 @@ mod diff_window_tests {
         assert_eq!(app.error.as_deref(), Some("Cthulhu Resolve is out of date: rebuild it"));
         assert!(shows_the_diff_pane(&app));
         assert!(!app.settings.window_layout.diff_window);
+    }
+
+    /// Counts `found`, which is a look at the disk in the real launcher.
+    struct CountingLauncher {
+        window: FakeDiffWindow,
+        found_calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl core_domain::DiffWindowLauncher for CountingLauncher {
+        fn found(&self) -> bool {
+            self.found_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.window.found()
+        }
+
+        fn launch(&self) -> Result<crate::diff_window::Launched, DomainError> {
+            self.window.launch()
+        }
+    }
+
+    #[test]
+    fn the_view_does_not_ask_the_disk_whether_the_window_is_built() {
+        let launcher = Arc::new(CountingLauncher { window: FakeDiffWindow::new(true), found_calls: Default::default() });
+        let calls = || launcher.found_calls.load(std::sync::atomic::Ordering::SeqCst);
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        let key = app.session().key();
+        let events = crate::jobs::load_repository(&FakeGitRepository::ok());
+        let _ = app.update(Message::RepositoryLoaded(key, events));
+        app.set_diff_window_launcher(Arc::clone(&launcher) as crate::DiffWindowKeeper);
+        let asked = calls();
+        assert!(asked <= 1, "{asked}");
+        for _ in 0..5 {
+            let _ = app.view();
+            let _ = app.diff_window_toggle();
+        }
+        let _ = app.start_saved_diff_window();
+        let _ = app.update(Message::ToggleDiffWindow);
+        assert!(matches!(app.diff_window, DiffWindowState::Starting));
+        let _ = app.view();
+        assert_eq!(calls(), asked, "view and update read the answer kept when the launcher came");
+    }
+
+    #[test]
+    fn a_launch_that_finds_the_window_gone_disables_the_toggle() {
+        let window = Arc::new(FakeDiffWindow::new(true));
+        let mut app = app_with(&window);
+        assert!(app.diff_window_toggle().enabled);
+        let _ = app.update(Message::ToggleDiffWindow);
+        // Removed between the press and the launch.
+        let mut gone = FakeDiffWindow::new(false);
+        gone.launch_result = Err(DomainError::Unknown("Cthulhu Resolve is not built".into()));
+        app.diff_window_launcher = Arc::new(gone);
+        finish_launch(&mut app);
+        assert!(matches!(app.diff_window, DiffWindowState::Off));
+        let toggle = app.diff_window_toggle();
+        assert!(!toggle.enabled);
+        assert_eq!(toggle.reason, Some(NOT_BUILT));
+    }
+
+    /// The ratio of the split with the Graph alone on its left: History against the Inspector.
+    fn graph_split_ratio(app: &GitApp) -> f32 {
+        fn find(node: &pane_grid::Node, wanted: pane_grid::Split) -> Option<f32> {
+            match node {
+                pane_grid::Node::Split { id, ratio, .. } if *id == wanted => Some(*ratio),
+                pane_grid::Node::Split { a, b, .. } => find(a, wanted).or_else(|| find(b, wanted)),
+                pane_grid::Node::Pane(_) => None,
+            }
+        }
+        let (split, _) = app.split_slots.iter().find(|(_, slot)| *slot == RatioSlot::Graph).expect("a Graph split");
+        find(app.panes.layout(), *split).expect("the split is in the grid")
+    }
+
+    #[test]
+    fn wide_does_not_squeeze_the_inspector_while_the_diff_is_away() {
+        let window = Arc::new(FakeDiffWindow::new(true));
+        let mut app = app_with(&window);
+        let base = app.ratios[app.layout.index()].graph;
+        let _ = app.update(Message::SetHunkMode(HunkMode::Wide));
+        let wide = graph_split_ratio(&app);
+        assert_ne!(wide, base, "Wide widens the history");
+
+        let _ = app.update(Message::ToggleDiffWindow);
+        finish_launch(&mut app);
+        assert_eq!(graph_split_ratio(&app), base, "no Diff pane, no Wide: the saved ratio");
+
+        let _ = app.update(Message::ToggleDiffWindow);
+        assert_eq!(app.hunk_mode, HunkMode::Wide);
+        assert_eq!(graph_split_ratio(&app), wide, "Wide is back with the Diff pane");
+    }
+
+    #[test]
+    fn a_saved_window_waits_for_a_repository() {
+        let window = Arc::new(FakeDiffWindow::new(true));
+        let mut settings = AppSettings::default();
+        settings.window_layout.diff_window = true;
+        let mut app = GitApp::welcome_with(
+            unavailable_opener(),
+            unavailable_opener(),
+            unavailable_initialiser(),
+            unavailable_cloner(),
+            settings,
+            ignore_settings(),
+        );
+        app.set_diff_window_launcher(Arc::clone(&window) as crate::DiffWindowKeeper);
+        let _ = app.start_saved_diff_window();
+        assert!(matches!(app.diff_window, DiffWindowState::Off), "no repository, no top bar to turn it off");
+
+        let opened = crate::opening::OpenedWorkspace { repo: Arc::new(FakeGitRepository::ok()), events: Vec::new() };
+        let _ = app.update(Message::RepositoryOpened(r"D:\Repos\First".into(), Ok(opened)));
+        assert!(matches!(app.diff_window, DiffWindowState::Starting));
+        assert!(!shows_the_diff_pane(&app));
     }
 
     #[test]
