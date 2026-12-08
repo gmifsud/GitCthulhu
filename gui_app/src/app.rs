@@ -1773,7 +1773,7 @@ impl GitApp {
             (Ok(()), Some((sender, receiver))) => {
                 let outbox = spawn_writer(sender);
                 let stream = receiver_stream(receiver, Arc::clone(&outbox));
-                self.diff_window = DiffWindowState::On { outbox, seq: 0, last: None };
+                self.diff_window = DiffWindowState::on(outbox);
                 // It starts empty: show it what is selected now.
                 Task::batch([Task::run(stream, Message::DiffWindowEvent), self.follow_selection()])
             }
@@ -1812,30 +1812,38 @@ impl GitApp {
     }
 
     /// A hunk button pressed in the window. It runs only on the diff on show: a request made on
-    /// an older one (or on hunks the active tab no longer has) is refused, as is one while git is
-    /// busy, and the window is told why. Otherwise it is the Diff pane's own hunk edit.
+    /// an older one, from another tab, or on hunks the tab no longer has line for line, is
+    /// refused, as is one while git is busy, and the window is told why. Otherwise it is the Diff
+    /// pane's own hunk edit.
     fn window_request(&mut self, seq: u64, index: usize, action: core_domain::HunkAction) -> Task<Message> {
-        use crate::diff_window::{window_hunks, STALE};
+        use crate::diff_window::{window_hunks, Basis, STALE};
         use core_domain::{HunkAction, ToWindow};
-        let Some((current, last)) = self.diff_window.current() else {
+        let Some((current, last, basis)) = self.diff_window.current() else {
             return Task::none();
         };
-        let shown = match last {
-            Some(ToWindow::Show { path, hunks, .. }) if seq == current => Some((path.clone(), hunks.clone())),
+        let shown = match (last, basis) {
+            (Some(ToWindow::Show { path, hunks, .. }), Some(basis)) if seq == current && basis.path == *path => {
+                Some((basis.clone(), hunks.clone()))
+            }
             _ => None,
         };
-        // The active tab still has the hunks that were shown, in the same place: the index
-        // names the same hunk.
-        let place = match self.active_session().and_then(|session| session.selection.as_ref()) {
-            Some(Selection::File { place, .. }) => Some(*place),
-            _ => None,
-        };
-        let still_there = shown.as_ref().is_some_and(|(path, hunks)| {
-            self.active_session()
-                .and_then(|session| session.patches.iter().find(|patch| &patch.path == path))
-                .is_some_and(|patch| window_hunks(patch, place) == *hunks)
+        // The tab in front is the one the diff came from, and still has the very hunks shown
+        // (header and lines), offering the same: the index names the same hunk.
+        let still_there = shown.as_ref().is_some_and(|(basis, hunks)| {
+            self.active_session().is_some_and(|session| {
+                let place = match session.selection.as_ref() {
+                    Some(Selection::File { place, .. }) => Some(*place),
+                    _ => None,
+                };
+                Basis::of(session, &basis.path) == *basis
+                    && session
+                        .patches
+                        .iter()
+                        .find(|patch| patch.path == basis.path)
+                        .is_some_and(|patch| window_hunks(patch, place) == *hunks)
+            })
         });
-        let Some((path, hunks)) = shown.filter(|_| still_there) else {
+        let Some((Basis { path, .. }, hunks)) = shown.filter(|_| still_there) else {
             self.diff_window.say(STALE);
             return Task::none();
         };
@@ -1859,6 +1867,8 @@ impl GitApp {
         // Whatever was being read is for an older selection now.
         self.diff_texts_generation = self.diff_texts_generation.wrapping_add(1);
         let generation = self.diff_texts_generation;
+        let front = self.active_session().map(|session| session.id);
+        self.diff_window.follow(front);
         let Some(session) = self.active_session() else {
             return Task::none();
         };
@@ -1867,7 +1877,8 @@ impl GitApp {
             return Task::none();
         }
         let Some(source) = crate::diff_window::diff_source(session) else {
-            self.diff_window.show(core_domain::ToWindow::Placeholder { seq: 0, text: PLACEHOLDER.to_string() }, None);
+            let placeholder = core_domain::ToWindow::Placeholder { seq: 0, text: PLACEHOLDER.to_string() };
+            self.diff_window.show(placeholder, None, None);
             return Task::none();
         };
         let key = session.key();
@@ -1896,7 +1907,12 @@ impl GitApp {
             }
             Err(error) => (core_domain::ToWindow::Placeholder { seq: 0, text: error_message(&error) }, None),
         };
-        self.diff_window.show(message, status);
+        // What a request on this show may act on: these hunks, line for line, in this tab.
+        let basis = match &message {
+            core_domain::ToWindow::Show { path, .. } => Some(crate::diff_window::Basis::of(session, path)),
+            _ => None,
+        };
+        self.diff_window.show(message, status, basis);
         Task::none()
     }
 
@@ -2327,6 +2343,16 @@ impl GitApp {
             None => Task::none(),
         };
         let handled = self.handle(message);
+        // However the tab in front changed (a click, the picker, a closed tab, a restore, another
+        // repository), the Diff window follows it, and stops acting on the last tab's diff.
+        let front = self.active_session().map(|session| session.id);
+        let followed = if matches!(self.diff_window, crate::diff_window::DiffWindowState::On { .. })
+            && self.diff_window.following() != front
+        {
+            self.follow_selection()
+        } else {
+            Task::none()
+        };
         // A quiet load ends with the load, whichever handler ended it, so the next load the
         // user starts is covered as usual.
         for session in &mut self.sessions {
@@ -2356,7 +2382,7 @@ impl GitApp {
         } else {
             Task::none()
         };
-        Task::batch([saved, handled, remembered, previewed, shown, probes, loaded, restored])
+        Task::batch([saved, handled, followed, remembered, previewed, shown, probes, loaded, restored])
     }
 
     /// Load the tabs waiting to be shown that now are: the one in front and the one inspected.
@@ -3286,15 +3312,13 @@ impl GitApp {
                 // Opened from the welcome screen: a window saved as on starts now there is a
                 // repository (and a top bar to turn it off). One already on or starting stays.
                 let saved_window = self.start_saved_diff_window();
+                // A window already on follows this repository's tab in front: see `update`.
                 if let Some(workspace) = returning {
-                    let back = self.take_back(workspace, repo, events);
-                    // A window already on leaves the last repository's diff for this one's.
-                    return Task::batch([saved_window, back, self.follow_selection()]);
+                    return Task::batch([saved_window, self.take_back(workspace, repo, events)]);
                 }
-                let follow = self.follow_selection();
                 let key = self.session().key();
                 let loaded = self.update(Message::RepositoryLoaded(key, events));
-                Task::batch([saved_window, follow, loaded, self.load_catalogue()])
+                Task::batch([saved_window, loaded, self.load_catalogue()])
             }
             Message::RepositoryOpened(_, Err(mut failure)) => {
                 self.opening = false;
@@ -4465,8 +4489,8 @@ impl GitApp {
             Message::SelectWorktreeTab(index) => {
                 self.activate(index);
                 self.tab_picker_open = false;
-                // The Diff window shows the active tab's selection.
-                self.follow_selection()
+                // The Diff window follows the tab in front: see `update`.
+                Task::none()
             }
             Message::WorktreeClicked(path) => {
                 let now = std::time::Instant::now();
@@ -15187,6 +15211,55 @@ mod diff_window_tests {
         let _ = app.update(request(2, 0, HunkAction::Discard));
         assert!(app.session().state.loading);
         assert_eq!(app.activity.running().expect("logged").record.title, "Discard hunk");
+    }
+
+    #[test]
+    fn a_request_after_a_tab_switch_is_stale() {
+        let (mut app, window) = on_with(FakeGitRepository::ok());
+        let patches = vec![patch("a.txt", &["@@ -1 +1 @@"])];
+        select(&mut app, file("a.txt", FileDisposition::Unstaged), patches.clone());
+        assert_eq!(shown(&app).0, 2);
+        // Another worktree of the same repository, the same file changed at the same lines.
+        let mut other =
+            WorktreeSession::new(r"D:\repo-other".into(), Arc::new(FakeGitRepository::ok()), AppSettings::default());
+        other.selection = Some(file("a.txt", FileDisposition::Unstaged));
+        other.patches = patches;
+        app.sessions.push(other);
+
+        let generation = app.diff_texts_generation;
+        let _ = app.update(Message::SelectWorktreeTab(1));
+        assert_ne!(app.diff_texts_generation, generation, "the window follows the tab in front");
+        // Its texts have not arrived: the window still shows the first tab's diff at seq 2.
+        assert_eq!(shown(&app).0, 2);
+        let _ = app.update(request(2, 0, HunkAction::Stage));
+        assert!(!app.session().state.loading, "the other tab's hunk was staged");
+        let status = ToWindow::Status { seq: 2, text: "The diff changed: try again".into() };
+        assert!(sent_once(&window, &status).contains(&status));
+
+        // However the tab in front changes, the window follows it.
+        let generation = app.diff_texts_generation;
+        let _ = app.update(Message::CloseWorktreeTab(1));
+        assert_eq!(app.active, 0);
+        assert_ne!(app.diff_texts_generation, generation, "closing the tab in front follows the next one");
+    }
+
+    #[test]
+    fn a_request_on_lines_that_changed_under_the_same_ranges_is_stale() {
+        let line = |text: &str| core_domain::DiffLine { kind: core_domain::DiffLineKind::Added, text: text.into() };
+        let with_line = |text: &str| core_domain::Patch {
+            path: "a.txt".into(),
+            hunks: vec![core_domain::Hunk { header: "@@ -1 +1,2 @@".into(), lines: vec![line(text)] }],
+            binary: false,
+        };
+        let (mut app, window) = on_with(FakeGitRepository::ok());
+        select(&mut app, file("a.txt", FileDisposition::Unstaged), vec![with_line("shown")]);
+        assert_eq!(shown(&app).0, 2);
+        // A refresh: the hunk kept its ranges but not its lines, and the new texts are on their way.
+        land_patches(&mut app, vec![with_line("never seen")]);
+        let _ = app.update(request(2, 0, HunkAction::Stage));
+        assert!(!app.session().state.loading, "a hunk the user never saw was staged");
+        let status = ToWindow::Status { seq: 2, text: "The diff changed: try again".into() };
+        assert!(sent_once(&window, &status).contains(&status));
     }
 
     #[test]

@@ -12,12 +12,12 @@ use std::thread;
 
 use core_domain::{
     DiffSource, DiffTexts, DiffWindowLauncher, DiffWindowReceiver, DiffWindowSender, DomainError, FileDisposition, FromWindow,
-    HunkAction, Patch, ToWindow, WindowHunk,
+    Hunk, HunkAction, Patch, ToWindow, WindowHunk,
 };
 use iced::futures::channel::{mpsc, oneshot};
 
 use crate::jobs::PatchQuery;
-use crate::session::WorktreeSession;
+use crate::session::{SessionId, WorktreeSession};
 
 /// The toggle, when Cthulhu Resolve is not there to start.
 pub(crate) const NOT_BUILT: &str = "Cthulhu Resolve is not built: dotnet build resolver/src/Resolve.App -c Release";
@@ -61,27 +61,71 @@ pub(crate) enum DiffWindowState {
     /// Launched, waiting for its `hello`. The Diff pane is already hidden.
     Starting,
     /// `seq` numbers what was sent last; `last` is what was shown, so the same is not sent twice.
-    /// Both start empty; following the selection fills them.
+    /// Both start empty; following the selection fills them. `basis` is where a shown diff's
+    /// hunks came from, so a request acts only on those; `following` is the tab it follows.
     On {
         outbox: Arc<Outbox>,
         seq: u64,
         last: Option<ToWindow>,
+        basis: Option<Basis>,
+        following: Option<SessionId>,
     },
 }
 
+/// The hunks a `Show` was built from, whole (header and lines), and the tab they belong to. A
+/// hunk's ranges alone can survive an edit that changed its lines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Basis {
+    pub session: SessionId,
+    pub path: String,
+    pub hunks: Vec<Hunk>,
+}
+
+impl Basis {
+    /// What `session` holds now for `path`.
+    pub(crate) fn of(session: &WorktreeSession, path: &str) -> Self {
+        Self {
+            session: session.id,
+            path: path.to_string(),
+            hunks: session.patches.iter().find(|patch| patch.path == path).map(|patch| patch.hunks.clone()).unwrap_or_default(),
+        }
+    }
+}
+
 impl DiffWindowState {
+    /// A window just started: nothing shown, nothing followed.
+    pub(crate) fn on(outbox: Arc<Outbox>) -> Self {
+        Self::On { outbox, seq: 0, last: None, basis: None, following: None }
+    }
+
     /// No window, nor one starting: the diff is in the Diff pane.
     pub(crate) fn is_off(&self) -> bool {
         matches!(self, Self::Off)
     }
 
+    /// The tab the window follows, while it is on.
+    pub(crate) fn following(&self) -> Option<SessionId> {
+        match self {
+            Self::On { following, .. } => *following,
+            _ => None,
+        }
+    }
+
+    pub(crate) fn follow(&mut self, session: Option<SessionId>) {
+        if let Self::On { following, .. } = self {
+            *following = session;
+        }
+    }
+
     /// Send `message` (a `Show` or `Placeholder`; its `seq` is ignored), then `status` at the same
     /// number, unless the window already shows the same diff: then nothing is sent and `seq`
-    /// stays, so a request made on what is shown is still current.
-    pub(crate) fn show(&mut self, message: ToWindow, status: Option<&str>) {
-        let Self::On { outbox, seq, last } = self else {
+    /// stays, so a request made on what is shown is still current. `basis` is what a `Show` was
+    /// built from; it is kept either way, since the same diff may now come from another tab.
+    pub(crate) fn show(&mut self, message: ToWindow, status: Option<&str>, basis: Option<Basis>) {
+        let Self::On { outbox, seq, last, basis: kept, .. } = self else {
             return;
         };
+        *kept = basis;
         // `last` carries `seq`: numbered alike, the two compare on their content alone.
         let message = numbered(message, *seq);
         if last.as_ref() == Some(&message) {
@@ -103,10 +147,11 @@ impl DiffWindowState {
         }
     }
 
-    /// The number of the diff on show, while the window is on.
-    pub(crate) fn current(&self) -> Option<(u64, Option<&ToWindow>)> {
+    /// The number of the diff on show, what it is and what it was built from, while the window
+    /// is on.
+    pub(crate) fn current(&self) -> Option<(u64, Option<&ToWindow>, Option<&Basis>)> {
         match self {
-            Self::On { seq, last, .. } => Some((*seq, last.as_ref())),
+            Self::On { seq, last, basis, .. } => Some((*seq, last.as_ref(), basis.as_ref())),
             _ => None,
         }
     }
