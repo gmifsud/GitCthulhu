@@ -1011,11 +1011,12 @@ impl GitRepository for GitoxideAdapter {
                         &self.repo_path,
                         &["diff-tree", "-r", "-M", "-z", "--name-status", "--no-commit-id", &parent, id],
                     )?;
+                    require_listing(&listing, "diff-tree")?;
                     let old = old_path_in(&listing.stdout, path);
                     require_safe_path(&old)?;
-                    (self.filtered_blob(&format!("{parent}:{old}"))?, self.filtered_blob(&format!("{id}:{path}"))?)
+                    (self.side(Some(&parent), &old)?, self.side(Some(id), path)?)
                 } else {
-                    (Some(Vec::new()), self.filtered_blob(&format!("{id}:{path}"))?)
+                    (Some(Vec::new()), self.side(Some(id), path)?)
                 }
             }
             DiffSource::File { path, place } => {
@@ -1023,16 +1024,24 @@ impl GitRepository for GitoxideAdapter {
                 match place {
                     FileDisposition::Untracked => (Some(Vec::new()), self.disk_bytes(path)?),
                     FileDisposition::Unstaged => {
-                        (self.filtered_blob(&format!(":{path}"))?, self.disk_bytes(path)?)
+                        (self.side(None, path)?, self.disk_bytes(path)?)
                     }
                     FileDisposition::Staged => {
                         let listing = command::git_output(
                             &self.repo_path,
                             &["diff", "--cached", "-M", "-z", "--name-status"],
                         )?;
+                        require_listing(&listing, "diff --cached")?;
                         let old = old_path_in(&listing.stdout, path);
                         require_safe_path(&old)?;
-                        (self.filtered_blob(&format!("HEAD:{old}"))?, self.filtered_blob(&format!(":{path}"))?)
+                        let unborn = !command::git_output(
+                            &self.repo_path,
+                            &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+                        )?
+                        .status
+                        .success();
+                        let left = if unborn { Some(Vec::new()) } else { self.side(Some("HEAD"), &old)? };
+                        (left, self.side(None, path)?)
                     }
                 }
             }
@@ -1485,11 +1494,42 @@ const MAX_DIFF_SIDE: usize = 4 * 1024 * 1024;
 const BINARY_SNIFF: usize = 8_000;
 
 impl GitoxideAdapter {
-    /// `git cat-file --filters <spec>`; a spec that names nothing (a file absent on that side)
-    /// reads as empty.
-    fn filtered_blob(&self, spec: &str) -> Result<Option<Vec<u8>>, DomainError> {
-        let output = command::git_output(&self.repo_path, &["cat-file", "--filters", spec])?;
-        Ok(Some(if output.status.success() { output.stdout } else { Vec::new() }))
+    /// One side of a diff through the checkout filters: `<revision>:<path>`, or the index
+    /// (`None`). A path that is not there reads as empty; anything else that stops git reading
+    /// it (an unmerged index entry, a bad object, a failing filter) is an error.
+    fn side(&self, revision: Option<&str>, path: &str) -> Result<Option<Vec<u8>>, DomainError> {
+        let present = match revision {
+            Some(revision) => {
+                let output = command::git_output(
+                    &self.repo_path,
+                    &["--literal-pathspecs", "ls-tree", "-z", "--name-only", revision, "--", path],
+                )?;
+                require_listing(&output, "ls-tree")?;
+                output.stdout.split(|byte| *byte == 0).any(|name| name == path.as_bytes())
+            }
+            None => {
+                let output = command::git_output(
+                    &self.repo_path,
+                    &["--literal-pathspecs", "ls-files", "-s", "-z", "--", path],
+                )?;
+                require_listing(&output, "ls-files")?;
+                let mut entries = output.stdout.split(|byte| *byte == 0).filter(|entry| !entry.is_empty()).peekable();
+                if entries.peek().is_none() {
+                    false
+                } else if entries.any(|entry| entry.split(|byte| *byte == b'\t').next().is_some_and(|head| head.ends_with(b" 0"))) {
+                    true
+                } else {
+                    return Err(DomainError::Unknown(format!("{path} is unmerged in the index")));
+                }
+            }
+        };
+        if !present {
+            return Ok(Some(Vec::new()));
+        }
+        let spec = format!("{}:{path}", revision.unwrap_or(""));
+        let output = command::git_output(&self.repo_path, &["cat-file", "--filters", &spec])?;
+        require_listing(&output, "cat-file")?;
+        Ok(Some(output.stdout))
     }
 
     /// The file on disk; a missing file is empty, and `None` means over the size limit.
@@ -1531,24 +1571,40 @@ fn old_path_in(listing: &[u8], path: &str) -> String {
     path.to_string()
 }
 
-/// A commit id for the diff window: never option-like, never with control characters or a colon.
-fn require_diff_commit_id(id: &str) -> Result<(), DomainError> {
-    if id.is_empty() || id.starts_with('-') || id.contains(':') || id.chars().any(char::is_control) {
-        Err(DomainError::Unknown(format!("invalid commit: {id:?}")))
-    } else {
+/// Git's own words when a listing or read failed, as an error.
+fn require_listing(output: &std::process::Output, what: &str) -> Result<(), DomainError> {
+    if output.status.success() {
         Ok(())
+    } else {
+        Err(DomainError::Unknown(format!(
+            "git {what} failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )))
+    }
+}
+
+/// A revision name safe to hand to git: not empty, never option-like, never a range, never with
+/// whitespace or control characters.
+fn is_plain_revision_name(revision: &str) -> bool {
+    !(revision.is_empty()
+        || revision.starts_with('-')
+        || revision.contains("..")
+        || revision.chars().any(|c| c.is_control() || c == ' '))
+}
+
+/// A commit id for the diff window: a plain revision name without a colon.
+fn require_diff_commit_id(id: &str) -> Result<(), DomainError> {
+    if is_plain_revision_name(id) && !id.contains(':') {
+        Ok(())
+    } else {
+        Err(DomainError::Unknown(format!("invalid commit: {id:?}")))
     }
 }
 
 /// A revision to compare against: a ref, a commit, or an index stage (`:1`, `:2`, `:3`).
-/// Never option-like, never a range, never with whitespace or NUL.
 fn require_compare_revision(revision: &str) -> Result<(), DomainError> {
     let stage = matches!(revision, ":1" | ":2" | ":3");
-    let bad = revision.is_empty()
-        || revision.starts_with('-')
-        || revision.contains(['\0', '\n', '\r', ' ', '\t'])
-        || revision.contains("..")
-        || (revision.contains(':') && !stage);
+    let bad = !is_plain_revision_name(revision) || (revision.contains(':') && !stage);
     if bad {
         Err(DomainError::Unknown(format!("invalid revision: {revision:?}")))
     } else {
