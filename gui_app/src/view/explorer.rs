@@ -223,12 +223,13 @@ fn group_header<'a>(
     .padding([3.0, ROW_PAD_X])
     .width(Length::Fill)
     .on_press(Message::ToggleExplorerSection(section))
-    .style(move |_theme, status| row_style(tokens, status, false));
+    .style(move |_theme, status| super::chrome::section_header_style(tokens, status));
     let mut header = row![toggle].align_y(Alignment::Center);
     if let Some(trailing) = trailing {
         header = header.push(trailing);
     }
-    container(header).padding(Padding { top: 6.0, ..Padding::ZERO }).into()
+    let band = container(header).style(move |_theme| super::chrome::section_header_band_style(tokens));
+    container(band).padding(Padding { top: 6.0, ..Padding::ZERO }).into()
 }
 
 /// Every branch by (is_remote, name), built once per rebuild of the tree.

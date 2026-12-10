@@ -402,7 +402,7 @@ fn section_header<'a>(
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
-    button(
+    let header = button(
         row![
             glyph(Icon::fold(!folded), reading.size, tokens.text_muted, &reading),
             label(title, tokens.text_primary, reading),
@@ -414,8 +414,8 @@ fn section_header<'a>(
     .padding([3.0, 2.0])
     .width(Length::Fill)
     .on_press(Message::ToggleChangeSection(place))
-    .style(move |_theme, status| row_style(tokens, status, false))
-    .into()
+    .style(move |_theme, status| super::chrome::section_header_style(tokens, status));
+    container(header).style(move |_theme| super::chrome::section_header_band_style(tokens)).into()
 }
 
 /// One line of text that never wraps, whatever the panel width.

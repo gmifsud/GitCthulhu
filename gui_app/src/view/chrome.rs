@@ -423,6 +423,27 @@ pub(super) fn accent_button<'a>(
         .into()
 }
 
+/// The band behind a collapsible section's header (Explorer groups, Changes sections): one
+/// step up from the panel, so the header reads as the top of the section it folds.
+pub(super) fn section_header_band_style(tokens: DesignTokens) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(tokens.bg_chrome)),
+        border: Border { radius: tokens.radius.row.into(), ..Border::default() },
+        ..container::Style::default()
+    }
+}
+
+/// The header's own button: clear at rest so the band shows, raised on hover and press.
+pub(super) fn section_header_style(tokens: DesignTokens, status: Status) -> iced::widget::button::Style {
+    let hot = matches!(status, Status::Hovered | Status::Pressed);
+    iced::widget::button::Style {
+        background: hot.then_some(Background::Color(tokens.bg_raised)),
+        text_color: tokens.text_primary,
+        border: Border { radius: tokens.radius.row.into(), ..Border::default() },
+        shadow: Shadow::default(),
+    }
+}
+
 /// A disabled control that explains itself: `reason` as a tooltip under it on hover. An
 /// enabled control, or one with no reason, is drawn as it is.
 pub(super) fn with_reason<'a>(
@@ -517,5 +538,21 @@ fn bordered_button(
             radius: tokens.radius.control.into(),
         },
         shadow: Shadow::default(),
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_section_header_stands_out_from_its_panel_and_still_shows_hover() {
+        let tokens = DesignTokens::deep_focus();
+        let band = section_header_band_style(tokens);
+        assert_eq!(band.background, Some(Background::Color(tokens.bg_chrome)));
+        assert_ne!(tokens.bg_chrome, tokens.bg_sidebar, "the band must differ from the panel");
+        let hovered = section_header_style(tokens, Status::Hovered);
+        assert_eq!(hovered.background, Some(Background::Color(tokens.bg_raised)));
+        let resting = section_header_style(tokens, Status::Active);
+        assert_eq!(resting.background, None, "at rest the band shows through");
     }
 }
