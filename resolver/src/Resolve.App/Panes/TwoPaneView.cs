@@ -14,8 +14,9 @@ namespace Resolve.App.Panes;
 /// LEFT | band | RIGHT, both read-only: one file's diff as GitCthulhu sent it, aligned by its hunks. Within each hunk the
 /// display diff tints only the lines that differ (added, changed, removed) and their changed words, and joins each
 /// such run by a band; the panes scroll together through a <see cref="LineMap"/> of the hunks, and a thin strip of
-/// buttons sits at each hunk's first line on the right. When the texts and the hunks disagree the texts are shown
-/// plain, unaligned and without actions, and <see cref="Note"/> says why.
+/// buttons sits at each hunk's first line on the right. A header over each pane names its side and the file, and a bar
+/// of marks right of the right pane shows where the differences are. When the texts and the hunks disagree the texts
+/// are shown plain, unaligned, without marks or actions, and <see cref="Note"/> says why.
 /// </summary>
 public sealed class TwoPaneView : Grid
 {
@@ -28,6 +29,7 @@ public sealed class TwoPaneView : Grid
     private const double SplitterWidth = 3;
     private const double StripRightMargin = 18;   // clear of the right pane's vertical scroll bar
     private const double ButtonFontSize = 11;
+    private const double HeaderFontSize = 12;
 
     private static readonly IBrush SplitterBrush = new ImmutableSolidColorBrush(Color.FromArgb(70, 148, 163, 184));
 
@@ -49,8 +51,18 @@ public sealed class TwoPaneView : Grid
         _left.UseDiffLook(show.Path);
         _right.UseDiffLook(show.Path);
         Band = new BandCanvas(_left, _right, sideIsLeft: true) { ShowNumbers = true };
+        ChangeMarks = new ChangeMarks(_right);
+        LeftHeader = Header();
+        RightHeader = Header();
 
-        ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto,*");
+        ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto,*,Auto");
+        RowDefinitions = new RowDefinitions("Auto,*");
+        var headerBar = new Border { Background = DiffPalette.Gutter };
+        SetColumnSpan(headerBar, ColumnDefinitions.Count);
+        Place(headerBar, 0, row: 0);
+        Place(LeftHeader, 0, row: 0);
+        Place(RightHeader, 4, row: 0);
+        SetColumnSpan(RightHeader, 2);
         Place(_left.View, 0);
         Place(Splitter(), 1);
         Place(Band, 2);
@@ -58,6 +70,7 @@ public sealed class TwoPaneView : Grid
         Place(_right.View, 4);
         // Over the right pane; with no background only its buttons take the pointer.
         Place(_strip, 4);
+        Place(ChangeMarks, 5);
 
         _left.Scrolled += _ => OnScrolled(_left);
         _right.Scrolled += _ => OnScrolled(_right);
@@ -74,8 +87,20 @@ public sealed class TwoPaneView : Grid
 
     internal BandCanvas Band { get; }
 
+    /// <summary>The bar of difference marks right of the right pane.</summary>
+    internal ChangeMarks ChangeMarks { get; }
+
+    /// <summary>The left pane's label and the file's path, over the left pane.</summary>
+    internal TextBlock LeftHeader { get; }
+
+    /// <summary>The right pane's label and the file's path, over the right pane.</summary>
+    internal TextBlock RightHeader { get; }
+
     /// <summary>The display diff's line runs on show, hunk by hunk, Equal runs included: none while <see cref="Note"/> is set.</summary>
     internal IReadOnlyList<Run> Runs { get; private set; } = [];
+
+    /// <summary>The differences on show: the non-Equal runs. None while <see cref="Note"/> is set.</summary>
+    internal int DifferenceCount { get; private set; }
 
     /// <summary>Raised with the hunk's index and the action when one of a hunk's buttons is pressed.</summary>
     public event Action<int, HunkAction>? HunkRequested;
@@ -145,11 +170,20 @@ public sealed class TwoPaneView : Grid
         _right.ScrollTo(_right.LineToY(Math.Max(0, line - (visible / 3))));
     }
 
-    private void Place(Control control, int column)
+    private void Place(Control control, int column, int row = 1)
     {
         SetColumn(control, column);
+        SetRow(control, row);
         Children.Add(control);
     }
+
+    private static TextBlock Header() => new()
+    {
+        Foreground = DiffPalette.Text,
+        FontSize = HeaderFontSize,
+        Margin = new Thickness(8, 4),
+        TextTrimming = TextTrimming.CharacterEllipsis,
+    };
 
     private static GridSplitter Splitter() => new()
     {
@@ -173,6 +207,8 @@ public sealed class TwoPaneView : Grid
         _strip.Children.Clear();
         _rows = [];
         _shown = (0, 0);
+        LeftHeader.Text = $"{show.LeftLabel}  {show.Path}";
+        RightHeader.Text = $"{show.RightLabel}  {show.Path}";
         var blocks = Protocol.Blocks(show.Hunks);
         if (!BreaksAgree(_left, show.LeftText) || !BreaksAgree(_right, show.RightText))
         {
@@ -211,6 +247,8 @@ public sealed class TwoPaneView : Grid
             }
         }
         Runs = runs;
+        DifferenceCount = runs.Count(run => run.Kind != RunKind.Equal);
+        ChangeMarks.Set(runs, _right.LineCount);
 
         List<Decoration> left = [], right = [];
         List<BandBlock> bands = [];
@@ -257,7 +295,7 @@ public sealed class TwoPaneView : Grid
     private static bool BreaksAgree(AvaloniaEditSurface surface, string text) =>
         surface.LineCount - 1 == text.AsSpan().Count('\n');
 
-    private static RegionTint? TintOf(RunKind kind) => kind switch
+    internal static RegionTint? TintOf(RunKind kind) => kind switch
     {
         RunKind.Removed => RegionTint.Removed,
         RunKind.Added => RegionTint.Added,

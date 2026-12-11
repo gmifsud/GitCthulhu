@@ -267,6 +267,68 @@ public sealed class DiffWindowTests
         }
     }
 
+    /// <summary>b.txt of a.txt and b.txt, with two hunks: line 2 and line 7 change.</summary>
+    private static string TwoHunksInTheSecondOfTwoFiles(long seq = 3) => ShowLine(
+        seq: seq,
+        path: "b.txt",
+        left: "1\n2\n3\n4\n5\n6\n7\n8\n",
+        right: "1\nTWO\n3\n4\n5\n6\nSEVEN\n8\n",
+        files: ["a.txt", "b.txt"],
+        hunks: [Hunk(2, 1, 2, 1, StageOnly), Hunk(7, 1, 7, 1, StageOnly)]);
+
+    [AvaloniaFact]
+    public void ToolbarCountsDifferencesAndFiles()
+    {
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, TwoHunksInTheSecondOfTwoFiles());
+        using (input)
+        {
+            Assert.Equal("2 differences", window.DifferencesText.Text);
+            Assert.Equal("2/2 files", window.FilesText.Text);
+            Assert.True(window.PreviousFileButton.IsEnabled);
+            Assert.True(window.NextFileButton.IsEnabled);
+            Assert.Equal(Avalonia.Media.Color.Parse("#1E1F22"), ((Avalonia.Media.ISolidColorBrush)window.Background!).Color);
+
+            input.Feed(ShowLine(seq: 4));
+            Pump(() => window.DifferencesText.Text == "1 difference");
+
+            Assert.Equal("1/1 files", window.FilesText.Text);
+            Assert.False(window.PreviousFileButton.IsEnabled);
+            Assert.False(window.NextFileButton.IsEnabled);
+            Click(window.NextFileButton);
+            Assert.Equal(string.Empty, output.ToString());
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void ToolbarArrowsWalkHunksAndFiles()
+    {
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, TwoHunksInTheSecondOfTwoFiles());
+        using (input)
+        {
+            var right = (AvaloniaEditSurface)window.View!.Right;
+            right.MoveCaretToLine(0);
+            Assert.Equal("Next change (F7)", Avalonia.Controls.ToolTip.GetTip(window.NextChangeButton));
+            Assert.Equal("Previous file (Shift+F8)", Avalonia.Controls.ToolTip.GetTip(window.PreviousFileButton));
+
+            // A pressed button may take focus: the editor gets it back, so the keys keep working.
+            window.NextChangeButton.Focus();
+            Click(window.NextChangeButton);
+            Assert.Equal(1, right.CaretLine);
+            Assert.True(right.HasFocus);
+            Click(window.NextChangeButton);
+            Assert.Equal(6, right.CaretLine);
+            Click(window.PreviousChangeButton);
+            Assert.Equal(1, right.CaretLine);
+
+            Click(window.NextFileButton);                       // past the last file, wrap
+            Assert.Equal("{\"type\":\"pick_file\",\"seq\":3,\"path\":\"a.txt\"}\n", output.ToString());
+            window.Close();
+        }
+    }
+
     [Fact]
     public void DiffKeysFollowEachPlatformsConventions()
     {

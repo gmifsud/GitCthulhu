@@ -13,8 +13,8 @@ using Resolve.Core.DiffWindow;
 namespace Resolve.App.Shell;
 
 /// <summary>
-/// The diff window GitCthulhu drives over stdin and stdout: a file list (with two files or more), the two read-only
-/// panes or a placeholder, and a status line. It draws what it is told and sends back what the user asks for; it never
+/// The diff window GitCthulhu drives over stdin and stdout: a toolbar (step through the changes and the files, and
+/// their counts), a file list (with two files or more), the two read-only panes or a placeholder, and a status line. It draws what it is told and sends back what the user asks for; it never
 /// runs git, and it never takes focus or comes to the front when a message arrives.
 /// </summary>
 public sealed class DiffWindow : Window
@@ -74,7 +74,37 @@ public sealed class DiffWindow : Window
         Place(StatusLine, 0, 1);
         Grid.SetColumnSpan(StatusLine, 2);
         ShowFileList(false);
-        Content = _body;
+
+        PreviousChangeButton = ToolbarButton("↑", "Previous change (Shift+F7)", () => StepHunk(forward: false));
+        NextChangeButton = ToolbarButton("↓", "Next change (F7)", () => StepHunk(forward: true));
+        PreviousFileButton = ToolbarButton("←", "Previous file (Shift+F8)", () => StepFile(forward: false));
+        NextFileButton = ToolbarButton("→", "Next file (F8)", () => StepFile(forward: true));
+        FilesText = ToolbarText();
+        DifferencesText = ToolbarText();
+        var toolbar = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 4,
+            Margin = new Thickness(Gap, Gap, Gap, 0),
+            Children =
+            {
+                PreviousChangeButton,
+                NextChangeButton,
+                new Border { Width = Gap * 2 },
+                PreviousFileButton,
+                FilesText,
+                NextFileButton,
+                new Border { Width = Gap * 2 },
+                DifferencesText,
+            },
+        };
+        var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
+        Grid.SetRow(_body, 1);
+        root.Children.Add(toolbar);
+        root.Children.Add(_body);
+        Background = DiffPalette.EditorBackground;
+        UpdateToolbar();
+        Content = root;
 
         AddHandler(KeyDownEvent, OnKeyDown, RoutingStrategies.Tunnel);
         Opened += (_, _) => _link.Start(Receive, OnInputEnded);
@@ -90,11 +120,59 @@ public sealed class DiffWindow : Window
 
     internal TextBlock StatusLine { get; }
 
+    internal Button PreviousChangeButton { get; }
+
+    internal Button NextChangeButton { get; }
+
+    internal Button PreviousFileButton { get; }
+
+    internal Button NextFileButton { get; }
+
+    /// <summary>Which file of how many is on show: "2/5 files".</summary>
+    internal TextBlock FilesText { get; }
+
+    /// <summary>How many differences the file on show has: "1 difference", "3 differences".</summary>
+    internal TextBlock DifferencesText { get; }
+
     private void Place(Control control, int column, int row)
     {
         Grid.SetColumn(control, column);
         Grid.SetRow(control, row);
         _body.Children.Add(control);
+    }
+
+    /// <summary>A toolbar button that does what its key does, then gives focus back to the panes so the keys keep working.</summary>
+    private Button ToolbarButton(string glyph, string tip, Action act)
+    {
+        var button = new Button { Content = glyph, Padding = new Thickness(8, 2), MinWidth = 0 };
+        ToolTip.SetTip(button, tip);
+        button.Click += (_, _) =>
+        {
+            act();
+            KeepKeysWorking();
+        };
+        return button;
+    }
+
+    private static TextBlock ToolbarText() => new()
+    {
+        Foreground = DiffPalette.Text,
+        VerticalAlignment = VerticalAlignment.Center,
+        Margin = new Thickness(4, 0),
+    };
+
+    /// <summary>The toolbar's counts and which arrows can act, for the diff on show (none for a placeholder).</summary>
+    private void UpdateToolbar()
+    {
+        var view = _show is not null && View is { IsVisible: true } shown ? shown : null;
+        var differences = view?.DifferenceCount ?? 0;
+        DifferencesText.Text = view is null ? string.Empty : differences == 1 ? "1 difference" : $"{differences} differences";
+        PreviousChangeButton.IsEnabled = NextChangeButton.IsEnabled = view is { HunkCount: > 0 };
+
+        var files = _show?.Files ?? [];
+        var index = _show is { } show ? files.ToList().IndexOf(show.Path) : -1;
+        FilesText.Text = _show is null ? string.Empty : index < 0 ? $"{files.Count} files" : $"{index + 1}/{files.Count} files";
+        PreviousFileButton.IsEnabled = NextFileButton.IsEnabled = files.Count >= 2;
     }
 
     // ---- GitCthulhu to the window ----
@@ -141,6 +219,7 @@ public sealed class DiffWindow : Window
         PlaceholderText.IsVisible = false;
         ListFiles(show);
         UpdateStatus();
+        UpdateToolbar();
         KeepKeysWorking();
     }
 
@@ -158,6 +237,7 @@ public sealed class DiffWindow : Window
         PlaceholderText.IsVisible = true;
         ShowFileList(false);
         UpdateStatus();
+        UpdateToolbar();
     }
 
     /// <summary>A status belongs to the diff it was sent with: a different diff drops it.</summary>

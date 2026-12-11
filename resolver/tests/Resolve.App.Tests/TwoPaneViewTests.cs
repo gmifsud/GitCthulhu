@@ -519,6 +519,95 @@ public class TwoPaneViewTests
     }
 
     [AvaloniaFact]
+    public void HeadersShowLabelAndPath()
+    {
+        var show = OneChangedLineInContext();
+        var (window, view) = Host(show);
+
+        Assert.Equal("Index  file.txt", view.LeftHeader.Text);
+        Assert.Equal("Working tree  file.txt", view.RightHeader.Text);
+        Assert.Equal(1, view.DifferenceCount);
+
+        view.Load(show with { LeftLabel = "HEAD", RightLabel = "Index", Path = "src/other.txt" });
+        window.UpdateLayout();
+
+        Assert.Equal("HEAD  src/other.txt", view.LeftHeader.Text);
+        Assert.Equal("Index  src/other.txt", view.RightHeader.Text);
+    }
+
+    [AvaloniaFact]
+    public void MarksStayInsideTheBar()
+    {
+        // A one-line file changed whole, and a long file whose first line changes and whose last line goes.
+        var longRight = Lines(100_000)[..^"line 100000\n".Length].Replace("line 1\n", "LINE 1\n", StringComparison.Ordinal);
+        ToWindow.Show[] shows =
+        [
+            Show("a\n", "b\n", new WindowHunk(1, 1, 1, 1, [HunkAction.Stage])),
+            Show(Lines(100_000), longRight, new WindowHunk(1, 1, 1, 1, [HunkAction.Stage]), new WindowHunk(100_000, 1, 99_999, 0, [HunkAction.Stage])),
+        ];
+        RegionTint[][] tints = [[RegionTint.Changed], [RegionTint.Changed, RegionTint.Removed]];
+
+        for (var index = 0; index < shows.Length; index++)
+        {
+            var (_, view) = Host(shows[index]);
+            var height = view.ChangeMarks.Bounds.Height;
+
+            Assert.Null(view.Note);
+            Assert.True(height > 100, $"the bar is {height} px tall");
+            Assert.Equal(10, view.ChangeMarks.Bounds.Width, 3);
+            Assert.Equal(tints[index], view.ChangeMarks.Marks.Select(mark => mark.Tint));
+            Assert.Equal(view.DifferenceCount, view.ChangeMarks.Marks.Count);
+            Assert.All(view.ChangeMarks.Marks, mark =>
+            {
+                Assert.True(mark.Top >= 0, $"{mark} starts above the bar");
+                Assert.True(mark.Height >= 2, $"{mark} is too thin to see");
+                Assert.True(mark.Top + mark.Height <= height + 0.001, $"{mark} ends below the bar of {height}");
+            });
+        }
+    }
+
+    [AvaloniaFact]
+    public void ClickingAMarkScrolls()
+    {
+        var right = Lines(200).Replace("line 150\n", "LINE 150\n", StringComparison.Ordinal);
+        var (window, view) = Host(Show(Lines(200), right, new WindowHunk(150, 1, 150, 1, [HunkAction.Stage])));
+        Assert.Equal(0, view.Right.VerticalOffset);
+
+        var mark = Assert.Single(view.ChangeMarks.Marks);
+        var point = view.ChangeMarks.TranslatePoint(new Point(view.ChangeMarks.Bounds.Width / 2, mark.Top + (mark.Height / 2)), window)!.Value;
+        window.MouseDown(point, MouseButton.Left);
+        window.MouseUp(point, MouseButton.Left);
+        window.UpdateLayout();
+
+        var first = view.Right.YToLine(view.Right.VerticalOffset);
+        var last = view.Right.YToLine(view.Right.VerticalOffset + view.Right.ViewportHeight);
+        Assert.True(view.Right.VerticalOffset > 0);
+        Assert.InRange(149, first, last - 1);
+        // The left pane follows through the map.
+        Assert.Equal(view.Right.VerticalOffset, view.Left.VerticalOffset, 1);
+    }
+
+    [AvaloniaFact]
+    public void NoMarksWhileANoteShows()
+    {
+        var stale = Show(Lines(5), Lines(5).Replace("line 3", "LINE 3", StringComparison.Ordinal), new WindowHunk(10, 2, 10, 2, [HunkAction.Stage]));
+        var stray = Show("a\rb\nc\n", "a\rb\nC\n", new WindowHunk(2, 1, 2, 1, [HunkAction.Stage]));
+
+        foreach (var show in new[] { stale, stray })
+        {
+            var (window, view) = Host(show);
+
+            Assert.NotNull(view.Note);
+            Assert.Empty(view.ChangeMarks.Marks);
+            Assert.Equal(0, view.DifferenceCount);
+
+            view.Load(OneChangedLineInContext());
+            window.UpdateLayout();
+            Assert.Single(view.ChangeMarks.Marks);
+        }
+    }
+
+    [AvaloniaFact]
     public void GoToHunkMovesTheCaretAndHunkAtFindsIt()
     {
         var (_, view) = Host(RemovedAndAdded());
