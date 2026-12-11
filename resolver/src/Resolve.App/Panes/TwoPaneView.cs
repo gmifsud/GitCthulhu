@@ -2,7 +2,6 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
-using Avalonia.Media.Immutable;
 using Resolve.App.Editor;
 using Resolve.Core.DiffWindow;
 using Resolve.Core.Merge;
@@ -26,17 +25,15 @@ public sealed class TwoPaneView : Grid
     internal const string UnstageLabel = "Unstage hunk";
     internal const string DiscardLabel = "Discard hunk";
 
-    private const double SplitterWidth = 3;
     private const double StripRightMargin = 18;   // clear of the right pane's vertical scroll bar
     private const double ButtonFontSize = 11;
     private const double HeaderFontSize = 12;
-
-    private static readonly IBrush SplitterBrush = new ImmutableSolidColorBrush(Color.FromArgb(70, 148, 163, 184));
 
     private readonly AvaloniaEditSurface _left;
     private readonly AvaloniaEditSurface _right;
     private readonly Canvas _strip = new() { ClipToBounds = true };
     private (LineRange Side, LineRange Result)[] _blocks = [];
+    private Run[] _differences = [];
     private Control[] _rows = [];
     private (int From, int To) _shown;
     private int _rightLastLine;
@@ -55,22 +52,21 @@ public sealed class TwoPaneView : Grid
         LeftHeader = Header();
         RightHeader = Header();
 
-        ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto,*,Auto");
+        // No splitters: the panes share the width equally, and the gutter is always as wide as its numbers need.
+        ColumnDefinitions = new ColumnDefinitions("*,Auto,*,Auto");
         RowDefinitions = new RowDefinitions("Auto,*");
         var headerBar = new Border { Background = DiffPalette.Gutter };
         SetColumnSpan(headerBar, ColumnDefinitions.Count);
         Place(headerBar, 0, row: 0);
         Place(LeftHeader, 0, row: 0);
-        Place(RightHeader, 4, row: 0);
+        Place(RightHeader, 2, row: 0);
         SetColumnSpan(RightHeader, 2);
         Place(_left.View, 0);
-        Place(Splitter(), 1);
-        Place(Band, 2);
-        Place(Splitter(), 3);
-        Place(_right.View, 4);
+        Place(Band, 1);
+        Place(_right.View, 2);
         // Over the right pane; with no background only its buttons take the pointer.
-        Place(_strip, 4);
-        Place(ChangeMarks, 5);
+        Place(_strip, 2);
+        Place(ChangeMarks, 3);
 
         _left.Scrolled += _ => OnScrolled(_left);
         _right.Scrolled += _ => OnScrolled(_right);
@@ -100,7 +96,7 @@ public sealed class TwoPaneView : Grid
     internal IReadOnlyList<Run> Runs { get; private set; } = [];
 
     /// <summary>The differences on show: the non-Equal runs. None while <see cref="Note"/> is set.</summary>
-    internal int DifferenceCount { get; private set; }
+    internal int DifferenceCount => _differences.Length;
 
     /// <summary>Raised with the hunk's index and the action when one of a hunk's buttons is pressed.</summary>
     public event Action<int, HunkAction>? HunkRequested;
@@ -145,20 +141,62 @@ public sealed class TwoPaneView : Grid
         return line < range.End || (range.IsEmpty && line == Anchor(index)) ? index : -1;
     }
 
+    /// <summary>The right pane's line where difference <paramref name="index"/> sits (where <see cref="GoToDifference"/> puts the caret): its first line, kept on the pane's last line for a removal at the end.</summary>
+    internal int DifferenceLine(int index) => Math.Min(_differences[index].New.Start, _rightLastLine);
+
+    /// <summary>
+    /// The difference holding <paramref name="line"/> of the right pane (the caret's line), or -1 outside every
+    /// difference and whenever <see cref="Note"/> is set. A difference with no lines on the right (a removal) holds the
+    /// line it sits before. Differences are ordered by their right lines, so a binary search finds it.
+    /// </summary>
+    internal int DifferenceAt(int line)
+    {
+        int low = 0, high = _differences.Length;
+        while (low < high)
+        {
+            var middle = (low + high) / 2;
+            if (DifferenceLine(middle) <= line)
+            {
+                low = middle + 1;
+            }
+            else
+            {
+                high = middle;
+            }
+        }
+        var index = low - 1;
+        if (index < 0)
+        {
+            return -1;
+        }
+        var range = _differences[index].New;
+        return line < range.End || (range.IsEmpty && line == DifferenceLine(index)) ? index : -1;
+    }
+
+    /// <summary>Puts the right pane's caret on the difference's first line and scrolls it into view; does nothing for an index that is not a difference on show.</summary>
+    internal void GoToDifference(int index)
+    {
+        if (index >= 0 && index < _differences.Length)
+        {
+            GoToLine(DifferenceLine(index));
+        }
+    }
+
     /// <summary>The hunks on show: none while <see cref="Note"/> is set.</summary>
     internal int HunkCount => _blocks.Length;
-
-    /// <summary>The right pane's line where hunk <paramref name="index"/> sits (where <see cref="GoToHunk"/> puts the caret).</summary>
-    internal int HunkLine(int index) => Anchor(index);
 
     /// <summary>Puts the right pane's caret on the hunk's first line and scrolls it into view; does nothing for an index that is not a hunk on show.</summary>
     public void GoToHunk(int index)
     {
-        if (index < 0 || index >= _blocks.Length)
+        if (index >= 0 && index < _blocks.Length)
         {
-            return;
+            GoToLine(Anchor(index));
         }
-        var line = Anchor(index);
+    }
+
+    /// <summary>Puts the right pane's caret on <paramref name="line"/>; scrolls it a third of the way down unless it is already well in view.</summary>
+    private void GoToLine(int line)
+    {
         _right.MoveCaretToLine(line);
         var first = _right.YToLine(_right.VerticalOffset);
         var last = _right.YToLine(_right.VerticalOffset + _right.ViewportHeight);
@@ -183,14 +221,6 @@ public sealed class TwoPaneView : Grid
         FontSize = HeaderFontSize,
         Margin = new Thickness(8, 4),
         TextTrimming = TextTrimming.CharacterEllipsis,
-    };
-
-    private static GridSplitter Splitter() => new()
-    {
-        Width = SplitterWidth,
-        Background = SplitterBrush,
-        ResizeDirection = GridResizeDirection.Columns,
-        ResizeBehavior = GridResizeBehavior.PreviousAndNext,
     };
 
     private static string NewLineOf(string text) => text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
@@ -247,7 +277,7 @@ public sealed class TwoPaneView : Grid
             }
         }
         Runs = runs;
-        DifferenceCount = runs.Count(run => run.Kind != RunKind.Equal);
+        _differences = [.. runs.Where(run => run.Kind != RunKind.Equal)];
         // Git's count, as the map's: the editor also counts the empty line after a final newline.
         ChangeMarks.Set(runs, LineMap.LineCount(show.RightText));
 

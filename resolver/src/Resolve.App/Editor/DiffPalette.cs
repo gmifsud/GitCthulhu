@@ -31,21 +31,30 @@ internal static class DiffPalette
     private static readonly Color Number = Color.Parse("#2AACB8");
     private static readonly Color Preprocessor = Color.Parse("#B3AE60");
     private static readonly Color MethodCall = Color.Parse("#56A8F5");
+    private static readonly Color FieldName = Color.Parse("#C77DBB");
+    private static readonly Color TagName = Color.Parse("#D5B778");
+    private static readonly Color AttributeName = Color.Parse("#BABABA");
 
     /// <summary>
     /// The syntax colour for a highlighting colour's name, or null for none: the text then takes the editor's own
     /// colour, because the definitions' other colours were chosen for a light background and do not read on this one.
-    /// Any name containing "Keyword" (in any case, so "JavaScriptKeyWords" too) is a keyword; any starting with
-    /// "Heading" (Markdown's) is drawn as one.
+    /// Any name containing "Keyword" (in any case, so "JavaScriptKeyWords" too) is a keyword, and so are C#'s keyword
+    /// groups named otherwise (Visibility, Modifiers, …) and Json's literals; any starting with "Heading" (Markdown's)
+    /// is drawn as one. Any name containing "Comment" (C#'s DocComment too) is a comment. The XML names are
+    /// AvaloniaEdit 12's XML-Mode.xshd's; FieldName is its Json.xshd's.
     /// </summary>
     internal static Color? SyntaxColourFor(string? name) => name switch
     {
         null => null,
-        "String" or "Char" or "Character" or "Regex" => StringLiteral,
-        "Comment" => Comment,
+        "String" or "Char" or "Character" or "Regex" or "AttributeValue" => StringLiteral,
         "Number" or "NumberLiteral" or "Digits" => Number,
         "Preprocessor" => Preprocessor,
         "MethodCall" or "MethodName" => MethodCall,
+        "Visibility" or "Modifiers" or "ParameterModifiers" or "ThisOrBaseReference" or "TrueFalse" or "GetSetAddRemove" or "Null" or "Bool" => Keyword,
+        "FieldName" => FieldName,
+        "XmlTag" => TagName,
+        "AttributeName" => AttributeName,
+        _ when name.Contains("Comment", StringComparison.OrdinalIgnoreCase) => Comment,
         _ when name.StartsWith("Heading", StringComparison.Ordinal) => Keyword,
         _ when name.Contains("Keyword", StringComparison.OrdinalIgnoreCase) => Keyword,
         _ => null,

@@ -187,6 +187,7 @@ public class TwoPaneViewTests
         [
             Color.Parse("#CF8E6D"), Color.Parse("#6AAB73"), Color.Parse("#7A7E85"),
             Color.Parse("#2AACB8"), Color.Parse("#B3AE60"), Color.Parse("#56A8F5"),
+            Color.Parse("#C77DBB"), Color.Parse("#D5B778"), Color.Parse("#BABABA"),
         ];
         var surface = new AvaloniaEditSurface("", readOnly: true, "\n");
         var definitions = new List<AvaloniaEdit.Highlighting.IHighlightingDefinition>();
@@ -208,12 +209,30 @@ public class TwoPaneViewTests
                     colour.Foreground is null || palette.Contains(((ISolidColorBrush)colour.Foreground.GetBrush(null!)).Color),
                     $"{definition.Name} {colour.Name}: {colour.Foreground}");
                 Assert.True(colour.Background is null, $"{definition.Name} {colour.Name} keeps a background");
+                Assert.True(colour.FontWeight is null || colour.FontWeight == FontWeight.Normal, $"{definition.Name} {colour.Name} is {colour.FontWeight}");
             });
         }
 
         var highlighting = AvaloniaEdit.Highlighting.HighlightingManager.Instance;
+        static Color ColourOf(AvaloniaEdit.Highlighting.HighlightingColor colour) => ((ISolidColorBrush)colour.Foreground.GetBrush(null!)).Color;
+        void Expect(string definition, string name, string colour)
+        {
+            var found = ColoursOf(highlighting.GetDefinition(definition)).First(each => each.Name == name);
+            Assert.Equal(Color.Parse(colour), ColourOf(found));
+            Assert.True(found.FontWeight is null || found.FontWeight == FontWeight.Normal, $"{definition} {name} is {found.FontWeight}");
+        }
         Assert.Null(highlighting.GetDefinition("C#").GetNamedColor("StringInterpolation").Foreground);
-        Assert.Null(highlighting.GetDefinition("C#").GetNamedColor("Visibility").Foreground);
+        foreach (var name in new[] { "Visibility", "Modifiers", "ParameterModifiers", "ThisOrBaseReference", "TrueFalse", "GetSetAddRemove" })
+        {
+            Expect("C#", name, "#CF8E6D");
+        }
+        Expect("C#", "DocComment", "#7A7E85");
+        Expect("Json", "FieldName", "#C77DBB");
+        Expect("Json", "Null", "#CF8E6D");
+        Expect("Json", "Bool", "#CF8E6D");
+        Expect("XML", "XmlTag", "#D5B778");
+        Expect("XML", "AttributeName", "#BABABA");
+        Expect("XML", "AttributeValue", "#6AAB73");
         Assert.Equal(
             Color.Parse("#2AACB8"),
             ((ISolidColorBrush)highlighting.GetDefinition("JavaScript").GetNamedColor("Digits").Foreground.GetBrush(null!)).Color);
@@ -645,5 +664,74 @@ public class TwoPaneViewTests
         Assert.Equal(-1, view.HunkAt(0));
         Assert.Equal(-1, view.HunkAt(3));
         Assert.Equal(-1, view.HunkAt(7));
+    }
+
+    [AvaloniaFact]
+    public void PanesShareTheWidthAndTheGutterFitsTheBand()
+    {
+        var (window, view) = Host(OneChangedLineInContext());
+
+        // Nothing can drag the gutter narrower than its numbers.
+        Assert.Empty(view.GetVisualDescendants().OfType<GridSplitter>());
+        var widths = new List<double>();
+        foreach (var show in new[] { Show(Lines(5), Lines(5)), Show(Lines(100_000), Lines(100_000)) })
+        {
+            view.Load(show);
+            window.UpdateLayout();
+
+            var column = view.ColumnDefinitions[Grid.GetColumn(view.Band)];
+            Assert.Equal(view.Band.DesiredSize.Width, column.ActualWidth, 3);
+            Assert.Equal(view.Band.DesiredSize.Width, view.Band.Bounds.Width, 3);
+            Assert.True(view.Left.View.Bounds.Width > 100);
+            Assert.Equal(view.Left.View.Bounds.Width, view.Right.View.Bounds.Width, 1);
+            // The right header sits over the right pane, and the marks stay right of it.
+            Assert.Equal(view.Right.View.Bounds.X, view.RightHeader.Bounds.X - view.RightHeader.Margin.Left, 1);
+            Assert.Equal(view.Right.View.Bounds.Right, view.ChangeMarks.Bounds.X, 1);
+            widths.Add(column.ActualWidth);
+        }
+        Assert.True(widths[1] > widths[0], $"the gutter stayed {widths[0]} wide for six-digit numbers");
+    }
+
+    [AvaloniaFact]
+    public void DifferencesAreFoundByTheirRightLine()
+    {
+        // One hunk holds two changed lines (2 and 4) with a line of context between them.
+        var right = Lines(8).Replace("line 2\n", "TWO\n", StringComparison.Ordinal).Replace("line 4\n", "FOUR\n", StringComparison.Ordinal);
+        var (_, view) = Host(Show(Lines(8), right, new WindowHunk(2, 3, 2, 3, [HunkAction.Stage])));
+
+        Assert.Equal(1, view.HunkCount);
+        Assert.Equal(2, view.DifferenceCount);
+        Assert.Equal([1, 3], Enumerable.Range(0, view.DifferenceCount).Select(view.DifferenceLine));
+        Assert.Equal([-1, 0, -1, 1, -1], Enumerable.Range(0, 5).Select(view.DifferenceAt));
+    }
+
+    [AvaloniaFact]
+    public void TheHandShowsOnlyOverAMark()
+    {
+        var right = Lines(200).Replace("line 150\n", "LINE 150\n", StringComparison.Ordinal);
+        var (window, view) = Host(Show(Lines(200), right, new WindowHunk(150, 1, 150, 1, [HunkAction.Stage])));
+        var marks = view.ChangeMarks;
+        var mark = Assert.Single(marks.Marks);
+        Point At(double y) => marks.TranslatePoint(new Point(marks.Bounds.Width / 2, y), window)!.Value;
+
+        window.MouseMove(At(mark.Top + (mark.Height / 2)));
+        Assert.NotNull(marks.Cursor);
+
+        window.MouseMove(At(5));
+        Assert.Null(marks.Cursor);
+    }
+
+    [AvaloniaFact]
+    public void ScrollingDrawsNumbersWithoutNewText()
+    {
+        var (_, view) = Host(OneChangedLineInContext());
+        using var bitmap = new Avalonia.Media.Imaging.RenderTargetBitmap(new PixelSize(200, 600));
+
+        bitmap.Render(view.Band);
+        var created = view.Band.NumberTextsCreated;
+        Assert.True(created > 0);
+        bitmap.Render(view.Band);
+
+        Assert.Equal(created, view.Band.NumberTextsCreated);
     }
 }

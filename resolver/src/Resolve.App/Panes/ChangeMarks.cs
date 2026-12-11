@@ -24,6 +24,8 @@ internal sealed class ChangeMarks : Control
     private int _lineCount = 1;
     private (double Top, double Height, RegionTint Tint)[] _marks = [];
     private double _laidOutFor = double.NaN;
+    /// <summary>Shown only over a mark, the one thing a click acts on; between marks the arrow (no cursor of its own). Made on first use: a cursor needs the platform.</summary>
+    private static Cursor? _hand;
 
     public ChangeMarks(AvaloniaEditSurface right)
     {
@@ -31,7 +33,6 @@ internal sealed class ChangeMarks : Control
         _right = right;
         Width = BarWidth;
         ClipToBounds = true;
-        Cursor = new Cursor(StandardCursorType.Hand);
     }
 
     /// <summary>The marks for the bar's current height, top to bottom in run order: none while the panes show a note.</summary>
@@ -121,6 +122,24 @@ internal sealed class ChangeMarks : Control
         }
         e.Handled = true;
         ScrollToLine(_differences[index].Start);
+    }
+
+    protected override void OnPointerMoved(PointerEventArgs e)
+    {
+        ArgumentNullException.ThrowIfNull(e);
+        base.OnPointerMoved(e);
+        var over = MarkAt(e.GetPosition(this).Y) is not null;
+        if (over != (Cursor is not null && Cursor == _hand))
+        {
+            if (over)
+            {
+                Cursor = _hand ??= new Cursor(StandardCursorType.Hand);
+            }
+            else
+            {
+                ClearValue(CursorProperty);
+            }
+        }
     }
 
     /// <summary>The mark under <paramref name="y"/>, give or take <see cref="HitSlack"/>; the nearest when several are.</summary>

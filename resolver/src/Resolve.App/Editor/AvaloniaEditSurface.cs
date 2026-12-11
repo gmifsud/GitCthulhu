@@ -85,6 +85,9 @@ public sealed class AvaloniaEditSurface : IEditorSurface
 
     internal IHighlightingDefinition? SyntaxHighlighting => _editor.SyntaxHighlighting;
 
+    /// <summary>The length of the zero-based line, without its line break, read without copying its text.</summary>
+    internal int LineLength(int line) => _editor.Document.GetLineByNumber(line + 1).Length;
+
     /// <summary>The text of the zero-based line, without its line break.</summary>
     internal string LineText(int line)
     {
@@ -124,7 +127,7 @@ public sealed class AvaloniaEditSurface : IEditorSurface
     /// <summary>
     /// Recolours every colour the definition can paint with (its named colours, and every colour its rule sets reach,
     /// embedded languages' included) for the dark background: the palette's colour where its name has one, otherwise
-    /// the text colour; never a background. Weight and style stay. False when the definition cannot load:
+    /// the text colour; never a background, and never bold (JetBrains uses none). Style stays. False when the definition cannot load:
     /// AvaloniaEdit 12.0.0's own TeX definition has no main rule set.
     /// </summary>
     private static bool Retune(IHighlightingDefinition definition)
@@ -148,6 +151,7 @@ public sealed class AvaloniaEditSurface : IEditorSurface
             {
                 colour.Foreground = DiffPalette.SyntaxColourFor(colour.Name) is { } syntax ? new SimpleHighlightingBrush(syntax) : null;
                 colour.Background = null;
+                colour.FontWeight = null;
             }
             Retuned.Add(definition);
             return true;

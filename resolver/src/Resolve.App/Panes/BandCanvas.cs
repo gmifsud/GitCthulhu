@@ -32,6 +32,10 @@ internal sealed class BandCanvas : Control
     private readonly bool _sideIsLeft;
     private BandBlock[] _blocks = [];
     private IReadOnlyList<Run> _runs = [];
+    private double _digitWidth = double.NaN;
+    // The last frame's number texts, and this frame's being gathered; swapped after each frame, so neither reallocates.
+    private Dictionary<(int Line, IBrush Brush), FormattedText> _texts = [];
+    private Dictionary<(int Line, IBrush Brush), FormattedText> _nextTexts = [];
 
     public BandCanvas(IEditorSurface side, IEditorSurface result, bool sideIsLeft)
     {
@@ -62,12 +66,55 @@ internal sealed class BandCanvas : Control
 
     internal IReadOnlyList<BandBlock> Blocks => _blocks;
 
+    /// <summary>How many number texts this band has laid out: a frame that shows only numbers already on show lays out none.</summary>
+    internal int NumberTextsCreated { get; private set; }
+
     /// <summary>The width of one side's number field: the digits of the larger side's last line number, at least three, plus a margin each side. Short files keep a compact gutter.</summary>
     internal double NumberFieldWidth =>
-        (Math.Max(MinimumDigits, Math.Max(NumberedCount(_side), NumberedCount(_result)).ToString(CultureInfo.InvariantCulture).Length) * NumberWidth(8)) + (2 * NumberMargin);
+        (Math.Max(MinimumDigits, DigitsOf(Math.Max(NumberedCount(_side), NumberedCount(_result)))) * DigitWidth) + (2 * NumberMargin);
+
+    /// <summary>The width of one digit at the number font, measured once: the font never changes.</summary>
+    private double DigitWidth
+    {
+        get
+        {
+            if (double.IsNaN(_digitWidth))
+            {
+                _digitWidth = NumberWidth(8);
+            }
+            return _digitWidth;
+        }
+    }
+
+    private static int DigitsOf(int number)
+    {
+        var digits = 1;
+        for (; number >= 10; number /= 10)
+        {
+            digits++;
+        }
+        return digits;
+    }
 
     /// <summary>The width of the number's text at the number font.</summary>
     internal static double NumberWidth(int line) => NumberText(line, DiffPalette.LineNumber).Width;
+
+    /// <summary>
+    /// The number's text in <paramref name="brush"/>, from the last frame's texts when it was on show then; kept for the
+    /// next frame either way. Scrolling a line lays out only the numbers it brings into view, and the cache never holds
+    /// more than one screen of numbers. Number texts do not depend on the field's width, so nothing else invalidates them.
+    /// </summary>
+    private FormattedText CachedNumberText(int line, IBrush brush)
+    {
+        var key = (line, brush);
+        if (!_texts.TryGetValue(key, out var text) && !_nextTexts.TryGetValue(key, out text))
+        {
+            text = NumberText(line, brush);
+            NumberTextsCreated++;
+        }
+        _nextTexts[key] = text;
+        return text;
+    }
 
     private static FormattedText NumberText(int line, IBrush brush) => new(
         line.ToString(CultureInfo.InvariantCulture),
@@ -80,7 +127,7 @@ internal sealed class BandCanvas : Control
     /// <summary>The lines of the pane's file: a text ending in a line break has an empty last editor line that is not one of them.</summary>
     private static int NumberedCount(IEditorSurface pane) => pane is not AvaloniaEditSurface surface
         ? 0
-        : surface.LineCount > 1 && surface.LineText(surface.LineCount - 1).Length == 0 ? surface.LineCount - 1 : surface.LineCount;
+        : surface.LineCount > 1 && surface.LineLength(surface.LineCount - 1) == 0 ? surface.LineCount - 1 : surface.LineCount;
 
     /// <summary>The numbers that would be drawn now: one per visible line of each pane (1-based), with the line's top on the canvas and whether it is in a changed run. Empty unless <see cref="ShowNumbers"/>.</summary>
     internal IEnumerable<(int Line, bool Left, double Y, bool Changed)> Numbers()
@@ -211,10 +258,12 @@ internal sealed class BandCanvas : Control
         var field = NumberFieldWidth;
         foreach (var (line, left, y, changed) in Numbers())
         {
-            var text = NumberText(line, changed ? DiffPalette.ChangedLineNumber : DiffPalette.LineNumber);
+            var text = CachedNumberText(line, changed ? DiffPalette.ChangedLineNumber : DiffPalette.LineNumber);
             var x = left ? field - NumberMargin - text.Width : Bounds.Width - field + NumberMargin;
             context.DrawText(text, new Point(x, y + ((lineHeight - text.Height) / 2)));
         }
+        _texts.Clear();
+        (_texts, _nextTexts) = (_nextTexts, _texts);
     }
 
     /// <summary>

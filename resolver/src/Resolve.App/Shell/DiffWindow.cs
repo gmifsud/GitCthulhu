@@ -168,7 +168,7 @@ public sealed class DiffWindow : Window
         var differences = view?.DifferenceCount ?? 0;
         // Under a note the panes are not aligned, so there is no count to give: the status line says why.
         DifferencesText.Text = view is null || view.Note is not null ? string.Empty : differences == 1 ? "1 difference" : $"{differences} differences";
-        PreviousChangeButton.IsEnabled = NextChangeButton.IsEnabled = view is { HunkCount: > 0 };
+        PreviousChangeButton.IsEnabled = NextChangeButton.IsEnabled = view is { DifferenceCount: > 0 };
 
         var files = _show?.Files ?? [];
         var index = _show is { } show ? files.ToList().IndexOf(show.Path) : -1;
@@ -439,16 +439,20 @@ public sealed class DiffWindow : Window
         }
     }
 
-    /// <summary>To the hunk after (or before) the one at the caret, or after (before) the caret's line; past either end, wrap.</summary>
+    /// <summary>
+    /// To the difference after (or before) the one at the caret, or after (before) the caret's line; past either end,
+    /// wrap. It steps through the differences the toolbar counts (the display diff's runs), not git's hunks: one hunk
+    /// may hold several.
+    /// </summary>
     private void StepHunk(bool forward)
     {
-        if (View is not { IsVisible: true } view || view.HunkCount == 0)
+        if (View is not { IsVisible: true } view || view.DifferenceCount == 0)
         {
             return;
         }
         var line = view.Right.CaretLine;
-        var current = view.HunkAt(line);
-        var count = view.HunkCount;
+        var current = view.DifferenceAt(line);
+        var count = view.DifferenceCount;
         int target;
         if (current >= 0)
         {
@@ -456,13 +460,13 @@ public sealed class DiffWindow : Window
         }
         else if (forward)
         {
-            target = Enumerable.Range(0, count).FirstOrDefault(index => view.HunkLine(index) > line, 0);
+            target = Enumerable.Range(0, count).FirstOrDefault(index => view.DifferenceLine(index) > line, 0);
         }
         else
         {
-            target = Enumerable.Range(0, count).LastOrDefault(index => view.HunkLine(index) < line, count - 1);
+            target = Enumerable.Range(0, count).LastOrDefault(index => view.DifferenceLine(index) < line, count - 1);
         }
-        view.GoToHunk(target);
+        view.GoToDifference(target);
     }
 
     /// <summary>Selects the next (or previous) file in the list, wrapping; the selection asks GitCthulhu for it.</summary>

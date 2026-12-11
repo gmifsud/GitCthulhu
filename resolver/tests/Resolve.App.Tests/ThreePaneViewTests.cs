@@ -249,4 +249,20 @@ public class ThreePaneViewTests
         Assert.Single(problems);
         Assert.Equal(1, edited);
     }
+
+    [AvaloniaFact]
+    public void TheMergeWindowKeepsItsOwnLook()
+    {
+        // The diff window's look (syntax colours, dark background, changed words) is opt-in: none of it reaches here.
+        var (_, view) = Host(Sessions.Criterion1());
+
+        foreach (var surface in new[] { view.Left, view.Result, view.Right }.Cast<AvaloniaEditSurface>())
+        {
+            Assert.Null(surface.SyntaxHighlighting);
+            Assert.NotEqual(
+                Avalonia.Data.BindingPriority.LocalValue,
+                Avalonia.Diagnostics.AvaloniaObjectExtensions.GetDiagnostic(surface.View, Avalonia.Controls.Primitives.TemplatedControl.BackgroundProperty).Priority);
+            Assert.Empty(surface.Words);
+        }
+    }
 }

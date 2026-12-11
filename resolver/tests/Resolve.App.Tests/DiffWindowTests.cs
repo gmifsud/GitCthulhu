@@ -256,13 +256,56 @@ public sealed class DiffWindowTests
             Assert.Equal(1, right.CaretLine);
             Press(PhysicalKey.F7);
             Assert.Equal(6, right.CaretLine);
-            Press(PhysicalKey.F7);                              // past the last hunk, wrap
+            Press(PhysicalKey.F7);                              // past the last difference, wrap
             Assert.Equal(1, right.CaretLine);
             Press(PhysicalKey.F7, RawInputModifiers.Shift);     // before the first, wrap
             Assert.Equal(6, right.CaretLine);
 
             Press(PhysicalKey.F8);                              // past the last file, wrap
             Assert.Equal("{\"type\":\"pick_file\",\"seq\":3,\"path\":\"a.txt\"}\n", output.ToString());
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void ArrowsStopAtEachDifferenceInAHunk()
+    {
+        using var output = new StringWriter();
+        // One git hunk (lines 2 to 4) holds two differences: line 2 and line 4 change, line 3 is context between them.
+        var show = ShowLine(
+            seq: 5,
+            left: "1\n2\n3\n4\n5\n6\n",
+            right: "1\nTWO\n3\nFOUR\n5\n6\n",
+            hunks: [Hunk(2, 3, 2, 3, StageOnly)]);
+        var (window, input) = Showing(output, null, show);
+        using (input)
+        {
+            var right = window.View!.Right;
+            right.MoveCaretToLine(0);
+            Assert.Equal("2 differences", window.DifferencesText.Text);
+
+            void Press(PhysicalKey key, RawInputModifiers modifiers = RawInputModifiers.None)
+            {
+                window.KeyPressQwerty(key, modifiers);
+                window.KeyReleaseQwerty(key, modifiers);
+            }
+
+            Press(PhysicalKey.F7);
+            Assert.Equal(1, right.CaretLine);
+            Press(PhysicalKey.F7);                              // the second difference of the same hunk
+            Assert.Equal(3, right.CaretLine);
+            Press(PhysicalKey.F7);                              // past the last, wrap
+            Assert.Equal(1, right.CaretLine);
+            Press(PhysicalKey.F7, RawInputModifiers.Shift);     // before the first, wrap
+            Assert.Equal(3, right.CaretLine);
+            Click(window.PreviousChangeButton);
+            Assert.Equal(1, right.CaretLine);
+            Click(window.NextChangeButton);
+            Assert.Equal(3, right.CaretLine);
+
+            // Alt+S still stages the git hunk that holds the caret.
+            Press(PhysicalKey.S, Keys.Exit);
+            Assert.Equal("{\"type\":\"request\",\"seq\":5,\"hunk\":0,\"action\":\"stage\"}\n", output.ToString());
             window.Close();
         }
     }
