@@ -1,7 +1,9 @@
+using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
 using Resolve.App.Editor;
+using Resolve.Core.DiffWindow;
 using Resolve.Core.Merge;
 
 namespace Resolve.App.Panes;
@@ -18,10 +20,17 @@ internal sealed class BandCanvas : Control
 {
     private static readonly IPen[] Outlines = [.. Enum.GetValues<RegionTint>().Select(tint => (IPen)new Pen(RegionBackground.InkFor(tint), 1))];
 
+    private const double NumberFieldWidth = 40;   // each side's numbers sit in a field this wide at their pane's edge
+    private const double NumberMargin = 6;
+    private const double NumberFontSize = 12;
+
+    private static readonly Typeface NumberTypeface = new("DejaVu Sans Mono, Cascadia Code, Consolas, Menlo, monospace");
+
     private readonly IEditorSurface _side;
     private readonly IEditorSurface _result;
     private readonly bool _sideIsLeft;
     private BandBlock[] _blocks = [];
+    private IReadOnlyList<Run> _runs = [];
 
     public BandCanvas(IEditorSurface side, IEditorSurface result, bool sideIsLeft)
     {
@@ -34,7 +43,83 @@ internal sealed class BandCanvas : Control
         IsHitTestVisible = false;
     }
 
+    /// <summary>Whether the band also paints a gutter with both panes' line numbers (the diff window); the merge window leaves it off.</summary>
+    internal bool ShowNumbers { get; init; }
+
+    /// <summary>The display diff's runs: numbers of lines inside a non-Equal run are drawn brighter. Empty means every number is normal.</summary>
+    internal IReadOnlyList<Run> Runs
+    {
+        get => _runs;
+        set
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            _runs = value;
+            InvalidateVisual();
+        }
+    }
+
     internal IReadOnlyList<BandBlock> Blocks => _blocks;
+
+    /// <summary>The numbers that would be drawn now: one per visible line of each pane (1-based), with the line's top on the canvas and whether it is in a changed run. Empty unless <see cref="ShowNumbers"/>.</summary>
+    internal IEnumerable<(int Line, bool Left, double Y, bool Changed)> Numbers()
+    {
+        if (!ShowNumbers)
+        {
+            yield break;
+        }
+        foreach (var number in NumbersOf(_side, _sideIsLeft, static run => run.Old))
+        {
+            yield return number;
+        }
+        foreach (var number in NumbersOf(_result, !_sideIsLeft, static run => run.New))
+        {
+            yield return number;
+        }
+    }
+
+    private IEnumerable<(int Line, bool Left, double Y, bool Changed)> NumbersOf(IEditorSurface pane, bool left, Func<Run, LineRange> range)
+    {
+        if (pane is not AvaloniaEditSurface surface)
+        {
+            yield break;
+        }
+        // A text ending in a line break has an empty last line in the editor that is not a line of the file.
+        var count = surface.LineCount > 1 && surface.LineText(surface.LineCount - 1).Length == 0 ? surface.LineCount - 1 : surface.LineCount;
+        var top = pane.VerticalOffset;
+        var first = pane.YToLine(top);
+        var last = Math.Min(pane.YToLine(top + pane.ViewportHeight), count - 1);
+        for (var line = first; line <= last; line++)
+        {
+            yield return (line + 1, left, pane.LineToY(line) - top, IsChanged(line, range));
+        }
+    }
+
+    /// <summary>True when <paramref name="line"/> is inside a non-Equal run, found by binary search: runs are ordered and their ends never decrease.</summary>
+    private bool IsChanged(int line, Func<Run, LineRange> range)
+    {
+        int low = 0, high = _runs.Count;
+        while (low < high)
+        {
+            var middle = (low + high) / 2;
+            if (range(_runs[middle]).End > line)
+            {
+                high = middle;
+            }
+            else
+            {
+                low = middle + 1;
+            }
+        }
+        // Empty ranges (an Added run's old side) never contain a line, and an Equal run may sit first at this end.
+        for (var index = low; index < _runs.Count && range(_runs[index]).Start <= line; index++)
+        {
+            if (_runs[index].Kind != RunKind.Equal && range(_runs[index]).End > line)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 
     /// <summary>Blocks that would be drawn right now: on screen in the side pane or in RESULT.</summary>
     internal int VisibleBlockCount => VisibleBlocks().Count();
@@ -72,6 +157,10 @@ internal sealed class BandCanvas : Control
         ArgumentNullException.ThrowIfNull(context);
         var (sideX, resultX) = _sideIsLeft ? (0.0, Bounds.Width) : (Bounds.Width, 0.0);
         var middle = Bounds.Width / 2;
+        if (ShowNumbers)
+        {
+            context.DrawRectangle(DiffPalette.Gutter, null, new Rect(Bounds.Size));
+        }
         foreach (var quad in Quads())
         {
             var geometry = new StreamGeometry();
@@ -84,6 +173,28 @@ internal sealed class BandCanvas : Control
                 figure.EndFigure(true);
             }
             context.DrawGeometry(RegionBackground.WashFor(quad.Tint), Outlines[(int)quad.Tint], geometry);
+        }
+        if (ShowNumbers)
+        {
+            DrawNumbers(context);
+        }
+    }
+
+    /// <summary>The left pane's numbers right-aligned in a field at the left edge, the right pane's left-aligned in one at the right edge.</summary>
+    private void DrawNumbers(DrawingContext context)
+    {
+        var lineHeight = _side.LineToY(1);
+        foreach (var (line, left, y, changed) in Numbers())
+        {
+            var text = new FormattedText(
+                line.ToString(CultureInfo.InvariantCulture),
+                CultureInfo.InvariantCulture,
+                FlowDirection.LeftToRight,
+                NumberTypeface,
+                NumberFontSize,
+                changed ? DiffPalette.ChangedLineNumber : DiffPalette.LineNumber);
+            var x = left ? NumberFieldWidth - NumberMargin - text.Width : Bounds.Width - NumberFieldWidth + NumberMargin;
+            context.DrawText(text, new Point(x, y + ((lineHeight - text.Height) / 2)));
         }
     }
 

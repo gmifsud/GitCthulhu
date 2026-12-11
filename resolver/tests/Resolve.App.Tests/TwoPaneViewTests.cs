@@ -258,6 +258,64 @@ public class TwoPaneViewTests
     }
 
     [AvaloniaFact]
+    public void NumbersShowForEachVisibleLineOnBothSides()
+    {
+        var (_, view) = Host(Show(Lines(200), Lines(200)));
+
+        var numbers = view.Band.Numbers().ToList();
+
+        var left = numbers.Where(number => number.Left).ToList();
+        var right = numbers.Where(number => !number.Left).ToList();
+        Assert.NotEmpty(left);
+        Assert.Equal(left.Count, right.Count);
+        Assert.Equal(Enumerable.Range(1, left.Count), left.Select(number => number.Line));
+        Assert.Equal(Enumerable.Range(1, right.Count), right.Select(number => number.Line));
+        Assert.True(left.Count < 200);
+        Assert.Equal(0, left[0].Y, 1);
+        Assert.Equal(view.Left.LineToY(1), left[1].Y, 1);
+    }
+
+    [AvaloniaFact]
+    public void ChangedLinesHaveBrightNumbers()
+    {
+        var (_, view) = Host(OneChangedLineInContext());
+
+        var numbers = view.Band.Numbers().ToList();
+
+        Assert.Equal([5], numbers.Where(number => number.Left && number.Changed).Select(number => number.Line));
+        Assert.Equal([5], numbers.Where(number => !number.Left && number.Changed).Select(number => number.Line));
+        Assert.Contains(numbers, number => number.Left && number.Line == 4 && !number.Changed);
+    }
+
+    [AvaloniaFact]
+    public void NumbersFollowScrollAndLoad()
+    {
+        var (window, view) = Host(Show(Lines(200), Lines(200)));
+
+        view.Left.ScrollTo(view.Left.LineToY(20));
+        window.UpdateLayout();
+        Assert.Equal(21, view.Band.Numbers().Where(number => number.Left).Min(number => number.Line));
+
+        view.Load(Show(Lines(3), Lines(3)));
+        window.UpdateLayout();
+        Dispatcher.UIThread.RunJobs();
+        window.UpdateLayout();
+        Assert.Equal([1, 2, 3], view.Band.Numbers().Where(number => number.Left).Select(number => number.Line));
+        Assert.Equal([1, 2, 3], view.Band.Numbers().Where(number => !number.Left).Select(number => number.Line));
+    }
+
+    [AvaloniaFact]
+    public void TheMergeWindowDrawsNoNumbers()
+    {
+        var side = new AvaloniaEditSurface(Lines(5), readOnly: true, "\n");
+        var result = new AvaloniaEditSurface(Lines(5), readOnly: true, "\n");
+
+        var band = new BandCanvas(side, result, sideIsLeft: true);
+
+        Assert.Empty(band.Numbers());
+    }
+
+    [AvaloniaFact]
     public void ScrollingTheLeftFollowsOnTheRight()
     {
         // Ten lines are inserted after line 5 of 200.

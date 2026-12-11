@@ -48,9 +48,9 @@ public sealed class TwoPaneView : Grid
         _right = new AvaloniaEditSurface(show.RightText, readOnly: true, NewLineOf(show.RightText));
         _left.UseDiffLook(show.Path);
         _right.UseDiffLook(show.Path);
-        Band = new BandCanvas(_left, _right, sideIsLeft: true) { MinWidth = 12 };
+        Band = new BandCanvas(_left, _right, sideIsLeft: true) { ShowNumbers = true, Width = 96 };
 
-        ColumnDefinitions = new ColumnDefinitions("*,Auto,0.08*,Auto,*");
+        ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto,*");
         Place(_left.View, 0);
         Place(Splitter(), 1);
         Place(Band, 2);
@@ -229,6 +229,7 @@ public sealed class TwoPaneView : Grid
         _right.SetDecorations(right);
         _left.SetWords(oldWords, DiffPalette.ChangedWord);
         _right.SetWords(newWords, DiffPalette.ChangedWord);
+        Band.Runs = runs;
         Band.SetBlocks(bands);
         BuildStrip(_map is null ? [] : show.Hunks);
         OnScrolled(_left);
