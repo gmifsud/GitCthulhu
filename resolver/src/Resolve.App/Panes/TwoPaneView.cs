@@ -48,7 +48,7 @@ public sealed class TwoPaneView : Grid
         _right = new AvaloniaEditSurface(show.RightText, readOnly: true, NewLineOf(show.RightText));
         _left.UseDiffLook(show.Path);
         _right.UseDiffLook(show.Path);
-        Band = new BandCanvas(_left, _right, sideIsLeft: true) { ShowNumbers = true, Width = 96 };
+        Band = new BandCanvas(_left, _right, sideIsLeft: true) { ShowNumbers = true };
 
         ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto,*");
         Place(_left.View, 0);

@@ -20,9 +20,10 @@ internal sealed class BandCanvas : Control
 {
     private static readonly IPen[] Outlines = [.. Enum.GetValues<RegionTint>().Select(tint => (IPen)new Pen(RegionBackground.InkFor(tint), 1))];
 
-    private const double NumberFieldWidth = 40;   // each side's numbers sit in a field this wide at their pane's edge
-    private const double NumberMargin = 6;
+    internal const double NumberMargin = 6;
     private const double NumberFontSize = 12;
+    private const int MinimumDigits = 3;
+    private const double BandArea = 24;   // the connectors' room between the two number fields
 
     private static readonly Typeface NumberTypeface = new("DejaVu Sans Mono, Cascadia Code, Consolas, Menlo, monospace");
 
@@ -54,11 +55,32 @@ internal sealed class BandCanvas : Control
         {
             ArgumentNullException.ThrowIfNull(value);
             _runs = value;
+            InvalidateMeasure();
             InvalidateVisual();
         }
     }
 
     internal IReadOnlyList<BandBlock> Blocks => _blocks;
+
+    /// <summary>The width of one side's number field: the digits of the larger side's last line number, at least three, plus a margin each side. Short files keep a compact gutter.</summary>
+    internal double NumberFieldWidth =>
+        (Math.Max(MinimumDigits, Math.Max(NumberedCount(_side), NumberedCount(_result)).ToString(CultureInfo.InvariantCulture).Length) * NumberWidth(8)) + (2 * NumberMargin);
+
+    /// <summary>The width of the number's text at the number font.</summary>
+    internal static double NumberWidth(int line) => NumberText(line, DiffPalette.LineNumber).Width;
+
+    private static FormattedText NumberText(int line, IBrush brush) => new(
+        line.ToString(CultureInfo.InvariantCulture),
+        CultureInfo.InvariantCulture,
+        FlowDirection.LeftToRight,
+        NumberTypeface,
+        NumberFontSize,
+        brush);
+
+    /// <summary>The lines of the pane's file: a text ending in a line break has an empty last editor line that is not one of them.</summary>
+    private static int NumberedCount(IEditorSurface pane) => pane is not AvaloniaEditSurface surface
+        ? 0
+        : surface.LineCount > 1 && surface.LineText(surface.LineCount - 1).Length == 0 ? surface.LineCount - 1 : surface.LineCount;
 
     /// <summary>The numbers that would be drawn now: one per visible line of each pane (1-based), with the line's top on the canvas and whether it is in a changed run. Empty unless <see cref="ShowNumbers"/>.</summary>
     internal IEnumerable<(int Line, bool Left, double Y, bool Changed)> Numbers()
@@ -79,12 +101,11 @@ internal sealed class BandCanvas : Control
 
     private IEnumerable<(int Line, bool Left, double Y, bool Changed)> NumbersOf(IEditorSurface pane, bool left, Func<Run, LineRange> range)
     {
-        if (pane is not AvaloniaEditSurface surface)
+        if (pane is not AvaloniaEditSurface)
         {
             yield break;
         }
-        // A text ending in a line break has an empty last line in the editor that is not a line of the file.
-        var count = surface.LineCount > 1 && surface.LineText(surface.LineCount - 1).Length == 0 ? surface.LineCount - 1 : surface.LineCount;
+        var count = NumberedCount(pane);
         var top = pane.VerticalOffset;
         var first = pane.YToLine(top);
         var last = Math.Min(pane.YToLine(top + pane.ViewportHeight), count - 1);
@@ -152,6 +173,9 @@ internal sealed class BandCanvas : Control
         }
     }
 
+    protected override Size MeasureOverride(Size availableSize) =>
+        ShowNumbers ? new Size((2 * NumberFieldWidth) + BandArea, 0) : base.MeasureOverride(availableSize);
+
     public override void Render(DrawingContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -184,16 +208,11 @@ internal sealed class BandCanvas : Control
     private void DrawNumbers(DrawingContext context)
     {
         var lineHeight = _side.LineToY(1);
+        var field = NumberFieldWidth;
         foreach (var (line, left, y, changed) in Numbers())
         {
-            var text = new FormattedText(
-                line.ToString(CultureInfo.InvariantCulture),
-                CultureInfo.InvariantCulture,
-                FlowDirection.LeftToRight,
-                NumberTypeface,
-                NumberFontSize,
-                changed ? DiffPalette.ChangedLineNumber : DiffPalette.LineNumber);
-            var x = left ? NumberFieldWidth - NumberMargin - text.Width : Bounds.Width - NumberFieldWidth + NumberMargin;
+            var text = NumberText(line, changed ? DiffPalette.ChangedLineNumber : DiffPalette.LineNumber);
+            var x = left ? field - NumberMargin - text.Width : Bounds.Width - field + NumberMargin;
             context.DrawText(text, new Point(x, y + ((lineHeight - text.Height) / 2)));
         }
     }

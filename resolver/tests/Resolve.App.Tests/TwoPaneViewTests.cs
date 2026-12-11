@@ -316,6 +316,54 @@ public class TwoPaneViewTests
     }
 
     [AvaloniaFact]
+    public void ChangedNumbersUseEachSidesOwnRange()
+    {
+        var rightLines = LinesOf(Lines(10)).ToList();
+        rightLines.InsertRange(5, ["new a", "new b"]);
+        var right = string.Concat(rightLines.Select(line => line + "\n"));
+        var (_, view) = Host(Show(Lines(10), right, new WindowHunk(5, 0, 6, 2, [HunkAction.Stage])));
+
+        var numbers = view.Band.Numbers().ToList();
+
+        Assert.DoesNotContain(numbers, number => number.Left && number.Changed);
+        Assert.Equal([6, 7], numbers.Where(number => !number.Left && number.Changed).Select(number => number.Line));
+    }
+
+    [AvaloniaFact]
+    public void NotesDrawPlainNumbers()
+    {
+        var stale = Show(Lines(5), Lines(5).Replace("line 3", "LINE 3", StringComparison.Ordinal), new WindowHunk(10, 2, 10, 2, [HunkAction.Stage]));
+        var (_, view) = Host(stale);
+
+        var numbers = view.Band.Numbers().ToList();
+
+        Assert.NotNull(view.Note);
+        Assert.NotEmpty(numbers);
+        Assert.DoesNotContain(numbers, number => number.Changed);
+    }
+
+    [AvaloniaFact]
+    public void LongFilesShowWholeNumbers()
+    {
+        var (window, view) = Host(Show(Lines(100_000), Lines(100_000)));
+        var band = view.Band;
+        view.Left.ScrollTo(view.Left.LineToY(99_980));
+        window.UpdateLayout();
+
+        var numbers = band.Numbers().ToList();
+
+        Assert.Contains(numbers, number => number.Line == 100_000);
+        Assert.All(numbers, number => Assert.True(
+            BandCanvas.NumberWidth(number.Line) + (2 * BandCanvas.NumberMargin) <= band.NumberFieldWidth + 0.001,
+            $"{number.Line} does not fit"));
+        Assert.True(band.Bounds.Width >= (2 * band.NumberFieldWidth) + 16);
+
+        view.Load(Show(Lines(5), Lines(5)));
+        window.UpdateLayout();
+        Assert.True(band.NumberFieldWidth < 60);
+    }
+
+    [AvaloniaFact]
     public void ScrollingTheLeftFollowsOnTheRight()
     {
         // Ten lines are inserted after line 5 of 200.
