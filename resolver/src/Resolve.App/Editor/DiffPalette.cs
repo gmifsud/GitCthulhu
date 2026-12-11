@@ -29,17 +29,20 @@ internal static class DiffPalette
     private static readonly Color MethodCall = Color.Parse("#56A8F5");
 
     /// <summary>
-    /// The syntax colour for a highlighting definition's named colour, or null to keep the definition's own. Any name
-    /// containing "Keyword" (in any case, so "JavaScriptKeyWords" too) is a keyword.
+    /// The syntax colour for a highlighting colour's name, or null for none: the text then takes the editor's own
+    /// colour, because the definitions' other colours were chosen for a light background and do not read on this one.
+    /// Any name containing "Keyword" (in any case, so "JavaScriptKeyWords" too) is a keyword; any starting with
+    /// "Heading" (Markdown's) is drawn as one.
     /// </summary>
     internal static Color? SyntaxColourFor(string? name) => name switch
     {
         null => null,
-        "String" or "Char" => StringLiteral,
+        "String" or "Char" or "Character" or "Regex" => StringLiteral,
         "Comment" => Comment,
-        "Number" or "NumberLiteral" => Number,
+        "Number" or "NumberLiteral" or "Digits" => Number,
         "Preprocessor" => Preprocessor,
-        "MethodCall" => MethodCall,
+        "MethodCall" or "MethodName" => MethodCall,
+        _ when name.StartsWith("Heading", StringComparison.Ordinal) => Keyword,
         _ when name.Contains("Keyword", StringComparison.OrdinalIgnoreCase) => Keyword,
         _ => null,
     };

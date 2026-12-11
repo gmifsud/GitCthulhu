@@ -109,11 +109,7 @@ public sealed class AvaloniaEditSurface : IEditorSurface
         _editor.Background = DiffPalette.EditorBackground;
         _editor.Foreground = DiffPalette.Text;
         var definition = HighlightingFor(Path.GetExtension(path));
-        if (definition is not null)
-        {
-            Retune(definition);
-        }
-        _editor.SyntaxHighlighting = definition;
+        _editor.SyntaxHighlighting = definition is not null && Retune(definition) ? definition : null;
     }
 
     private static IHighlightingDefinition? HighlightingFor(string extension) => extension.ToUpperInvariant() switch
@@ -125,23 +121,66 @@ public sealed class AvaloniaEditSurface : IEditorSurface
         _ => HighlightingManager.Instance.GetDefinitionByExtension(extension),
     };
 
-    /// <summary>Recolours the definition's named colours that the palette names; the others keep their own.</summary>
-    private static void Retune(IHighlightingDefinition definition)
+    /// <summary>
+    /// Recolours every colour the definition can paint with (its named colours, and every colour its rule sets reach,
+    /// embedded languages' included) for the dark background: the palette's colour where its name has one, otherwise
+    /// the text colour; never a background. Weight and style stay. False when the definition cannot load:
+    /// AvaloniaEdit 12.0.0's own TeX definition has no main rule set.
+    /// </summary>
+    private static bool Retune(IHighlightingDefinition definition)
     {
         lock (Retuned)
         {
-            if (!Retuned.Add(definition))
+            if (Retuned.Contains(definition))
             {
-                return;
+                return true;
             }
-            foreach (var colour in definition.NamedHighlightingColors)
+            List<HighlightingColor> colours;
+            try
             {
-                if (DiffPalette.SyntaxColourFor(colour.Name) is { } syntax)
-                {
-                    colour.Foreground = new SimpleHighlightingBrush(syntax);
-                }
+                colours = ColoursOf(definition);
+            }
+            catch (HighlightingDefinitionInvalidException)
+            {
+                return false;
+            }
+            foreach (var colour in colours)
+            {
+                colour.Foreground = DiffPalette.SyntaxColourFor(colour.Name) is { } syntax ? new SimpleHighlightingBrush(syntax) : null;
+                colour.Background = null;
+            }
+            Retuned.Add(definition);
+            return true;
+        }
+    }
+
+    /// <summary>The named colours, then every colour the rule sets reach; each rule set is walked once.</summary>
+    private static List<HighlightingColor> ColoursOf(IHighlightingDefinition definition)
+    {
+        var colours = new List<HighlightingColor>(definition.NamedHighlightingColors);
+        var seen = new HashSet<HighlightingRuleSet>(ReferenceEqualityComparer.Instance);
+        var pending = new Stack<HighlightingRuleSet>();
+        pending.Push(definition.MainRuleSet);
+        while (pending.TryPop(out var ruleSet))
+        {
+            if (ruleSet is null || !seen.Add(ruleSet))
+            {
+                continue;
+            }
+            foreach (var rule in ruleSet.Rules)
+            {
+                colours.Add(rule.Color);
+            }
+            foreach (var span in ruleSet.Spans)
+            {
+                colours.Add(span.SpanColor);
+                colours.Add(span.StartColor);
+                colours.Add(span.EndColor);
+                pending.Push(span.RuleSet);
             }
         }
+        colours.RemoveAll(colour => colour is null);
+        return colours;
     }
 
     /// <summary>Gives keyboard focus to the text area (the TextEditor itself is not focusable).</summary>

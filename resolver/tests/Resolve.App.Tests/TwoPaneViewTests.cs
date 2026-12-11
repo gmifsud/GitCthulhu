@@ -151,6 +151,83 @@ public class TwoPaneViewTests
         Assert.Equal(Color.Parse("#3A3D41"), WashOf(RegionTint.Removed));
     }
 
+    /// <summary>One file per built-in definition the diff look can pick, besides those the extension test names.</summary>
+    private static readonly string[] ColouredPaths =
+    [
+        "x.cs", "x.js", "x.ts", "x.html", "x.aspx", "x.boo", "x.atg", "x.css", "x.cpp", "x.java", "x.patch", "x.ps1",
+        "x.php", "x.py", "x.sql", "x.vb", "x.xml", "README.md", "x.json",
+    ];
+
+    /// <summary>Every colour a definition can paint with: its named colours and every colour its rule sets reach, embedded languages' included.</summary>
+    private static List<AvaloniaEdit.Highlighting.HighlightingColor> ColoursOf(AvaloniaEdit.Highlighting.IHighlightingDefinition definition)
+    {
+        var colours = new List<AvaloniaEdit.Highlighting.HighlightingColor>(definition.NamedHighlightingColors);
+        var seen = new HashSet<AvaloniaEdit.Highlighting.HighlightingRuleSet>(ReferenceEqualityComparer.Instance);
+        var pending = new Stack<AvaloniaEdit.Highlighting.HighlightingRuleSet>([definition.MainRuleSet]);
+        while (pending.TryPop(out var ruleSet))
+        {
+            if (ruleSet is null || !seen.Add(ruleSet))
+            {
+                continue;
+            }
+            colours.AddRange(ruleSet.Rules.Select(rule => rule.Color));
+            foreach (var span in ruleSet.Spans)
+            {
+                colours.AddRange([span.SpanColor, span.StartColor, span.EndColor]);
+                pending.Push(span.RuleSet);
+            }
+        }
+        return [.. colours.Where(colour => colour is not null)];
+    }
+
+    [AvaloniaFact]
+    public void EverySyntaxColourReadsOnTheDiffBackground()
+    {
+        Color[] palette =
+        [
+            Color.Parse("#CF8E6D"), Color.Parse("#6AAB73"), Color.Parse("#7A7E85"),
+            Color.Parse("#2AACB8"), Color.Parse("#B3AE60"), Color.Parse("#56A8F5"),
+        ];
+        var surface = new AvaloniaEditSurface("", readOnly: true, "\n");
+        var definitions = new List<AvaloniaEdit.Highlighting.IHighlightingDefinition>();
+        foreach (var path in ColouredPaths)
+        {
+            surface.UseDiffLook(path);
+            Assert.NotNull(surface.SyntaxHighlighting);
+            definitions.Add(surface.SyntaxHighlighting);
+        }
+        Assert.Superset(
+            new HashSet<string> { "MarkDown", "XML", "C#", "JavaScript", "Json" },
+            definitions.Select(definition => definition.Name).ToHashSet());
+
+        foreach (var definition in definitions)
+        {
+            Assert.All(ColoursOf(definition), colour =>
+            {
+                Assert.True(
+                    colour.Foreground is null || palette.Contains(((ISolidColorBrush)colour.Foreground.GetBrush(null!)).Color),
+                    $"{definition.Name} {colour.Name}: {colour.Foreground}");
+                Assert.True(colour.Background is null, $"{definition.Name} {colour.Name} keeps a background");
+            });
+        }
+
+        var highlighting = AvaloniaEdit.Highlighting.HighlightingManager.Instance;
+        Assert.Null(highlighting.GetDefinition("C#").GetNamedColor("StringInterpolation").Foreground);
+        Assert.Null(highlighting.GetDefinition("C#").GetNamedColor("Visibility").Foreground);
+        Assert.Equal(
+            Color.Parse("#2AACB8"),
+            ((ISolidColorBrush)highlighting.GetDefinition("JavaScript").GetNamedColor("Digits").Foreground.GetBrush(null!)).Color);
+        Assert.Equal(
+            Color.Parse("#CF8E6D"),
+            ((ISolidColorBrush)highlighting.GetDefinition("MarkDown").GetNamedColor("Heading").Foreground.GetBrush(null!)).Color);
+        Assert.Null(highlighting.GetDefinition("MarkDown").GetNamedColor("BlockQuote").Foreground);
+        Assert.Null(highlighting.GetDefinition("MarkDown").GetNamedColor("LineBreak").Background);
+
+        // AvaloniaEdit 12.0.0's own TeX definition cannot load (it has no main rule set): such a file is shown uncoloured.
+        surface.UseDiffLook("x.tex");
+        Assert.Null(surface.SyntaxHighlighting);
+    }
+
     [AvaloniaFact]
     public void ACsFileIsColouredAndAnUnknownOneIsNot()
     {
