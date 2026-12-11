@@ -20,6 +20,10 @@ internal static class DiffPalette
     internal static readonly IBrush AddedWord = Brush("#3E6B4B");
     internal static readonly IBrush ChangedWord = Brush("#3D5A8A");
     internal static readonly IBrush RemovedWord = Brush("#55595F");
+    // The change-mark bar's marks: the line washes are too dark to see at two pixels on the editor background.
+    internal static readonly IBrush AddedMark = Brush("#5FB865");
+    internal static readonly IBrush ChangedMark = Brush("#5A8DD6");
+    internal static readonly IBrush RemovedMark = Brush("#868A91");
 
     private static readonly Color Keyword = Color.Parse("#CF8E6D");
     private static readonly Color StringLiteral = Color.Parse("#6AAB73");

@@ -302,6 +302,25 @@ public sealed class DiffWindowTests
     }
 
     [AvaloniaFact]
+    public void NoDifferenceCountWhileANoteShows()
+    {
+        using var output = new StringWriter();
+        // The hunk runs past the end of both texts: they changed after the diff was taken.
+        var (window, input) = Showing(output, null, ShowLine(hunks: [Hunk(10, 2, 10, 2, StageOnly)]));
+        using (input)
+        {
+            Assert.NotNull(window.View!.Note);
+            Assert.Equal(string.Empty, window.DifferencesText.Text);
+
+            input.Feed(ShowLine(seq: 8));
+            Pump(() => window.DifferencesText.Text == "1 difference");
+
+            Assert.Null(window.View.Note);
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
     public void ToolbarArrowsWalkHunksAndFiles()
     {
         using var output = new StringWriter();

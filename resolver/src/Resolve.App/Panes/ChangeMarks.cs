@@ -45,7 +45,7 @@ internal sealed class ChangeMarks : Control
     }
 
     /// <summary>
-    /// Takes the display diff's runs and the right pane's line count. Each non-Equal run is marked at its right-side
+    /// Takes the display diff's runs and the right text's line count as git counts it. Each non-Equal run is marked at its right-side
     /// lines; a Removed run, which has none, at the line it sits before.
     /// </summary>
     internal void Set(IReadOnlyList<Run> runs, int lineCount)
@@ -85,6 +85,15 @@ internal sealed class ChangeMarks : Control
         }
     }
 
+    /// <summary>A mark's colour: a brighter shade of its line tint, so a 2-px mark shows on the editor background.</summary>
+    internal static IBrush MarkFor(RegionTint tint) => tint switch
+    {
+        RegionTint.Added => DiffPalette.AddedMark,
+        RegionTint.Changed => DiffPalette.ChangedMark,
+        RegionTint.Removed => DiffPalette.RemovedMark,
+        _ => throw new ArgumentOutOfRangeException(nameof(tint), tint, "Not a diff tint."),
+    };
+
     protected override void OnSizeChanged(SizeChangedEventArgs e)
     {
         base.OnSizeChanged(e);
@@ -98,7 +107,7 @@ internal sealed class ChangeMarks : Control
         context.FillRectangle(DiffPalette.EditorBackground, new Rect(Bounds.Size));
         foreach (var (top, height, tint) in Marks)
         {
-            context.FillRectangle(RegionBackground.WashFor(tint), new Rect(0, top, Bounds.Width, height));
+            context.FillRectangle(MarkFor(tint), new Rect(0, top, Bounds.Width, height));
         }
     }
 

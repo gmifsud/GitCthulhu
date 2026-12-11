@@ -567,6 +567,28 @@ public class TwoPaneViewTests
     }
 
     [AvaloniaFact]
+    public void AWholeFileChangeFillsTheBar()
+    {
+        // Git counts one line in "a\n"; the editor also shows the empty line after it, which is not part of the file.
+        var (_, view) = Host(Show("a\n", "b\n", new WindowHunk(1, 1, 1, 1, [HunkAction.Stage])));
+
+        var mark = Assert.Single(view.ChangeMarks.Marks);
+
+        Assert.Equal(0, mark.Top, 3);
+        Assert.Equal(view.ChangeMarks.Bounds.Height, mark.Height, 3);
+    }
+
+    [Fact]
+    public void MarksAreBrightOnTheDarkBackground()
+    {
+        static Color MarkOf(RegionTint tint) => ((ISolidColorBrush)ChangeMarks.MarkFor(tint)).Color;
+
+        Assert.Equal(Color.Parse("#5FB865"), MarkOf(RegionTint.Added));
+        Assert.Equal(Color.Parse("#5A8DD6"), MarkOf(RegionTint.Changed));
+        Assert.Equal(Color.Parse("#868A91"), MarkOf(RegionTint.Removed));
+    }
+
+    [AvaloniaFact]
     public void ClickingAMarkScrolls()
     {
         var right = Lines(200).Replace("line 150\n", "LINE 150\n", StringComparison.Ordinal);

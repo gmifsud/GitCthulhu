@@ -166,7 +166,8 @@ public sealed class DiffWindow : Window
     {
         var view = _show is not null && View is { IsVisible: true } shown ? shown : null;
         var differences = view?.DifferenceCount ?? 0;
-        DifferencesText.Text = view is null ? string.Empty : differences == 1 ? "1 difference" : $"{differences} differences";
+        // Under a note the panes are not aligned, so there is no count to give: the status line says why.
+        DifferencesText.Text = view is null || view.Note is not null ? string.Empty : differences == 1 ? "1 difference" : $"{differences} differences";
         PreviousChangeButton.IsEnabled = NextChangeButton.IsEnabled = view is { HunkCount: > 0 };
 
         var files = _show?.Files ?? [];

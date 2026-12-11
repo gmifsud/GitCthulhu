@@ -248,7 +248,8 @@ public sealed class TwoPaneView : Grid
         }
         Runs = runs;
         DifferenceCount = runs.Count(run => run.Kind != RunKind.Equal);
-        ChangeMarks.Set(runs, _right.LineCount);
+        // Git's count, as the map's: the editor also counts the empty line after a final newline.
+        ChangeMarks.Set(runs, LineMap.LineCount(show.RightText));
 
         List<Decoration> left = [], right = [];
         List<BandBlock> bands = [];
