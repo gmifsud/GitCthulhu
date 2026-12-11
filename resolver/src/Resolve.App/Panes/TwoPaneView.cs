@@ -11,8 +11,9 @@ using Resolve.Core.Resolution;
 namespace Resolve.App.Panes;
 
 /// <summary>
-/// LEFT | band | RIGHT, both read-only: one file's diff as GitCthulhu sent it, aligned by its hunks. Each hunk is tinted
-/// in both panes and joined by a band, the panes scroll together through a <see cref="LineMap"/>, and a thin strip of
+/// LEFT | band | RIGHT, both read-only: one file's diff as GitCthulhu sent it, aligned by its hunks. Within each hunk the
+/// display diff tints only the lines that differ (added, changed, removed) and their changed words, and joins each
+/// such run by a band; the panes scroll together through a <see cref="LineMap"/> of the hunks, and a thin strip of
 /// buttons sits at each hunk's first line on the right. When the texts and the hunks disagree the texts are shown
 /// plain, unaligned and without actions, and <see cref="Note"/> says why.
 /// </summary>
@@ -45,6 +46,8 @@ public sealed class TwoPaneView : Grid
         ArgumentNullException.ThrowIfNull(show);
         _left = new AvaloniaEditSurface(show.LeftText, readOnly: true, NewLineOf(show.LeftText));
         _right = new AvaloniaEditSurface(show.RightText, readOnly: true, NewLineOf(show.RightText));
+        _left.UseDiffLook(show.Path);
+        _right.UseDiffLook(show.Path);
         Band = new BandCanvas(_left, _right, sideIsLeft: true) { MinWidth = 12 };
 
         ColumnDefinitions = new ColumnDefinitions("*,Auto,0.08*,Auto,*");
@@ -71,6 +74,9 @@ public sealed class TwoPaneView : Grid
 
     internal BandCanvas Band { get; }
 
+    /// <summary>The display diff's line runs on show, hunk by hunk, Equal runs included: none while <see cref="Note"/> is set.</summary>
+    internal IReadOnlyList<Run> Runs { get; private set; } = [];
+
     /// <summary>Raised with the hunk's index and the action when one of a hunk's buttons is pressed.</summary>
     public event Action<int, HunkAction>? HunkRequested;
 
@@ -80,6 +86,8 @@ public sealed class TwoPaneView : Grid
         ArgumentNullException.ThrowIfNull(show);
         _left.Resync(show.LeftText);
         _right.Resync(show.RightText);
+        _left.UseDiffLook(show.Path);
+        _right.UseDiffLook(show.Path);
         Align(show);
     }
 
@@ -185,21 +193,56 @@ public sealed class TwoPaneView : Grid
         }
         _rightLastLine = show.RightText.AsSpan().Count('\n');
 
+        List<Run> runs = [];
+        List<WordSpan> oldWords = [], newWords = [];
+        foreach (var (side, result) in _blocks)
+        {
+            var view = DisplayDiff.Of(LinesOf(_left, side), side.Start, LinesOf(_right, result), result.Start);
+            if (view.Runs.All(run => run.Kind == RunKind.Equal))
+            {
+                // Git saw a difference the display diff cannot: only a line ending, or the final newline. Tint it whole.
+                runs.Add(new Run(side, result, RunKind.Changed));
+            }
+            else
+            {
+                runs.AddRange(view.Runs);
+                oldWords.AddRange(view.OldWords);
+                newWords.AddRange(view.NewWords);
+            }
+        }
+        Runs = runs;
+
         List<Decoration> left = [], right = [];
         List<BandBlock> bands = [];
-        for (var index = 0; index < _blocks.Length; index++)
+        foreach (var run in runs)
         {
-            var (side, result) = _blocks[index];
-            var tint = TintOf(show.Hunks[index]);
-            left.Add(new Decoration(side.Start, side.End, tint));
-            right.Add(new Decoration(result.Start, result.End, tint));
-            bands.Add(new BandBlock(side, result, tint));
+            if (TintOf(run.Kind) is not { } tint)
+            {
+                continue;
+            }
+            // An empty side (an Added run's left, a Removed run's right) draws nothing in its pane.
+            left.Add(new Decoration(run.Old.Start, run.Old.End, tint));
+            right.Add(new Decoration(run.New.Start, run.New.End, tint));
+            bands.Add(new BandBlock(run.Old, run.New, tint));
         }
         _left.SetDecorations(left);
         _right.SetDecorations(right);
+        _left.SetWords(oldWords, DiffPalette.ChangedWord);
+        _right.SetWords(newWords, DiffPalette.ChangedWord);
         Band.SetBlocks(bands);
         BuildStrip(_map is null ? [] : show.Hunks);
         OnScrolled(_left);
+    }
+
+    /// <summary>The lines of <paramref name="range"/> as the pane shows them, without their line breaks.</summary>
+    private static string[] LinesOf(AvaloniaEditSurface surface, LineRange range)
+    {
+        var lines = new string[range.End - range.Start];
+        for (var index = 0; index < lines.Length; index++)
+        {
+            lines[index] = surface.LineText(range.Start + index);
+        }
+        return lines;
     }
 
     private void Unalign(string note)
@@ -213,11 +256,12 @@ public sealed class TwoPaneView : Grid
     private static bool BreaksAgree(AvaloniaEditSurface surface, string text) =>
         surface.LineCount - 1 == text.AsSpan().Count('\n');
 
-    private static RegionTint TintOf(WindowHunk hunk) => (hunk.OldLines > 0, hunk.NewLines > 0) switch
+    private static RegionTint? TintOf(RunKind kind) => kind switch
     {
-        (true, false) => RegionTint.FromLeft,
-        (false, true) => RegionTint.FromRight,
-        _ => RegionTint.Both,
+        RunKind.Removed => RegionTint.Removed,
+        RunKind.Added => RegionTint.Added,
+        RunKind.Changed => RegionTint.Changed,
+        _ => null,
     };
 
     /// <summary>Where a hunk sits in the right pane: its first line, kept on the pane's last line for a deletion at the end.</summary>

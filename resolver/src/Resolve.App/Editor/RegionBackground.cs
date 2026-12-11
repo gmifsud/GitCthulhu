@@ -6,8 +6,9 @@ using AvaloniaEdit.Rendering;
 namespace Resolve.App.Editor;
 
 /// <summary>
-/// Paints region tints for the visible lines only (ADR 0007: O(visible)). Each tint is a full-line wash plus a
-/// 3-px left-edge glyph whose pattern is unique to the tint, so state is never carried by colour alone.
+/// Paints region tints for the visible lines only (ADR 0007: O(visible)). Each merge tint is a full-line wash plus a
+/// 3-px left-edge glyph whose pattern is unique to the tint, so state is never carried by colour alone; the diff
+/// window's tints are the wash alone.
 /// Brushes are created once and immutable (spike S1 finding 5).
 /// </summary>
 internal sealed class RegionBackground : IBackgroundRenderer
@@ -23,6 +24,9 @@ internal sealed class RegionBackground : IBackgroundRenderer
         new ImmutableSolidColorBrush(Color.FromArgb(50, 168, 85, 247)),  // Both
         new ImmutableSolidColorBrush(Color.FromArgb(60, 245, 158, 11)),  // Manual
         new ImmutableSolidColorBrush(Color.FromArgb(30, 148, 163, 184)), // Applied
+        DiffPalette.AddedLine,
+        DiffPalette.ChangedLine,
+        DiffPalette.RemovedLine,
     ];
 
     private static readonly IBrush[] Inks =
@@ -33,6 +37,10 @@ internal sealed class RegionBackground : IBackgroundRenderer
         new ImmutableSolidColorBrush(Color.FromRgb(168, 85, 247)),
         new ImmutableSolidColorBrush(Color.FromRgb(245, 158, 11)),
         new ImmutableSolidColorBrush(Color.FromRgb(148, 163, 184)),
+        // The diff tints' bands are outlined in their own fill colour: no visible edge, as in JetBrains.
+        DiffPalette.AddedLine,
+        DiffPalette.ChangedLine,
+        DiffPalette.RemovedLine,
     ];
 
     private Decoration[] _decorations = [];
@@ -113,6 +121,8 @@ internal sealed class RegionBackground : IBackgroundRenderer
                         context.FillRectangle(ink, new Rect(d, top + y + d, 1, 1));
                     }
                 }
+                break;
+            case RegionTint.Added or RegionTint.Changed or RegionTint.Removed: // the diff window's tints: no glyph
                 break;
             default: // Applied: thin bar
                 context.FillRectangle(ink, new Rect(0, top, 1, height));

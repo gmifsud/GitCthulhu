@@ -1,0 +1,48 @@
+using Avalonia.Media;
+using Avalonia.Media.Immutable;
+
+namespace Resolve.App.Editor;
+
+/// <summary>
+/// The diff window's JetBrains-like dark colours. Only the diff window uses them: the merge window keeps its own look.
+/// Brushes are created once and immutable (spike S1 finding 5).
+/// </summary>
+internal static class DiffPalette
+{
+    internal static readonly IBrush EditorBackground = Brush("#1E1F22");
+    internal static readonly IBrush Gutter = Brush("#2B2D30");
+    internal static readonly IBrush Text = Brush("#BCBEC4");
+    internal static readonly IBrush LineNumber = Brush("#4B5059");
+    internal static readonly IBrush ChangedLineNumber = Brush("#A1A3AB");
+    internal static readonly IBrush AddedLine = Brush("#294436");
+    internal static readonly IBrush ChangedLine = Brush("#2A3A55");
+    internal static readonly IBrush RemovedLine = Brush("#3A3D41");
+    internal static readonly IBrush AddedWord = Brush("#3E6B4B");
+    internal static readonly IBrush ChangedWord = Brush("#3D5A8A");
+    internal static readonly IBrush RemovedWord = Brush("#55595F");
+
+    private static readonly Color Keyword = Color.Parse("#CF8E6D");
+    private static readonly Color StringLiteral = Color.Parse("#6AAB73");
+    private static readonly Color Comment = Color.Parse("#7A7E85");
+    private static readonly Color Number = Color.Parse("#2AACB8");
+    private static readonly Color Preprocessor = Color.Parse("#B3AE60");
+    private static readonly Color MethodCall = Color.Parse("#56A8F5");
+
+    /// <summary>
+    /// The syntax colour for a highlighting definition's named colour, or null to keep the definition's own. Any name
+    /// containing "Keyword" (in any case, so "JavaScriptKeyWords" too) is a keyword.
+    /// </summary>
+    internal static Color? SyntaxColourFor(string? name) => name switch
+    {
+        null => null,
+        "String" or "Char" => StringLiteral,
+        "Comment" => Comment,
+        "Number" or "NumberLiteral" => Number,
+        "Preprocessor" => Preprocessor,
+        "MethodCall" => MethodCall,
+        _ when name.Contains("Keyword", StringComparison.OrdinalIgnoreCase) => Keyword,
+        _ => null,
+    };
+
+    private static ImmutableSolidColorBrush Brush(string colour) => new(Color.Parse(colour));
+}

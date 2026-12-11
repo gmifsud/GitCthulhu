@@ -1,8 +1,10 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
+using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Resolve.App.Editor;
@@ -50,8 +52,14 @@ public class TwoPaneViewTests
             new WindowHunk(7, 0, 7, 1, [HunkAction.Stage]));
     }
 
+    /// <summary>Ten lines; line 5 is "LINE five" on the right, in one hunk with three lines of context either side.</summary>
+    private static ToWindow.Show OneChangedLineInContext() =>
+        Show(Lines(10), Lines(10).Replace("line 5\n", "LINE five\n", StringComparison.Ordinal), new WindowHunk(2, 7, 2, 7, [HunkAction.Stage]));
+
+    private static string[] LinesOf(string text) => text.Split('\n')[..^1];
+
     [AvaloniaFact]
-    public void TwoHunksMakeTwoBandsAndDecorations()
+    public void AddedAndRemovedLinesTakeTheirTints()
     {
         var (_, view) = Host(RemovedAndAdded());
         var left = (AvaloniaEditSurface)view.Left;
@@ -60,17 +68,116 @@ public class TwoPaneViewTests
         Assert.Null(view.Note);
         Assert.Equal(
             [
-                new BandBlock(new(2, 3), new(2, 2), RegionTint.FromLeft),
-                new BandBlock(new(7, 7), new(6, 7), RegionTint.FromRight),
+                new BandBlock(new(2, 3), new(2, 2), RegionTint.Removed),
+                new BandBlock(new(7, 7), new(6, 7), RegionTint.Added),
             ],
             view.Band.Blocks);
-        Assert.Equal(RegionTint.FromLeft, left.TintAt(2));
+        Assert.Equal(RegionTint.Removed, left.TintAt(2));
         Assert.Null(left.TintAt(1));
         Assert.Null(left.TintAt(3));
         Assert.Null(left.TintAt(7));
-        Assert.Equal(RegionTint.FromRight, right.TintAt(6));
+        Assert.Equal(RegionTint.Added, right.TintAt(6));
         Assert.Null(right.TintAt(2));
         Assert.Null(right.TintAt(7));
+        Assert.Empty(left.Words);
+        Assert.Empty(right.Words);
+    }
+
+    [AvaloniaFact]
+    public void OnlyChangedLinesAreTinted()
+    {
+        var (_, view) = Host(OneChangedLineInContext());
+
+        foreach (var surface in new[] { (AvaloniaEditSurface)view.Left, (AvaloniaEditSurface)view.Right })
+        {
+            Assert.All([1, 2, 3, 5, 6, 7], line => Assert.Null(surface.TintAt(line)));
+            Assert.Equal(RegionTint.Changed, surface.TintAt(4));
+        }
+        Assert.Equal([new BandBlock(new(4, 5), new(4, 5), RegionTint.Changed)], view.Band.Blocks);
+        Assert.Equal([new Run(new(4, 5), new(4, 5), RunKind.Changed)], view.Runs.Where(run => run.Kind != RunKind.Equal));
+    }
+
+    [AvaloniaFact]
+    public void ChangedWordsAreTinted()
+    {
+        var show = OneChangedLineInContext();
+        var expected = DisplayDiff.Of(LinesOf(show.LeftText)[1..8], 1, LinesOf(show.RightText)[1..8], 1);
+
+        var (_, view) = Host(show);
+
+        // The two sides' spans differ ("5" against "five"), so swapping them would show.
+        Assert.NotEqual(expected.OldWords, expected.NewWords);
+        Assert.Equal(expected.OldWords,((AvaloniaEditSurface)view.Left).Words);
+        Assert.Equal(expected.NewWords, ((AvaloniaEditSurface)view.Right).Words);
+    }
+
+    [AvaloniaFact]
+    public void BandsFollowRunsNotHunks()
+    {
+        // One hunk: line 3 changes, line 4 is context, "new" is added before line 5.
+        var right = "line 1\nline 2\nLINE 3\nline 4\nnew\nline 5\nline 6\n";
+        var (_, view) = Host(Show(Lines(6), right, new WindowHunk(3, 3, 3, 4, [HunkAction.Stage])));
+
+        Assert.Equal(
+            [
+                new BandBlock(new(2, 3), new(2, 3), RegionTint.Changed),
+                new BandBlock(new(4, 4), new(4, 5), RegionTint.Added),
+            ],
+            view.Band.Blocks);
+        Assert.Null(((AvaloniaEditSurface)view.Right).TintAt(3));
+        Assert.Equal(RegionTint.Added, ((AvaloniaEditSurface)view.Right).TintAt(4));
+    }
+
+    [Fact]
+    public void MergeTintsKeepTheirColours()
+    {
+        static Color WashOf(RegionTint tint) => ((ISolidColorBrush)RegionBackground.WashFor(tint)).Color;
+        static Color InkOf(RegionTint tint) => ((ISolidColorBrush)RegionBackground.InkFor(tint)).Color;
+
+        Assert.Equal(Color.FromArgb(80, 239, 68, 68), WashOf(RegionTint.Unresolved));
+        Assert.Equal(Color.FromArgb(60, 59, 130, 246), WashOf(RegionTint.FromLeft));
+        Assert.Equal(Color.FromArgb(60, 34, 197, 94), WashOf(RegionTint.FromRight));
+        Assert.Equal(Color.FromArgb(50, 168, 85, 247), WashOf(RegionTint.Both));
+        Assert.Equal(Color.FromArgb(60, 245, 158, 11), WashOf(RegionTint.Manual));
+        Assert.Equal(Color.FromArgb(30, 148, 163, 184), WashOf(RegionTint.Applied));
+        Assert.Equal(Color.FromRgb(239, 68, 68), InkOf(RegionTint.Unresolved));
+        Assert.Equal(Color.FromRgb(59, 130, 246), InkOf(RegionTint.FromLeft));
+        Assert.Equal(Color.FromRgb(34, 197, 94), InkOf(RegionTint.FromRight));
+        Assert.Equal(Color.FromRgb(168, 85, 247), InkOf(RegionTint.Both));
+        Assert.Equal(Color.FromRgb(245, 158, 11), InkOf(RegionTint.Manual));
+        Assert.Equal(Color.FromRgb(148, 163, 184), InkOf(RegionTint.Applied));
+        Assert.Equal(Color.Parse("#294436"), WashOf(RegionTint.Added));
+        Assert.Equal(Color.Parse("#2A3A55"), WashOf(RegionTint.Changed));
+        Assert.Equal(Color.Parse("#3A3D41"), WashOf(RegionTint.Removed));
+    }
+
+    [AvaloniaFact]
+    public void ACsFileIsColouredAndAnUnknownOneIsNot()
+    {
+        var show = OneChangedLineInContext();
+        var (window, view) = Host(show with { Path = "src/x.cs" });
+        var left = (AvaloniaEditSurface)view.Left;
+        var right = (AvaloniaEditSurface)view.Right;
+        static Color ColourOf(AvaloniaEdit.Highlighting.IHighlightingDefinition definition, string name) =>
+            ((ISolidColorBrush)definition.GetNamedColor(name).Foreground.GetBrush(null!)).Color;
+
+        Assert.Equal("C#", left.SyntaxHighlighting?.Name);
+        Assert.Equal("C#", right.SyntaxHighlighting?.Name);
+        Assert.Equal(Color.Parse("#CF8E6D"), ColourOf(right.SyntaxHighlighting!, "Keywords"));
+        Assert.Equal(Color.Parse("#7A7E85"), ColourOf(right.SyntaxHighlighting!, "Comment"));
+        Assert.Equal(Color.Parse("#1E1F22"), ((ISolidColorBrush)((TemplatedControl)right.View).Background!).Color);
+        Assert.Equal(Color.Parse("#BCBEC4"), ((ISolidColorBrush)((TemplatedControl)right.View).Foreground!).Color);
+
+        view.Load(show with { Path = "x.unknownext" });
+        window.UpdateLayout();
+        Assert.Null(left.SyntaxHighlighting);
+        Assert.Null(right.SyntaxHighlighting);
+
+        view.Load(show with { Path = "x.ts" });
+        Assert.Equal("JavaScript", right.SyntaxHighlighting?.Name);
+
+        view.Load(show with { Path = "README.md" });
+        Assert.Equal("MarkDown", right.SyntaxHighlighting?.Name);
     }
 
     [AvaloniaFact]
@@ -117,6 +224,9 @@ public class TwoPaneViewTests
             Assert.Null(((AvaloniaEditSurface)view.Left).TintAt(line));
             Assert.Null(((AvaloniaEditSurface)view.Right).TintAt(line));
         });
+        Assert.Empty(((AvaloniaEditSurface)view.Left).Words);
+        Assert.Empty(((AvaloniaEditSurface)view.Right).Words);
+        Assert.Empty(view.Runs);
         Assert.Empty(VisibleButtons(view));
         Assert.Equal(-1, view.HunkAt(2));
         view.GoToHunk(0);
@@ -128,7 +238,8 @@ public class TwoPaneViewTests
 
         Assert.Null(view.Note);
         Assert.Single(view.Band.Blocks);
-        Assert.Equal(RegionTint.Both, ((AvaloniaEditSurface)view.Right).TintAt(2));
+        Assert.Equal(RegionTint.Changed, ((AvaloniaEditSurface)view.Right).TintAt(2));
+        Assert.NotEmpty(((AvaloniaEditSurface)view.Right).Words);
         Assert.Equal(0, view.HunkAt(2));
     }
 
@@ -148,6 +259,9 @@ public class TwoPaneViewTests
             Assert.Null(((AvaloniaEditSurface)view.Left).TintAt(line));
             Assert.Null(((AvaloniaEditSurface)view.Right).TintAt(line));
         });
+        Assert.Empty(((AvaloniaEditSurface)view.Left).Words);
+        Assert.Empty(((AvaloniaEditSurface)view.Right).Words);
+        Assert.Empty(view.Runs);
         Assert.All(Enumerable.Range(0, 4), line => Assert.Equal(-1, view.HunkAt(line)));
         view.GoToHunk(0);
         Assert.Equal(0, view.Right.CaretLine);
@@ -178,13 +292,14 @@ public class TwoPaneViewTests
         Assert.Null(view.Note);
         Assert.Equal(left, ((AvaloniaEditSurface)view.Left).Text);
         Assert.Equal(right, ((AvaloniaEditSurface)view.Right).Text);
+        // The last hunk differs only in its line ending, which the display diff does not see: it is tinted whole.
         Assert.Equal(
             [
-                new BandBlock(new(9, 10), new(9, 11), RegionTint.Both),
-                new BandBlock(new(59, 60), new(60, 61), RegionTint.Both),
+                new BandBlock(new(9, 10), new(9, 11), RegionTint.Changed),
+                new BandBlock(new(59, 60), new(60, 61), RegionTint.Changed),
             ],
             view.Band.Blocks);
-        Assert.Equal(RegionTint.Both, ((AvaloniaEditSurface)view.Right).TintAt(10));
+        Assert.Equal(RegionTint.Changed, ((AvaloniaEditSurface)view.Right).TintAt(10));
         Assert.Null(((AvaloniaEditSurface)view.Right).TintAt(11));
 
         view.Left.ScrollTo(view.Left.LineToY(20));

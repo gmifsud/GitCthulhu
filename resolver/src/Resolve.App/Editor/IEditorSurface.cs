@@ -3,8 +3,12 @@ using Resolve.Core.Resolution;
 
 namespace Resolve.App.Editor;
 
-/// <summary>How a region is tinted; each tint also draws its own left-edge glyph so colour is never the only signal.</summary>
-public enum RegionTint { Unresolved, FromLeft, FromRight, Both, Manual, Applied }
+/// <summary>
+/// How a region is tinted. The merge tints (up to <see cref="Applied"/>) also draw their own left-edge glyph so colour
+/// is never the only signal; the diff window's tints (<see cref="Added"/>, <see cref="Changed"/>, <see cref="Removed"/>)
+/// draw none, as JetBrains does. New tints go at the end: brush tables are indexed by the value.
+/// </summary>
+public enum RegionTint { Unresolved, FromLeft, FromRight, Both, Manual, Applied, Added, Changed, Removed }
 
 /// <summary>Lines [StartLine, EndLine): zero-based, end exclusive.</summary>
 public readonly record struct Decoration(int StartLine, int EndLine, RegionTint Tint);

@@ -6,8 +6,10 @@ using Avalonia.Media;
 using Avalonia.VisualTree;
 using AvaloniaEdit;
 using AvaloniaEdit.Document;
+using AvaloniaEdit.Highlighting;
 using AvaloniaEdit.Rendering;
 using AvaloniaEdit.Search;
+using Resolve.Core.DiffWindow;
 using Resolve.Core.Resolution;
 
 namespace Resolve.App.Editor;
@@ -18,9 +20,13 @@ namespace Resolve.App.Editor;
 /// </summary>
 public sealed class AvaloniaEditSurface : IEditorSurface
 {
+    /// <summary>Highlighting definitions are shared singletons: each is retuned to the diff palette once, ever.</summary>
+    private static readonly HashSet<IHighlightingDefinition> Retuned = [];
+
     private readonly TextEditor _editor;
     private readonly string _newLine;
     private readonly RegionBackground _background = new();
+    private readonly WordBackground _words = new();
     private ScrollViewer? _viewer;
     private double? _pendingOffset;
     private double _lastOffset;
@@ -45,6 +51,8 @@ public sealed class AvaloniaEditSurface : IEditorSurface
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
         };
         _editor.TextArea.TextView.BackgroundRenderers.Add(_background);
+        // After the line tints, so words are painted over them.
+        _editor.TextArea.TextView.BackgroundRenderers.Add(_words);
         document.UpdateStarted += OnUpdateStarted;
         document.Changed += OnDocumentChanged;
         document.UpdateFinished += OnUpdateFinished;
@@ -71,6 +79,70 @@ public sealed class AvaloniaEditSurface : IEditorSurface
     internal int LineCount => _editor.Document.LineCount;
 
     internal RegionTint? TintAt(int line) => _background.TintAt(line);
+
+    /// <summary>The changed words on show, sorted by line and column.</summary>
+    internal IReadOnlyList<WordSpan> Words => _words.Spans;
+
+    internal IHighlightingDefinition? SyntaxHighlighting => _editor.SyntaxHighlighting;
+
+    /// <summary>The text of the zero-based line, without its line break.</summary>
+    internal string LineText(int line)
+    {
+        var documentLine = _editor.Document.GetLineByNumber(line + 1);
+        return _editor.Document.GetText(documentLine.Offset, documentLine.Length);
+    }
+
+    /// <summary>Fills <paramref name="spans"/> with <paramref name="wash"/> over the line tints, replacing the words on show.</summary>
+    internal void SetWords(IReadOnlyList<WordSpan> spans, IBrush wash)
+    {
+        _words.Set(spans, wash);
+        _editor.TextArea.TextView.InvalidateLayer(KnownLayer.Background);
+    }
+
+    /// <summary>
+    /// The diff window's look: the dark palette, and syntax colouring chosen by <paramref name="path"/>'s extension
+    /// (none for an extension no definition claims). The merge window never calls this.
+    /// </summary>
+    internal void UseDiffLook(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        _editor.Background = DiffPalette.EditorBackground;
+        _editor.Foreground = DiffPalette.Text;
+        var definition = HighlightingFor(Path.GetExtension(path));
+        if (definition is not null)
+        {
+            Retune(definition);
+        }
+        _editor.SyntaxHighlighting = definition;
+    }
+
+    private static IHighlightingDefinition? HighlightingFor(string extension) => extension.ToUpperInvariant() switch
+    {
+        "" => null,
+        ".TS" or ".TSX" or ".JSX" or ".MJS" or ".CJS" => HighlightingManager.Instance.GetDefinition("JavaScript"),
+        // "MarkDownWithFontSize" claims .md too, and wins the lookup by extension.
+        ".MD" => HighlightingManager.Instance.GetDefinition("MarkDown"),
+        _ => HighlightingManager.Instance.GetDefinitionByExtension(extension),
+    };
+
+    /// <summary>Recolours the definition's named colours that the palette names; the others keep their own.</summary>
+    private static void Retune(IHighlightingDefinition definition)
+    {
+        lock (Retuned)
+        {
+            if (!Retuned.Add(definition))
+            {
+                return;
+            }
+            foreach (var colour in definition.NamedHighlightingColors)
+            {
+                if (DiffPalette.SyntaxColourFor(colour.Name) is { } syntax)
+                {
+                    colour.Foreground = new SimpleHighlightingBrush(syntax);
+                }
+            }
+        }
+    }
 
     /// <summary>Gives keyboard focus to the text area (the TextEditor itself is not focusable).</summary>
     public bool Focus() => _editor.TextArea.Focus();
