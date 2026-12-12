@@ -9,8 +9,8 @@ namespace Resolve.App.Shell;
 
 /// <summary>
 /// What the diff window remembers between runs: its size and place, the file list's width, the split, and the view's
-/// choices (<see cref="Mode"/>, <see cref="CollapseUnchanged"/> and <see cref="Wrap"/> are kept for the views that
-/// will use them). A JSON file of snake_case names; <see cref="Load"/> never fails, and takes each field on its own.
+/// choices (<see cref="Wrap"/> is kept for the view that will use it). A JSON file of snake_case names;
+/// <see cref="Load"/> never fails, and takes each field on its own.
 /// </summary>
 public sealed record DiffWindowState(
     double Width = 1200,
@@ -98,9 +98,10 @@ public sealed record DiffWindowState(
             var bytes = JsonSerializer.SerializeToUtf8Bytes(this, Options);
             _ = new AtomicFileWriter().Save(path, bytes, FileFingerprint.Capture(path), backupDirectory: null);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+#pragma warning disable CA1031 // Remembering the window is a convenience: whatever fails, nothing to report.
+        catch (Exception)
+#pragma warning restore CA1031
         {
-            // Remembering the window is a convenience: nothing to report.
         }
     }
 

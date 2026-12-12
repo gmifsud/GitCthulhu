@@ -26,6 +26,15 @@ public sealed class DiffWindowStateTests : IDisposable
     }
 
     [Fact]
+    public void SavingToAnImpossiblePathIsSilent()
+    {
+        // A null character is no path at all: the path APIs throw ArgumentException, not an IO error.
+        new DiffWindowState().Save(Path.Join(_directory, "bad\0name.json"));
+
+        Assert.Empty(Directory.EnumerateFileSystemEntries(_directory));
+    }
+
+    [Fact]
     public void ABadStateFileMeansDefaults()
     {
         var defaults = new DiffWindowState();

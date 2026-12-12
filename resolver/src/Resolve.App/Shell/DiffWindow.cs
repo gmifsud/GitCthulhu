@@ -19,9 +19,10 @@ namespace Resolve.App.Shell;
 
 /// <summary>
 /// The diff window GitCthulhu drives over stdin and stdout: a toolbar (step through the changes and the files, and
-/// their counts), a file list (with two files or more), the diff view (a header over each side, the rows, the change
-/// marks) or a placeholder, and a status line. It draws what it is told and sends back what the user asks for; it never
-/// runs git, and it never takes focus or comes to the front when a message arrives.
+/// their counts; unified or side by side; collapse unchanged lines), a file list (with two files or more), the diff
+/// view (a header over each side, or one over a single column; the rows; the change marks) or a placeholder, and a
+/// status line. It draws what it is told and sends back what the user asks for; it never runs git, and it never takes
+/// focus or comes to the front when a message arrives.
 /// </summary>
 public sealed class DiffWindow : Window
 {
@@ -60,6 +61,11 @@ public sealed class DiffWindow : Window
     private DiffWindowState _state;
     /// <summary>The file list's width, kept while the list hides.</summary>
     private double _fileListWidth;
+    /// <summary>The keys of the folds opened in <see cref="_foldsPath"/>: kept across a reload of it, cleared for another path.</summary>
+    private readonly HashSet<int> _expandedFolds = [];
+    private string? _foldsPath;
+    /// <summary>The colours of the diff on show, kept so a rebuild of its rows does not highlight it again.</summary>
+    private RowHighlighter? _colours;
 
     /// <param name="diagnostics">Where bad lines and broken pipes are reported; standard error when null.</param>
     /// <param name="clock">What times a status out; the system clock when null.</param>
@@ -84,6 +90,9 @@ public sealed class DiffWindow : Window
 
         Title = AppTitle;
         ShowActivated = false;
+        // No smaller than a size the state would keep: a saved size is always one it loads.
+        MinWidth = DiffWindowState.MinWidth;
+        MinHeight = DiffWindowState.MinHeight;
         ApplyPlace();
 
         FileList = new ListBox
@@ -152,6 +161,8 @@ public sealed class DiffWindow : Window
         NextFileButton = ToolbarButton("→", "Next file (F8)", () => StepFile(forward: true));
         FilesText = ToolbarText();
         DifferencesText = ToolbarText();
+        UnifiedButton = ToolbarToggle("Unified", "One column, old lines above new; off, side by side", _state.Mode == DiffMode.Unified);
+        CollapseButton = ToolbarToggle("Collapse unchanged", "Fold unchanged lines away from the changes", _state.CollapseUnchanged);
         var toolbar = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -167,6 +178,9 @@ public sealed class DiffWindow : Window
                 NextFileButton,
                 new Border { Width = Gap * 2 },
                 DifferencesText,
+                new Border { Width = Gap * 2 },
+                UnifiedButton,
+                CollapseButton,
             },
         };
         var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
@@ -226,6 +240,12 @@ public sealed class DiffWindow : Window
     /// <summary>How many differences the file on show has: "1 difference", "3 differences".</summary>
     internal TextBlock DifferencesText { get; }
 
+    /// <summary>Checked, one column with each change's old lines above its new ones; unchecked, side by side.</summary>
+    internal ToggleButton UnifiedButton { get; }
+
+    /// <summary>Checked, unchanged lines away from the changes fold into rows that open when clicked.</summary>
+    internal ToggleButton CollapseButton { get; }
+
     private void Place(Control control, int column, int row)
     {
         Grid.SetColumn(control, column);
@@ -254,6 +274,15 @@ public sealed class DiffWindow : Window
         return button;
     }
 
+    /// <summary>A toolbar toggle for a view choice: a change rebuilds the rows on show and is saved.</summary>
+    private ToggleButton ToolbarToggle(string label, string tip, bool isChecked)
+    {
+        var toggle = new ToggleButton { Content = label, Padding = new Thickness(8, 2), MinWidth = 0, IsChecked = isChecked };
+        ToolTip.SetTip(toggle, tip);
+        toggle.IsCheckedChanged += (_, _) => OnViewChoiceChanged();
+        return toggle;
+    }
+
     private static TextBlock ToolbarText() => new()
     {
         Foreground = DiffPalette.Text,
@@ -274,6 +303,10 @@ public sealed class DiffWindow : Window
         var index = _show is { } show ? files.Select(file => file.Path).ToList().IndexOf(show.Path) : -1;
         FilesText.Text = _show is null ? string.Empty : index < 0 ? $"{files.Count} files" : $"{index + 1}/{files.Count} files";
         PreviousFileButton.IsEnabled = NextFileButton.IsEnabled = files.Count >= 2;
+
+        // A file with one side is one column either way: the toggle keeps the choice it would apply.
+        CollapseButton.IsEnabled = view is not null;
+        UnifiedButton.IsEnabled = view is not null && Document is { LeftAbsent: false, RightAbsent: false };
     }
 
     // ---- GitCthulhu to the window ----
@@ -311,21 +344,85 @@ public sealed class DiffWindow : Window
         Title = $"{RepositoryFolder(show.Repository)} — {show.Path}";
         var document = DiffDocument.Create(show.LeftAbsent ? null : show.LeftText, show.RightAbsent ? null : show.RightText, show.Hunks);
         Document = document;
-        var rows = RowBuilder.Build(document, new ViewOptions(), new HashSet<int>());
-        var view = View ?? CreateView();
+        if (show.Path != _foldsPath)
+        {
+            _expandedFolds.Clear();
+            _foldsPath = show.Path;
+        }
+        _ = View ?? CreateView();
         _note = document.Note;
-        // A reload of the same file keeps its place: the view finds the top and current rows' lines in the new rows.
-        view.Show(document, rows, RowHighlighter.For(show.Path, document));
-        view.SetHunkActions(document.Note is null ? show.Hunks : []);
-        ChangeMarks!.Set(rows);
-        LeftHeader.Text = $"{show.LeftLabel}  {show.Path}";
-        RightHeader.Text = $"{show.RightLabel}  {show.Path}";
+        _colours = RowHighlighter.For(show.Path, document);
+        ShowRows();
         ShowView(true);
         PlaceholderText.IsVisible = false;
         ListFiles(show);
         UpdateStatus();
         UpdateToolbar();
         KeepKeysWorking();
+    }
+
+    /// <summary>
+    /// Builds the rows of the diff on show with the window's choices and open folds, and gives them to the view, with
+    /// the hunk actions, the change marks and the headers. A reload of the same file, a toggle or an opened fold keeps
+    /// the place: the view finds the top and current rows' lines in the new rows.
+    /// </summary>
+    private void ShowRows()
+    {
+        if (_show is not { } show || Document is not { } document || View is not { } view)
+        {
+            return;
+        }
+        var rows = RowBuilder.Build(document, new ViewOptions(_state.Mode, _state.CollapseUnchanged), _expandedFolds);
+        view.Show(document, rows, _colours);
+        view.SetHunkActions(document.Note is null ? show.Hunks : []);
+        ChangeMarks!.Set(rows);
+        SetHeaders(show, document, rows.Layout);
+    }
+
+    /// <summary>
+    /// Two columns: each side's label and the path over it. One column: one header, "left → right  path", or the
+    /// existing side's label alone for a file with one side; the right header hides.
+    /// </summary>
+    private void SetHeaders(ToWindow.Show show, DiffDocument document, RowLayout layout)
+    {
+        var oneColumn = layout == RowLayout.OneColumn;
+        var label = (document.LeftAbsent, document.RightAbsent) switch
+        {
+            (true, false) => show.RightLabel,
+            (false, true) => show.LeftLabel,
+            _ => $"{show.LeftLabel} → {show.RightLabel}",
+        };
+        LeftHeader.Text = oneColumn ? $"{label}  {show.Path}" : $"{show.LeftLabel}  {show.Path}";
+        RightHeader.Text = $"{show.RightLabel}  {show.Path}";
+        Grid.SetColumnSpan(LeftHeader, oneColumn ? 2 : 1);
+        RightHeader.IsVisible = !oneColumn;
+    }
+
+    /// <summary>A toggle changed: the choice is the window's, applied to the diff on show (if any) and saved.</summary>
+    private void OnViewChoiceChanged()
+    {
+        if (_closed)
+        {
+            return;
+        }
+        _state = _state with
+        {
+            Mode = UnifiedButton.IsChecked == true ? DiffMode.Unified : DiffMode.SideBySide,
+            CollapseUnchanged = CollapseButton.IsChecked == true,
+        };
+        ShowRows();
+        UpdateToolbar();
+        SaveState();
+        KeepKeysWorking();
+    }
+
+    /// <summary>A fold was clicked (or Entered): its lines show, and stay shown across reloads of this file.</summary>
+    private void OnFoldActivated(int key)
+    {
+        if (_expandedFolds.Add(key))
+        {
+            ShowRows();
+        }
     }
 
     private void OnPlaceholder(ToWindow.Placeholder placeholder)
@@ -348,6 +445,7 @@ public sealed class DiffWindow : Window
         var view = new DiffView { FontSize = _fontSize, Split = _state.Split };
         view.HunkRequested += (hunk, action) => _ = RequestAsync(hunk, action);
         view.FontSizeRequested += ChangeFontSize;
+        view.FoldActivated += OnFoldActivated;
         view.SplitChanged += _ => SaveState();
         // The extent, the viewport and the split all raise it: the left header stays as wide as the old side.
         view.ScrollInvalidated += (_, _) => PlaceHeaders();

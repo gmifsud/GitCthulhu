@@ -484,6 +484,8 @@ public sealed class DiffWindowTests
         var (window, input) = Showing(output, null, LongShow());
         using (input)
         {
+            window.CollapseButton.IsChecked = false;               // every line, so there is something to scroll
+            window.UpdateLayout();
             var view = window.View!;
             var scroller = (ScrollViewer)view.Parent!;
             var over = view.TranslatePoint(new Point(100, 100), window)!.Value;
@@ -761,6 +763,8 @@ public sealed class DiffWindowTests
         var (window, input) = Showing(output, null, before);
         using (input)
         {
+            window.CollapseButton.IsChecked = false;               // every line: row numbers follow line numbers
+            window.UpdateLayout();
             var view = window.View!;
             var scroller = (ScrollViewer)view.Parent!;
             scroller.Offset = new Vector(0, view.Rows.RowOfNewLine(300) * view.RowHeight);
@@ -781,6 +785,156 @@ public sealed class DiffWindowTests
             Assert.Equal(view.Rows.RowOfNewLine(310), view.CurrentRow);
             Assert.Equal(310, view.CurrentRow);
             window.Close();
+        }
+    }
+
+    /// <summary>Lines "line 1" to "line <paramref name="count"/>".</summary>
+    private static string Numbered(int count) => string.Concat(Enumerable.Range(1, count).Select(number => $"line {number}\n"));
+
+    /// <summary>A show of <paramref name="count"/> lines with line <paramref name="changed"/> (1-based) changed, one hunk.</summary>
+    private static string OneChangeIn(int count, int changed, long seq = 7, string path = "src/file.txt")
+    {
+        var left = Numbered(count);
+        var right = left.Replace($"\nline {changed}\n", $"\nLINE {changed}\n", StringComparison.Ordinal);
+        return ShowLine(seq: seq, path: path, left: left, right: right, hunks: [Hunk(changed, 1, changed, 1, StageOnly)]);
+    }
+
+    /// <summary>Presses and lets go at <paramref name="x"/> across the middle of the view's row <paramref name="row"/>.</summary>
+    private static void ClickRow(DiffWindow window, int row, double x = 20)
+    {
+        var view = window.View!;
+        var point = view.TranslatePoint(new Point(x, (row + 0.5) * view.RowHeight - ((ScrollViewer)view.Parent!).Offset.Y), window)!.Value;
+        window.MouseDown(point, MouseButton.Left);
+        window.MouseUp(point, MouseButton.Left);
+        Dispatcher.UIThread.RunJobs();
+    }
+
+    [AvaloniaFact]
+    public void ExpandedFoldsSurviveAReload()
+    {
+        using var output = new StringWriter();
+        // Line 50 of 100 changed: lines 1 to 46 and 54 to 100 fold (collapse is on by default).
+        var (window, input) = Showing(output, null, OneChangeIn(100, 50, path: "a.txt"));
+        using (input)
+        {
+            var view = window.View!;
+            Assert.Equal(9, view.Rows.Rows.Count);
+            Assert.Equal(0, Assert.IsType<DiffRow.Fold>(view.Rows.Rows[0]).Key);
+
+            ClickRow(window, 0);
+
+            Assert.Equal(54, view.Rows.Rows.Count);
+            Assert.Equal(10, view.Rows.RowOfNewLine(10));
+
+            // The same file again (a new seq, new texts): the fold stays open, the other stays shut.
+            input.Feed(OneChangeIn(100, 51, seq: 8, path: "a.txt"));
+            Pump(() => view.Rows.Rows.Count == 55);
+            Assert.All(view.Rows.Rows.Take(48), row => Assert.IsType<DiffRow.Line>(row));
+            Assert.IsType<DiffRow.Fold>(view.Rows.Rows[^1]);
+
+            // Another file forgets them, and coming back does not bring them back.
+            input.Feed(OneChangeIn(100, 50, seq: 9, path: "b.txt"));
+            Pump(() => view.Rows.Rows.Count == 9);
+            input.Feed(OneChangeIn(100, 50, seq: 10, path: "a.txt"));
+            Pump(() => window.Title?.EndsWith("a.txt", StringComparison.Ordinal) == true);
+            Assert.Equal(9, view.Rows.Rows.Count);
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void TogglingUnifiedKeepsTheCurrentLine()
+    {
+        using var output = new StringWriter();
+        using var temp = new TempState();
+        // Line 10 of 20 changed. Side by side and collapsed: a fold, 3 rows, the change, 3 rows, a fold.
+        var (window, input) = ShowingWithState(output, temp.Path, OneChangeIn(20, 10));
+        using (input)
+        {
+            var view = window.View!;
+            Assert.False(window.UnifiedButton.IsChecked);
+            Assert.True(window.CollapseButton.IsChecked);
+            Assert.True(window.UnifiedButton.IsEnabled);
+            view.GoToRow(view.Rows.RowOfNewLine(11));
+            Assert.Equal(6, view.CurrentRow);
+
+            window.UnifiedButton.IsChecked = true;
+
+            Assert.Equal(RowLayout.OneColumn, view.Rows.Layout);
+            Assert.Equal(7, view.CurrentRow);                                  // one row lower: the change takes two
+            Assert.Equal(view.Rows.RowOfNewLine(11), view.CurrentRow);
+            Assert.Equal(DiffMode.Unified, DiffWindowState.Load(temp.Path).Mode);
+            Assert.Equal("Index → Working tree  src/file.txt", window.LeftHeader.Text);
+            Assert.False(window.RightHeader.IsVisible);
+
+            // The changed line: its new side in unified, the paired row side by side.
+            view.GoToRow(view.Rows.RowOfNewLine(9));
+            Assert.Equal(RowKind.Added, ((DiffRow.Line)view.Rows.Rows[view.CurrentRow]).Kind);
+            window.UnifiedButton.IsChecked = false;
+
+            Assert.Equal(RowLayout.TwoColumns, view.Rows.Layout);
+            Assert.Equal(4, view.CurrentRow);
+            Assert.Equal(DiffMode.SideBySide, DiffWindowState.Load(temp.Path).Mode);
+            Assert.Equal("Index  src/file.txt", window.LeftHeader.Text);
+            Assert.True(window.RightHeader.IsVisible);
+
+            // Collapse off: every line, the current one kept.
+            window.CollapseButton.IsChecked = false;
+            Assert.Equal(20, view.Rows.Rows.Count);
+            Assert.Equal(9, view.CurrentRow);
+            Assert.False(DiffWindowState.Load(temp.Path).CollapseUnchanged);
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void AFileWithOneSideHasOneHeaderAndNoUnifiedChoice()
+    {
+        foreach (var (show, header) in new[]
+        {
+            (ShowLine(left: string.Empty, right: "x\ny\n", hunks: [Hunk(0, 0, 1, 2, StageOnly)], leftAbsent: true), "Working tree  src/file.txt"),
+            (ShowLine(left: "x\ny\n", right: string.Empty, hunks: [Hunk(1, 2, 0, 0, StageOnly)], rightAbsent: true), "Index  src/file.txt"),
+        })
+        {
+            using var output = new StringWriter();
+            var (window, input) = Showing(output, null, show);
+            using (input)
+            {
+                Assert.Equal(RowLayout.OneColumn, window.View!.Rows.Layout);
+                Assert.Equal(header, window.LeftHeader.Text);
+                Assert.False(window.RightHeader.IsVisible);
+                Assert.False(window.UnifiedButton.IsEnabled);
+                Assert.False(window.UnifiedButton.IsChecked);             // shown as it would be for a file with two sides
+                Assert.True(window.CollapseButton.IsEnabled);
+
+                // The header spans the view.
+                window.UpdateLayout();
+                Assert.True(window.LeftHeader.Bounds.Width > window.View!.Bounds.Width / 2);
+                window.Close();
+            }
+        }
+    }
+
+    [AvaloniaFact]
+    public void TheTogglesWaitForADiff()
+    {
+        using var output = new StringWriter();
+        var placeholder = JsonSerializer.Serialize(new { Type = "placeholder", Seq = 8, Text = "Pick one." }, Snake);
+        using (var nothing = new OpenReader([]))
+        {
+            var window = Open(nothing, output);
+            Assert.False(window.UnifiedButton.IsEnabled);
+            Assert.False(window.CollapseButton.IsEnabled);
+            window.Close();
+        }
+
+        var (shown, input) = Showing(output, null, ShowLine(), placeholder);
+        using (input)
+        {
+            Pump(() => shown.PlaceholderText.IsVisible);
+            Assert.False(shown.UnifiedButton.IsEnabled);
+            Assert.False(shown.CollapseButton.IsEnabled);
+            shown.Close();
         }
     }
 
@@ -937,7 +1091,13 @@ public sealed class DiffWindowTests
         var (window, input) = ShowingWithState(output, statePath, ShowLine(path: "a.txt", files: ["a.txt", "b.txt"]));
         using (input)
         {
+            // The saved choices apply on open; a toggle saves at once.
             var view = window.View!;
+            Assert.Equal(RowLayout.OneColumn, view.Rows.Layout);
+            Assert.True(window.UnifiedButton.IsChecked);
+            Assert.False(window.CollapseButton.IsChecked);
+            window.UnifiedButton.IsChecked = false;
+            Assert.Equal(DiffMode.SideBySide, DiffWindowState.Load(statePath).Mode);
             window.Width = 1100;
             window.Height = 750;
             window.UpdateLayout();
@@ -959,8 +1119,8 @@ public sealed class DiffWindowTests
             Assert.Equal((place.X, place.Y), (saved.X, saved.Y));
             Assert.False(saved.Maximised);
             Assert.Equal(view.Split, saved.Split, 6);
-            // Kept for the views to come, though the window does not apply them yet.
-            Assert.Equal((DiffMode.Unified, false, true), (saved.Mode, saved.CollapseUnchanged, saved.Wrap));
+            // Wrap is kept for the view to come, though the window does not apply it yet.
+            Assert.Equal((DiffMode.SideBySide, false, true), (saved.Mode, saved.CollapseUnchanged, saved.Wrap));
         }
     }
 
