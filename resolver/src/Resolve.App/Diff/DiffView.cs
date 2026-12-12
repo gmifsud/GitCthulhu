@@ -12,8 +12,10 @@ namespace Resolve.App.Diff;
 /// <summary>
 /// Draws any <see cref="RowList"/>: line rows with one or two sides, fold rows, in two columns (old number | old text |
 /// divider | new number | new text) or one (old number | new number | text). One control, hosted in a
-/// <see cref="ScrollViewer"/> as a logical scrollable: every row has one height, so the visible rows are found by
-/// division and only they are laid out (ADR 0007). There is no text caret: a current row moves with the keys.
+/// <see cref="ScrollViewer"/> as a logical scrollable. Unwrapped, every row has one height, so the visible rows are
+/// found by division; wrapped, a <see cref="HeightIndex"/> holds the row tops, one line's height for every row until it
+/// comes into view and is measured. Either way only visible rows are laid out (ADR 0007). There is no text caret: a
+/// current row moves with the keys.
 /// Each visible hunk's actions are buttons at the right of its first row, in a canvas over the rows.
 /// This file holds state, scrolling, input and the hunk buttons; <c>DiffView.Draw.cs</c> holds drawing.
 /// </summary>
@@ -36,6 +38,10 @@ public sealed partial class DiffView : Control, ILogicalScrollable
     private bool _shown;
     private double _fontSize = DefaultFontSize;
     private double _split = 0.5;
+    private bool _wrap;
+    // The row tops while wrapping, null otherwise; and the rows measured taller than one line, which a new width resets.
+    private HeightIndex? _heights;
+    private readonly HashSet<int> _tallRows = [];
     private int _currentRow = -1;
     private Vector _offset;
     private Size _viewport;
@@ -90,8 +96,9 @@ public sealed partial class DiffView : Control, ILogicalScrollable
             _fontSize = size;
             ClearLayouts();
             UpdateMetrics();
+            EstimateHeights();
             UpdateExtent();
-            SetOffset(new Vector(_offset.X, top * RowHeight));
+            SetOffset(new Vector(_offset.X, TopOf(top)));
         }
     }
 
@@ -107,13 +114,42 @@ public sealed partial class DiffView : Control, ILogicalScrollable
                 return;
             }
 
+            var top = VisibleRows.From;
             _split = split;
+            if (_heights is null)
+            {
+                UpdateExtent();
+                return;
+            }
+
+            ResetHeights();
             UpdateExtent();
+            SetOffset(new Vector(_offset.X, TopOf(top)));
         }
     }
 
-    /// <summary>Wrapping long lines comes with Task 10; until then rows never wrap.</summary>
-    public bool Wrap { get; set; }
+    /// <summary>
+    /// Whether long lines wrap: each side to its column's width, a row as tall as its taller side, and no horizontal
+    /// scrolling. A change keeps the top row on top.
+    /// </summary>
+    public bool Wrap
+    {
+        get => _wrap;
+        set
+        {
+            if (value == _wrap)
+            {
+                return;
+            }
+
+            var top = VisibleRows.From;
+            _wrap = value;
+            ClearLayouts();
+            EstimateHeights();
+            UpdateExtent();
+            SetOffset(new Vector(_offset.X, TopOf(top)));
+        }
+    }
 
     /// <summary>The current row, or -1 for none.</summary>
     public int CurrentRow => _currentRow;
@@ -134,6 +170,7 @@ public sealed partial class DiffView : Control, ILogicalScrollable
             _offset = offset;
             InvalidateVisual();
             PlaceHunkButtons();
+            InvalidateHeights();
         }
     }
 
@@ -155,17 +192,36 @@ public sealed partial class DiffView : Control, ILogicalScrollable
         get
         {
             var count = Rows.Rows.Count;
-            var from = Math.Clamp((int)Math.Floor(_offset.Y / RowHeight), 0, count);
-            var to = Math.Clamp((int)Math.Ceiling((_offset.Y + _viewport.Height) / RowHeight), from, count);
-            return (from, to);
+            var bottom = _offset.Y + _viewport.Height;
+            if (_heights is null)
+            {
+                var from = Math.Clamp((int)Math.Floor(_offset.Y / RowHeight), 0, count);
+                var to = Math.Clamp((int)Math.Ceiling(bottom / RowHeight), from, count);
+                return (from, to);
+            }
+
+            var first = Math.Min(_heights.RowAt(_offset.Y), count);
+            var last = _heights.RowAt(bottom);
+            if (last < count && _heights.TopOf(last) < bottom)
+            {
+                last++;
+            }
+
+            return (first, Math.Max(first, last));
         }
     }
 
     /// <summary>How many text layouts row text has needed: scrolling lays out only the rows it brings into view.</summary>
     internal int LayoutsCreated { get; private set; }
 
-    /// <summary>Every row's height: a whole number of pixels, so row tops are exact.</summary>
+    /// <summary>One line's row height, every row's when not wrapping: a whole number of pixels, so row tops are exact.</summary>
     internal double RowHeight { get; private set; }
+
+    /// <summary>Where the row starts below the first row's top; the row count gives the bottom of the last row.</summary>
+    internal double TopOf(int row) => _heights?.TopOf(row) ?? row * RowHeight;
+
+    /// <summary>The row's height: one line's, unless wrapped onto more.</summary>
+    internal double HeightOf(int row) => _heights?.HeightOf(row) ?? RowHeight;
 
     /// <summary>The divider's centre across the view in <see cref="RowLayout.TwoColumns"/>; null in one column.</summary>
     internal double? DividerCentre => Geometry().DividerCentre;
@@ -205,12 +261,14 @@ public sealed partial class DiffView : Control, ILogicalScrollable
         _document = document;
         _colours = colours;
         Rows = rows;
+        _longestColumns = LongestColumns(document);
         ClearLayouts();
         UpdateMetrics();
+        EstimateHeights();
         UpdateExtent();
         if (top >= 0)
         {
-            SetOffset(new Vector(_offset.X, top * RowHeight));
+            SetOffset(new Vector(_offset.X, TopOf(top)));
         }
 
         SetCurrent(current);
@@ -226,7 +284,8 @@ public sealed partial class DiffView : Control, ILogicalScrollable
 
         row = Math.Clamp(row, 0, Rows.Rows.Count - 1);
         SetCurrent(row);
-        var top = row * RowHeight;
+        MeasureUpTo(row);
+        var top = TopOf(row);
         var wellInView = top >= _offset.Y + RowHeight && top + (2 * RowHeight) <= _offset.Y + _viewport.Height;
         if (!wellInView)
         {
@@ -264,10 +323,23 @@ public sealed partial class DiffView : Control, ILogicalScrollable
     {
         if (finalSize != _viewport)
         {
+            var top = VisibleRows.From;
+            var rewrap = _heights is not null && finalSize.Width != _viewport.Width;
             _viewport = finalSize;
+            if (rewrap)
+            {
+                ResetHeights();
+            }
+
             UpdateExtent();
+            if (rewrap)
+            {
+                SetOffset(new Vector(_offset.X, TopOf(top)));
+            }
         }
 
+        // Before drawing, so a frame draws visible rows at their heights.
+        MeasureVisibleRows();
         _strip.Arrange(new Rect(finalSize));
         return finalSize;
     }
@@ -356,7 +428,7 @@ public sealed partial class DiffView : Control, ILogicalScrollable
             return;
         }
 
-        var row = (int)Math.Floor((point.Y + _offset.Y) / RowHeight);
+        var row = RowAt(point.Y + _offset.Y);
         if (row < 0 || row >= Rows.Rows.Count)
         {
             return;
@@ -430,7 +502,7 @@ public sealed partial class DiffView : Control, ILogicalScrollable
             return false;
         }
 
-        var row = (int)Math.Floor((point.Y + _offset.Y) / RowHeight);
+        var row = RowAt(point.Y + _offset.Y);
         return row < 0 || row >= Rows.Rows.Count || Rows.Rows[row] is not DiffRow.Fold;
     }
 
@@ -446,18 +518,20 @@ public sealed partial class DiffView : Control, ILogicalScrollable
         CurrentRowChanged?.Invoke(row);
     }
 
-    /// <summary>Makes the row current, scrolling only as far as brings it whole into view.</summary>
+    /// <summary>Makes the row current, scrolling only as far as brings it whole into view (its top, if taller than the view).</summary>
     private void MoveCurrent(int row)
     {
         SetCurrent(row);
-        var top = row * RowHeight;
+        MeasureUpTo(row);
+        var top = TopOf(row);
+        var height = _heights is null ? RowHeight : Math.Min(HeightOf(row), _viewport.Height);
         if (top < _offset.Y)
         {
             SetOffset(new Vector(_offset.X, top));
         }
-        else if (top + RowHeight > _offset.Y + _viewport.Height)
+        else if (top + height > _offset.Y + _viewport.Height)
         {
-            SetOffset(new Vector(_offset.X, top + RowHeight - _viewport.Height));
+            SetOffset(new Vector(_offset.X, top + height - _viewport.Height));
         }
     }
 
@@ -493,7 +567,116 @@ public sealed partial class DiffView : Control, ILogicalScrollable
         _offset = Clamp(offset);
         InvalidateVisual();
         PlaceHunkButtons();
+        InvalidateHeights();
         RaiseScrollInvalidated(EventArgs.Empty);
+    }
+
+    /// <summary>The row at <paramref name="y"/> below the first row's top; out of range above the first row or below the last.</summary>
+    private int RowAt(double y) => _heights is null || y < 0 ? (int)Math.Floor(y / RowHeight) : _heights.RowAt(y);
+
+    /// <summary>While wrapping, a new height index for the rows on show, every row one line's height until measured; none otherwise. O(rows).</summary>
+    private void EstimateHeights()
+    {
+        _heights = _wrap ? new HeightIndex(Rows.Rows.Count, RowHeight) : null;
+        _tallRows.Clear();
+    }
+
+    /// <summary>
+    /// The column widths changed while wrapping: the layouts go and every row is one line's height again. Only the rows
+    /// measured taller are touched, so a divider drag or a resize costs O(those · log n), not O(rows) per move.
+    /// </summary>
+    private void ResetHeights()
+    {
+        ClearLayouts();
+        if (_heights is null)
+        {
+            return;
+        }
+
+        foreach (var row in _tallRows)
+        {
+            _heights.Set(row, RowHeight);
+        }
+
+        _tallRows.Clear();
+    }
+
+    /// <summary>While wrapping, the next layout pass measures the rows then in view.</summary>
+    private void InvalidateHeights()
+    {
+        if (_heights is not null)
+        {
+            InvalidateArrange();
+        }
+    }
+
+    /// <summary>Measures the visible rows until none changes: rows measured shorter can bring more into view.</summary>
+    private void MeasureVisibleRows()
+    {
+        while (_heights is not null)
+        {
+            var (from, to) = VisibleRows;
+            if (!MeasureRows(from, to))
+            {
+                return;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Measures <paramref name="row"/> and the rows a view's height above it, so a scroll to it lands on measured rows
+    /// and the next layout pass does not push it away. O(visible).
+    /// </summary>
+    private void MeasureUpTo(int row)
+    {
+        if (_heights is not null)
+        {
+            MeasureRows(_heights.RowAt(Math.Max(0, _heights.TopOf(row) - _viewport.Height)), row + 1);
+        }
+    }
+
+    /// <summary>
+    /// While wrapping, gives rows <paramref name="from"/> to <paramref name="to"/> (exclusive) their laid-out heights. If any
+    /// changed, the top visible row stays where it is on screen and the extent follows. Whether any changed.
+    /// </summary>
+    private bool MeasureRows(int from, int to)
+    {
+        if (_heights is null)
+        {
+            return false;
+        }
+
+        var top = VisibleRows.From;
+        var within = _offset.Y - _heights.TopOf(top);
+        var columns = Geometry();
+        var changed = false;
+        for (var row = Math.Max(0, from); row < Math.Min(to, Rows.Rows.Count); row++)
+        {
+            var height = MeasuredHeight(row, columns);
+            if (height != _heights.HeightOf(row))
+            {
+                _heights.Set(row, height);
+                if (height > RowHeight)
+                {
+                    _tallRows.Add(row);
+                }
+                else
+                {
+                    _tallRows.Remove(row);
+                }
+
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            // The extent first, then the offset: the scroller clamps its own offset to a new extent and passes it on.
+            UpdateExtent();
+            SetOffset(new Vector(_offset.X, _heights.TopOf(top) + within));
+        }
+
+        return changed;
     }
 
     private void ClearHunkButtons()
@@ -559,7 +742,7 @@ public sealed partial class DiffView : Control, ILogicalScrollable
                 _strip.Children.Add(row);
             }
 
-            Canvas.SetTop(row, (Rows.FirstRowOfHunk(hunk) * RowHeight) - _offset.Y);
+            Canvas.SetTop(row, TopOf(Rows.FirstRowOfHunk(hunk)) - _offset.Y);
         }
     }
 
@@ -600,7 +783,8 @@ public sealed partial class DiffView : Control, ILogicalScrollable
 
     /// <summary>
     /// The extent: every row's height, and wide enough that the longest drawn line can be scrolled whole into the
-    /// narrowest text column. Called when the rows, the font, the split or the viewport change.
+    /// narrowest text column (no wider than the view while wrapping). Called when the rows, the font, the split, the
+    /// wrap, the viewport or a measured height change.
     /// </summary>
     private void UpdateExtent()
     {
@@ -608,11 +792,12 @@ public sealed partial class DiffView : Control, ILogicalScrollable
         var narrowest = Rows.Layout == RowLayout.TwoColumns
             ? Math.Min(geometry.OldTextWidth, geometry.NewTextWidth)
             : geometry.NewTextWidth;
-        var overflow = Math.Max(0, (_longestColumns * _charWidth) + (2 * TextPadding) - narrowest);
-        _extent = new Size(_viewport.Width + overflow, Rows.Rows.Count * RowHeight);
+        var overflow = _wrap ? 0 : Math.Max(0, (_longestColumns * _charWidth) + (2 * TextPadding) - narrowest);
+        _extent = new Size(_viewport.Width + overflow, _heights?.Total ?? Rows.Rows.Count * RowHeight);
         _offset = Clamp(_offset);
         InvalidateVisual();
         PlaceHunkButtons();
+        InvalidateHeights();
         RaiseScrollInvalidated(EventArgs.Empty);
     }
 }

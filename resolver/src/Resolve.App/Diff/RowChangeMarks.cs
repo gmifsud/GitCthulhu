@@ -10,7 +10,8 @@ namespace Resolve.App.Diff;
 /// <summary>
 /// The thin bar right of the diff view: one mark per difference, where its rows sit among all the rows, so a file's
 /// changes show at a glance. A click on a mark makes the difference's first row current and scrolls it into view.
-/// Every mark is always on show, so the bar holds and draws all of them: O(differences), never O(rows).
+/// Every mark is always on show, so the bar holds and draws all of them: O(differences), never O(rows). Marks sit by
+/// row, as if every row were one line tall, wrapped or not: a wrapped row's height is known only once it is in view.
 /// </summary>
 internal sealed class RowChangeMarks : Control
 {

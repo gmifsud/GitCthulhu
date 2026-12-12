@@ -366,6 +366,130 @@ public class DiffViewTests
         Assert.Equal(-1, view.CurrentRow);
     }
 
+    // ---- wrap (headless text metrics are stubs: relations only, never pixel values) ----
+
+    /// <summary>About <paramref name="length"/> characters of words.</summary>
+    private static string LongLine(int length) => string.Concat(Enumerable.Repeat("token ", length / 6));
+
+    /// <summary><paramref name="count"/> lines on each side, every one about 2,000 characters long.</summary>
+    private static DiffDocument LongLines(int count)
+    {
+        var text = string.Concat(Enumerable.Range(0, count).Select(line => $"{line} {LongLine(2_000)}\n"));
+        return DiffDocument.Create(text, text, []);
+    }
+
+    [AvaloniaFact]
+    public void AWrappedRowIsTallerThanOneLine()
+    {
+        var text = $"{LongLine(2_000)}\nshort\n";
+        var (window, _, view) = Host(DiffDocument.Create(text, text, []), EqualRows(2));
+        Assert.True(view.Extent.Width > view.Viewport.Width);
+
+        view.Wrap = true;
+        Render(window, view);
+
+        Assert.True(view.HeightOf(0) > view.RowHeight, $"{view.HeightOf(0)} is not taller than {view.RowHeight}");
+        Assert.True(view.LaidOut(0, DiffSide.New)!.Value.Layout.TextLines.Count > 1);
+        Assert.Equal(view.RowHeight, view.HeightOf(1));
+        Assert.Equal(view.HeightOf(0), view.TopOf(1));
+        Assert.Equal(view.HeightOf(0) + view.RowHeight, view.Extent.Height, 3);
+        // No horizontal scrolling while wrapping.
+        Assert.Equal(view.Viewport.Width, view.Extent.Width, 3);
+    }
+
+    [AvaloniaFact]
+    public void BothSidesOfARowShareItsHeight()
+    {
+        var line = LongLine(2_000);
+        var (window, _, view) = Host(DiffDocument.Create($"{line}\nshort\nshort\n", $"short\nshort\n{line}\n", []), EqualRows(3));
+
+        view.Wrap = true;
+        Render(window, view);
+
+        var old = view.LaidOut(0, DiffSide.Old)!.Value.Layout;
+        Assert.True(old.TextLines.Count > 1);
+        Assert.Single(view.LaidOut(0, DiffSide.New)!.Value.Layout.TextLines);
+        Assert.True(view.HeightOf(0) >= old.Height, $"row {view.HeightOf(0)}, old side {old.Height}");
+        Assert.Equal(view.RowHeight, view.HeightOf(1));
+        // The long line on the new side, in a column as wide, makes its row as tall.
+        Assert.Equal(view.HeightOf(0), view.HeightOf(2));
+        Assert.Equal(view.HeightOf(0), view.TopOf(1));
+        Assert.Equal(view.HeightOf(0) + view.RowHeight, view.TopOf(2));
+    }
+
+    [AvaloniaFact]
+    public void NarrowingTheWindowKeepsTheTopRow()
+    {
+        var (window, scroller, view) = Host(LongLines(500), EqualRows(500));
+        view.Wrap = true;
+        Settle(window);
+        scroller.Offset = new Vector(0, view.TopOf(100));
+        Settle(window);
+        Assert.Equal(100, view.VisibleRows.From);
+        var tall = view.HeightOf(100);
+        Assert.True(tall > view.RowHeight);
+
+        window.Width = 500;
+        Settle(window);
+
+        Assert.Equal(100, view.VisibleRows.From);
+        Assert.Equal(view.TopOf(100), view.Offset.Y, 3);
+        Assert.True(view.HeightOf(100) > tall, $"{view.HeightOf(100)} is not taller than {tall}");
+
+        // A font change keeps it too.
+        view.FontSize = 16;
+        Settle(window);
+        Assert.Equal(100, view.VisibleRows.From);
+    }
+
+    [AvaloniaFact]
+    public void WrapOffRestoresOneHeight()
+    {
+        var (window, scroller, view) = Host(LongLines(200), EqualRows(200));
+        view.Wrap = true;
+        Settle(window);
+        scroller.Offset = new Vector(0, view.TopOf(50));
+        Settle(window);
+        Assert.Equal(50, view.VisibleRows.From);
+        Assert.True(view.HeightOf(50) > view.RowHeight);
+
+        view.Wrap = false;
+        Render(window, view);
+
+        Assert.Equal(50, view.VisibleRows.From);
+        Assert.Equal(view.RowHeight, view.HeightOf(50));
+        Assert.Equal(50 * view.RowHeight, view.TopOf(50), 3);
+        Assert.Equal(200 * view.RowHeight, view.Extent.Height, 3);
+        Assert.Single(view.LaidOut(50, DiffSide.New)!.Value.Layout.TextLines);
+        Assert.True(view.Extent.Width > view.Viewport.Width);
+    }
+
+    [AvaloniaFact]
+    public void KeysAndClicksFindWrappedRows()
+    {
+        var (window, _, view) = Host(LongLines(300), EqualRows(300));
+        view.Wrap = true;
+        Render(window, view);
+
+        view.GoToRow(150);
+        Render(window, view);
+        var (from, to) = view.VisibleRows;
+        Assert.InRange(150, from, to - 1);
+
+        // A click low in a tall row finds that row, not one a row height would give.
+        var row = view.VisibleRows.From;
+        var y = view.TopOf(row) + view.HeightOf(row) - 2 - view.Offset.Y;
+        Assert.True(y > view.RowHeight);
+        Click(window, view.TranslatePoint(new Point(100, y), window)!.Value);
+        Assert.Equal(row, view.CurrentRow);
+
+        Press(window, PhysicalKey.ArrowDown);
+        Render(window, view);
+        Assert.Equal(row + 1, view.CurrentRow);
+        Assert.True(view.TopOf(row + 1) >= view.Offset.Y);
+        Assert.True(view.TopOf(row + 1) + Math.Min(view.HeightOf(row + 1), view.Viewport.Height) <= view.Offset.Y + view.Viewport.Height + 0.5);
+    }
+
     // ---- parity with the two-pane view: tints, words, numbers, hunk buttons, change marks ----
 
     private static string Lines(int count, string newLine = "\n") =>

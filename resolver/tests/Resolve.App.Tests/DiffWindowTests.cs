@@ -788,6 +788,42 @@ public sealed class DiffWindowTests
         }
     }
 
+    [AvaloniaFact]
+    public void ACollapsedReloadKeepsTheTopAndCurrentLines()
+    {
+        using var output = new StringWriter();
+        // Line 300 and lines 700 to 799 changed, far apart: collapse (the default) folds what lies between.
+        var index = Numbered(1_000);
+        var tree = string.Concat(Enumerable.Range(1, 1_000).Select(number => (number == 300 || number is >= 700 and < 800 ? $"LINE {number}" : $"line {number}") + "\n"));
+        var before = ShowLine(seq: 7, left: index, right: tree, hunks: [Hunk(300, 1, 300, 1, StageOnly), Hunk(700, 100, 700, 100, StageOnly)]);
+        var (window, input) = Showing(output, null, before);
+        using (input)
+        {
+            var view = window.View!;
+            Assert.True(window.CollapseButton.IsChecked);
+            var scroller = (ScrollViewer)view.Parent!;
+            scroller.Offset = new Vector(0, view.Rows.RowOfNewLine(709) * view.RowHeight);
+            window.UpdateLayout();
+            view.GoToRow(view.Rows.RowOfNewLine(719));             // a changed line, in view
+            window.UpdateLayout();
+            Assert.Equal(view.Rows.RowOfNewLine(709), view.VisibleRows.From);
+            Assert.Equal(RowKind.Changed, ((DiffRow.Line)view.Rows.Rows[view.CurrentRow]).Kind);
+
+            // The change at line 300 is staged: its fold shapes go, and every row above line 709 moves up.
+            var stagedIndex = index.Replace("\nline 300\n", "\nLINE 300\n", StringComparison.Ordinal);
+            var rowsBefore = view.Rows.Rows.Count;
+            var topBefore = view.VisibleRows.From;
+            input.Feed(ShowLine(seq: 8, left: stagedIndex, right: tree, hunks: [Hunk(700, 100, 700, 100, StageOnly)]));
+            Pump(() => view.Rows.Rows.Count != rowsBefore);
+            window.UpdateLayout();
+
+            Assert.True(view.Rows.RowOfNewLine(709) < topBefore, "the rows above moved");
+            Assert.Equal(view.Rows.RowOfNewLine(709), view.VisibleRows.From);
+            Assert.Equal(view.Rows.RowOfNewLine(719), view.CurrentRow);
+            window.Close();
+        }
+    }
+
     /// <summary>Lines "line 1" to "line <paramref name="count"/>".</summary>
     private static string Numbered(int count) => string.Concat(Enumerable.Range(1, count).Select(number => $"line {number}\n"));
 
@@ -888,6 +924,33 @@ public sealed class DiffWindowTests
     }
 
     [AvaloniaFact]
+    public void TheWrapToggleAppliesAndIsSaved()
+    {
+        using var output = new StringWriter();
+        using var temp = new TempState();
+        var (window, input) = ShowingWithState(output, temp.Path, OneChangeIn(20, 10));
+        using (input)
+        {
+            var view = window.View!;
+            Assert.False(window.WrapButton.IsChecked);                    // off by default
+            Assert.False(view.Wrap);
+            view.GoToRow(view.Rows.RowOfNewLine(11));
+            var current = view.CurrentRow;
+
+            window.WrapButton.IsChecked = true;
+
+            Assert.True(view.Wrap);
+            Assert.Equal(current, view.CurrentRow);
+            Assert.True(DiffWindowState.Load(temp.Path).Wrap);
+
+            window.WrapButton.IsChecked = false;
+            Assert.False(view.Wrap);
+            Assert.False(DiffWindowState.Load(temp.Path).Wrap);
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
     public void AFileWithOneSideHasOneHeaderAndNoUnifiedChoice()
     {
         foreach (var (show, header) in new[]
@@ -925,6 +988,7 @@ public sealed class DiffWindowTests
             var window = Open(nothing, output);
             Assert.False(window.UnifiedButton.IsEnabled);
             Assert.False(window.CollapseButton.IsEnabled);
+            Assert.False(window.WrapButton.IsEnabled);
             window.Close();
         }
 
@@ -934,6 +998,7 @@ public sealed class DiffWindowTests
             Pump(() => shown.PlaceholderText.IsVisible);
             Assert.False(shown.UnifiedButton.IsEnabled);
             Assert.False(shown.CollapseButton.IsEnabled);
+            Assert.False(shown.WrapButton.IsEnabled);
             shown.Close();
         }
     }
@@ -1096,6 +1161,8 @@ public sealed class DiffWindowTests
             Assert.Equal(RowLayout.OneColumn, view.Rows.Layout);
             Assert.True(window.UnifiedButton.IsChecked);
             Assert.False(window.CollapseButton.IsChecked);
+            Assert.True(window.WrapButton.IsChecked);
+            Assert.True(view.Wrap);
             window.UnifiedButton.IsChecked = false;
             Assert.Equal(DiffMode.SideBySide, DiffWindowState.Load(statePath).Mode);
             window.Width = 1100;
@@ -1119,7 +1186,6 @@ public sealed class DiffWindowTests
             Assert.Equal((place.X, place.Y), (saved.X, saved.Y));
             Assert.False(saved.Maximised);
             Assert.Equal(view.Split, saved.Split, 6);
-            // Wrap is kept for the view to come, though the window does not apply it yet.
             Assert.Equal((DiffMode.SideBySide, false, true), (saved.Mode, saved.CollapseUnchanged, saved.Wrap));
         }
     }

@@ -19,7 +19,7 @@ namespace Resolve.App.Shell;
 
 /// <summary>
 /// The diff window GitCthulhu drives over stdin and stdout: a toolbar (step through the changes and the files, and
-/// their counts; unified or side by side; collapse unchanged lines), a file list (with two files or more), the diff
+/// their counts; unified or side by side; collapse unchanged lines; wrap long lines), a file list (with two files or more), the diff
 /// view (a header over each side, or one over a single column; the rows; the change marks) or a placeholder, and a
 /// status line. It draws what it is told and sends back what the user asks for; it never runs git, and it never takes
 /// focus or comes to the front when a message arrives.
@@ -163,6 +163,7 @@ public sealed class DiffWindow : Window
         DifferencesText = ToolbarText();
         UnifiedButton = ToolbarToggle("Unified", "One column, old lines above new; off, side by side", _state.Mode == DiffMode.Unified);
         CollapseButton = ToolbarToggle("Collapse unchanged", "Fold unchanged lines away from the changes", _state.CollapseUnchanged);
+        WrapButton = ToolbarToggle("Wrap", "Wrap long lines to the width of their column", _state.Wrap);
         var toolbar = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -181,6 +182,7 @@ public sealed class DiffWindow : Window
                 new Border { Width = Gap * 2 },
                 UnifiedButton,
                 CollapseButton,
+                WrapButton,
             },
         };
         var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
@@ -246,6 +248,9 @@ public sealed class DiffWindow : Window
     /// <summary>Checked, unchanged lines away from the changes fold into rows that open when clicked.</summary>
     internal ToggleButton CollapseButton { get; }
 
+    /// <summary>Checked, long lines wrap to the width of their column.</summary>
+    internal ToggleButton WrapButton { get; }
+
     private void Place(Control control, int column, int row)
     {
         Grid.SetColumn(control, column);
@@ -305,7 +310,7 @@ public sealed class DiffWindow : Window
         PreviousFileButton.IsEnabled = NextFileButton.IsEnabled = files.Count >= 2;
 
         // A file with one side is one column either way: the toggle keeps the choice it would apply.
-        CollapseButton.IsEnabled = view is not null;
+        CollapseButton.IsEnabled = WrapButton.IsEnabled = view is not null;
         UnifiedButton.IsEnabled = view is not null && Document is { LeftAbsent: false, RightAbsent: false };
     }
 
@@ -409,7 +414,12 @@ public sealed class DiffWindow : Window
         {
             Mode = UnifiedButton.IsChecked == true ? DiffMode.Unified : DiffMode.SideBySide,
             CollapseUnchanged = CollapseButton.IsChecked == true,
+            Wrap = WrapButton.IsChecked == true,
         };
+        if (View is not null)
+        {
+            View.Wrap = _state.Wrap;
+        }
         ShowRows();
         UpdateToolbar();
         SaveState();
@@ -442,7 +452,7 @@ public sealed class DiffWindow : Window
     /// <summary>The view in a scroller, with the headers above it and the change marks right of it.</summary>
     private DiffView CreateView()
     {
-        var view = new DiffView { FontSize = _fontSize, Split = _state.Split };
+        var view = new DiffView { FontSize = _fontSize, Split = _state.Split, Wrap = _state.Wrap };
         view.HunkRequested += (hunk, action) => _ = RequestAsync(hunk, action);
         view.FontSizeRequested += ChangeFontSize;
         view.FoldActivated += OnFoldActivated;

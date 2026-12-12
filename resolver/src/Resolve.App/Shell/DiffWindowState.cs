@@ -9,7 +9,7 @@ namespace Resolve.App.Shell;
 
 /// <summary>
 /// What the diff window remembers between runs: its size and place, the file list's width, the split, and the view's
-/// choices (<see cref="Wrap"/> is kept for the view that will use it). A JSON file of snake_case names;
+/// choices (mode, collapse, wrap). A JSON file of snake_case names;
 /// <see cref="Load"/> never fails, and takes each field on its own.
 /// </summary>
 public sealed record DiffWindowState(

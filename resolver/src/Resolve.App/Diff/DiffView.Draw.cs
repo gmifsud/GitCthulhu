@@ -12,9 +12,10 @@ using Resolve.Core.DiffWindow;
 namespace Resolve.App.Diff;
 
 /// <summary>
-/// Drawing: column geometry, metrics, the per-row text layouts and their cache, numbers, tints, changed words and fold
-/// rows. Equal rows are untinted; a row's present sides take its kind's tint (Added green, Removed grey, Changed blue),
-/// its changed words <see cref="DiffPalette.ChangedWord"/>, and its numbers the brighter colour.
+/// Drawing: column geometry, metrics, the per-row text layouts and their cache, row heights while wrapping, numbers,
+/// tints, changed words and fold rows. Equal rows are untinted; a row's present sides take its kind's tint (Added
+/// green, Removed grey, Changed blue), its changed words <see cref="DiffPalette.ChangedWord"/>, and its numbers the
+/// brighter colour.
 /// </summary>
 public sealed partial class DiffView
 {
@@ -34,7 +35,8 @@ public sealed partial class DiffView
     private double _numberWidth;
     private int _longestColumns;
     // This frame's and the last frame's layouts and number texts: what the last frame drew and this one does not is
-    // disposed when this one ends, so the caches never hold more than one screen.
+    // disposed when this one ends, so the caches never hold more than one screen. A layout depends on its column's
+    // width only while wrapping, and a new width, split or wrap clears them.
     private Dictionary<(int Row, DiffSide Side), SideText> _layouts = [];
     private Dictionary<(int Row, DiffSide Side), SideText> _nextLayouts = [];
     private Dictionary<(int Line, IBrush Brush), FormattedText> _numbers = [];
@@ -97,11 +99,11 @@ public sealed partial class DiffView
         var (from, to) = VisibleRows;
         for (var row = from; row < to; row++)
         {
-            var y = (row * RowHeight) - _offset.Y;
+            var y = TopOf(row) - _offset.Y;
             switch (Rows.Rows[row])
             {
                 case DiffRow.Line line:
-                    DrawLine(context, columns, row, line, y);
+                    DrawLine(context, columns, row, line, y, HeightOf(row));
                     break;
                 case DiffRow.Fold fold:
                     DrawFold(context, row, fold, y);
@@ -112,7 +114,7 @@ public sealed partial class DiffView
         // The divider runs down every line row and the space below the last row; fold rows span both columns and have none.
         if (columns.DividerCentre is double centre)
         {
-            var below = (to * RowHeight) - _offset.Y;
+            var below = TopOf(to) - _offset.Y;
             context.FillRectangle(DiffPalette.Gutter, new Rect(centre - (DividerWidth / 2), below, DividerWidth, Math.Max(0, size.Height - below)));
         }
 
@@ -135,7 +137,7 @@ public sealed partial class DiffView
         return new Columns(0, newNumberX, _numberWidth, old, newNumberX + _numberWidth, shared - old, shared, dividerX + (DividerWidth / 2));
     }
 
-    /// <summary>Row height, character width, number field width and the longest drawn line: once per font or rows.</summary>
+    /// <summary>Row height, character width and number field width: once per font or rows.</summary>
     private void UpdateMetrics()
     {
         using (var probe = new TextLayout("0", TextTypeface, _fontSize, DiffPalette.Text))
@@ -146,21 +148,60 @@ public sealed partial class DiffView
 
         var largest = Math.Max(_document.OldLines.Count, _document.NewLines.Count);
         _numberWidth = (DigitsOf(Math.Max(1, largest)) * _charWidth) + (2 * NumberMargin);
-        _longestColumns = 0;
-        foreach (var lines in new[] { _document.OldLines, _document.NewLines })
+    }
+
+    /// <summary>The most columns a drawn line of either text takes: a scan of every line, so once per document, not per font.</summary>
+    private static int LongestColumns(DiffDocument document)
+    {
+        var longest = 0;
+        foreach (var lines in new[] { document.OldLines, document.NewLines })
         {
             foreach (var line in lines)
             {
-                _longestColumns = Math.Max(_longestColumns, DrawnColumns(line));
+                longest = Math.Max(longest, DrawnColumns(line));
             }
         }
+
+        return longest;
     }
 
-    private void DrawLine(DrawingContext context, Columns columns, int row, DiffRow.Line line, double y)
+    /// <summary>The row's height laid out at the column widths: its taller side's, and at least one line's (fold rows and fillers are one line).</summary>
+    private double MeasuredHeight(int row, Columns columns)
+    {
+        if (Rows.Rows[row] is not DiffRow.Line line)
+        {
+            return RowHeight;
+        }
+
+        if (Rows.Layout == RowLayout.OneColumn)
+        {
+            return (line.New ?? line.Old) is { } shown
+                ? SideHeight(row, line.New is null ? DiffSide.Old : DiffSide.New, shown.Line, columns.NewTextWidth)
+                : RowHeight;
+        }
+
+        return Math.Max(
+            line.Old is { } old ? SideHeight(row, DiffSide.Old, old.Line, columns.OldTextWidth) : RowHeight,
+            line.New is { } added ? SideHeight(row, DiffSide.New, added.Line, columns.NewTextWidth) : RowHeight);
+    }
+
+    /// <summary>The height one side's text takes in a column of <paramref name="width"/>; one line's for what <see cref="DrawText"/> does not draw.</summary>
+    private double SideHeight(int row, DiffSide side, int line, double width)
+    {
+        var lines = side == DiffSide.Old ? _document.OldLines : _document.NewLines;
+        if (line < 0 || line >= lines.Count || width <= 0)
+        {
+            return RowHeight;
+        }
+
+        return Math.Max(RowHeight, Math.Ceiling(LayoutOf(row, side, line, width).Layout.Height) + RowPadding);
+    }
+
+    private void DrawLine(DrawingContext context, Columns columns, int row, DiffRow.Line line, double y, double height)
     {
         if (row == _currentRow)
         {
-            context.FillRectangle(DiffPalette.CurrentRow, new Rect(0, y, _viewport.Width, RowHeight));
+            context.FillRectangle(DiffPalette.CurrentRow, new Rect(0, y, _viewport.Width, height));
         }
 
         var bright = line.Kind != RowKind.Equal;
@@ -178,48 +219,48 @@ public sealed partial class DiffView
         {
             if ((line.New ?? line.Old) is { } shown)
             {
-                DrawText(context, row, line.New is null ? DiffSide.Old : DiffSide.New, shown, columns.NewTextX, columns.NewTextWidth, y);
+                DrawText(context, row, line.New is null ? DiffSide.Old : DiffSide.New, shown, columns.NewTextX, columns.NewTextWidth, y, height);
             }
         }
         else
         {
-            DrawSide(context, row, DiffSide.Old, line.Old, columns.OldTextX, columns.OldTextWidth, y);
-            DrawSide(context, row, DiffSide.New, line.New, columns.NewTextX, columns.NewTextWidth, y);
+            DrawSide(context, row, DiffSide.Old, line.Old, columns.OldTextX, columns.OldTextWidth, y, height);
+            DrawSide(context, row, DiffSide.New, line.New, columns.NewTextX, columns.NewTextWidth, y, height);
             if (columns.DividerCentre is double centre)
             {
-                context.FillRectangle(DiffPalette.Gutter, new Rect(centre - (DividerWidth / 2), y, DividerWidth, RowHeight));
+                context.FillRectangle(DiffPalette.Gutter, new Rect(centre - (DividerWidth / 2), y, DividerWidth, height));
             }
         }
 
         if (row == _currentRow)
         {
-            DrawCurrentRowOutline(context, y);
+            DrawCurrentRowOutline(context, y, height);
         }
     }
 
     /// <summary>A line across the top and the bottom of the current row, over its tints, so a tinted current row shows.</summary>
-    private void DrawCurrentRowOutline(DrawingContext context, double y)
+    private void DrawCurrentRowOutline(DrawingContext context, double y, double height)
     {
         context.FillRectangle(DiffPalette.CurrentRowOutline, new Rect(0, y, _viewport.Width, OutlineThickness));
-        context.FillRectangle(DiffPalette.CurrentRowOutline, new Rect(0, y + RowHeight - OutlineThickness, _viewport.Width, OutlineThickness));
+        context.FillRectangle(DiffPalette.CurrentRowOutline, new Rect(0, y + height - OutlineThickness, _viewport.Width, OutlineThickness));
         CurrentRowOutlinesDrawn++;
     }
 
     /// <summary>One side's text column of a two-column row: its text, or the filler where the row has no line on that side.</summary>
-    private void DrawSide(DrawingContext context, int row, DiffSide side, RowSide? rowSide, double x, double width, double y)
+    private void DrawSide(DrawingContext context, int row, DiffSide side, RowSide? rowSide, double x, double width, double y, double height)
     {
         if (rowSide is { } present)
         {
-            DrawText(context, row, side, present, x, width, y);
+            DrawText(context, row, side, present, x, width, y, height);
         }
         else
         {
-            context.FillRectangle(DiffPalette.Filler, new Rect(x, y, width, RowHeight));
+            context.FillRectangle(DiffPalette.Filler, new Rect(x, y, width, height));
         }
     }
 
-    /// <summary>One side's text column: its tint, its changed words, then its text.</summary>
-    private void DrawText(DrawingContext context, int row, DiffSide side, RowSide rowSide, double x, double width, double y)
+    /// <summary>One side's text column: its tint, its changed words, then its text, its first line where an unwrapped one would sit.</summary>
+    private void DrawText(DrawingContext context, int row, DiffSide side, RowSide rowSide, double x, double width, double y, double height)
     {
         var lines = side == DiffSide.Old ? _document.OldLines : _document.NewLines;
         if (rowSide.Line < 0 || rowSide.Line >= lines.Count || width <= 0)
@@ -229,13 +270,14 @@ public sealed partial class DiffView
 
         if (TintAt(row, side) is { } tint)
         {
-            context.FillRectangle(RegionBackground.WashFor(tint), new Rect(x, y, width, RowHeight));
+            context.FillRectangle(RegionBackground.WashFor(tint), new Rect(x, y, width, height));
         }
 
-        var text = LayoutOf(row, side, rowSide.Line);
+        var text = LayoutOf(row, side, rowSide.Line, width);
         var layout = text.Layout;
-        var origin = new Point(x + TextPadding - _offset.X, y + ((RowHeight - layout.Height) / 2));
-        using (context.PushClip(new Rect(x, y, width, RowHeight)))
+        var lineHeight = _wrap && layout.TextLines.Count > 0 ? layout.TextLines[0].Height : layout.Height;
+        var origin = new Point(x + TextPadding - _offset.X, y + ((RowHeight - lineHeight) / 2));
+        using (context.PushClip(new Rect(x, y, width, height)))
         {
             foreach (var word in rowSide.Words)
             {
@@ -254,7 +296,11 @@ public sealed partial class DiffView
 
                 foreach (var rect in layout.HitTestTextRange(start, end - start))
                 {
-                    context.FillRectangle(DiffPalette.ChangedWord, new Rect(origin.X + rect.X, y, rect.Width, RowHeight));
+                    // Unwrapped, a word's tint fills the row's height; wrapped, the height of its line.
+                    var band = _wrap
+                        ? new Rect(origin.X + rect.X, origin.Y + rect.Y, rect.Width, rect.Height)
+                        : new Rect(origin.X + rect.X, y, rect.Width, RowHeight);
+                    context.FillRectangle(DiffPalette.ChangedWord, band);
                 }
             }
 
@@ -281,15 +327,18 @@ public sealed partial class DiffView
         context.DrawText(label, new Point((_viewport.Width - label.Width) / 2, y + ((RowHeight - label.Height) / 2)));
     }
 
-    /// <summary>The side's layout, from the last frame when it was drawn then; kept for the next frame either way.</summary>
-    private SideText LayoutOf(int row, DiffSide side, int line)
+    /// <summary>
+    /// The side's layout in a text column of <paramref name="width"/>, from the last frame when it was drawn then; kept
+    /// for the next frame either way.
+    /// </summary>
+    private SideText LayoutOf(int row, DiffSide side, int line, double width)
     {
         var key = (row, side);
         if (!_nextLayouts.TryGetValue(key, out var text))
         {
             if (!_layouts.Remove(key, out text))
             {
-                text = CreateLayout(side, line);
+                text = CreateLayout(side, line, width);
                 LayoutsCreated++;
             }
 
@@ -335,7 +384,7 @@ public sealed partial class DiffView
         (_numbers, _nextNumbers) = (_nextNumbers, _numbers);
     }
 
-    /// <summary>Drops every cached layout and number: the rows or the font changed.</summary>
+    /// <summary>Drops every cached layout and number: the rows, the font or (while wrapping) a column's width changed.</summary>
     private void ClearLayouts()
     {
         foreach (var text in _layouts.Values.Concat(_nextLayouts.Values))
@@ -349,8 +398,11 @@ public sealed partial class DiffView
         _nextNumbers.Clear();
     }
 
-    /// <summary>The line cut to <see cref="DrawnLineLimit"/> characters then "…", tabs expanded, in its syntax colours.</summary>
-    private SideText CreateLayout(DiffSide side, int line)
+    /// <summary>
+    /// The line cut to <see cref="DrawnLineLimit"/> characters then "…", tabs expanded, in its syntax colours; wrapped to
+    /// a text column of <paramref name="width"/> while wrapping.
+    /// </summary>
+    private SideText CreateLayout(DiffSide side, int line, double width)
     {
         var source = (side == DiffSide.Old ? _document.OldLines : _document.NewLines)[line];
         var (text, columnOf) = DrawnText(source);
@@ -361,7 +413,8 @@ public sealed partial class DiffView
             TextTypeface,
             _fontSize,
             DiffPalette.Text,
-            textWrapping: TextWrapping.NoWrap,
+            textWrapping: _wrap ? TextWrapping.Wrap : TextWrapping.NoWrap,
+            maxWidth: _wrap ? Math.Max(1, width - (2 * TextPadding)) : double.PositiveInfinity,
             textStyleOverrides: spans.Count == 0 ? null : StyleOverrides(spans, columnOf, sourceLength, text.Length));
         return new SideText(text, layout, columnOf, sourceLength);
     }
