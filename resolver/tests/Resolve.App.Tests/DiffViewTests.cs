@@ -17,8 +17,29 @@ using Resolve.Core.Merge;
 
 namespace Resolve.App.Tests;
 
-public class DiffViewTests
+/// <remarks>
+/// Every window a test opens is closed when the test ends. Avalonia's keyboard device is global: a key pressed on one
+/// window goes to whatever element holds focus in any open window, so a window left open can take a later test's keys.
+/// </remarks>
+public sealed class DiffViewTests : IDisposable
 {
+    private readonly List<Window> _windows = [];
+
+    public void Dispose()
+    {
+        foreach (var window in _windows)
+        {
+            window.Close();
+        }
+    }
+
+    /// <summary>Shows <paramref name="window"/>, to be closed when the test ends.</summary>
+    private void Open(Window window)
+    {
+        _windows.Add(window);
+        window.Show();
+    }
+
     private static string Text(int count) => string.Concat(Enumerable.Range(1, count).Select(number => $"line {number}\n"));
 
     private static DiffDocument Document(int lines) => DiffDocument.Create(Text(lines), Text(lines), []);
@@ -28,12 +49,12 @@ public class DiffViewTests
     private static RowList EqualRows(int count, RowLayout layout = RowLayout.TwoColumns) =>
         new(layout, [.. Enumerable.Range(0, count).Select(line => (DiffRow)Equal(line, line))]);
 
-    private static (Window Window, ScrollViewer Scroller, DiffView View) Host(DiffDocument document, RowList rows)
+    private (Window Window, ScrollViewer Scroller, DiffView View) Host(DiffDocument document, RowList rows)
     {
         var view = new DiffView();
         var scroller = new ScrollViewer { Content = view, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto };
         var window = new Window { Width = 800, Height = 400, Content = scroller };
-        window.Show();
+        Open(window);
         view.Show(document, rows, null);
         Settle(window);
         return (window, scroller, view);
@@ -64,8 +85,11 @@ public class DiffViewTests
         window.MouseUp(point, MouseButton.Left, modifiers);
     }
 
-    private static void Press(Window window, PhysicalKey key, RawInputModifiers modifiers = RawInputModifiers.None)
+    /// <summary>Presses <paramref name="key"/> with the view focused: a key goes to the focused element of any open window.</summary>
+    private static void Press(Window window, DiffView view, PhysicalKey key, RawInputModifiers modifiers = RawInputModifiers.None)
     {
+        view.Focus();
+        Assert.True(view.IsFocused, "The view is not focused before the key press: focus was taken by another window's element.");
         window.KeyPressQwerty(key, modifiers);
         window.KeyReleaseQwerty(key, modifiers);
     }
@@ -154,7 +178,7 @@ public class DiffViewTests
         var document = DiffDocument.Create("\tab cd\n", "\tab cd\n", []);
         var view = new DiffView();
         var window = new Window { Width = 800, Height = 400, Content = new ScrollViewer { Content = view } };
-        window.Show();
+        Open(window);
         // The whole line red, then "ab" blue over it: the later span wins.
         view.Show(document, EqualRows(1), new FixedColours(new ColourSpan(0, 6, red), new ColourSpan(1, 2, blue)));
         Render(window, view);
@@ -185,11 +209,11 @@ public class DiffViewTests
         Assert.Equal([10], activated);
         Assert.Equal(10, view.CurrentRow);
 
-        Press(window, PhysicalKey.Enter);
+        Press(window, view, PhysicalKey.Enter);
         Assert.Equal([10, 10], activated);
 
         view.GoToRow(0);
-        Press(window, PhysicalKey.Enter);
+        Press(window, view, PhysicalKey.Enter);
         Assert.Equal([10, 10], activated);
     }
 
@@ -272,28 +296,28 @@ public class DiffViewTests
 
         Click(window, RowPoint(window, view, 2, 100));
         Assert.Equal(2, view.CurrentRow);
-        Press(window, PhysicalKey.ArrowDown);
+        Press(window, view, PhysicalKey.ArrowDown);
         Assert.Equal(3, view.CurrentRow);
-        Press(window, PhysicalKey.ArrowUp);
-        Press(window, PhysicalKey.ArrowUp);
+        Press(window, view, PhysicalKey.ArrowUp);
+        Press(window, view, PhysicalKey.ArrowUp);
         Assert.Equal(1, view.CurrentRow);
 
-        Press(window, PhysicalKey.PageDown);
+        Press(window, view, PhysicalKey.PageDown);
         var page = view.CurrentRow - 1;
         Assert.True(page > 5, $"a page is {page} rows");
-        Press(window, PhysicalKey.PageUp);
+        Press(window, view, PhysicalKey.PageUp);
         Assert.Equal(1, view.CurrentRow);
 
-        Press(window, PhysicalKey.End, Keys.Command);
+        Press(window, view, PhysicalKey.End, Keys.Command);
         Settle(window);
         Assert.Equal(99, view.CurrentRow);
         Assert.Equal(100, view.VisibleRows.To);
 
-        Press(window, PhysicalKey.Home, Keys.Command);
+        Press(window, view, PhysicalKey.Home, Keys.Command);
         Settle(window);
         Assert.Equal(0, view.CurrentRow);
         Assert.Equal(0, view.VisibleRows.From);
-        Press(window, PhysicalKey.ArrowUp);
+        Press(window, view, PhysicalKey.ArrowUp);
         Assert.Equal(0, view.CurrentRow);
 
         Assert.Equal([2, 3, 2, 1, 1 + page, 1, 99, 0], changes);
@@ -483,7 +507,7 @@ public class DiffViewTests
         Click(window, view.TranslatePoint(new Point(100, y), window)!.Value);
         Assert.Equal(row, view.CurrentRow);
 
-        Press(window, PhysicalKey.ArrowDown);
+        Press(window, view, PhysicalKey.ArrowDown);
         Render(window, view);
         Assert.Equal(row + 1, view.CurrentRow);
         Assert.True(view.TopOf(row + 1) >= view.Offset.Y);
@@ -498,18 +522,17 @@ public class DiffViewTests
         var (window, _, view) = Host(DiffDocument.Create(text, text, []), EqualRows(300));
         view.Wrap = true;
         Render(window, view);
-        view.Focus();
         view.GoToRow(100);
         Render(window, view);
         Assert.InRange(view.HeightOf(100), view.RowHeight + 1, view.Viewport.Height / 2);
 
-        Press(window, PhysicalKey.PageDown);
+        Press(window, view, PhysicalKey.PageDown);
         Render(window, view);
         var down = view.CurrentRow;
         Assert.True(down > 101, $"PageDown went from 100 to {down}");
         Assert.True(view.TopOf(down) - view.TopOf(100) <= view.Viewport.Height, $"PageDown went {view.TopOf(down) - view.TopOf(100)} px in a view {view.Viewport.Height} px tall");
 
-        Press(window, PhysicalKey.PageUp);
+        Press(window, view, PhysicalKey.PageUp);
         Render(window, view);
         var up = view.CurrentRow;
         Assert.True(up < down - 1, $"PageUp went from {down} to {up}");
@@ -761,7 +784,7 @@ public class DiffViewTests
     }
 
     /// <summary>The view in a scroller with the change marks right of it, as the diff window hosts them, showing the texts and their hunks.</summary>
-    private static (Window Window, ScrollViewer Scroller, DiffView View, RowChangeMarks Marks) HostDiff(
+    private (Window Window, ScrollViewer Scroller, DiffView View, RowChangeMarks Marks) HostDiff(
         string left, string right, params WindowHunk[] hunks)
     {
         var view = new DiffView();
@@ -772,7 +795,7 @@ public class DiffViewTests
         grid.Children.Add(scroller);
         grid.Children.Add(marks);
         var window = new Window { Width = 1000, Height = 600, Content = grid };
-        window.Show();
+        Open(window);
         ShowDiff(view, marks, left, right, hunks);
         Settle(window);
         return (window, scroller, view, marks);

@@ -145,6 +145,7 @@ public sealed class DiffWindowTests
         Assert.False(window.FileList.IsVisible);
         Assert.False(window.ShowActivated);
         Assert.Equal(string.Empty, output.ToString());
+        window.Close();
     }
 
     [AvaloniaFact]
