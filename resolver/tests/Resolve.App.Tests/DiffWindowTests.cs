@@ -21,8 +21,31 @@ using Resolve.Core.DiffWindow;
 
 namespace Resolve.App.Tests;
 
-public sealed class DiffWindowTests
+/// <remarks>
+/// Every window a test opens is closed when the test ends, whether it passes or not. Avalonia's keyboard device is
+/// global: a key pressed on one window goes to whatever element holds focus in any open window, so a window left open
+/// can take a later test's keys. Keys are pressed with <see cref="Press"/>, which puts focus in the window first.
+/// </remarks>
+public sealed class DiffWindowTests : IDisposable
 {
+    private readonly List<Window> _windows = [];
+
+    public void Dispose()
+    {
+        foreach (var window in _windows)
+        {
+            window.Close();
+        }
+    }
+
+    /// <summary>Shows <paramref name="window"/>, to be closed when the test ends.</summary>
+    private T Keep<T>(T window) where T : Window
+    {
+        _windows.Add(window);
+        window.Show();
+        return window;
+    }
+
     private static readonly string[] StageOnly = ["stage"];
 
     private static readonly JsonSerializerOptions Snake = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
@@ -79,20 +102,18 @@ public sealed class DiffWindowTests
 
     private static string StatusMessage(long seq, string text) => JsonSerializer.Serialize(new { Type = "status", Seq = seq, Text = text }, Snake);
 
-    private static DiffWindow Open(TextReader input, TextWriter output, Func<string, Task<bool>>? confirm = null, TimeProvider? clock = null)
+    private DiffWindow Open(TextReader input, TextWriter output, Func<string, Task<bool>>? confirm = null, TimeProvider? clock = null)
     {
-        var window = new DiffWindow(input, output, confirm ?? (_ => Task.FromResult(true)), TextWriter.Null, clock) { Width = 1000, Height = 600 };
-        window.Show();
+        var window = Keep(new DiffWindow(input, output, confirm ?? (_ => Task.FromResult(true)), TextWriter.Null, clock) { Width = 1000, Height = 600 });
         window.UpdateLayout();
         return window;
     }
 
     /// <summary>A window keeping its state at <paramref name="statePath"/>, showing <paramref name="lines"/>: it takes its size from the state.</summary>
-    private static (DiffWindow Window, OpenReader Input) ShowingWithState(StringWriter output, string statePath, params string[] lines)
+    private (DiffWindow Window, OpenReader Input) ShowingWithState(StringWriter output, string statePath, params string[] lines)
     {
         var input = new OpenReader(lines);
-        var window = new DiffWindow(input, output, _ => Task.FromResult(true), TextWriter.Null, statePath: statePath);
-        window.Show();
+        var window = Keep(new DiffWindow(input, output, _ => Task.FromResult(true), TextWriter.Null, statePath: statePath));
         window.UpdateLayout();
         Pump(() => window.View is not null);
         window.UpdateLayout();
@@ -114,10 +135,10 @@ public sealed class DiffWindowTests
     }
 
     /// <summary>A window showing <paramref name="lines"/>, whose input then stays open until the reader is disposed.</summary>
-    private static (DiffWindow Window, OpenReader Input) Showing(StringWriter output, Func<string, Task<bool>>? confirm, params string[] lines) =>
+    private (DiffWindow Window, OpenReader Input) Showing(StringWriter output, Func<string, Task<bool>>? confirm, params string[] lines) =>
         Showing(output, confirm, null, lines);
 
-    private static (DiffWindow Window, OpenReader Input) Showing(StringWriter output, Func<string, Task<bool>>? confirm, TimeProvider? clock, params string[] lines)
+    private (DiffWindow Window, OpenReader Input) Showing(StringWriter output, Func<string, Task<bool>>? confirm, TimeProvider? clock, params string[] lines)
     {
         var input = new OpenReader(lines);
         var window = Open(input, output, confirm, clock);
@@ -237,8 +258,7 @@ public sealed class DiffWindowTests
             window.View!.GoToRow(1);
 
             // Alt+S stages or unstages, whichever the hunk at the current row offers.
-            window.KeyPressQwerty(PhysicalKey.S, Keys.Exit);
-            window.KeyReleaseQwerty(PhysicalKey.S, Keys.Exit);
+            Press(window, PhysicalKey.S, Keys.Exit);
 
             Assert.Empty(asked);
             Assert.Equal("{\"type\":\"request\",\"seq\":9,\"hunk\":0,\"action\":\"unstage\"}\n", output.ToString());
@@ -278,11 +298,7 @@ public sealed class DiffWindowTests
             var view = window.View!;
             view.GoToRow(0);
 
-            void Press(PhysicalKey key, RawInputModifiers modifiers = RawInputModifiers.None)
-            {
-                window.KeyPressQwerty(key, modifiers);
-                window.KeyReleaseQwerty(key, modifiers);
-            }
+            void Press(PhysicalKey key, RawInputModifiers modifiers = RawInputModifiers.None) => DiffWindowTests.Press(window, key, modifiers);
 
             Press(PhysicalKey.F7);
             Assert.Equal(1, view.CurrentRow);
@@ -316,11 +332,7 @@ public sealed class DiffWindowTests
             view.GoToRow(0);
             Assert.Equal("2 differences", window.DifferencesText.Text);
 
-            void Press(PhysicalKey key, RawInputModifiers modifiers = RawInputModifiers.None)
-            {
-                window.KeyPressQwerty(key, modifiers);
-                window.KeyReleaseQwerty(key, modifiers);
-            }
+            void Press(PhysicalKey key, RawInputModifiers modifiers = RawInputModifiers.None) => DiffWindowTests.Press(window, key, modifiers);
 
             Press(PhysicalKey.F7);
             Assert.Equal(1, view.CurrentRow);
@@ -483,12 +495,7 @@ public sealed class DiffWindowTests
         var (window, input) = Showing(output, null, ShowLine(left: "a\nb\nc\n", right: "a\nB\nc\n"));
         using (input)
         {
-            void Press(PhysicalKey key)
-            {
-                window.KeyPressQwerty(key, Keys.Command);
-                window.KeyReleaseQwerty(key, Keys.Command);
-                Dispatcher.UIThread.RunJobs();
-            }
+            void Press(PhysicalKey key) => DiffWindowTests.Press(window, key, Keys.Command);
 
             var set = window.Clipboard!.SetTextAsync("before");
             Pump(() => set.IsCompleted);
@@ -516,9 +523,18 @@ public sealed class DiffWindowTests
 
     // ---- find ----
 
-    /// <summary>Presses and lets go of a key, then runs what it posted.</summary>
-    private static void Press(Window window, PhysicalKey key, RawInputModifiers modifiers = RawInputModifiers.None)
+    /// <summary>
+    /// Presses and lets go of a key, then runs what it posted. The key goes to the element focused in this window (the
+    /// view when none is), focused again first: a key goes to the focused element of any open window.
+    /// </summary>
+    private static void Press(DiffWindow window, PhysicalKey key, RawInputModifiers modifiers = RawInputModifiers.None)
     {
+        var target = window.FocusManager?.GetFocusedElement() as Control is { } focused && TopLevel.GetTopLevel(focused) == window
+            ? focused
+            : window.View!;
+        target.Focus();
+        var name = target == window.View ? "view" : target.GetType().Name;
+        Assert.True(target.IsFocused, $"The {name} is not focused before the key press: focus was taken by another window's element.");
         window.KeyPressQwerty(key, modifiers);
         window.KeyReleaseQwerty(key, modifiers);
         Dispatcher.UIThread.RunJobs();
@@ -836,8 +852,7 @@ public sealed class DiffWindowTests
             Assert.Equal(11, view.FontSize);
 
             // The keys do the same.
-            window.KeyPressQwerty(PhysicalKey.Equal, Keys.Command);
-            window.KeyReleaseQwerty(PhysicalKey.Equal, Keys.Command);
+            Press(window, PhysicalKey.Equal, Keys.Command);
             Assert.Equal(12, view.FontSize);
             Assert.EndsWith("{\"type\":\"set_font_size\",\"size\":12}\n", output.ToString(), StringComparison.Ordinal);
             window.Close();
@@ -853,11 +868,7 @@ public sealed class DiffWindowTests
         {
             var view = window.View!;
             var over = view.TranslatePoint(new Point(100, 100), window)!.Value;
-            void Press(PhysicalKey key)
-            {
-                window.KeyPressQwerty(key, Keys.Command);
-                window.KeyReleaseQwerty(key, Keys.Command);
-            }
+            void Press(PhysicalKey key) => DiffWindowTests.Press(window, key, Keys.Command);
 
             Press(PhysicalKey.Equal);
             window.MouseWheel(over, new Vector(0, 1), Keys.Command);
@@ -994,8 +1005,7 @@ public sealed class DiffWindowTests
             Assert.Equal("{\"type\":\"request\",\"seq\":11,\"hunk\":1,\"action\":\"discard\"}\n", output.ToString());
 
             view.GoToRow(view.Rows.FirstRowOfHunk(1));
-            window.KeyPressQwerty(PhysicalKey.D, Keys.Exit);
-            window.KeyReleaseQwerty(PhysicalKey.D, Keys.Exit);
+            Press(window, PhysicalKey.D, Keys.Exit);
             await Task.Yield();
             Dispatcher.UIThread.RunJobs();
 
@@ -1017,11 +1027,8 @@ public sealed class DiffWindowTests
         {
             Assert.Equal(-1, window.View!.CurrentRow);
 
-            window.KeyPressQwerty(PhysicalKey.S, Keys.Exit);
-            window.KeyReleaseQwerty(PhysicalKey.S, Keys.Exit);
-            window.KeyPressQwerty(PhysicalKey.D, Keys.Exit);
-            window.KeyReleaseQwerty(PhysicalKey.D, Keys.Exit);
-            Dispatcher.UIThread.RunJobs();
+            Press(window, PhysicalKey.S, Keys.Exit);
+            Press(window, PhysicalKey.D, Keys.Exit);
 
             Assert.Empty(asked);
             Assert.Equal(string.Empty, output.ToString());

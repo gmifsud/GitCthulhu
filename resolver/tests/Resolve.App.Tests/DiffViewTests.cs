@@ -562,20 +562,21 @@ public sealed class DiffViewTests : IDisposable
         view.GoToRow(150);
         Render(window, view);
         var (from, to) = view.VisibleRows;
-        Assert.InRange(150, from, to - 1);
+        Assert.True(150 >= from && 150 < to, $"GoToRow(150) left rows {from}..{to} visible, not row 150");
 
         // A click low in a tall row finds that row, not one a row height would give.
         var row = view.VisibleRows.From;
         var y = view.TopOf(row) + view.HeightOf(row) - 2 - view.Offset.Y;
-        Assert.True(y > view.RowHeight);
+        Assert.True(y > view.RowHeight, $"the click point {y} px down is not below row {row}'s first line ({view.RowHeight} px): the row did not wrap");
         Click(window, view.TranslatePoint(new Point(100, y), window)!.Value);
-        Assert.Equal(row, view.CurrentRow);
+        Assert.True(view.CurrentRow == row, $"a click low in row {row} made row {view.CurrentRow} current");
 
         Press(window, view, PhysicalKey.ArrowDown);
         Render(window, view);
-        Assert.Equal(row + 1, view.CurrentRow);
-        Assert.True(view.TopOf(row + 1) >= view.Offset.Y);
-        Assert.True(view.TopOf(row + 1) + Math.Min(view.HeightOf(row + 1), view.Viewport.Height) <= view.Offset.Y + view.Viewport.Height + 0.5);
+        Assert.True(view.CurrentRow == row + 1, $"Down from row {row} made row {view.CurrentRow} current, not {row + 1}");
+        Assert.True(view.TopOf(row + 1) >= view.Offset.Y, $"after Down, row {row + 1}'s top {view.TopOf(row + 1)} is above the view's top {view.Offset.Y}");
+        var bottom = view.TopOf(row + 1) + Math.Min(view.HeightOf(row + 1), view.Viewport.Height);
+        Assert.True(bottom <= view.Offset.Y + view.Viewport.Height + 0.5, $"after Down, row {row + 1} ends at {bottom}, below the view's bottom {view.Offset.Y + view.Viewport.Height}");
     }
 
     [AvaloniaFact]
