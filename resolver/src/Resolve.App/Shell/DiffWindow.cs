@@ -30,7 +30,10 @@ public sealed partial class DiffWindow : Window
 {
     internal const string AppTitle = "Cthulhu Resolve";
     private const double Gap = 8;
+    /// <summary>The width the file list's splitter takes in the layout: the list's margin is the rest of the gap.</summary>
     private const double SplitterWidth = 4;
+    /// <summary>The splitter's grab area: the whole gap between the list and the view, over the list's margin too.</summary>
+    private const double SplitterGrabWidth = Gap;
     private const double HeaderFontSize = 12;
 
     /// <summary>How long a status stays unless something replaces it: it may stop being true without word.</summary>
@@ -122,12 +125,22 @@ public sealed partial class DiffWindow : Window
         FileList.SelectionChanged += OnFileSelected;
         FileListSplitter = new GridSplitter
         {
-            Width = SplitterWidth,
+            Width = SplitterGrabWidth,
+            // Reaches back over the list's margin, so the grab is wider than the column it takes and the layout is unchanged.
+            Margin = new Thickness(SplitterWidth - SplitterGrabWidth, 0, 0, 0),
             MinWidth = 0,
             ResizeDirection = GridResizeDirection.Columns,
-            Background = Brushes.Transparent,
             IsVisible = false,
         };
+        // Quiet at rest, the palette's hover under the pointer: styles, so the hover can override the rest.
+        FileListSplitter.Styles.Add(new Style(x => x.OfType<GridSplitter>())
+        {
+            Setters = { new Setter(GridSplitter.BackgroundProperty, Brushes.Transparent) },
+        });
+        FileListSplitter.Styles.Add(new Style(x => x.OfType<GridSplitter>().Class(":pointerover"))
+        {
+            Setters = { new Setter(GridSplitter.BackgroundProperty, DiffPalette.Hover) },
+        });
         FileListSplitter.DragCompleted += (_, _) => OnFileListResized();
         PlaceholderText = new TextBlock
         {

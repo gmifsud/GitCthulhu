@@ -1612,7 +1612,7 @@ public sealed class DiffWindowTests : IDisposable
         {
             Assert.True(window.FileListSplitter.IsVisible);
             Assert.Equal(260, window.FileListColumnWidth, 1);
-            Assert.Equal(4, window.FileListSplitter.Bounds.Width, 1);
+            Assert.Equal(8, window.FileListSplitter.Bounds.Width, 1);
 
             Drag(window, SplitterCentre(window), 100);
 
@@ -1636,6 +1636,42 @@ public sealed class DiffWindowTests : IDisposable
             window.UpdateLayout();
             Assert.True(window.FileListSplitter.IsVisible);
             Assert.Equal(360, window.FileListColumnWidth, 1);
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void TheSplitterCanBeGrabbedAnywhereInItsEightPixels()
+    {
+        using var output = new StringWriter();
+        using var temp = new TempState();
+        var (window, input) = ShowingWithState(output, temp.Path, ShowLine(path: "a.txt", files: ["a.txt", "b.txt"]));
+        using (input)
+        {
+            var splitter = window.FileListSplitter;
+            double X(Control control) => control.TranslatePoint(default, window)!.Value.X;
+            double ListRight() => X(window.FileList) + window.FileList.Bounds.Width;
+            Assert.Equal(8, splitter.Bounds.Width, 1);
+            // The grab area is the whole gap between the list and the view: neither moves for it.
+            Assert.Equal(260 - 4, window.FileList.Bounds.Width, 1);
+            Assert.Equal(ListRight(), X(splitter), 1);
+            Assert.Equal(X(splitter) + 8, X((Control)window.View!.Parent!), 1);
+
+            var top = splitter.TranslatePoint(new Point(0, splitter.Bounds.Height / 2), window)!.Value;
+            var width = window.FileListColumnWidth;
+            foreach (var offset in new[] { 0.5, 2, 4, 6, 7.5 })
+            {
+                Drag(window, top + new Point(offset, 0), 20);
+                Assert.True(window.FileListColumnWidth > width + 10, $"a drag from {offset} px into the splitter left the list {window.FileListColumnWidth} px wide");
+                width = window.FileListColumnWidth;
+                top = splitter.TranslatePoint(new Point(0, splitter.Bounds.Height / 2), window)!.Value;
+            }
+
+            // Quiet at rest, the palette's hover under the pointer.
+            window.MouseMove(top + new Point(-40, 0));
+            Assert.Equal(Colors.Transparent, ColourOf(splitter.Background));
+            window.MouseMove(top + new Point(1, 0));
+            Assert.Equal(ColourOf(DiffPalette.Hover), ColourOf(splitter.Background));
             window.Close();
         }
     }

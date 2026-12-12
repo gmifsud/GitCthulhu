@@ -41,6 +41,8 @@ internal static class DiffPalette
     internal static readonly IBrush AccentPressed = Brush("#1A356B");
     internal static readonly IBrush FocusBorder = Brush("#3574F0");
     internal static readonly IBrush AccentText = Brush("#589DF6");
+    // A quiet surface under the pointer: the file list's splitter.
+    internal static readonly IBrush Hover = Brush("#393B40");
 
     private static readonly Color Keyword = Color.Parse("#CF8E6D");
     private static readonly Color StringLiteral = Color.Parse("#6AAB73");
