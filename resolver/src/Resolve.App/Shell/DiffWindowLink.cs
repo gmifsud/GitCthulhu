@@ -39,8 +39,11 @@ internal sealed class DiffWindowLink
         {
             return;
         }
+        // Taken here, on the UI thread. Dispatcher.UIThread asked on the reader thread when there is no UI dispatcher
+        // (between headless tests) makes the reader thread the UI thread, and the next test's platform fails to start.
+        var dispatcher = Dispatcher.UIThread;
         // A background thread: a pipe that never closes must not keep the process alive after the window.
-        new Thread(() => Read(received, ended)) { IsBackground = true, Name = "diff-window input" }.Start();
+        new Thread(() => Read(dispatcher, received, ended)) { IsBackground = true, Name = "diff-window input" }.Start();
     }
 
     /// <summary>Writes one protocol line and flushes it. A closed pipe is reported as a diagnostic, never thrown.</summary>
@@ -80,7 +83,7 @@ internal sealed class DiffWindowLink
         }
     }
 
-    private void Read(Action<ToWindow> received, Action ended)
+    private void Read(Dispatcher dispatcher, Action<ToWindow> received, Action ended)
     {
         try
         {
@@ -105,13 +108,13 @@ internal sealed class DiffWindowLink
                     Diagnose("Ignored a line of an unknown type.");
                     continue;
                 }
-                Dispatcher.UIThread.Post(() => received(message));
+                dispatcher.Post(() => received(message));
             }
         }
         catch (Exception error) when (error is IOException or ObjectDisposedException)
         {
             Diagnose($"Could not read from GitCthulhu: {error.Message}");
         }
-        Dispatcher.UIThread.Post(ended);
+        dispatcher.Post(ended);
     }
 }

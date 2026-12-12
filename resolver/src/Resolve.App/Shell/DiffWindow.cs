@@ -560,9 +560,11 @@ public sealed partial class DiffWindow : Window
         DropStatus();
         _status = text;
         var number = _statusNumber;
-        // The timer fires off the UI thread; a status replaced meanwhile has another number and stays.
+        // The timer fires off the UI thread, so the dispatcher is taken here (see DiffWindowLink.Start); a status
+        // replaced meanwhile has another number and stays.
+        var dispatcher = Dispatcher.UIThread;
         _statusTimer = _clock.CreateTimer(
-            _ => Dispatcher.UIThread.Post(() => ExpireStatus(number)),
+            _ => dispatcher.Post(() => ExpireStatus(number)),
             null,
             StatusLifetime,
             Timeout.InfiniteTimeSpan);
