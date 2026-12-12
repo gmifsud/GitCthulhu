@@ -25,6 +25,8 @@ internal sealed class FileListRow : DockPanel
             Foreground = Ink(file.Status),
             FontWeight = FontWeight.Bold,
             Width = 14,
+            // A bold "M" fills the letter's width: without a gap it runs into the name.
+            Margin = new Thickness(0, 0, 4, 0),
             VerticalAlignment = VerticalAlignment.Center,
         };
         NameText = new TextBlock
@@ -40,7 +42,8 @@ internal sealed class FileListRow : DockPanel
             Foreground = DiffPalette.Text,
             Opacity = FolderOpacity,
             Margin = new Thickness(6, 0, 0, 0),
-            TextTrimming = TextTrimming.PrefixCharacterEllipsis,
+            // Leading, not Prefix: Prefix keeps the start and cuts the end, the part next to the name.
+            TextTrimming = TextTrimming.LeadingCharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
         };
         SetDock(StatusText, Dock.Left);

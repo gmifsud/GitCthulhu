@@ -1339,6 +1339,10 @@ public sealed class DiffWindowTests
     private static List<FileListRow> ListedRows(DiffWindow window) =>
         [.. window.FileList.GetVisualDescendants().OfType<FileListRow>().OrderBy(row => row.TranslatePoint(default, window)!.Value.Y)];
 
+    /// <summary>The text a text block draws, after its trimming.</summary>
+    private static string Shown(TextBlock block) =>
+        string.Concat(block.TextLayout.TextLines.SelectMany(line => line.TextRuns).Select(run => run.Text.ToString()));
+
     [AvaloniaFact]
     public void TheListShowsNameThenFolder()
     {
@@ -1360,7 +1364,11 @@ public sealed class DiffWindowTests
 
             Assert.Equal(["Main.cs", "README.md", "New.cs", "Deep.cs"], rows.Select(row => row.NameText.Text));
             Assert.Equal(["src/app", string.Empty, "lib", longFolder], rows.Select(row => row.FolderText.Text));
-            Assert.All(rows, row => Assert.Equal(Avalonia.Media.TextTrimming.PrefixCharacterEllipsis, row.FolderText.TextTrimming));
+            // A long folder is cut from the front: its end, next to the name, stays.
+            var deep = Shown(rows[3].FolderText);
+            Assert.StartsWith("\u2026", deep, StringComparison.Ordinal);
+            Assert.True(deep.Length > 1, deep);
+            Assert.EndsWith(deep[1..], longFolder, StringComparison.Ordinal);
             Assert.All(rows, row => Assert.True(row.FolderText.Opacity < 1));   // dimmed
             double X(Control control) => control.TranslatePoint(default, window)!.Value.X;
             Assert.True(X(rows[0].NameText) + rows[0].NameText.Bounds.Width <= X(rows[0].FolderText));   // name, then folder
@@ -1403,6 +1411,12 @@ public sealed class DiffWindowTests
             Assert.Same(DiffPalette.AddedMark, rows[0].StatusText.Foreground);
             Assert.Same(DiffPalette.ChangedMark, rows[1].StatusText.Foreground);
             Assert.Same(DiffPalette.RemovedMark, rows[2].StatusText.Foreground);
+            // Every letter, the widest too, keeps a gap before its name, and the names line up.
+            double X(Control control) => control.TranslatePoint(default, window)!.Value.X;
+            Assert.All(rows, row => Assert.True(
+                X(row.StatusText) + row.StatusText.TextLayout.WidthIncludingTrailingWhitespace + 4 <= X(row.NameText),
+                $"{row.StatusText.Text} ends {X(row.NameText) - X(row.StatusText) - row.StatusText.TextLayout.WidthIncludingTrailingWhitespace} px before its name"));
+            Assert.Single(rows.Select(row => X(row.NameText)).Distinct());
             window.Close();
         }
     }
