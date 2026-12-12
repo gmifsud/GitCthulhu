@@ -78,6 +78,32 @@ public class RowListTests
     }
 
     [Fact]
+    public void AFoldIsFoundByTheLinesItHides()
+    {
+        // Old lines 0-2 and new lines 0-2 folded; a changed row; old 4-9 and new 5-10 folded.
+        var rows = new RowList(
+            RowLayout.TwoColumns,
+            [
+                new DiffRow.Fold(new LineRange(0, 3), new LineRange(0, 3)),
+                new DiffRow.Line(new RowSide(3, []), new RowSide(3, []), RowKind.Changed, 0, 0),
+                new DiffRow.Line(null, new RowSide(4, []), RowKind.Added, 0, 0),
+                new DiffRow.Fold(new LineRange(4, 10), new LineRange(5, 11)),
+            ]);
+
+        Assert.Equal(0, rows.FoldContainingOldLine(0));
+        Assert.Equal(0, rows.FoldContainingNewLine(2));
+        Assert.Equal(-1, rows.FoldContainingOldLine(3));                // shown, not folded
+        Assert.Equal(-1, rows.FoldContainingNewLine(4));
+        Assert.Equal(3, rows.FoldContainingOldLine(4));
+        Assert.Equal(3, rows.FoldContainingOldLine(9));
+        Assert.Equal(-1, rows.FoldContainingOldLine(10));
+        Assert.Equal(3, rows.FoldContainingNewLine(10));
+        Assert.Equal(-1, rows.FoldContainingNewLine(11));
+        Assert.Equal(-1, rows.FoldContainingNewLine(-1));
+        Assert.Equal(-1, new RowList(RowLayout.TwoColumns, []).FoldContainingOldLine(0));
+    }
+
+    [Fact]
     public void NextDifferenceWraps()
     {
         var rows = Sample();

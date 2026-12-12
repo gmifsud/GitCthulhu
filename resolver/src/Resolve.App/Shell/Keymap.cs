@@ -43,6 +43,14 @@ public enum DiffCommand
     Copy,
     /// <summary>Every line of the side the pointer was last in.</summary>
     SelectAll,
+    /// <summary>Open the find bar and focus its box (in the box, select its text).</summary>
+    Find,
+    /// <summary>To the next match, wrapping.</summary>
+    FindNext,
+    /// <summary>To the previous match, wrapping.</summary>
+    FindPrevious,
+    /// <summary>Close the find bar.</summary>
+    CloseFind,
 }
 
 /// <summary>Which keyboard conventions the window follows.</summary>
@@ -92,7 +100,7 @@ public static class Keymap
 
     /// <summary>
     /// The diff window's command for a key under <paramref name="style"/>, with the same macOS reading as
-    /// <see cref="For(Key, KeyModifiers, KeyStyle)"/>: Alt+S is Cmd+Option+S there, Ctrl+C is Cmd+C. Ctrl+F is AvaloniaEdit's own.
+    /// <see cref="For(Key, KeyModifiers, KeyStyle)"/>: Alt+S is Cmd+Option+S there, Ctrl+C is Cmd+C. Enter in the find box is the window's, not the keymap's.
     /// </summary>
     public static DiffCommand? ForDiff(Key key, KeyModifiers modifiers, KeyStyle style)
     {
@@ -158,6 +166,10 @@ public static class Keymap
         (Key.OemMinus or Key.Subtract, KeyModifiers.Control) => DiffCommand.FontSmaller,
         (Key.C, KeyModifiers.Control) => DiffCommand.Copy,
         (Key.A, KeyModifiers.Control) => DiffCommand.SelectAll,
+        (Key.F, KeyModifiers.Control) => DiffCommand.Find,
+        (Key.F3, KeyModifiers.None) => DiffCommand.FindNext,
+        (Key.F3, KeyModifiers.Shift) => DiffCommand.FindPrevious,
+        (Key.Escape, KeyModifiers.None) => DiffCommand.CloseFind,
         _ => null,
     };
 }

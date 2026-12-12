@@ -452,6 +452,16 @@ public sealed class DiffWindowTests
         Assert.Equal(DiffCommand.SelectAll, Keymap.ForDiff(Key.A, KeyModifiers.Meta, KeyStyle.Mac));
         Assert.Null(Keymap.ForDiff(Key.C, KeyModifiers.Control, KeyStyle.Mac));
         Assert.Null(Keymap.ForDiff(Key.C, KeyModifiers.None, KeyStyle.Standard));
+
+        // Find: Ctrl+F (Cmd+F on macOS), F3 and Shift+F3, Esc.
+        Assert.Equal(DiffCommand.Find, Keymap.ForDiff(Key.F, KeyModifiers.Control, KeyStyle.Standard));
+        Assert.Equal(DiffCommand.Find, Keymap.ForDiff(Key.F, KeyModifiers.Meta, KeyStyle.Mac));
+        Assert.Null(Keymap.ForDiff(Key.F, KeyModifiers.Control, KeyStyle.Mac));
+        Assert.Equal(DiffCommand.FindNext, Keymap.ForDiff(Key.F3, KeyModifiers.None, KeyStyle.Standard));
+        Assert.Equal(DiffCommand.FindPrevious, Keymap.ForDiff(Key.F3, KeyModifiers.Shift, KeyStyle.Standard));
+        Assert.Equal(DiffCommand.FindPrevious, Keymap.ForDiff(Key.F3, KeyModifiers.Shift, KeyStyle.Mac));
+        Assert.Equal(DiffCommand.CloseFind, Keymap.ForDiff(Key.Escape, KeyModifiers.None, KeyStyle.Standard));
+        Assert.Null(Keymap.ForDiff(Key.Enter, KeyModifiers.None, KeyStyle.Standard));   // the find box's alone
     }
 
     /// <summary>The clipboard's text, waited for on the UI thread.</summary>
@@ -496,6 +506,264 @@ public sealed class DiffWindowTests
             Press(PhysicalKey.A);
             Press(PhysicalKey.C);
             Assert.Equal("a\nb\nc", ClipboardText(window));
+            window.Close();
+        }
+    }
+
+    // ---- find ----
+
+    /// <summary>Presses and lets go of a key, then runs what it posted.</summary>
+    private static void Press(Window window, PhysicalKey key, RawInputModifiers modifiers = RawInputModifiers.None)
+    {
+        window.KeyPressQwerty(key, modifiers);
+        window.KeyReleaseQwerty(key, modifiers);
+        Dispatcher.UIThread.RunJobs();
+    }
+
+    /// <summary>Lets the find bar's typing delay pass, once the box has told it of the typing (it posts that).</summary>
+    private static void PassSearchDelay(FakeTimeProvider clock)
+    {
+        Dispatcher.UIThread.RunJobs();
+        clock.Advance(FindBar.SearchDelay);
+        Dispatcher.UIThread.RunJobs();
+    }
+
+    /// <summary>Five matches of "needle" side by side: both sides of the equal line 1, and the changed line 3 (old once, new twice).</summary>
+    private static string Needles(long seq = 7) => ShowLine(
+        seq: seq,
+        left: "needle a\nhay\nneedle b\n",
+        right: "needle a\nhay\nneedle B needle\n",
+        hunks: [Hunk(3, 1, 3, 1, StageOnly)]);
+
+    [AvaloniaFact]
+    public void CtrlFOpensTheBarAndEscReturnsFocusToTheView()
+    {
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, new FakeTimeProvider(), Needles());
+        using (input)
+        {
+            var view = window.View!;
+            view.Focus();
+            Assert.False(window.FindBar.IsVisible);
+
+            Press(window, PhysicalKey.F, Keys.Command);
+
+            Assert.True(window.FindBar.IsVisible);
+            Assert.True(window.FindBar.Box.IsFocused);
+
+            Press(window, PhysicalKey.Escape);
+
+            Assert.False(window.FindBar.IsVisible);
+            Assert.True(view.IsFocused);
+            Assert.Equal(string.Empty, output.ToString());
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void TypingSearchesOnceItPauses()
+    {
+        using var output = new StringWriter();
+        var clock = new FakeTimeProvider();
+        var (window, input) = Showing(output, null, clock, Needles());
+        using (input)
+        {
+            Press(window, PhysicalKey.F, Keys.Command);
+            Assert.Equal(string.Empty, window.FindBar.CountText.Text);   // no needle, no count
+
+            void Type(string text, int thenWaitMilliseconds)
+            {
+                window.FindBar.Box.Text = text;
+                Dispatcher.UIThread.RunJobs();
+                clock.Advance(TimeSpan.FromMilliseconds(thenWaitMilliseconds));
+                Dispatcher.UIThread.RunJobs();
+            }
+
+            Type("need", 100);
+            Type("needle", 100);
+            Assert.Equal(string.Empty, window.FindBar.CountText.Text);   // still typing
+            Assert.True(window.FindBar.SearchPending);
+
+            clock.Advance(TimeSpan.FromMilliseconds(50));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal("1 of 5", window.FindBar.CountText.Text);
+            Assert.Equal(0, window.View!.CurrentRow);
+
+            window.FindBar.Box.Text = "needles";
+            PassSearchDelay(clock);
+            Assert.Equal(FindBar.NoMatches, window.FindBar.CountText.Text);
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void NextWrapsAndCounts()
+    {
+        using var output = new StringWriter();
+        var clock = new FakeTimeProvider();
+        var (window, input) = Showing(output, null, clock, Needles());
+        using (input)
+        {
+            var view = window.View!;
+            window.FindBar.Box.Text = "needle";
+            Press(window, PhysicalKey.F, Keys.Command);              // searches at once, from the top
+            Assert.Equal("1 of 5", window.FindBar.CountText.Text);
+
+            Press(window, PhysicalKey.F3);
+            Assert.Equal("2 of 5", window.FindBar.CountText.Text);
+            Assert.Equal(0, view.CurrentRow);                        // the new side of the same row
+            Press(window, PhysicalKey.F3);
+            Assert.Equal("3 of 5", window.FindBar.CountText.Text);
+            Assert.Equal(2, view.CurrentRow);
+            Press(window, PhysicalKey.F3);
+            Press(window, PhysicalKey.F3);
+            Assert.Equal("5 of 5", window.FindBar.CountText.Text);
+            Press(window, PhysicalKey.F3);                           // past the last, wrap
+            Assert.Equal("1 of 5", window.FindBar.CountText.Text);
+            Assert.Equal(0, view.CurrentRow);
+            Press(window, PhysicalKey.F3, RawInputModifiers.Shift);  // and back
+            Assert.Equal("5 of 5", window.FindBar.CountText.Text);
+            Assert.Equal(2, view.CurrentRow);
+
+            // The buttons do the same, and the box keeps the focus.
+            Click(window.FindBar.PreviousButton);
+            Assert.Equal("4 of 5", window.FindBar.CountText.Text);
+            Click(window.FindBar.NextButton);
+            Assert.Equal("5 of 5", window.FindBar.CountText.Text);
+
+            // Match case: "needle" is not "Needle".
+            window.FindBar.Box.Text = "Needle";
+            PassSearchDelay(clock);
+            Assert.Equal("3 of 5", window.FindBar.CountText.Text);   // the first at or after the current row
+            window.FindBar.MatchCaseBox.IsChecked = true;
+            Assert.Equal(FindBar.NoMatches, window.FindBar.CountText.Text);
+            window.FindBar.MatchCaseBox.IsChecked = false;
+            window.FindBar.Box.Text = "needle";
+            PassSearchDelay(clock);
+
+            // Unified shows the equal line once: its match counts once. The current match, the old line's, stays current.
+            window.UnifiedButton.IsChecked = true;
+            Assert.Equal("2 of 4", window.FindBar.CountText.Text);
+            Press(window, PhysicalKey.F3, RawInputModifiers.Shift);
+            Assert.Equal("1 of 4", window.FindBar.CountText.Text);
+            Assert.Equal(0, view.CurrentRow);
+            Press(window, PhysicalKey.F3);
+            Assert.Equal(RowKind.Removed, ((DiffRow.Line)view.Rows.Rows[view.CurrentRow]).Kind);   // old lines first, in row order
+            Press(window, PhysicalKey.F3);
+            Assert.Equal("3 of 4", window.FindBar.CountText.Text);
+            Assert.Equal(RowKind.Added, ((DiffRow.Line)view.Rows.Rows[view.CurrentRow]).Kind);
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void AMatchInAFoldExpandsIt()
+    {
+        using var output = new StringWriter();
+        // Line 50 of 100 changed: lines 1 to 46 and 54 to 100 fold (collapse is on by default).
+        var (window, input) = Showing(output, null, new FakeTimeProvider(), OneChangeIn(100, 50));
+        using (input)
+        {
+            var view = window.View!;
+            Assert.IsType<DiffRow.Fold>(view.Rows.Rows[0]);
+            window.FindBar.Box.Text = "line 20";
+
+            Press(window, PhysicalKey.F, Keys.Command);
+
+            Assert.IsType<DiffRow.Line>(view.Rows.Rows[0]);         // the fold opened
+            Assert.IsType<DiffRow.Fold>(view.Rows.Rows[^1]);        // the other did not
+            Assert.Equal(view.Rows.RowOfNewLine(19), view.CurrentRow);
+            Assert.Equal(19, view.CurrentRow);
+            Assert.Equal("1 of 2", window.FindBar.CountText.Text);   // its old side and its new side
+
+            // In the last fold: it opens too, and stays open when the bar closes.
+            window.FindBar.Box.Text = "line 90";
+            Press(window, PhysicalKey.Enter);
+            Assert.Equal(view.Rows.RowOfOldLine(89), view.CurrentRow);
+            Assert.All(view.Rows.Rows, row => Assert.IsType<DiffRow.Line>(row));
+            Press(window, PhysicalKey.Escape);
+            Assert.Equal(100, view.Rows.Rows.Count);
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void ANewDiffKeepsTheNeedle()
+    {
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, new FakeTimeProvider(), Needles());
+        using (input)
+        {
+            var view = window.View!;
+            window.FindBar.Box.Text = "needle";
+            Press(window, PhysicalKey.F, Keys.Command);
+            Assert.Equal("1 of 5", window.FindBar.CountText.Text);
+
+            // Another file: the needle stays and finds what is in it.
+            input.Feed(ShowLine(seq: 8, path: "b.txt", left: "needle\n", right: "needle x\nneedle\n", hunks: [Hunk(0, 0, 1, 1, StageOnly)]));
+            Pump(() => window.Title?.EndsWith("b.txt", StringComparison.Ordinal) == true);
+            Assert.Equal("needle", window.FindBar.Needle);
+            Assert.True(window.FindBar.IsVisible);
+            Assert.EndsWith(" of 3", window.FindBar.CountText.Text, StringComparison.Ordinal);
+
+            // Closed, the marks go; opened again, the needle is still there and finds again.
+            Press(window, PhysicalKey.Escape);
+            Press(window, PhysicalKey.F, Keys.Command);
+            Assert.Equal("needle", window.FindBar.Box.Text);
+            Assert.Equal("1 of 3", window.FindBar.CountText.Text);
+
+            // A selection within one line becomes the needle.
+            Press(window, PhysicalKey.Escape);
+            view.SelectAll(RowColumn.Old);                           // "needle", one line
+            Press(window, PhysicalKey.F, Keys.Command);
+            Assert.Equal("needle", window.FindBar.Box.Text);
+            Press(window, PhysicalKey.Escape);
+            view.SelectAll(RowColumn.New);                           // two lines: the needle stays
+            window.FindBar.Box.Text = "x";
+            Press(window, PhysicalKey.F, Keys.Command);
+            Assert.Equal("x", window.FindBar.Box.Text);
+            Assert.Equal("1 of 1", window.FindBar.CountText.Text);
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void EnterInTheFindBoxIsNotSwallowed()
+    {
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, new FakeTimeProvider(), Needles());
+        using (input)
+        {
+            var view = window.View!;
+            Press(window, PhysicalKey.F, Keys.Command);
+            window.KeyTextInput("needle");
+            Assert.Equal("needle", window.FindBar.Box.Text);
+
+            // Enter runs the waiting search at once and goes to its first match; again, to the next.
+            Press(window, PhysicalKey.Enter);
+            Assert.Equal("1 of 5", window.FindBar.CountText.Text);
+            Press(window, PhysicalKey.Enter);
+            Assert.Equal("2 of 5", window.FindBar.CountText.Text);
+            Press(window, PhysicalKey.Enter, RawInputModifiers.Shift);
+            Assert.Equal("1 of 5", window.FindBar.CountText.Text);
+            Assert.True(window.FindBar.Box.IsFocused);
+
+            // Ctrl+A and Ctrl+C are the box's: they select and copy its text, not the diff's.
+            var set = window.Clipboard!.SetTextAsync("before");
+            Pump(() => set.IsCompleted);
+            Press(window, PhysicalKey.A, Keys.Command);
+            Press(window, PhysicalKey.C, Keys.Command);
+            Assert.Null(view.Selection);
+            Assert.Equal("needle", ClipboardText(window));
+
+            // Ctrl+F in the box selects its text, so typing replaces it.
+            window.FindBar.Box.SelectionStart = window.FindBar.Box.SelectionEnd = 0;
+            Press(window, PhysicalKey.F, Keys.Command);
+            window.KeyTextInput("hay");
+            Assert.Equal("hay", window.FindBar.Box.Text);
+            Press(window, PhysicalKey.Enter);
+            Assert.Equal("1 of 2", window.FindBar.CountText.Text);   // both sides of the equal line
+            Assert.Equal(1, view.CurrentRow);
             window.Close();
         }
     }

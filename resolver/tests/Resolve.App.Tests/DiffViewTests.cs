@@ -652,6 +652,40 @@ public class DiffViewTests
     }
 
     [AvaloniaFact]
+    public void FindMarksAreDrawnOnlyOnVisibleRows()
+    {
+        var (window, _, view) = Host(Document(50_000), EqualRows(50_000));
+        // "line" at the start of every line of both sides; the current one is new line 3.
+        var matches = Enumerable.Range(0, 50_000)
+            .SelectMany(line => new[] { new FindMatch(RowColumn.Old, line, 0, 4), new FindMatch(RowColumn.New, line, 0, 4) })
+            .ToList();
+
+        view.SetFindMatches(matches, 7);
+        Render(window, view);
+        var (marks, currents) = (view.FindMarksDrawn, view.CurrentFindMarksDrawn);
+        RenderFrame(view);
+
+        // One frame: the visible rows' marks, the current one once.
+        var visible = view.VisibleRows.To - view.VisibleRows.From;
+        Assert.InRange(view.FindMarksDrawn - marks, 2, 2 * visible);
+        Assert.Equal(1, view.CurrentFindMarksDrawn - currents);
+
+        // Cleared: none drawn.
+        view.SetFindMatches([], -1);
+        Render(window, view);
+        marks = view.FindMarksDrawn;
+        RenderFrame(view);
+        Assert.Equal(marks, view.FindMarksDrawn);
+    }
+
+    /// <summary>One frame of the view, without settling the window first (which may draw a frame of its own).</summary>
+    private static void RenderFrame(DiffView view)
+    {
+        using var bitmap = new RenderTargetBitmap(new PixelSize(800, 400));
+        bitmap.Render(view);
+    }
+
+    [AvaloniaFact]
     public void UnifiedDragTakesEachRowsSide()
     {
         var left = "same\nold only\nsame 2\n";

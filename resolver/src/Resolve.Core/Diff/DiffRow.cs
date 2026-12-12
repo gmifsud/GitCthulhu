@@ -41,6 +41,7 @@ public sealed class RowList
     private readonly int[] _hunkStart;
     private readonly int[] _rowOfOldLine;
     private readonly int[] _rowOfNewLine;
+    private readonly int[] _foldRows;
 
     public RowList(RowLayout layout, IReadOnlyList<DiffRow> rows)
     {
@@ -48,13 +49,18 @@ public sealed class RowList
         Layout = layout;
         Rows = rows;
 
-        List<int> differenceStart = [], hunkStart = [];
+        List<int> differenceStart = [], hunkStart = [], foldRows = [];
         var maxOld = -1;
         var maxNew = -1;
         for (var index = 0; index < rows.Count; index++)
         {
             if (rows[index] is not DiffRow.Line line)
             {
+                if (rows[index] is DiffRow.Fold)
+                {
+                    foldRows.Add(index);
+                }
+
                 continue;
             }
 
@@ -66,6 +72,7 @@ public sealed class RowList
 
         _differenceStart = [.. differenceStart];
         _hunkStart = [.. hunkStart];
+        _foldRows = [.. foldRows];
         _rowOfOldLine = new int[maxOld + 1];
         _rowOfNewLine = new int[maxNew + 1];
         Array.Fill(_rowOfOldLine, -1);
@@ -113,6 +120,12 @@ public sealed class RowList
     /// <summary>The row showing that 0-based line of the old text; -1 when hidden in a fold or not present.</summary>
     public int RowOfOldLine(int line) => At(_rowOfOldLine, line);
 
+    /// <summary>The fold row hiding that 0-based line of the new text; -1 when no fold hides it.</summary>
+    public int FoldContainingNewLine(int line) => FoldContaining(line, fold => fold.New);
+
+    /// <summary>The fold row hiding that 0-based line of the old text; -1 when no fold hides it.</summary>
+    public int FoldContainingOldLine(int line) => FoldContaining(line, fold => fold.Old);
+
     /// <summary>
     /// The index of the next difference, wrapping; -1 when there are none. From inside difference d it is d±1;
     /// from outside it is the first difference starting after the row (forward) or the last starting before it (backward).
@@ -141,6 +154,32 @@ public sealed class RowList
         }
 
         return (before + count - 1) % count;
+    }
+
+    /// <summary>Binary search over the fold rows, whose ranges ascend in both texts: the last starting at or before the line, if it holds it.</summary>
+    private int FoldContaining(int line, Func<DiffRow.Fold, LineRange> range)
+    {
+        int low = 0, high = _foldRows.Length;
+        while (low < high)
+        {
+            var middle = (low + high) / 2;
+            if (range((DiffRow.Fold)Rows[_foldRows[middle]]).Start <= line)
+            {
+                low = middle + 1;
+            }
+            else
+            {
+                high = middle;
+            }
+        }
+
+        if (low == 0)
+        {
+            return -1;
+        }
+
+        var row = _foldRows[low - 1];
+        return line < range((DiffRow.Fold)Rows[row]).End ? row : -1;
     }
 
     private static void Note(List<int> starts, int index, int row)
