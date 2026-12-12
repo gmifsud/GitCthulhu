@@ -24,6 +24,12 @@ internal static class DiffPalette
     internal static readonly IBrush AddedMark = Brush("#5FB865");
     internal static readonly IBrush ChangedMark = Brush("#5A8DD6");
     internal static readonly IBrush RemovedMark = Brush("#868A91");
+    // The row view's surfaces: a side with no line on that row, a fold row, the current row, selected text and find matches.
+    internal static readonly IBrush Filler = Brush("#25262A");
+    internal static readonly IBrush FoldRow = Brush("#2B2D30");
+    internal static readonly IBrush CurrentRow = Brush("#26282E");
+    internal static readonly IBrush Selection = Brush("#214283");
+    internal static readonly IBrush FindMatch = Brush("#32593D");
 
     private static readonly Color Keyword = Color.Parse("#CF8E6D");
     private static readonly Color StringLiteral = Color.Parse("#6AAB73");

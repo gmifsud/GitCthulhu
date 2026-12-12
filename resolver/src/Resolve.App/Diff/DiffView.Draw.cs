@@ -1,0 +1,396 @@
+using System.Globalization;
+using System.Text;
+using Avalonia;
+using Avalonia.Media;
+using Avalonia.Media.Immutable;
+using Avalonia.Media.TextFormatting;
+using Avalonia.Utilities;
+using Resolve.App.Editor;
+using Resolve.Core.Diff;
+
+namespace Resolve.App.Diff;
+
+/// <summary>Drawing: column geometry, metrics, the per-row text layouts and their cache, numbers and fold rows.</summary>
+public sealed partial class DiffView
+{
+    private const double NumberMargin = 6;
+    private const double TextPadding = 4;
+    private const double DividerWidth = 6;
+    private const double RowPadding = 2;
+    private const int TabWidth = 4;
+    private const string Ellipsis = "…";
+
+    private static readonly Typeface TextTypeface = new("DejaVu Sans Mono, Cascadia Code, Consolas, Menlo, monospace");
+    private static readonly Dictionary<Color, IBrush> ColourBrushes = [];
+
+    private double _charWidth;
+    private double _numberWidth;
+    private int _longestColumns;
+    // This frame's and the last frame's layouts and number texts: what the last frame drew and this one does not is
+    // disposed when this one ends, so the caches never hold more than one screen.
+    private Dictionary<(int Row, DiffSide Side), SideText> _layouts = [];
+    private Dictionary<(int Row, DiffSide Side), SideText> _nextLayouts = [];
+    private Dictionary<(int Line, IBrush Brush), FormattedText> _numbers = [];
+    private Dictionary<(int Line, IBrush Brush), FormattedText> _nextNumbers = [];
+
+    /// <summary>A side's drawn text (cut, tabs expanded) and its layout.</summary>
+    private readonly record struct SideText(string Text, TextLayout Layout);
+
+    /// <summary>
+    /// Where the columns sit across the view. In one column the text is the "new" text column and the old one is empty.
+    /// <see cref="TextWidth"/> is the width the split shares out.
+    /// </summary>
+    private readonly record struct Columns(
+        double OldNumberX,
+        double NewNumberX,
+        double OldTextX,
+        double OldTextWidth,
+        double NewTextX,
+        double NewTextWidth,
+        double TextWidth,
+        double? DividerCentre);
+
+    /// <summary>The drawn text and layout of the row's side, if this frame laid it out; for tests.</summary>
+    internal (string Text, TextLayout Layout)? LaidOut(int row, DiffSide side) =>
+        _layouts.TryGetValue((row, side), out var text) ? (text.Text, text.Layout) : null;
+
+    public override void Render(DrawingContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        var size = Bounds.Size;
+        var columns = Geometry();
+        context.FillRectangle(DiffPalette.EditorBackground, new Rect(size));
+        context.FillRectangle(DiffPalette.Gutter, new Rect(columns.OldNumberX, 0, _numberWidth, size.Height));
+        context.FillRectangle(DiffPalette.Gutter, new Rect(columns.NewNumberX, 0, _numberWidth, size.Height));
+        var (from, to) = VisibleRows;
+        for (var row = from; row < to; row++)
+        {
+            var y = (row * RowHeight) - _offset.Y;
+            switch (Rows.Rows[row])
+            {
+                case DiffRow.Line line:
+                    DrawLine(context, columns, row, line, y);
+                    break;
+                case DiffRow.Fold fold:
+                    DrawFold(context, row, fold, y);
+                    break;
+            }
+        }
+
+        if (columns.DividerCentre is double centre)
+        {
+            context.FillRectangle(DiffPalette.Gutter, new Rect(centre - (DividerWidth / 2), 0, DividerWidth, size.Height));
+        }
+
+        EndFrame();
+    }
+
+    private Columns Geometry()
+    {
+        var width = _viewport.Width;
+        if (Rows.Layout == RowLayout.OneColumn)
+        {
+            var text = Math.Max(0, width - (2 * _numberWidth));
+            return new Columns(0, _numberWidth, 0, 0, 2 * _numberWidth, text, text, null);
+        }
+
+        var shared = Math.Max(0, width - (2 * _numberWidth) - DividerWidth);
+        var old = shared * _split;
+        var dividerX = _numberWidth + old;
+        var newNumberX = dividerX + DividerWidth;
+        return new Columns(0, newNumberX, _numberWidth, old, newNumberX + _numberWidth, shared - old, shared, dividerX + (DividerWidth / 2));
+    }
+
+    /// <summary>Row height, character width, number field width and the longest drawn line: once per font or rows.</summary>
+    private void UpdateMetrics()
+    {
+        using (var probe = new TextLayout("0", TextTypeface, _fontSize, DiffPalette.Text))
+        {
+            _charWidth = probe.WidthIncludingTrailingWhitespace;
+            RowHeight = Math.Ceiling(probe.Height) + RowPadding;
+        }
+
+        var largest = Math.Max(_document.OldLines.Count, _document.NewLines.Count);
+        _numberWidth = (DigitsOf(Math.Max(1, largest)) * _charWidth) + (2 * NumberMargin);
+        _longestColumns = 0;
+        foreach (var lines in new[] { _document.OldLines, _document.NewLines })
+        {
+            foreach (var line in lines)
+            {
+                _longestColumns = Math.Max(_longestColumns, DrawnColumns(line));
+            }
+        }
+    }
+
+    private void DrawLine(DrawingContext context, Columns columns, int row, DiffRow.Line line, double y)
+    {
+        if (row == _currentRow)
+        {
+            context.FillRectangle(DiffPalette.CurrentRow, new Rect(0, y, _viewport.Width, RowHeight));
+        }
+
+        if (line.Old is { } old)
+        {
+            DrawNumber(context, columns.OldNumberX, old.Line, y);
+        }
+
+        if (line.New is { } added)
+        {
+            DrawNumber(context, columns.NewNumberX, added.Line, y);
+        }
+
+        if (Rows.Layout == RowLayout.OneColumn)
+        {
+            if ((line.New ?? line.Old) is { } shown)
+            {
+                DrawText(context, row, line.New is null ? DiffSide.Old : DiffSide.New, shown.Line, columns.NewTextX, columns.NewTextWidth, y);
+            }
+
+            return;
+        }
+
+        DrawSide(context, row, DiffSide.Old, line.Old, columns.OldTextX, columns.OldTextWidth, y);
+        DrawSide(context, row, DiffSide.New, line.New, columns.NewTextX, columns.NewTextWidth, y);
+    }
+
+    /// <summary>One side's text column of a two-column row: its text, or the filler where the row has no line on that side.</summary>
+    private void DrawSide(DrawingContext context, int row, DiffSide side, RowSide? rowSide, double x, double width, double y)
+    {
+        if (rowSide is { } present)
+        {
+            DrawText(context, row, side, present.Line, x, width, y);
+        }
+        else
+        {
+            context.FillRectangle(DiffPalette.Filler, new Rect(x, y, width, RowHeight));
+        }
+    }
+
+    private void DrawText(DrawingContext context, int row, DiffSide side, int line, double x, double width, double y)
+    {
+        var lines = side == DiffSide.Old ? _document.OldLines : _document.NewLines;
+        if (line < 0 || line >= lines.Count || width <= 0)
+        {
+            return;
+        }
+
+        var layout = LayoutOf(row, side, line).Layout;
+        using (context.PushClip(new Rect(x, y, width, RowHeight)))
+        {
+            layout.Draw(context, new Point(x + TextPadding - _offset.X, y + ((RowHeight - layout.Height) / 2)));
+        }
+    }
+
+    private void DrawNumber(DrawingContext context, double fieldX, int line, double y)
+    {
+        var text = NumberText(line + 1, DiffPalette.LineNumber);
+        context.DrawText(text, new Point(fieldX + _numberWidth - NumberMargin - text.Width, y + ((RowHeight - text.Height) / 2)));
+    }
+
+    private void DrawFold(DrawingContext context, int row, DiffRow.Fold fold, double y)
+    {
+        context.FillRectangle(row == _currentRow ? DiffPalette.CurrentRow : DiffPalette.FoldRow, new Rect(0, y, _viewport.Width, RowHeight));
+        var label = new FormattedText(
+            string.Create(CultureInfo.InvariantCulture, $"⋯ {fold.Count} unchanged lines"),
+            CultureInfo.InvariantCulture,
+            FlowDirection.LeftToRight,
+            TextTypeface,
+            _fontSize,
+            DiffPalette.ChangedLineNumber);
+        context.DrawText(label, new Point((_viewport.Width - label.Width) / 2, y + ((RowHeight - label.Height) / 2)));
+    }
+
+    /// <summary>The side's layout, from the last frame when it was drawn then; kept for the next frame either way.</summary>
+    private SideText LayoutOf(int row, DiffSide side, int line)
+    {
+        var key = (row, side);
+        if (!_nextLayouts.TryGetValue(key, out var text))
+        {
+            if (!_layouts.Remove(key, out text))
+            {
+                text = CreateLayout(side, line);
+                LayoutsCreated++;
+            }
+
+            _nextLayouts[key] = text;
+        }
+
+        return text;
+    }
+
+    private FormattedText NumberText(int number, IBrush brush)
+    {
+        var key = (number, brush);
+        if (!_nextNumbers.TryGetValue(key, out var text))
+        {
+            if (!_numbers.Remove(key, out text))
+            {
+                text = new FormattedText(
+                    number.ToString(CultureInfo.InvariantCulture),
+                    CultureInfo.InvariantCulture,
+                    FlowDirection.LeftToRight,
+                    TextTypeface,
+                    _fontSize,
+                    brush);
+            }
+
+            _nextNumbers[key] = text;
+        }
+
+        return text;
+    }
+
+    /// <summary>Disposes what the last frame drew and this one did not, and keeps this frame's for the next.</summary>
+    private void EndFrame()
+    {
+        foreach (var text in _layouts.Values)
+        {
+            text.Layout.Dispose();
+        }
+
+        _layouts.Clear();
+        _numbers.Clear();
+        (_layouts, _nextLayouts) = (_nextLayouts, _layouts);
+        (_numbers, _nextNumbers) = (_nextNumbers, _numbers);
+    }
+
+    /// <summary>Drops every cached layout and number: the rows or the font changed.</summary>
+    private void ClearLayouts()
+    {
+        foreach (var text in _layouts.Values.Concat(_nextLayouts.Values))
+        {
+            text.Layout.Dispose();
+        }
+
+        _layouts.Clear();
+        _nextLayouts.Clear();
+        _numbers.Clear();
+        _nextNumbers.Clear();
+    }
+
+    /// <summary>The line cut to <see cref="DrawnLineLimit"/> characters then "…", tabs expanded, in its syntax colours.</summary>
+    private SideText CreateLayout(DiffSide side, int line)
+    {
+        var source = (side == DiffSide.Old ? _document.OldLines : _document.NewLines)[line];
+        var (text, columnOf) = DrawnText(source);
+        var spans = _colours?.ColoursOf(side, line) ?? [];
+        var layout = new TextLayout(
+            text,
+            TextTypeface,
+            _fontSize,
+            DiffPalette.Text,
+            textWrapping: TextWrapping.NoWrap,
+            textStyleOverrides: spans.Count == 0 ? null : StyleOverrides(spans, columnOf, Math.Min(source.Length, DrawnLineLimit), text.Length));
+        return new SideText(text, layout);
+    }
+
+    /// <summary>
+    /// The drawn text, and where each source character up to the cut starts in it (one more entry for the end); null
+    /// when the two agree (no tab).
+    /// </summary>
+    private static (string Text, int[]? ColumnOf) DrawnText(string source)
+    {
+        var cut = source.Length > DrawnLineLimit ? string.Concat(source.AsSpan(0, DrawnLineLimit), Ellipsis) : source;
+        if (!cut.Contains('\t', StringComparison.Ordinal))
+        {
+            return (cut, null);
+        }
+
+        var columnOf = new int[cut.Length + 1];
+        var drawn = new StringBuilder(cut.Length + 8);
+        for (var index = 0; index < cut.Length; index++)
+        {
+            columnOf[index] = drawn.Length;
+            if (cut[index] == '\t')
+            {
+                drawn.Append(' ', TabWidth - (drawn.Length % TabWidth));
+            }
+            else
+            {
+                drawn.Append(cut[index]);
+            }
+        }
+
+        columnOf[cut.Length] = drawn.Length;
+        return (drawn.ToString(), columnOf);
+    }
+
+    /// <summary>The columns <see cref="DrawnText"/> gives the line, without building it.</summary>
+    private static int DrawnColumns(string source)
+    {
+        var length = Math.Min(source.Length, DrawnLineLimit);
+        var columns = 0;
+        for (var index = 0; index < length; index++)
+        {
+            columns = source[index] == '\t' ? columns + TabWidth - (columns % TabWidth) : columns + 1;
+        }
+
+        return source.Length > DrawnLineLimit ? columns + 1 : columns;
+    }
+
+    /// <summary>
+    /// Colour spans as non-overlapping text run overrides: applied in order so later spans win, clamped to the drawn
+    /// source (never the "…"), mapped through the tab expansion.
+    /// </summary>
+    private ValueSpan<TextRunProperties>[] StyleOverrides(IReadOnlyList<ColourSpan> spans, int[]? columnOf, int sourceLength, int drawnLength)
+    {
+        var colourOf = new int[drawnLength];
+        Array.Fill(colourOf, -1);
+        for (var index = 0; index < spans.Count; index++)
+        {
+            var start = Math.Clamp(spans[index].Start, 0, sourceLength);
+            var end = Math.Clamp(spans[index].Start + spans[index].Length, start, sourceLength);
+            if (columnOf is not null)
+            {
+                (start, end) = (columnOf[start], columnOf[end]);
+            }
+
+            Array.Fill(colourOf, index, start, end - start);
+        }
+
+        List<ValueSpan<TextRunProperties>> overrides = [];
+        for (var start = 0; start < drawnLength;)
+        {
+            var end = start + 1;
+            while (end < drawnLength && colourOf[end] == colourOf[start])
+            {
+                end++;
+            }
+
+            if (colourOf[start] >= 0)
+            {
+                var brush = BrushOf(spans[colourOf[start]].Colour);
+                overrides.Add(new ValueSpan<TextRunProperties>(
+                    start,
+                    end - start,
+                    new GenericTextRunProperties(TextTypeface, _fontSize, foregroundBrush: brush)));
+            }
+
+            start = end;
+        }
+
+        return [.. overrides];
+    }
+
+    private static IBrush BrushOf(Color colour)
+    {
+        if (!ColourBrushes.TryGetValue(colour, out var brush))
+        {
+            brush = new ImmutableSolidColorBrush(colour);
+            ColourBrushes[colour] = brush;
+        }
+
+        return brush;
+    }
+
+    private static int DigitsOf(int number)
+    {
+        var digits = 1;
+        for (; number >= 10; number /= 10)
+        {
+            digits++;
+        }
+
+        return digits;
+    }
+}
