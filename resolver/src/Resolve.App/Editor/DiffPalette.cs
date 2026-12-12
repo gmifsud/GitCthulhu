@@ -28,6 +28,8 @@ internal static class DiffPalette
     internal static readonly IBrush Filler = Brush("#25262A");
     internal static readonly IBrush FoldRow = Brush("#2B2D30");
     internal static readonly IBrush CurrentRow = Brush("#26282E");
+    // The current row's outline, drawn over the tints so a tinted current row still shows.
+    internal static readonly IBrush CurrentRowOutline = Brush("#45484F");
     internal static readonly IBrush Selection = Brush("#214283");
     internal static readonly IBrush FindMatch = Brush("#32593D");
 

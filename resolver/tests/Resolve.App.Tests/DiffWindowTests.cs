@@ -473,6 +473,64 @@ public sealed class DiffWindowTests
     }
 
     [AvaloniaFact]
+    public async Task TheSecondHunksActionsNameTheSecondHunk()
+    {
+        using var output = new StringWriter();
+        var show = ShowLine(
+            seq: 11,
+            left: "1\n2\n3\n4\n5\n6\n7\n8\n",
+            right: "1\nTWO\n3\n4\n5\n6\nSEVEN\n8\n",
+            hunks: [Hunk(2, 1, 2, 1, ["stage", "discard"]), Hunk(7, 1, 7, 1, ["stage", "discard"])]);
+        var (window, input) = Showing(output, MergeWindows.Answering(true, []), show);
+        using (input)
+        {
+            var view = window.View!;
+            var discards = VisibleButtons(view).Where(button => (string)button.Content! == "Discard hunk").ToList();
+            Assert.Equal(2, discards.Count);
+
+            // The second hunk's button: the lower of the two.
+            Click(discards.OrderBy(button => button.TranslatePoint(default, view)!.Value.Y).Last());
+            await Task.Yield();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal("{\"type\":\"request\",\"seq\":11,\"hunk\":1,\"action\":\"discard\"}\n", output.ToString());
+
+            view.GoToRow(view.Rows.FirstRowOfHunk(1));
+            window.KeyPressQwerty(PhysicalKey.D, Keys.Exit);
+            window.KeyReleaseQwerty(PhysicalKey.D, Keys.Exit);
+            await Task.Yield();
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal(
+                "{\"type\":\"request\",\"seq\":11,\"hunk\":1,\"action\":\"discard\"}\n"
+                + "{\"type\":\"request\",\"seq\":11,\"hunk\":1,\"action\":\"discard\"}\n",
+                output.ToString());
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void HunkKeysDoNothingWithoutACurrentRow()
+    {
+        using var output = new StringWriter();
+        List<string> asked = [];
+        var (window, input) = Showing(output, MergeWindows.Answering(true, asked), ShowLine());
+        using (input)
+        {
+            Assert.Equal(-1, window.View!.CurrentRow);
+
+            window.KeyPressQwerty(PhysicalKey.S, Keys.Exit);
+            window.KeyReleaseQwerty(PhysicalKey.S, Keys.Exit);
+            window.KeyPressQwerty(PhysicalKey.D, Keys.Exit);
+            window.KeyReleaseQwerty(PhysicalKey.D, Keys.Exit);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Empty(asked);
+            Assert.Equal(string.Empty, output.ToString());
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
     public void HeadersShowLabelAndPath()
     {
         using var output = new StringWriter();

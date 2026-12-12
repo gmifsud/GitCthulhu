@@ -23,6 +23,7 @@ public sealed partial class DiffView
     private const double DividerWidth = 6;
     private const double RowPadding = 2;
     private const int TabWidth = 4;
+    private const double OutlineThickness = 1;
     private const string Ellipsis = "…";
 
     private static readonly Typeface TextTypeface = new("DejaVu Sans Mono, Cascadia Code, Consolas, Menlo, monospace");
@@ -62,6 +63,9 @@ public sealed partial class DiffView
     /// <summary>The drawn text and layout of the row's side, if this frame laid it out; for tests.</summary>
     internal (string Text, TextLayout Layout)? LaidOut(int row, DiffSide side) =>
         _layouts.TryGetValue((row, side), out var text) ? (text.Text, text.Layout) : null;
+
+    /// <summary>How many times the current row's outline has been drawn: once per frame showing it.</summary>
+    internal int CurrentRowOutlinesDrawn { get; private set; }
 
     /// <summary>The tint of the row's side: its kind's, when the row is a line row with a line on that side; null otherwise.</summary>
     internal RegionTint? TintAt(int row, DiffSide side) =>
@@ -176,16 +180,29 @@ public sealed partial class DiffView
             {
                 DrawText(context, row, line.New is null ? DiffSide.Old : DiffSide.New, shown, columns.NewTextX, columns.NewTextWidth, y);
             }
-
-            return;
         }
-
-        DrawSide(context, row, DiffSide.Old, line.Old, columns.OldTextX, columns.OldTextWidth, y);
-        DrawSide(context, row, DiffSide.New, line.New, columns.NewTextX, columns.NewTextWidth, y);
-        if (columns.DividerCentre is double centre)
+        else
         {
-            context.FillRectangle(DiffPalette.Gutter, new Rect(centre - (DividerWidth / 2), y, DividerWidth, RowHeight));
+            DrawSide(context, row, DiffSide.Old, line.Old, columns.OldTextX, columns.OldTextWidth, y);
+            DrawSide(context, row, DiffSide.New, line.New, columns.NewTextX, columns.NewTextWidth, y);
+            if (columns.DividerCentre is double centre)
+            {
+                context.FillRectangle(DiffPalette.Gutter, new Rect(centre - (DividerWidth / 2), y, DividerWidth, RowHeight));
+            }
         }
+
+        if (row == _currentRow)
+        {
+            DrawCurrentRowOutline(context, y);
+        }
+    }
+
+    /// <summary>A line across the top and the bottom of the current row, over its tints, so a tinted current row shows.</summary>
+    private void DrawCurrentRowOutline(DrawingContext context, double y)
+    {
+        context.FillRectangle(DiffPalette.CurrentRowOutline, new Rect(0, y, _viewport.Width, OutlineThickness));
+        context.FillRectangle(DiffPalette.CurrentRowOutline, new Rect(0, y + RowHeight - OutlineThickness, _viewport.Width, OutlineThickness));
+        CurrentRowOutlinesDrawn++;
     }
 
     /// <summary>One side's text column of a two-column row: its text, or the filler where the row has no line on that side.</summary>

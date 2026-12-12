@@ -481,6 +481,24 @@ public class DiffViewTests
     }
 
     [AvaloniaFact]
+    public void TheCurrentRowIsOutlinedOverItsTints()
+    {
+        var (left, right, hunks) = OneChangedLineInContext();
+        var (window, _, view, _) = HostDiff(left, right, hunks);
+        Render(window, view);
+        Assert.Equal(0, view.CurrentRowOutlinesDrawn);
+
+        view.GoToRow(4);                                         // the tinted, changed row
+        Render(window, view);
+        var drawn = view.CurrentRowOutlinesDrawn;
+        Assert.True(drawn > 0);
+        using var bitmap = new RenderTargetBitmap(new PixelSize(1000, 600));
+        bitmap.Render(view);
+        Assert.Equal(drawn + 1, view.CurrentRowOutlinesDrawn);   // once per frame, not per side
+        Assert.NotEqual(((ISolidColorBrush)DiffPalette.CurrentRow).Color, ((ISolidColorBrush)DiffPalette.CurrentRowOutline).Color);
+    }
+
+    [AvaloniaFact]
     public void ChangedLinesHaveBrightNumbers()
     {
         var (left, right, hunks) = OneChangedLineInContext();
