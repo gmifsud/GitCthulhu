@@ -35,6 +35,16 @@ public class DiffWindowProtocolTests
     }
 
     [Fact]
+    public void ShowWithoutOldPathParses()
+    {
+        var line = RustShow.Replace("\"old_path\":null,", "", StringComparison.Ordinal);
+        Assert.DoesNotContain("old_path", line, StringComparison.Ordinal);
+        var show = Assert.IsType<ToWindow.Show>(Protocol.Parse(line));
+        Assert.Null(show.OldPath);
+        Assert.Equal("a.txt", show.Path);
+    }
+
+    [Fact]
     public void ShowParsesFilesStatusAndAbsentSides()
     {
         var line = "{\"type\":\"show\",\"seq\":2,\"repository\":\"r\",\"path\":\"new.txt\",\"status\":\"renamed\",\"old_path\":\"old.txt\"," +

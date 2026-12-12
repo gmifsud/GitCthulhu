@@ -31,7 +31,8 @@ public sealed record WindowHunk(int OldStart, int OldLines, int NewStart, int Ne
 
 /// <summary>
 /// GitCthulhu to the window. In a <see cref="Show"/>, an absent side (<c>LeftAbsent</c>, <c>RightAbsent</c>) is a version
-/// that does not exist, such as the left of an added file; its text is empty.
+/// that does not exist, such as the left of an added file; its text is empty. A show's <c>OldPath</c> (where a renamed
+/// file was) may be left out of the line, as in <see cref="WindowFile"/>; it is last only because a C# default must be.
 /// </summary>
 public abstract record ToWindow
 {
@@ -42,7 +43,6 @@ public abstract record ToWindow
         string Repository,
         string Path,
         FileStatus Status,
-        string? OldPath,
         string LeftLabel,
         string RightLabel,
         string LeftText,
@@ -50,7 +50,8 @@ public abstract record ToWindow
         bool LeftAbsent,
         bool RightAbsent,
         IReadOnlyList<WindowHunk> Hunks,
-        IReadOnlyList<WindowFile> Files) : ToWindow
+        IReadOnlyList<WindowFile> Files,
+        string? OldPath = null) : ToWindow
     {
         /// <summary>The file's status. Declared here because the name would otherwise mean the <see cref="ToWindow.Status"/> message.</summary>
         public new FileStatus Status { get; init; } = Status;
