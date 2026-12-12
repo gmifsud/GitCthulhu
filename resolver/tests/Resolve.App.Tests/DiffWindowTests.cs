@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
@@ -149,7 +150,7 @@ public sealed class DiffWindowTests : IDisposable
     }
 
     private static List<Button> VisibleButtons(Control root) =>
-        [.. root.GetVisualDescendants().OfType<Button>().Where(button => button.IsEffectivelyVisible && button.Content is string)];
+        [.. root.GetVisualDescendants().OfType<Button>().Where(button => button.IsEffectivelyVisible && AutomationProperties.GetName(button) is { Length: > 0 })];
 
     private static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 
@@ -217,7 +218,7 @@ public sealed class DiffWindowTests : IDisposable
             var (window, input) = Showing(output, MergeWindows.Answering(answer, asked), ShowLine());
             using (input)
             {
-                Click(VisibleButtons(window.View!).Single(button => (string)button.Content! == "Discard hunk"));
+                Click(VisibleButtons(window.View!).Single(button => AutomationProperties.GetName(button) == "Discard hunk"));
                 await Task.Yield();
                 Dispatcher.UIThread.RunJobs();
 
@@ -254,7 +255,7 @@ public sealed class DiffWindowTests : IDisposable
         var (window, input) = Showing(output, MergeWindows.Answering(true, asked), ShowLine(seq: 9, actions: ["unstage"]));
         using (input)
         {
-            Assert.Equal(["Unstage hunk"], VisibleButtons(window.View!).Select(button => (string)button.Content!));
+            Assert.Equal(["Unstage hunk"], VisibleButtons(window.View!).Select(button => AutomationProperties.GetName(button)));
             window.View!.GoToRow(1);
 
             // Alt+S stages or unstages, whichever the hunk at the current row offers.
@@ -966,7 +967,7 @@ public sealed class DiffWindowTests : IDisposable
         {
             Pump(() => window.StatusLine.Text == "Another git action is running");
 
-            Click(VisibleButtons(window.View!).Single(button => (string)button.Content! == "Stage hunk"));
+            Click(VisibleButtons(window.View!).Single(button => AutomationProperties.GetName(button) == "Stage hunk"));
             Dispatcher.UIThread.RunJobs();
 
             Assert.Equal("{\"type\":\"request\",\"seq\":7,\"hunk\":0,\"action\":\"stage\"}\n", output.ToString());
@@ -995,7 +996,7 @@ public sealed class DiffWindowTests : IDisposable
         using (input)
         {
             var view = window.View!;
-            var discards = VisibleButtons(view).Where(button => (string)button.Content! == "Discard hunk").ToList();
+            var discards = VisibleButtons(view).Where(button => AutomationProperties.GetName(button) == "Discard hunk").ToList();
             Assert.Equal(2, discards.Count);
 
             // The second hunk's button: the lower of the two.

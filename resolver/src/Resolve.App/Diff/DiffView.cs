@@ -15,7 +15,7 @@ namespace Resolve.App.Diff;
 /// comes into view and is measured. Either way only visible rows are laid out (ADR 0007). There is no text caret: a
 /// current row moves with the keys. The pointer selects text on one side (<see cref="Selection"/>), whose text comes
 /// from the document, never from layouts, so a selection of any size costs only its visible rows to draw.
-/// Each visible hunk's actions are buttons at the right of its first row, in a canvas over the rows.
+/// Each visible hunk's actions are glyph buttons in the gutter at its first row, in a canvas over the rows.
 /// This file holds state, scrolling and row heights; <c>DiffView.Input.cs</c> keys, the pointer and the selection;
 /// <c>DiffView.Hunks.cs</c> the hunk buttons; <c>DiffView.Draw.cs</c> drawing; <c>DiffView.Find.cs</c> find marks.
 /// </summary>
@@ -26,9 +26,13 @@ public sealed partial class DiffView : Control, ILogicalScrollable
     internal const string StageLabel = "Stage hunk";
     internal const string UnstageLabel = "Unstage hunk";
     internal const string DiscardLabel = "Discard hunk";
+    private const string StageGlyph = "+";
+    private const string UnstageGlyph = "\u2212";  // minus sign
+    private const string DiscardGlyph = "\u21B6";  // anticlockwise top semicircle arrow
+    private const string StageKey = "Alt+S";
+    private const string DiscardKey = "Alt+D";
     public const double DefaultFontSize = 12, MinFontSize = 8, MaxFontSize = 24;
-    private const double ButtonFontSize = 11;
-    private const double StripRightMargin = 18;   // clear of the scroller's vertical scroll bar
+    private const double ButtonGap = 2;           // between the hunk buttons, and either side of their strip
     private const double DragThreshold = 4;       // how far a press moves before it selects rather than clicks
     private const double WheelSlack = 1e-9;       // ten deltas of 0.1 add up to a hair under 1
 
@@ -61,6 +65,8 @@ public sealed partial class DiffView : Control, ILogicalScrollable
     private IReadOnlyList<WindowHunk> _hunkActions = [];
     // The button rows of the hunks on show, by hunk: only visible hunks have one.
     private readonly Dictionary<int, Control> _hunkRows = [];
+    // The most actions one hunk on show offers: the gutter's button strip is that many buttons wide.
+    private int _mostActions;
 
     public DiffView()
     {
@@ -105,6 +111,8 @@ public sealed partial class DiffView : Control, ILogicalScrollable
             _fontSize = size;
             ClearLayouts();
             UpdateMetrics();
+            // The buttons are as big as a row: those in view are made again at the new size.
+            ClearHunkButtons();
             EstimateHeights();
             UpdateExtent();
             SetOffset(new Vector(_offset.X, TopOf(top)));
@@ -258,6 +266,7 @@ public sealed partial class DiffView : Control, ILogicalScrollable
         ArgumentNullException.ThrowIfNull(rows);
         // The buttons name hunks of the old rows.
         _hunkActions = [];
+        _mostActions = 0;
         ClearHunkButtons();
         var top = -1;
         var current = -1;

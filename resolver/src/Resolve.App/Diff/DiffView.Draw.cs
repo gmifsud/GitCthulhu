@@ -50,11 +50,14 @@ public sealed partial class DiffView
 
     /// <summary>
     /// Where the columns sit across the view. In one column the text is the "new" text column and the old one is empty.
-    /// <see cref="TextWidth"/> is the width the split shares out.
+    /// <see cref="TextWidth"/> is the width the split shares out. The hunk buttons' strip is part of the gutter: in two
+    /// columns at the left of the new number's field, in one after both numbers; no width when no hunk offers an action.
     /// </summary>
     private readonly record struct Columns(
         double OldNumberX,
         double NewNumberX,
+        double StripX,
+        double StripWidth,
         double OldTextX,
         double OldTextWidth,
         double NewTextX,
@@ -68,6 +71,15 @@ public sealed partial class DiffView
 
     /// <summary>The width of each line number field, wide enough for the largest line number of either text; for tests.</summary>
     internal double NumberWidth => _numberWidth;
+
+    /// <summary>Where the hunk buttons' strip sits across the view, and its width: 0 when no hunk offers an action; for tests.</summary>
+    internal (double X, double Width) HunkButtonStrip => (Geometry().StripX, ButtonStripWidth);
+
+    /// <summary>Where the new number's field starts across the view; for tests.</summary>
+    internal double NewNumberX => Geometry().NewNumberX;
+
+    /// <summary>The text column of <paramref name="side"/> across the view; for tests.</summary>
+    internal (double X, double Width) TextColumnOf(RowColumn side) => TextColumn(Geometry(), side);
 
     /// <summary>How many times the current row's outline has been drawn: once per frame showing it.</summary>
     internal int CurrentRowOutlinesDrawn { get; private set; }
@@ -102,6 +114,7 @@ public sealed partial class DiffView
         context.FillRectangle(DiffPalette.EditorBackground, new Rect(size));
         context.FillRectangle(DiffPalette.Gutter, new Rect(columns.OldNumberX, 0, _numberWidth, size.Height));
         context.FillRectangle(DiffPalette.Gutter, new Rect(columns.NewNumberX, 0, _numberWidth, size.Height));
+        context.FillRectangle(DiffPalette.Gutter, new Rect(columns.StripX, 0, columns.StripWidth, size.Height));
         var (from, to) = VisibleRows;
         for (var row = from; row < to; row++)
         {
@@ -130,17 +143,19 @@ public sealed partial class DiffView
     private Columns Geometry()
     {
         var width = _viewport.Width;
+        var strip = ButtonStripWidth;
         if (Rows.Layout == RowLayout.OneColumn)
         {
-            var text = Math.Max(0, width - (2 * _numberWidth));
-            return new Columns(0, _numberWidth, 0, 0, 2 * _numberWidth, text, text, null);
+            var text = Math.Max(0, width - (2 * _numberWidth) - strip);
+            return new Columns(0, _numberWidth, 2 * _numberWidth, strip, 0, 0, (2 * _numberWidth) + strip, text, text, null);
         }
 
-        var shared = Math.Max(0, width - (2 * _numberWidth) - DividerWidth);
+        var shared = Math.Max(0, width - (2 * _numberWidth) - strip - DividerWidth);
         var old = shared * _split;
         var dividerX = _numberWidth + old;
-        var newNumberX = dividerX + DividerWidth;
-        return new Columns(0, newNumberX, _numberWidth, old, newNumberX + _numberWidth, shared - old, shared, dividerX + (DividerWidth / 2));
+        var stripX = dividerX + DividerWidth;
+        var newNumberX = stripX + strip;
+        return new Columns(0, newNumberX, stripX, strip, _numberWidth, old, newNumberX + _numberWidth, shared - old, shared, dividerX + (DividerWidth / 2));
     }
 
     /// <summary>Row height, character width and number field width: once per font or rows.</summary>

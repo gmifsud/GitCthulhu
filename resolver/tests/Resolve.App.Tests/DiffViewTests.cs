@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
@@ -1050,7 +1051,7 @@ public sealed class DiffViewTests : IDisposable
         Assert.Equal([2], TintedRows(view));
         Assert.NotEmpty(view.WordsAt(2, DiffSide.New));
         Assert.Single(marks.Marks);
-        Assert.Equal(["Stage hunk"], view.VisibleHunkButtons.Select(button => (button as Button)?.Content as string));
+        Assert.Equal(["Stage hunk"], view.VisibleHunkButtons.Select(AutomationProperties.GetName));
         Assert.Equal(0, view.Rows.HunkAt(2));
     }
 
@@ -1086,8 +1087,8 @@ public sealed class DiffViewTests : IDisposable
         view.HunkRequested += (hunk, action) => requested.Add((hunk, action));
 
         var buttons = view.VisibleHunkButtons.Cast<Button>().ToList();
-        Assert.Equal(["Stage hunk", "Discard hunk"], buttons.Select(button => button.Content as string));
-        Assert.All(buttons, button => Assert.Equal(11, button.FontSize));
+        Assert.Equal(["Stage hunk", "Discard hunk"], buttons.Select(AutomationProperties.GetName));
+        Assert.All(buttons, button => Assert.Equal(view.FontSize, button.FontSize));
         var discard = buttons[1];
         double Top() => discard.TranslatePoint(new Point(0, 0), view)!.Value.Y;
         // Within a pixel: layout rounds the row's position.
@@ -1130,6 +1131,156 @@ public sealed class DiffViewTests : IDisposable
             var top = button.TranslatePoint(new Point(0, 0), view)!.Value.Y;
             Assert.InRange(top, -1, view.Bounds.Height);
         });
+    }
+
+    /// <summary>
+    /// Forty long lines, which wrap from font 12 up; lines 2 and 4 change, near enough the top to show wrapped at font
+    /// 24. The first hunk offers Stage and Discard, the second Unstage.
+    /// </summary>
+    private static (string Left, string Right, WindowHunk[] Hunks) TwoLongHunks()
+    {
+        var left = string.Concat(Enumerable.Range(1, 40).Select(number => $"line {number} {new string('x', 80)}\n"));
+        var right = left
+            .Replace("line 2 ", "LINE 2 ", StringComparison.Ordinal)
+            .Replace("line 4 ", "LINE 4 ", StringComparison.Ordinal);
+        return (left, right, [new WindowHunk(2, 1, 2, 1, [HunkAction.Stage, HunkAction.Discard]), new WindowHunk(4, 1, 4, 1, [HunkAction.Unstage])]);
+    }
+
+    private static void ShowDiffIn(DiffView view, DiffMode mode, string left, string right, params WindowHunk[] hunks)
+    {
+        var document = DiffDocument.Create(left, right, hunks);
+        view.Show(document, RowBuilder.Build(document, new ViewOptions(Mode: mode), new HashSet<int>()), null);
+        view.SetHunkActions(hunks);
+    }
+
+    /// <summary>The button's left and right edges across the view.</summary>
+    private static (double Left, double Right) Across(Control button, DiffView view)
+    {
+        var left = button.TranslatePoint(new Point(0, 0), view)!.Value.X;
+        return (left, left + button.Bounds.Width);
+    }
+
+    [AvaloniaFact]
+    public void HunkButtonsSitInTheGutterNotOverTheText()
+    {
+        var (left, right, hunks) = TwoLongHunks();
+        var (window, _, view, _) = HostDiff(left, right, hunks);
+
+        foreach (var mode in new[] { DiffMode.SideBySide, DiffMode.Unified })
+        {
+            foreach (var size in new[] { 8.0, 12.0, 24.0 })
+            {
+                foreach (var wrap in new[] { false, true })
+                {
+                    view.FontSize = size;
+                    view.Wrap = wrap;
+                    ShowDiffIn(view, mode, left, right, hunks);
+                    Render(window, view);
+                    var where = $"{mode}, font {size}, wrap {wrap}";
+                    if (wrap && size >= 12)
+                    {
+                        // The buttons' row is wrapped onto more lines: they stay a line tall, on its first.
+                        Assert.True(view.HeightOf(view.Rows.FirstRowOfHunk(0)) > view.RowHeight, $"{where}: the hunk's row did not wrap");
+                    }
+
+                    var strip = view.HunkButtonStrip;
+                    RowColumn[] sides = view.Rows.Layout == RowLayout.TwoColumns ? [RowColumn.Old, RowColumn.New] : [RowColumn.New];
+                    Assert.True(view.VisibleHunkButtons.Count == 3, $"{where}: {view.VisibleHunkButtons.Count} buttons");
+                    Assert.All(view.VisibleHunkButtons, button =>
+                    {
+                        var (from, to) = Across(button, view);
+                        Assert.True(from >= strip.X - 0.5 && to <= strip.X + strip.Width + 0.5, $"{where}: a button at {from}..{to} is outside the gutter's strip {strip}");
+                        foreach (var side in sides)
+                        {
+                            var (x, width) = view.TextColumnOf(side);
+                            Assert.True(to <= x + 0.5 || from >= x + width - 0.5, $"{where}: a button at {from}..{to} covers the {side} text at {x}..{x + width}");
+                        }
+
+                        Assert.True(button.Bounds.Height <= view.RowHeight + 0.001, $"{where}: a button {button.Bounds.Height} px tall in a row of {view.RowHeight}");
+                    });
+                }
+            }
+        }
+    }
+
+    [AvaloniaFact]
+    public void TheGutterWidensOnlyWhenThereAreActions()
+    {
+        var (left, right, hunks) = TwoLongHunks();
+        var (window, _, view, _) = HostDiff(left, right, hunks);
+        WindowHunk[] none = [.. hunks.Select(hunk => hunk with { Actions = [] })];
+
+        foreach (var mode in new[] { DiffMode.SideBySide, DiffMode.Unified })
+        {
+            ShowDiffIn(view, mode, left, right, none);
+            Settle(window);
+            var numbers = view.NumberWidth;
+            var text = view.TextColumnOf(RowColumn.New).X;
+            Assert.Equal(0, view.HunkButtonStrip.Width);
+            if (mode == DiffMode.Unified)
+            {
+                // Today's: the two number columns, then the text.
+                Assert.Equal(2 * numbers, text, 3);
+            }
+
+            ShowDiffIn(view, mode, left, right, hunks);
+            Render(window, view);
+            var strip = view.HunkButtonStrip.Width;
+            // The first hunk's two buttons, side by side.
+            var buttons = view.VisibleHunkButtons.Take(2).Sum(button => button.Bounds.Width);
+
+            Assert.True(strip >= buttons, $"{mode}: a strip of {strip} px cannot hold two buttons of {buttons} px");
+            Assert.Equal(numbers, view.NumberWidth, 3);
+            Assert.Equal(text + (mode == DiffMode.Unified ? strip : strip * (1 - view.Split)), view.TextColumnOf(RowColumn.New).X, 3);
+        }
+    }
+
+    [AvaloniaFact]
+    public void ButtonsScaleWithTheFont()
+    {
+        var (left, right, hunks) = TwoLongHunks();
+        var (window, _, view, _) = HostDiff(left, right, hunks);
+
+        double SizeAt(double size)
+        {
+            view.FontSize = size;
+            Render(window, view);
+            var button = view.VisibleHunkButtons[0];
+            Assert.Equal(size, ((Button)button).FontSize);
+            return button.Bounds.Height;
+        }
+
+        var small = SizeAt(8);
+        var large = SizeAt(24);
+        Assert.True(large > small, $"a button is {large} px at font 24 and {small} px at font 8");
+        Assert.Equal(view.VisibleHunkButtons[0].Bounds.Width, view.VisibleHunkButtons[0].Bounds.Height, 3);
+    }
+
+    [AvaloniaFact]
+    public void HunkButtonsHaveNamesAndTips()
+    {
+        HunkAction[] all = [HunkAction.Stage, HunkAction.Unstage, HunkAction.Discard];
+        var (window, _, view, _) = HostDiff(Lines(5), Lines(5).Replace("line 3", "LINE 3", StringComparison.Ordinal), new WindowHunk(3, 1, 3, 1, all));
+        Render(window, view);
+
+        var buttons = view.VisibleHunkButtons.Cast<Button>().ToList();
+        Assert.Equal(["+", "−", "↶"], buttons.Select(button => button.Content as string));
+        Assert.Equal(["Stage hunk", "Unstage hunk", "Discard hunk"], buttons.Select(AutomationProperties.GetName));
+        Assert.Equal(["Stage hunk (Alt+S)", "Unstage hunk (Alt+S)", "Discard hunk (Alt+D)"], buttons.Select(button => ToolTip.GetTip(button) as string));
+    }
+
+    [AvaloniaFact]
+    public void TheWidestNumberIsClearOfTheButtons()
+    {
+        var longRight = Lines(100_000).Replace("line 1\n", "LINE 1\n", StringComparison.Ordinal);
+        var (window, _, view, _) = HostDiff(Lines(100_000), longRight, new WindowHunk(1, 1, 1, 1, [HunkAction.Stage, HunkAction.Discard]));
+        Render(window, view);
+        using var sixDigits = new TextLayout("100000", DiffView.TextTypeface, view.FontSize, Brushes.White);
+
+        Assert.True(view.NumberWidth >= sixDigits.WidthIncludingTrailingWhitespace + (2 * DiffView.NumberMargin), $"a field of {view.NumberWidth} px cannot hold 100000");
+        Assert.NotEmpty(view.VisibleHunkButtons);
+        Assert.All(view.VisibleHunkButtons, button =>
+            Assert.True(Across(button, view).Right <= view.NewNumberX + 0.5, $"a button ends at {Across(button, view).Right}, over the number field at {view.NewNumberX}"));
     }
 
     [AvaloniaFact]

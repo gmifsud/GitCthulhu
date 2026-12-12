@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Resolve.Core.DiffWindow;
@@ -6,8 +7,9 @@ using Resolve.Core.DiffWindow;
 namespace Resolve.App.Diff;
 
 /// <summary>
-/// The hunk buttons: each visible hunk's actions, a row of buttons at the right of its first row, in a canvas over the
-/// rows; only the hunks in view have them (ADR 0007).
+/// The hunk buttons: each visible hunk's actions, a row of glyph buttons in the gutter's strip at its first row, in a
+/// canvas over the rows; only the hunks in view have them (ADR 0007). A button is a square a row tall, its glyph at the
+/// text's size; its tool tip and automation name give the action in words.
 /// </summary>
 public sealed partial class DiffView
 {
@@ -16,16 +18,44 @@ public sealed partial class DiffView
         [.. _hunkRows.OrderBy(pair => pair.Key).SelectMany(pair => ((Panel)pair.Value).Children)];
 
     /// <summary>
-    /// The actions each hunk of the rows on show offers, by hunk index: buttons at the right of the hunk's first row,
-    /// for visible hunks only. Call after <see cref="Show"/>; under a note the rows have no hunks and nothing shows.
+    /// The actions each hunk of the rows on show offers, by hunk index: buttons in the gutter at the hunk's first row,
+    /// for visible hunks only. The gutter widens to hold the most buttons one hunk has, and is as narrow as without
+    /// buttons when no hunk offers an action. Call after <see cref="Show"/>; under a note the rows have no hunks and
+    /// nothing shows. O(hunks), once per diff.
     /// </summary>
     public void SetHunkActions(IReadOnlyList<WindowHunk> hunks)
     {
         ArgumentNullException.ThrowIfNull(hunks);
         ClearHunkButtons();
         _hunkActions = hunks;
-        PlaceHunkButtons();
+        var most = 0;
+        for (var hunk = 0; hunk < Math.Min(Rows.HunkCount, hunks.Count); hunk++)
+        {
+            most = Math.Max(most, hunks[hunk].Actions.Count);
+        }
+
+        if (most == _mostActions)
+        {
+            PlaceHunkButtons();
+            return;
+        }
+
+        // The text columns narrow or widen: as a new split does, which places the buttons.
+        var top = VisibleRows.From;
+        _mostActions = most;
+        if (_heights is null)
+        {
+            UpdateExtent();
+            return;
+        }
+
+        ResetHeights();
+        UpdateExtent();
+        SetOffset(new Vector(_offset.X, TopOf(top)));
     }
+
+    /// <summary>The width of the gutter's button strip: the most buttons one hunk has, and the gaps between and around them; 0 for none.</summary>
+    private double ButtonStripWidth => _mostActions == 0 ? 0 : (_mostActions * RowHeight) + ((_mostActions + 1) * ButtonGap);
 
     private void ClearHunkButtons()
     {
@@ -76,6 +106,7 @@ public sealed partial class DiffView
             _hunkRows.Remove(hunk);
         }
 
+        var left = Geometry().StripX + ButtonGap;
         for (var hunk = first; hunk < end; hunk++)
         {
             if (!_hunkRows.TryGetValue(hunk, out var row))
@@ -90,29 +121,49 @@ public sealed partial class DiffView
                 _strip.Children.Add(row);
             }
 
+            // The strip moves with the split and the view's width; on a wrapped row, the buttons sit on its first line.
+            Canvas.SetLeft(row, left);
             Canvas.SetTop(row, TopOf(Rows.FirstRowOfHunk(hunk)) - _offset.Y);
         }
     }
 
     private StackPanel HunkRow(int hunk)
     {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = ButtonGap };
         foreach (var action in _hunkActions[hunk].Actions)
         {
             var button = new Button
             {
-                Content = LabelOf(action),
-                FontSize = ButtonFontSize,
-                Padding = new Thickness(6, 0),
+                Content = GlyphOf(action),
+                FontSize = _fontSize,
+                Width = RowHeight,
+                Height = RowHeight,
+                MinWidth = 0,
                 MinHeight = 0,
+                Padding = default,
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                VerticalContentAlignment = VerticalAlignment.Center,
             };
+            AutomationProperties.SetName(button, LabelOf(action));
+            ToolTip.SetTip(button, TipOf(action));
             button.Click += (_, _) => HunkRequested?.Invoke(hunk, action);
             row.Children.Add(button);
         }
 
-        Canvas.SetRight(row, StripRightMargin);
         return row;
     }
+
+    private static string GlyphOf(HunkAction action) => action switch
+    {
+        HunkAction.Stage => StageGlyph,
+        HunkAction.Unstage => UnstageGlyph,
+        HunkAction.Discard => DiscardGlyph,
+        _ => throw new ArgumentOutOfRangeException(nameof(action), action, "Not a hunk action."),
+    };
+
+    /// <summary>The action in words and its key, which <see cref="Shell.DiffWindow"/> binds: Alt+S stages or unstages, Alt+D discards.</summary>
+    private static string TipOf(HunkAction action) =>
+        $"{LabelOf(action)} ({(action == HunkAction.Discard ? DiscardKey : StageKey)})";
 
     private static string LabelOf(HunkAction action) => action switch
     {
