@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
+using Resolve.App.Shell;
 using Resolve.Core.DiffWindow;
 
 namespace Resolve.App.Diff;
@@ -145,7 +146,7 @@ public sealed partial class DiffView
                 VerticalContentAlignment = VerticalAlignment.Center,
             };
             AutomationProperties.SetName(button, LabelOf(action));
-            ToolTip.SetTip(button, TipOf(action));
+            ToolTip.SetTip(button, TipOf(action, Keymap.Current));
             button.Click += (_, _) => HunkRequested?.Invoke(hunk, action);
             row.Children.Add(button);
         }
@@ -161,9 +162,12 @@ public sealed partial class DiffView
         _ => throw new ArgumentOutOfRangeException(nameof(action), action, "Not a hunk action."),
     };
 
-    /// <summary>The action in words and its key, which <see cref="Shell.DiffWindow"/> binds: Alt+S stages or unstages, Alt+D discards.</summary>
-    private static string TipOf(HunkAction action) =>
-        $"{LabelOf(action)} ({(action == HunkAction.Discard ? DiscardKey : StageKey)})";
+    /// <summary>
+    /// The action in words and its key as <paramref name="style"/> writes it, which <see cref="Shell.DiffWindow"/>
+    /// binds: Alt+S (Cmd+Option+S on macOS) stages or unstages, Alt+D discards.
+    /// </summary>
+    internal static string TipOf(HunkAction action, KeyStyle style) =>
+        $"{LabelOf(action)} ({Keymap.ExitKeyName(action == HunkAction.Discard ? DiscardKey : StageKey, style)})";
 
     private static string LabelOf(HunkAction action) => action switch
     {

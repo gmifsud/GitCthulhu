@@ -12,6 +12,7 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Resolve.App.Diff;
 using Resolve.App.Editor;
+using Resolve.App.Shell;
 using Resolve.App.Tests.Support;
 using Resolve.Core.Diff;
 using Resolve.Core.DiffWindow;
@@ -1266,7 +1267,15 @@ public sealed class DiffViewTests : IDisposable
         var buttons = view.VisibleHunkButtons.Cast<Button>().ToList();
         Assert.Equal(["+", "−", "↺"], buttons.Select(button => button.Content as string));
         Assert.Equal(["Stage hunk", "Unstage hunk", "Discard hunk"], buttons.Select(AutomationProperties.GetName));
-        Assert.Equal(["Stage hunk (Alt+S)", "Unstage hunk (Alt+S)", "Discard hunk (Alt+D)"], buttons.Select(button => ToolTip.GetTip(button) as string));
+        // Each tip names its key as the platform writes it, as the merge window's footer does.
+        var (stage, discard) = (Keymap.ExitKeyName('S', Keymap.Current), Keymap.ExitKeyName('D', Keymap.Current));
+        Assert.Equal([$"Stage hunk ({stage})", $"Unstage hunk ({stage})", $"Discard hunk ({discard})"], buttons.Select(button => ToolTip.GetTip(button) as string));
+        Assert.Equal(
+            ["Stage hunk (Alt+S)", "Unstage hunk (Alt+S)", "Discard hunk (Alt+D)"],
+            all.Select(action => DiffView.TipOf(action, KeyStyle.Standard)));
+        Assert.Equal(
+            ["Stage hunk (Cmd+Option+S)", "Unstage hunk (Cmd+Option+S)", "Discard hunk (Cmd+Option+D)"],
+            all.Select(action => DiffView.TipOf(action, KeyStyle.Mac)));
     }
 
     [AvaloniaFact]

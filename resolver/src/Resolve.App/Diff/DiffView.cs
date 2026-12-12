@@ -31,8 +31,8 @@ public sealed partial class DiffView : Control, ILogicalScrollable
     // Anticlockwise open circle arrow. Not U+21B6 (anticlockwise top semicircle arrow): no font in the stack has it at a
     // useful size, and the fallback's is a flat smear at font 9.
     private const string DiscardGlyph = "\u21BA";
-    private const string StageKey = "Alt+S";
-    private const string DiscardKey = "Alt+D";
+    private const char StageKey = 'S';
+    private const char DiscardKey = 'D';
     public const double DefaultFontSize = 12, MinFontSize = 8, MaxFontSize = 24;
     private const double ButtonGap = 2;           // between the hunk buttons, and either side of their strip
     private const double DragThreshold = 4;       // how far a press moves before it selects rather than clicks
