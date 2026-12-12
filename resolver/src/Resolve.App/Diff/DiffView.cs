@@ -28,7 +28,9 @@ public sealed partial class DiffView : Control, ILogicalScrollable
     internal const string DiscardLabel = "Discard hunk";
     private const string StageGlyph = "+";
     private const string UnstageGlyph = "\u2212";  // minus sign
-    private const string DiscardGlyph = "\u21B6";  // anticlockwise top semicircle arrow
+    // Anticlockwise open circle arrow. Not U+21B6 (anticlockwise top semicircle arrow): no font in the stack has it at a
+    // useful size, and the fallback's is a flat smear at font 9.
+    private const string DiscardGlyph = "\u21BA";
     private const string StageKey = "Alt+S";
     private const string DiscardKey = "Alt+D";
     public const double DefaultFontSize = 12, MinFontSize = 8, MaxFontSize = 24;

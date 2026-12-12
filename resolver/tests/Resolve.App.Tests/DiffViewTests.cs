@@ -1264,7 +1264,7 @@ public sealed class DiffViewTests : IDisposable
         Render(window, view);
 
         var buttons = view.VisibleHunkButtons.Cast<Button>().ToList();
-        Assert.Equal(["+", "−", "↶"], buttons.Select(button => button.Content as string));
+        Assert.Equal(["+", "−", "↺"], buttons.Select(button => button.Content as string));
         Assert.Equal(["Stage hunk", "Unstage hunk", "Discard hunk"], buttons.Select(AutomationProperties.GetName));
         Assert.Equal(["Stage hunk (Alt+S)", "Unstage hunk (Alt+S)", "Discard hunk (Alt+D)"], buttons.Select(button => ToolTip.GetTip(button) as string));
     }
