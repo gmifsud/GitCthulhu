@@ -280,10 +280,15 @@ public sealed partial class DiffView : Control, ILogicalScrollable
         _shown = true;
         _selection = null;
         _press = null;
+        // A rebuild of the same document's rows (a fold, a toggle, find opening a fold) keeps its longest line.
+        if (!ReferenceEquals(document, _document))
+        {
+            _longestColumns = LongestColumns(document);
+        }
+
         _document = document;
         _colours = colours;
         Rows = rows;
-        _longestColumns = LongestColumns(document);
         ClearLayouts();
         UpdateMetrics();
         EstimateHeights();

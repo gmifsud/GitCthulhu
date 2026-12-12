@@ -156,9 +156,13 @@ public sealed partial class DiffView
         _numberWidth = (DigitsOf(Math.Max(1, largest)) * _charWidth) + (2 * NumberMargin);
     }
 
+    /// <summary>How many times the lines of a document have been scanned for the longest: once per document shown.</summary>
+    internal int LongestColumnScans { get; private set; }
+
     /// <summary>The most columns a drawn line of either text takes: a scan of every line, so once per document, not per font.</summary>
-    private static int LongestColumns(DiffDocument document)
+    private int LongestColumns(DiffDocument document)
     {
+        LongestColumnScans++;
         var longest = 0;
         foreach (var lines in new[] { document.OldLines, document.NewLines })
         {

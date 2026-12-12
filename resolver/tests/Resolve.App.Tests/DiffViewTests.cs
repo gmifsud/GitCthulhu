@@ -163,6 +163,22 @@ public sealed class DiffViewTests : IDisposable
     }
 
     [AvaloniaFact]
+    public void TheLongestLineIsFoundOncePerDocument()
+    {
+        var document = Document(1_000);
+        var (_, _, view) = Host(document, EqualRows(1_000));
+        Assert.Equal(1, view.LongestColumnScans);
+
+        // A rebuild of the same document's rows (a fold opened, a toggle) does not scan its lines again.
+        view.Show(document, EqualRows(1_000), null);
+        view.Show(document, EqualRows(500), null);
+        Assert.Equal(1, view.LongestColumnScans);
+
+        view.Show(Document(1_000), EqualRows(1_000), null);
+        Assert.Equal(2, view.LongestColumnScans);
+    }
+
+    [AvaloniaFact]
     public void TheExtentIsRowsTimesRowHeight()
     {
         var (_, _, view) = Host(Document(100), EqualRows(100));
