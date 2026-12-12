@@ -8,6 +8,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using Avalonia.Controls.Presenters;
 using Avalonia.Controls.Primitives;
 using Microsoft.Extensions.Time.Testing;
 using Resolve.App.Diff;
@@ -15,6 +16,7 @@ using Resolve.App.Editor;
 using Resolve.App.Shell;
 using Resolve.App.Tests.Support;
 using Resolve.Core.Diff;
+using Resolve.Core.DiffWindow;
 
 namespace Resolve.App.Tests;
 
@@ -35,7 +37,8 @@ public sealed class DiffWindowTests
         object[]? hunks = null,
         string repository = "D:\\work\\repo",
         bool leftAbsent = false,
-        bool rightAbsent = false) =>
+        bool rightAbsent = false,
+        object[]? fileEntries = null) =>
         JsonSerializer.Serialize(
             new
             {
@@ -52,9 +55,20 @@ public sealed class DiffWindowTests
                 LeftAbsent = leftAbsent,
                 RightAbsent = rightAbsent,
                 Hunks = hunks ?? [Hunk(2, 1, 2, 1, actions ?? ["stage", "discard"])],
-                Files = (files ?? [path]).Select(file => new { Path = file, Status = "modified" }),
+                Files = fileEntries ?? [.. (files ?? [path]).Select(file => new { Path = file, Status = "modified" })],
             },
             Snake);
+
+    /// <summary>A file list entry as GitCthulhu writes it.</summary>
+    private static object FileEntry(string path, string status, string? oldPath = null) =>
+        oldPath is null ? new { Path = path, Status = status } : new { Path = path, Status = status, OldPath = oldPath };
+
+    /// <summary>The path of the file selected in the list, or null.</summary>
+    private static string? SelectedPath(DiffWindow window) => (window.FileList.SelectedItem as WindowFile)?.Path;
+
+    /// <summary>Selects the listed file at <paramref name="path"/>, as a click on it would.</summary>
+    private static void Pick(DiffWindow window, string path) =>
+        window.FileList.SelectedItem = window.FileList.Items.OfType<WindowFile>().Single(file => file.Path == path);
 
     private static object Hunk(int oldStart, int oldLines, int newStart, int newLines, string[] actions) =>
         new { OldStart = oldStart, OldLines = oldLines, NewStart = newStart, NewLines = newLines, Actions = actions };
@@ -67,6 +81,19 @@ public sealed class DiffWindowTests
         window.Show();
         window.UpdateLayout();
         return window;
+    }
+
+    /// <summary>A window keeping its state at <paramref name="statePath"/>, showing <paramref name="lines"/>: it takes its size from the state.</summary>
+    private static (DiffWindow Window, OpenReader Input) ShowingWithState(StringWriter output, string statePath, params string[] lines)
+    {
+        var input = new OpenReader(lines);
+        var window = new DiffWindow(input, output, _ => Task.FromResult(true), TextWriter.Null, statePath: statePath);
+        window.Show();
+        window.UpdateLayout();
+        Pump(() => window.View is not null);
+        window.UpdateLayout();
+        Dispatcher.UIThread.RunJobs();
+        return (window, input);
     }
 
     /// <summary>Runs the UI thread's jobs until <paramref name="done"/> holds: the link posts from its own thread.</summary>
@@ -183,10 +210,10 @@ public sealed class DiffWindowTests
         using (input)
         {
             Assert.True(window.FileList.IsVisible);
-            Assert.Equal("a.txt", window.FileList.SelectedItem);
+            Assert.Equal("a.txt", SelectedPath(window));
             Assert.Equal(string.Empty, output.ToString());   // showing a file never asks for it
 
-            window.FileList.SelectedItem = "c.txt";
+            Pick(window, "c.txt");
 
             Assert.Equal("{\"type\":\"pick_file\",\"seq\":7,\"path\":\"c.txt\"}\n", output.ToString());
             window.Close();
@@ -607,7 +634,7 @@ public sealed class DiffWindowTests
 
             input.Feed(StatusMessage(7, "The diff changed: try again"));
             Pump(() => window.StatusLine.Text == "The diff changed: try again");
-            window.FileList.SelectedItem = "b.txt";
+            Pick(window, "b.txt");
 
             Assert.EndsWith("{\"type\":\"pick_file\",\"seq\":7,\"path\":\"b.txt\"}\n", output.ToString(), StringComparison.Ordinal);
             Assert.Equal(string.Empty, window.StatusLine.Text);
@@ -754,6 +781,213 @@ public sealed class DiffWindowTests
             Assert.Equal(view.Rows.RowOfNewLine(310), view.CurrentRow);
             Assert.Equal(310, view.CurrentRow);
             window.Close();
+        }
+    }
+
+    [Fact]
+    public void SplitGivesNameAndFolder()
+    {
+        Assert.Equal(("C.cs", "a/b"), FileListRow.Split("a/b/C.cs"));
+        Assert.Equal(("README.md", string.Empty), FileListRow.Split("README.md"));
+        Assert.Equal(("C.cs", "a\\b"), FileListRow.Split("a\\b\\C.cs"));
+        Assert.Equal(("C.cs", "a\\b/c"), FileListRow.Split("a\\b/c/C.cs"));
+    }
+
+    private static List<FileListRow> ListedRows(DiffWindow window) =>
+        [.. window.FileList.GetVisualDescendants().OfType<FileListRow>().OrderBy(row => row.TranslatePoint(default, window)!.Value.Y)];
+
+    [AvaloniaFact]
+    public void TheListShowsNameThenFolder()
+    {
+        using var output = new StringWriter();
+        var longFolder = string.Join('/', Enumerable.Repeat("a-very-long-folder-name", 20));
+        var show = ShowLine(
+            path: "src/app/Main.cs",
+            fileEntries:
+            [
+                FileEntry("src/app/Main.cs", "modified"),
+                FileEntry("README.md", "added"),
+                FileEntry("lib/New.cs", "renamed", "lib/Old.cs"),
+                FileEntry($"{longFolder}/Deep.cs", "modified"),
+            ]);
+        var (window, input) = Showing(output, null, show);
+        using (input)
+        {
+            var rows = ListedRows(window);
+
+            Assert.Equal(["Main.cs", "README.md", "New.cs", "Deep.cs"], rows.Select(row => row.NameText.Text));
+            Assert.Equal(["src/app", string.Empty, "lib", longFolder], rows.Select(row => row.FolderText.Text));
+            Assert.All(rows, row => Assert.Equal(Avalonia.Media.TextTrimming.PrefixCharacterEllipsis, row.FolderText.TextTrimming));
+            Assert.All(rows, row => Assert.True(row.FolderText.Opacity < 1));   // dimmed
+            double X(Control control) => control.TranslatePoint(default, window)!.Value.X;
+            Assert.True(X(rows[0].NameText) + rows[0].NameText.Bounds.Width <= X(rows[0].FolderText));   // name, then folder
+            // A long folder is cut to the list's width, not drawn past it.
+            Assert.True(X(rows[3].FolderText) + rows[3].FolderText.Bounds.Width <= X(window.FileList) + window.FileList.Bounds.Width);
+
+            Assert.Equal("src/app/Main.cs", ToolTip.GetTip(rows[0]));
+            Assert.Equal("lib/New.cs\nrenamed from lib/Old.cs", ToolTip.GetTip(rows[2]));
+
+            // The selected file takes the diff window's selection colour, not the theme's accent.
+            var selected = Assert.IsType<ListBoxItem>(window.FileList.ContainerFromIndex(0));
+            Assert.True(selected.IsSelected);
+            var presenter = selected.GetVisualDescendants().OfType<ContentPresenter>().First(child => child.Name == "PART_ContentPresenter");
+            Assert.Same(DiffPalette.Selection, presenter.Background);
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void AStatusLetterPerFile()
+    {
+        using var output = new StringWriter();
+        var show = ShowLine(
+            path: "a",
+            fileEntries:
+            [
+                FileEntry("a", "added"),
+                FileEntry("m", "modified"),
+                FileEntry("d", "deleted"),
+                FileEntry("r", "renamed", "q"),
+                FileEntry("u", "untracked"),
+                FileEntry("c", "conflicted"),
+            ]);
+        var (window, input) = Showing(output, null, show);
+        using (input)
+        {
+            var rows = ListedRows(window);
+
+            Assert.Equal(["A", "M", "D", "R", "U", "!"], rows.Select(row => row.StatusText.Text));
+            Assert.Same(DiffPalette.AddedMark, rows[0].StatusText.Foreground);
+            Assert.Same(DiffPalette.ChangedMark, rows[1].StatusText.Foreground);
+            Assert.Same(DiffPalette.RemovedMark, rows[2].StatusText.Foreground);
+            window.Close();
+        }
+    }
+
+    /// <summary>A state file's path in a temp folder of its own, removed on dispose: tests never touch the real one.</summary>
+    private sealed class TempState : IDisposable
+    {
+        private readonly string _directory = Directory.CreateTempSubdirectory("cthulhu-diff-window-").FullName;
+
+        public string Path => System.IO.Path.Join(_directory, "diff-window.json");
+
+        public void Dispose() => Directory.Delete(_directory, recursive: true);
+    }
+
+    /// <summary>Presses at <paramref name="from"/>, moves by <paramref name="dx"/> and lets go there.</summary>
+    private static void Drag(DiffWindow window, Point from, double dx)
+    {
+        window.MouseDown(from, MouseButton.Left);
+        window.MouseMove(from + new Point(dx / 2, 0));
+        window.MouseMove(from + new Point(dx, 0));
+        window.MouseUp(from + new Point(dx, 0), MouseButton.Left);
+        window.UpdateLayout();
+        Dispatcher.UIThread.RunJobs();
+    }
+
+    private static Point SplitterCentre(DiffWindow window) =>
+        window.FileListSplitter.TranslatePoint(new Point(window.FileListSplitter.Bounds.Width / 2, window.FileListSplitter.Bounds.Height / 2), window)!.Value;
+
+    [AvaloniaFact]
+    public void DraggingTheSplitterWidensTheList()
+    {
+        using var output = new StringWriter();
+        using var temp = new TempState();
+        var statePath = temp.Path;
+        var (window, input) = ShowingWithState(output, statePath, ShowLine(path: "a.txt", files: ["a.txt", "b.txt"]));
+        using (input)
+        {
+            Assert.True(window.FileListSplitter.IsVisible);
+            Assert.Equal(260, window.FileListColumnWidth, 1);
+            Assert.Equal(4, window.FileListSplitter.Bounds.Width, 1);
+
+            Drag(window, SplitterCentre(window), 100);
+
+            Assert.Equal(360, window.FileListColumnWidth, 1);
+            Assert.Equal(360, DiffWindowState.Load(statePath).FileListWidth, 1);   // saved when let go
+
+            Drag(window, SplitterCentre(window), -1000);
+            Assert.Equal(120, window.FileListColumnWidth, 1);                       // no narrower than its minimum
+            Drag(window, SplitterCentre(window), 240);
+            Assert.Equal(360, window.FileListColumnWidth, 1);
+
+            // Under two files the list hides with its splitter, and comes back as wide as it was.
+            input.Feed(ShowLine(seq: 8, path: "a.txt"));
+            Pump(() => !window.FileList.IsVisible);
+            window.UpdateLayout();
+            Assert.False(window.FileListSplitter.IsVisible);
+            Assert.Equal(0, window.FileListColumnWidth, 1);
+
+            input.Feed(ShowLine(seq: 9, path: "a.txt", files: ["a.txt", "b.txt"]));
+            Pump(() => window.FileList.IsVisible);
+            window.UpdateLayout();
+            Assert.True(window.FileListSplitter.IsVisible);
+            Assert.Equal(360, window.FileListColumnWidth, 1);
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void ClosingSavesTheState()
+    {
+        using var output = new StringWriter();
+        using var temp = new TempState();
+        var statePath = temp.Path;
+        new DiffWindowState(1000, 700, Mode: DiffMode.Unified, CollapseUnchanged: false, Wrap: true).Save(statePath);
+        var (window, input) = ShowingWithState(output, statePath, ShowLine(path: "a.txt", files: ["a.txt", "b.txt"]));
+        using (input)
+        {
+            var view = window.View!;
+            window.Width = 1100;
+            window.Height = 750;
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            // A divider drag saves at once.
+            var divider = view.TranslatePoint(new Point(view.DividerCentre!.Value, 5), window)!.Value;
+            Drag(window, divider, -100);
+            Assert.True(view.Split < 0.5);
+            Assert.Equal(view.Split, DiffWindowState.Load(statePath).Split, 6);
+
+            var place = window.Position;
+            window.Close();
+
+            var saved = DiffWindowState.Load(statePath);
+            Assert.Equal(1100, saved.Width, 1);
+            Assert.Equal(750, saved.Height, 1);
+            Assert.Equal((place.X, place.Y), (saved.X, saved.Y));
+            Assert.False(saved.Maximised);
+            Assert.Equal(view.Split, saved.Split, 6);
+            // Kept for the views to come, though the window does not apply them yet.
+            Assert.Equal((DiffMode.Unified, false, true), (saved.Mode, saved.CollapseUnchanged, saved.Wrap));
+        }
+    }
+
+    [AvaloniaFact]
+    public void TheWindowOpensAtItsSavedSizeAndSplit()
+    {
+        using var output = new StringWriter();
+        using var temp = new TempState();
+        var statePath = temp.Path;
+        new DiffWindowState(900, 650, X: 40, Y: 50, FileListWidth: 300, Split: 0.3).Save(statePath);
+        var (window, input) = ShowingWithState(output, statePath, ShowLine(path: "a.txt", files: ["a.txt", "b.txt"]));
+        using (input)
+        {
+            Assert.Equal(new Size(900, 650), window.ClientSize);
+            Assert.Equal(new PixelPoint(40, 50), window.Position);
+            Assert.Equal(300, window.FileListColumnWidth, 1);
+            Assert.Equal(0.3, window.View!.Split, 6);
+            window.Close();
+        }
+
+        // Without a state path the window keeps nothing and opens at the defaults.
+        var (plain, plainInput) = Showing(output, null, ShowLine(path: "a.txt", files: ["a.txt", "b.txt"]));
+        using (plainInput)
+        {
+            Assert.Equal(260, plain.FileListColumnWidth, 1);
+            Assert.Equal(0.5, plain.View!.Split, 6);
+            plain.Close();
         }
     }
 

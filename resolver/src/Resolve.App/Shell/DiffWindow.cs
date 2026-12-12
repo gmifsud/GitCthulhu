@@ -1,10 +1,13 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Presenters;
 using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Resolve.App.Diff;
@@ -24,7 +27,7 @@ public sealed class DiffWindow : Window
 {
     internal const string AppTitle = "Cthulhu Resolve";
     private const double Gap = 8;
-    private const double FileListWidth = 200;
+    private const double SplitterWidth = 4;
     private const double HeaderFontSize = 12;
 
     /// <summary>How long a status stays unless something replaces it: it may stop being true without word.</summary>
@@ -51,10 +54,23 @@ public sealed class DiffWindow : Window
     private bool _selecting;
     private bool _linkClosed;
     private bool _closed;
+    /// <summary>Where the window's state is kept, or null to keep nothing.</summary>
+    private readonly string? _statePath;
+    /// <summary>The state as loaded or last saved: the fields this window does not use yet pass through it.</summary>
+    private DiffWindowState _state;
+    /// <summary>The file list's width, kept while the list hides.</summary>
+    private double _fileListWidth;
 
     /// <param name="diagnostics">Where bad lines and broken pipes are reported; standard error when null.</param>
     /// <param name="clock">What times a status out; the system clock when null.</param>
-    public DiffWindow(TextReader input, TextWriter output, Func<string, Task<bool>> confirm, TextWriter? diagnostics = null, TimeProvider? clock = null)
+    /// <param name="statePath">Where the window's size, place and splits are kept between runs; null keeps nothing.</param>
+    public DiffWindow(
+        TextReader input,
+        TextWriter output,
+        Func<string, Task<bool>> confirm,
+        TextWriter? diagnostics = null,
+        TimeProvider? clock = null,
+        string? statePath = null)
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(output);
@@ -62,14 +78,39 @@ public sealed class DiffWindow : Window
         _clock = clock ?? TimeProvider.System;
         _link = new DiffWindowLink(input, output, diagnostics ?? Console.Error);
         _confirm = confirm;
+        _statePath = statePath;
+        _state = statePath is null ? new DiffWindowState() : DiffWindowState.Load(statePath);
+        _fileListWidth = _state.FileListWidth;
 
         Title = AppTitle;
-        Width = 1200;
-        Height = 800;
         ShowActivated = false;
+        ApplyPlace();
 
-        FileList = new ListBox { Margin = new Thickness(0, 0, Gap, 0), IsVisible = false };
+        FileList = new ListBox
+        {
+            Margin = new Thickness(0, 0, Gap - SplitterWidth, 0),
+            IsVisible = false,
+            ItemTemplate = new FuncDataTemplate<WindowFile>((file, _) => file is null ? null : new FileListRow(file)),
+        };
+        FileList.Styles.Add(new Style(x => x.OfType<ListBoxItem>())
+        {
+            Setters = { new Setter(ListBoxItem.PaddingProperty, new Thickness(6, 3)) },
+        });
+        // Over the theme's accent, in every state of a selected row (pointer over, pressed, focused).
+        FileList.Styles.Add(new Style(x => x.OfType<ListBoxItem>().Class(":selected").Template().OfType<ContentPresenter>().Name("PART_ContentPresenter"))
+        {
+            Setters = { new Setter(ContentPresenter.BackgroundProperty, DiffPalette.Selection) },
+        });
         FileList.SelectionChanged += OnFileSelected;
+        FileListSplitter = new GridSplitter
+        {
+            Width = SplitterWidth,
+            MinWidth = 0,
+            ResizeDirection = GridResizeDirection.Columns,
+            Background = Brushes.Transparent,
+            IsVisible = false,
+        };
+        FileListSplitter.DragCompleted += (_, _) => OnFileListResized();
         PlaceholderText = new TextBlock
         {
             HorizontalAlignment = HorizontalAlignment.Center,
@@ -86,11 +127,23 @@ public sealed class DiffWindow : Window
         _headers.Children.Add(LeftHeader);
         _headers.Children.Add(RightHeader);
 
-        _body = new Grid { ColumnDefinitions = new ColumnDefinitions("200,*"), RowDefinitions = new RowDefinitions("*,Auto"), Margin = new Thickness(Gap) };
+        // The list, its splitter, then the diff or the placeholder.
+        _body = new Grid
+        {
+            ColumnDefinitions =
+            {
+                new ColumnDefinition(new GridLength(_fileListWidth)),
+                new ColumnDefinition(GridLength.Auto),
+                new ColumnDefinition(1, GridUnitType.Star),
+            },
+            RowDefinitions = new RowDefinitions("*,Auto"),
+            Margin = new Thickness(Gap),
+        };
         Place(FileList, 0, 0);
-        Place(PlaceholderText, 1, 0);
+        Place(FileListSplitter, 1, 0);
+        Place(PlaceholderText, 2, 0);
         Place(StatusLine, 0, 1);
-        Grid.SetColumnSpan(StatusLine, 2);
+        Grid.SetColumnSpan(StatusLine, 3);
         ShowFileList(false);
 
         PreviousChangeButton = ToolbarButton("↑", "Previous change (Shift+F7)", () => StepHunk(forward: false));
@@ -126,6 +179,8 @@ public sealed class DiffWindow : Window
 
         AddHandler(KeyDownEvent, OnKeyDown, RoutingStrategies.Tunnel);
         Opened += (_, _) => _link.Start(Receive, OnInputEnded);
+        // Before the window goes, while its size and place can still be read.
+        Closing += (_, _) => SaveState();
         Closed += OnClosed;
     }
 
@@ -144,7 +199,14 @@ public sealed class DiffWindow : Window
     /// <summary>The right side's label and the file's path, over the new side.</summary>
     internal TextBlock RightHeader { get; }
 
+    /// <summary>The files of the diff on show, as <see cref="WindowFile"/>s drawn by <see cref="FileListRow"/>.</summary>
     internal ListBox FileList { get; }
+
+    /// <summary>Between the file list and the diff; it shows and hides with the list.</summary>
+    internal GridSplitter FileListSplitter { get; }
+
+    /// <summary>The width the file list's column takes now: 0 while the list hides.</summary>
+    internal double FileListColumnWidth => _body.ColumnDefinitions[0].ActualWidth;
 
     internal TextBlock PlaceholderText { get; }
 
@@ -283,9 +345,10 @@ public sealed class DiffWindow : Window
     /// <summary>The view in a scroller, with the headers above it and the change marks right of it.</summary>
     private DiffView CreateView()
     {
-        var view = new DiffView { FontSize = _fontSize };
+        var view = new DiffView { FontSize = _fontSize, Split = _state.Split };
         view.HunkRequested += (hunk, action) => _ = RequestAsync(hunk, action);
         view.FontSizeRequested += ChangeFontSize;
+        view.SplitChanged += _ => SaveState();
         // The extent, the viewport and the split all raise it: the left header stays as wide as the old side.
         view.ScrollInvalidated += (_, _) => PlaceHeaders();
         var scroller = new ScrollViewer { Content = view, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto };
@@ -300,7 +363,7 @@ public sealed class DiffWindow : Window
         _pane.Children.Add(_headers);
         _pane.Children.Add(scroller);
         _pane.Children.Add(ChangeMarks);
-        Place(_pane, 1, 0);
+        Place(_pane, 2, 0);
         View = view;
         return view;
     }
@@ -392,27 +455,77 @@ public sealed class DiffWindow : Window
     /// <summary>Selects the file on show without asking for it; the list shows only with two files or more.</summary>
     private void ListFiles(ToWindow.Show show)
     {
-        var paths = show.Files.Select(file => file.Path).ToArray();
         _selecting = true;
         try
         {
-            if (FileList.ItemsSource is not IReadOnlyList<string> listed || !listed.SequenceEqual(paths))
+            if (FileList.ItemsSource is not IReadOnlyList<WindowFile> listed || !listed.SequenceEqual(show.Files))
             {
-                FileList.ItemsSource = paths;
+                listed = [.. show.Files];
+                FileList.ItemsSource = listed;
             }
-            FileList.SelectedItem = paths.Contains(show.Path) ? show.Path : null;
+            FileList.SelectedItem = listed.FirstOrDefault(file => file.Path == show.Path);
         }
         finally
         {
             _selecting = false;
         }
-        ShowFileList(paths.Length >= 2);
+        ShowFileList(show.Files.Count >= 2);
     }
 
+    /// <summary>The list and its splitter, at the list's kept width; hidden, the column takes nothing.</summary>
     private void ShowFileList(bool visible)
     {
-        FileList.IsVisible = visible;
-        _body.ColumnDefinitions[0].Width = new GridLength(visible ? FileListWidth : 0);
+        FileList.IsVisible = FileListSplitter.IsVisible = visible;
+        var column = _body.ColumnDefinitions[0];
+        column.MinWidth = visible ? DiffWindowState.MinFileListWidth : 0;
+        column.Width = new GridLength(visible ? _fileListWidth : 0);
+    }
+
+    /// <summary>The splitter was let go: the list keeps the width it was given.</summary>
+    private void OnFileListResized()
+    {
+        var column = _body.ColumnDefinitions[0];
+        _fileListWidth = Math.Max(column.Width.IsAbsolute ? column.Width.Value : column.ActualWidth, DiffWindowState.MinFileListWidth);
+        SaveState();
+    }
+
+    // ---- remembered state ----
+
+    /// <summary>The saved size, and the saved place if it is still on a screen; maximised last, so the size is the one restored to.</summary>
+    private void ApplyPlace()
+    {
+        var state = _state.OnScreen(Screens.All.Select(screen => screen.WorkingArea));
+        Width = state.Width;
+        Height = state.Height;
+        if (state is { X: int x, Y: int y })
+        {
+            WindowStartupLocation = WindowStartupLocation.Manual;
+            Position = new PixelPoint(x, y);
+        }
+        if (state.Maximised)
+        {
+            WindowState = WindowState.Maximized;
+        }
+    }
+
+    /// <summary>
+    /// Keeps the window's state, if it has a path. Maximised or minimised, the size and place kept are the last ones
+    /// it had as a normal window.
+    /// </summary>
+    private void SaveState()
+    {
+        if (_statePath is null)
+        {
+            return;
+        }
+        var state = _state with { FileListWidth = _fileListWidth, Split = View?.Split ?? _state.Split };
+        _state = WindowState switch
+        {
+            WindowState.Normal => state with { Width = ClientSize.Width, Height = ClientSize.Height, X = Position.X, Y = Position.Y, Maximised = false },
+            WindowState.Maximized or WindowState.FullScreen => state with { Maximised = true },
+            _ => state,
+        };
+        _state.Save(_statePath);
     }
 
     /// <summary>The last segment of the repository path, with either separator (GitCthulhu may run on Windows).</summary>
@@ -451,7 +564,7 @@ public sealed class DiffWindow : Window
 
     private void OnFileSelected(object? sender, SelectionChangedEventArgs e)
     {
-        if (_selecting || _closed || _show is not { } show || FileList.SelectedItem is not string path || path == show.Path)
+        if (_selecting || _closed || _show is not { } show || FileList.SelectedItem is not WindowFile { Path: var path } || path == show.Path)
         {
             return;
         }

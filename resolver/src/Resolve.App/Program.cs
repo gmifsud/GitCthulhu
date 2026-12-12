@@ -140,7 +140,7 @@ internal static class Program
         BuildAvaloniaApp().SetupWithLifetime(lifetime);
 
         DiffWindow? window = null;
-        window = new DiffWindow(input, output, message => ConfirmDialog.ShowAsync(window!, message), Console.Error);
+        window = new DiffWindow(input, output, message => ConfirmDialog.ShowAsync(window!, message), Console.Error, statePath: DiffWindowState.DefaultPath);
         lifetime.MainWindow = window;
         lifetime.Start(args);
         return 0;
