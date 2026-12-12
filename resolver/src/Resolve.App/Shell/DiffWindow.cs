@@ -407,7 +407,8 @@ public sealed class DiffWindow : Window
 
     /// <summary>
     /// Two columns: each side's label and the path over it. One column: one header, "left → right  path", or the
-    /// existing side's label alone for a file with one side; the right header hides.
+    /// existing side's label alone for a file with one side; the right header hides. A renamed file names where it was
+    /// on the left: its old path over the left side, or "old → path" in the one header.
     /// </summary>
     private void SetHeaders(ToWindow.Show show, DiffDocument document, RowLayout layout)
     {
@@ -419,7 +420,8 @@ public sealed class DiffWindow : Window
             _ => $"{show.LeftLabel} → {show.RightLabel}",
         };
         var leftLabel = oneColumn ? label : show.LeftLabel;
-        LeftHeader.Text = $"{leftLabel}  {show.Path}";
+        var leftPath = show.OldPath is not { } oldPath ? show.Path : oneColumn ? $"{oldPath} → {show.Path}" : oldPath;
+        LeftHeader.Text = $"{leftLabel}  {leftPath}";
         LeftHeader.TextTrimming = new LabelKeepingTrimming(leftLabel.Length + 2);
         RightHeader.Text = $"{show.RightLabel}  {show.Path}";
         RightHeader.TextTrimming = new LabelKeepingTrimming(show.RightLabel.Length + 2);

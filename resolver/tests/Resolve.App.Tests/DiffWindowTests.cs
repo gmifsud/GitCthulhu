@@ -39,7 +39,10 @@ public sealed class DiffWindowTests
         string repository = "D:\\work\\repo",
         bool leftAbsent = false,
         bool rightAbsent = false,
-        object[]? fileEntries = null) =>
+        object[]? fileEntries = null,
+        string? oldPath = null,
+        string leftLabel = "Index",
+        string rightLabel = "Working tree") =>
         JsonSerializer.Serialize(
             new
             {
@@ -47,10 +50,10 @@ public sealed class DiffWindowTests
                 Seq = seq,
                 Repository = repository,
                 Path = path,
-                Status = "modified",
-                OldPath = (string?)null,
-                LeftLabel = "Index",
-                RightLabel = "Working tree",
+                Status = oldPath is null ? "modified" : "renamed",
+                OldPath = oldPath,
+                LeftLabel = leftLabel,
+                RightLabel = rightLabel,
                 LeftText = left,
                 RightText = right,
                 LeftAbsent = leftAbsent,
@@ -1040,6 +1043,42 @@ public sealed class DiffWindowTests
             Pump(() => window.RightHeader.Text == "Working tree  src/other.txt");
 
             Assert.Equal("HEAD  src/other.txt", window.LeftHeader.Text);
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void ARenamedFileShowsItsOldNameOnTheLeft()
+    {
+        using var output = new StringWriter();
+        using var temp = new TempState();
+        var show = ShowLine(path: "src/new.txt", oldPath: "lib/old.txt", files: ["src/new.txt", "src/other.txt"]);
+        var (window, input) = ShowingWithState(output, temp.Path, show);
+        using (input)
+        {
+            // Side by side: the left header names the file where it was, the right where it is.
+            Assert.Equal("Index  lib/old.txt", window.LeftHeader.Text);
+            Assert.Equal("Working tree  src/new.txt", window.RightHeader.Text);
+
+            // Unified: one header with both names.
+            window.UnifiedButton.IsChecked = true;
+            Assert.Equal("Index → Working tree  lib/old.txt → src/new.txt", window.LeftHeader.Text);
+            Assert.False(window.RightHeader.IsVisible);
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void ACommitRenameWithNoListShowsItsOldName()
+    {
+        using var output = new StringWriter();
+        var show = ShowLine(path: "src/new.txt", oldPath: "src/old.txt", leftLabel: "abc1234^", rightLabel: "abc1234");
+        var (window, input) = Showing(output, null, show);
+        using (input)
+        {
+            Assert.False(window.FileList.IsVisible);
+            Assert.Equal("abc1234^  src/old.txt", window.LeftHeader.Text);
+            Assert.Equal("abc1234  src/new.txt", window.RightHeader.Text);
             window.Close();
         }
     }
