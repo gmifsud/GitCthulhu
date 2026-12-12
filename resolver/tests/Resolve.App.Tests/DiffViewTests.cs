@@ -6,6 +6,7 @@ using Avalonia.Headless.XUnit;
 using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Avalonia.Media.TextFormatting;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Resolve.App.Diff;
@@ -112,6 +113,21 @@ public sealed class DiffViewTests : IDisposable
         Assert.Equal(49_999, view.CurrentRow);
         Assert.Equal(50_000, view.VisibleRows.To);
         Assert.InRange(view.LayoutsCreated - before, 1, bound);
+    }
+
+    [AvaloniaFact]
+    public void LongFilesShowWholeNumbers()
+    {
+        var (_, _, view) = Host(Document(100_000), EqualRows(100_000));
+        using var sixDigits = new TextLayout("100000", DiffView.TextTypeface, view.FontSize, Brushes.White);
+        var wide = view.NumberWidth;
+
+        // The number and the margins either side of it.
+        var needed = sixDigits.WidthIncludingTrailingWhitespace + (2 * DiffView.NumberMargin);
+        Assert.True(wide >= needed, $"a gutter {wide} px wide cannot hold 100000 and its margins, {needed} px");
+
+        view.Show(Document(5), EqualRows(5), null);
+        Assert.True(view.NumberWidth < wide, $"a five-line file's gutter is {view.NumberWidth} px, not narrower than {wide}");
     }
 
     [AvaloniaFact]

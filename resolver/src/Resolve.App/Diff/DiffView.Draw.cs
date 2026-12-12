@@ -19,7 +19,7 @@ namespace Resolve.App.Diff;
 /// </summary>
 public sealed partial class DiffView
 {
-    private const double NumberMargin = 6;
+    internal const double NumberMargin = 6;
     private const double TextPadding = 4;
     private const double DividerWidth = 6;
     private const double RowPadding = 2;
@@ -27,7 +27,7 @@ public sealed partial class DiffView
     private const double OutlineThickness = 1;
     private const string Ellipsis = "…";
 
-    private static readonly Typeface TextTypeface = new("DejaVu Sans Mono, Cascadia Code, Consolas, Menlo, monospace");
+    internal static readonly Typeface TextTypeface = new("DejaVu Sans Mono, Cascadia Code, Consolas, Menlo, monospace");
     private static readonly Dictionary<Color, IBrush> ColourBrushes = [];
     private static readonly IReadOnlyList<WordSpan> NoWords = [];
 
@@ -65,6 +65,9 @@ public sealed partial class DiffView
     /// <summary>The drawn text and layout of the row's side, if this frame laid it out; for tests.</summary>
     internal (string Text, TextLayout Layout)? LaidOut(int row, DiffSide side) =>
         _layouts.TryGetValue((row, side), out var text) ? (text.Text, text.Layout) : null;
+
+    /// <summary>The width of each line number field, wide enough for the largest line number of either text; for tests.</summary>
+    internal double NumberWidth => _numberWidth;
 
     /// <summary>How many times the current row's outline has been drawn: once per frame showing it.</summary>
     internal int CurrentRowOutlinesDrawn { get; private set; }
