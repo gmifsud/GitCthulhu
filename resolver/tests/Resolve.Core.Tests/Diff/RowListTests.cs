@@ -157,17 +157,21 @@ public class RowListTests
         var list = new RowList(RowLayout.TwoColumns, rows);
         Assert.Equal(1_000, list.HunkCount);
 
+        // Every 100th row is difference row / 100: the next difference from row r, inside one or not, is r / 100 + 1, wrapping.
         var watch = Stopwatch.StartNew();
-        var total = 0L;
+        var wrong = 0;
         for (var call = 0; call < 10_000; call++)
         {
-            total += list.DifferenceAt(call * 9 % Lines);
-            total += list.NextDifference(call * 7 % Lines, forward: true);
-            total += list.RowOfNewLine(call * 3 % Lines);
+            var (row, from, line) = (call * 9 % Lines, call * 7 % Lines, call * 3 % Lines);
+            wrong += list.DifferenceAt(row) == (row % 100 == 0 ? row / 100 : -1) ? 0 : 1;
+            wrong += list.NextDifference(from, forward: true) == ((from / 100) + 1) % 1_000 ? 0 : 1;
+            wrong += list.RowOfNewLine(line) == line ? 0 : 1;
         }
 
         watch.Stop();
-        Assert.NotEqual(0, total);
-        Assert.True(watch.ElapsedMilliseconds < 50, $"took {watch.ElapsedMilliseconds} ms");
+        Assert.Equal(0, wrong);
+        // The lookups are O(1) or a binary search: 30,000 of them take well under a millisecond. A scan of the rows
+        // per call would take some 10^9 steps, many seconds; the bound is loose so a busy machine cannot fail it.
+        Assert.True(watch.ElapsedMilliseconds < 2_000, $"took {watch.ElapsedMilliseconds} ms");
     }
 }

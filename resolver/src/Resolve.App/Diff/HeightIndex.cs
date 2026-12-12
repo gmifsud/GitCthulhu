@@ -23,6 +23,7 @@ internal sealed class HeightIndex
         _tree = new double[rows + 1];
         for (var index = 1; index <= rows; index++)
         {
+            Steps++;
             _tree[index] += estimate;
             var parent = index + (index & -index);
             if (parent <= rows)
@@ -38,6 +39,9 @@ internal sealed class HeightIndex
     /// <summary>Every row's height together.</summary>
     public double Total { get; private set; }
 
+    /// <summary>How many steps the index has taken, one per tree node touched: n to build, at most log2 n + 1 per call; for tests.</summary>
+    internal long Steps { get; private set; }
+
     public double HeightOf(int row) => _heights[row];
 
     public void Set(int row, double height)
@@ -52,6 +56,7 @@ internal sealed class HeightIndex
         Total += delta;
         for (var index = row + 1; index < _tree.Length; index += index & -index)
         {
+            Steps++;
             _tree[index] += delta;
         }
     }
@@ -62,6 +67,7 @@ internal sealed class HeightIndex
         var top = 0.0;
         for (var index = row; index > 0; index -= index & -index)
         {
+            Steps++;
             top += _tree[index];
         }
 
@@ -74,6 +80,7 @@ internal sealed class HeightIndex
         var row = 0;
         for (var step = _topStep; step > 0; step >>= 1)
         {
+            Steps++;
             var next = row + step;
             if (next < _tree.Length && _tree[next] <= y)
             {

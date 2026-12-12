@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Resolve.App.Diff;
 
 namespace Resolve.App.Tests;
@@ -53,15 +52,32 @@ public class HeightIndexTests
     }
 
     [Fact]
-    public void AMillionRowsBuildQuickly()
+    public void BuildingIsLinearAndEachCallLogarithmic()
     {
-        _ = new HeightIndex(1_000, 16);   // warm up
-        var clock = Stopwatch.StartNew();
-        var index = new HeightIndex(1_000_000, 16);
-        clock.Stop();
+        const int Rows = 1_000_000;
+        var index = new HeightIndex(Rows, 16);
 
-        Assert.True(clock.ElapsedMilliseconds < 100, $"took {clock.ElapsedMilliseconds} ms");
+        // One step per row to build: not a Set per row, which would take O(n log n).
+        Assert.Equal(Rows, index.Steps);
         Assert.Equal(16_000_000, index.Total);
-        Assert.Equal(999_999, index.RowAt(index.Total - 1));
+
+        var bound = (int)Math.Log2(Rows) + 1;
+        foreach (var row in new[] { 0, 1, 12_345, Rows / 2, Rows - 1 })
+        {
+            var before = index.Steps;
+            index.Set(row, 40);
+            Assert.InRange(index.Steps - before, 0, bound);
+
+            before = index.Steps;
+            var top = index.TopOf(row);
+            Assert.InRange(index.Steps - before, 0, bound);
+
+            before = index.Steps;
+            Assert.Equal(row, index.RowAt(top));
+            Assert.InRange(index.Steps - before, 1, bound);
+        }
+
+        Assert.Equal(16_000_000 + (5 * 24), index.Total);
+        Assert.Equal(Rows - 1, index.RowAt(index.Total - 1));
     }
 }
