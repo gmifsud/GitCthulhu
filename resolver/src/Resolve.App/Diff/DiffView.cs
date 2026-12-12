@@ -287,7 +287,7 @@ public sealed partial class DiffView : Control, ILogicalScrollable
 
         Focus();
         var point = e.GetPosition(this);
-        if (IsOnDivider(point.X))
+        if (IsOnDivider(point))
         {
             _drag = (point.X, _split);
             e.Pointer.Capture(this);
@@ -314,7 +314,8 @@ public sealed partial class DiffView : Control, ILogicalScrollable
     {
         ArgumentNullException.ThrowIfNull(e);
         base.OnPointerMoved(e);
-        var x = e.GetPosition(this).X;
+        var point = e.GetPosition(this);
+        var x = point.X;
         if (_drag is var (startX, startSplit))
         {
             var textWidth = Geometry().TextWidth;
@@ -326,7 +327,7 @@ public sealed partial class DiffView : Control, ILogicalScrollable
             return;
         }
 
-        Cursor = IsOnDivider(x) ? _splitCursor ??= new Cursor(StandardCursorType.SizeWestEast) : null;
+        Cursor = IsOnDivider(point) ? _splitCursor ??= new Cursor(StandardCursorType.SizeWestEast) : null;
     }
 
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
@@ -360,7 +361,17 @@ public sealed partial class DiffView : Control, ILogicalScrollable
         }
     }
 
-    private bool IsOnDivider(double x) => Geometry().DividerCentre is double centre && Math.Abs(x - centre) <= DividerWidth / 2;
+    /// <summary>Whether the point is on the divider: fold rows span both columns and have none.</summary>
+    private bool IsOnDivider(Point point)
+    {
+        if (Geometry().DividerCentre is not double centre || Math.Abs(point.X - centre) > DividerWidth / 2)
+        {
+            return false;
+        }
+
+        var row = (int)Math.Floor((point.Y + _offset.Y) / RowHeight);
+        return row < 0 || row >= Rows.Rows.Count || Rows.Rows[row] is not DiffRow.Fold;
+    }
 
     private void SetCurrent(int row)
     {

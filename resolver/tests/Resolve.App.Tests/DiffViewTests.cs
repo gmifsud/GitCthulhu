@@ -191,6 +191,31 @@ public class DiffViewTests
     }
 
     [AvaloniaFact]
+    public void AFoldRowIsClickedAtTheDividerNotDragged()
+    {
+        List<DiffRow> rows = [.. Enumerable.Range(0, 10).Select(line => (DiffRow)Equal(line, line))];
+        rows.Add(new DiffRow.Fold(new LineRange(10, 52), new LineRange(10, 52)));
+        rows.AddRange(Enumerable.Range(52, 10).Select(line => (DiffRow)Equal(line, line)));
+        var (window, _, view) = Host(Document(62), new RowList(RowLayout.TwoColumns, rows));
+        List<int> activated = [];
+        List<double> splits = [];
+        view.FoldActivated += activated.Add;
+        view.SplitChanged += splits.Add;
+        Render(window, view);
+        var divider = view.DividerCentre;
+        Assert.NotNull(divider);
+
+        var point = RowPoint(window, view, 10, divider.Value);
+        window.MouseDown(point, MouseButton.Left);
+        window.MouseMove(point + new Point(100, 0));
+        window.MouseUp(point + new Point(100, 0), MouseButton.Left);
+
+        Assert.Equal([10], activated);
+        Assert.Equal(0.5, view.Split);
+        Assert.Empty(splits);
+    }
+
+    [AvaloniaFact]
     public void OneColumnLayoutHasNoDivider()
     {
         var (window, _, view) = Host(Document(100), EqualRows(100, RowLayout.OneColumn));

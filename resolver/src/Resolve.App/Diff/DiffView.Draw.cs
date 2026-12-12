@@ -77,9 +77,11 @@ public sealed partial class DiffView
             }
         }
 
+        // The divider runs down every line row and the space below the last row; fold rows span both columns and have none.
         if (columns.DividerCentre is double centre)
         {
-            context.FillRectangle(DiffPalette.Gutter, new Rect(centre - (DividerWidth / 2), 0, DividerWidth, size.Height));
+            var below = (to * RowHeight) - _offset.Y;
+            context.FillRectangle(DiffPalette.Gutter, new Rect(centre - (DividerWidth / 2), below, DividerWidth, Math.Max(0, size.Height - below)));
         }
 
         EndFrame();
@@ -151,6 +153,10 @@ public sealed partial class DiffView
 
         DrawSide(context, row, DiffSide.Old, line.Old, columns.OldTextX, columns.OldTextWidth, y);
         DrawSide(context, row, DiffSide.New, line.New, columns.NewTextX, columns.NewTextWidth, y);
+        if (columns.DividerCentre is double centre)
+        {
+            context.FillRectangle(DiffPalette.Gutter, new Rect(centre - (DividerWidth / 2), y, DividerWidth, RowHeight));
+        }
     }
 
     /// <summary>One side's text column of a two-column row: its text, or the filler where the row has no line on that side.</summary>
