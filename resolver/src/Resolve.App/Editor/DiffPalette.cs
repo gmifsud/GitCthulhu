@@ -34,6 +34,13 @@ internal static class DiffPalette
     internal static readonly IBrush FindMatch = Brush("#32593D");
     // The match find went to: another hue than the others, no lighter, so every syntax colour reads on it as well.
     internal static readonly IBrush FindCurrent = Brush("#5E4A16");
+    // In place of the system accent (DiffWindow.Theme.cs): a checked toggle's or box's fill, at rest, under the pointer
+    // and pressed (the selection's blue; white text on each is above 4.5:1), a focused box's border, and accent text.
+    internal static readonly IBrush Accent = Selection;
+    internal static readonly IBrush AccentHover = Brush("#2A53A3");
+    internal static readonly IBrush AccentPressed = Brush("#1A356B");
+    internal static readonly IBrush FocusBorder = Brush("#3574F0");
+    internal static readonly IBrush AccentText = Brush("#589DF6");
 
     private static readonly Color Keyword = Color.Parse("#CF8E6D");
     private static readonly Color StringLiteral = Color.Parse("#6AAB73");

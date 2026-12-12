@@ -8,6 +8,7 @@ using Avalonia.Headless.XUnit;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
+using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Avalonia.Controls.Presenters;
@@ -1452,6 +1453,92 @@ public sealed class DiffWindowTests : IDisposable
             Assert.True(selected.IsSelected);
             var presenter = selected.GetVisualDescendants().OfType<ContentPresenter>().First(child => child.Name == "PART_ContentPresenter");
             Assert.Same(DiffPalette.Selection, presenter.Background);
+            window.Close();
+        }
+    }
+
+    private static readonly Color Red = Color.Parse("#FF0000");
+
+    private static Color ColourOf(IBrush? brush) => Assert.IsAssignableFrom<ISolidColorBrush>(brush).Color;
+
+    private static bool IsRed(object? resource) => resource switch
+    {
+        ISolidColorBrush brush => IsRed(brush.Color),
+        Color colour => (colour.R, colour.G, colour.B) == (Red.R, Red.G, Red.B),   // at any opacity
+        _ => false,
+    };
+
+    /// <summary>WCAG 2's contrast ratio of two opaque colours.</summary>
+    private static double Contrast(Color a, Color b)
+    {
+        static double Channel(byte value)
+        {
+            var c = value / 255.0;
+            return c <= 0.03928 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4);
+        }
+        static double Luminance(Color c) => (0.2126 * Channel(c.R)) + (0.7152 * Channel(c.G)) + (0.0722 * Channel(c.B));
+        var (light, dark) = (Math.Max(Luminance(a), Luminance(b)), Math.Min(Luminance(a), Luminance(b)));
+        return (light + 0.05) / (dark + 0.05);
+    }
+
+    private static T Part<T>(Control control, string name) where T : Control =>
+        control.GetVisualDescendants().OfType<T>().First(part => part.Name == name);
+
+    /// <summary>Puts <paramref name="control"/> in or out of a state the pointer gives it (":pointerover", ":pressed").</summary>
+    private static void SetState(Control control, string state, bool on)
+    {
+        ((IPseudoClasses)control.Classes).Set(state, on);
+        control.UpdateLayout();
+    }
+
+    [AvaloniaFact]
+    public void NothingTakesTheSystemAccent()
+    {
+        using var accent = new AppAccent(Red);
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, new FakeTimeProvider(), ShowLine(path: "a.txt", files: ["a.txt", "b.txt"]));
+        using (input)
+        {
+            window.UnifiedButton.IsChecked = window.CollapseButton.IsChecked = window.WrapButton.IsChecked = true;
+            Press(window, PhysicalKey.F, Keys.Command);
+            Assert.True(window.FindBar.Box.IsFocused);
+            window.FindBar.MatchCaseBox.IsChecked = true;
+            window.UpdateLayout();
+
+            // Not one of the theme's resources, as the window finds it, is the accent: a control added later is covered.
+            var red = AppAccent.ThemeKeys()
+                .Where(key => window.TryFindResource(key, window.ActualThemeVariant, out var value) && IsRed(value))
+                .Order(StringComparer.Ordinal)
+                .ToList();
+            Assert.Empty(red);
+
+            // The checked toggles, in each state the pointer gives them, take the palette's blues, readable under their text.
+            foreach (var toggle in new[] { window.UnifiedButton, window.CollapseButton, window.WrapButton })
+            {
+                var presenter = Part<ContentPresenter>(toggle, "PART_ContentPresenter");
+                foreach (var (state, colour) in new[] { ((string?)null, DiffPalette.Accent), (":pointerover", DiffPalette.AccentHover), (":pressed", DiffPalette.AccentPressed) })
+                {
+                    if (state is not null)
+                    {
+                        SetState(toggle, state, true);
+                    }
+                    Assert.Equal(ColourOf(colour), ColourOf(presenter.Background));
+                    var ratio = Contrast(ColourOf(presenter.Foreground), ColourOf(presenter.Background));
+                    Assert.True(ratio >= 4.5, $"{toggle.Content} {state ?? "checked"}: contrast {ratio:F2}");
+                    if (state is not null)
+                    {
+                        SetState(toggle, state, false);
+                    }
+                }
+            }
+
+            // The find box's focus border and the case box's checked fill.
+            Assert.Equal(ColourOf(DiffPalette.FocusBorder), ColourOf(Part<Border>(window.FindBar.Box, "PART_BorderElement").BorderBrush));
+            var box = Part<Border>(window.FindBar.MatchCaseBox, "NormalRectangle");
+            Assert.Equal(ColourOf(DiffPalette.Accent), ColourOf(box.Background));
+            SetState(window.FindBar.MatchCaseBox, ":pointerover", true);
+            Assert.Equal(ColourOf(DiffPalette.AccentHover), ColourOf(box.Background));
+            SetState(window.FindBar.MatchCaseBox, ":pointerover", false);
             window.Close();
         }
     }

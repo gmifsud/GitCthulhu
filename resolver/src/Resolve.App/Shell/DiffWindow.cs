@@ -24,7 +24,7 @@ namespace Resolve.App.Shell;
 /// view (a find bar while open; a header over each side, or one over a single column; the rows; the change marks) or a
 /// placeholder, and a status line. It draws what it is told and sends back what the user asks for; it never runs git,
 /// and it never takes focus or comes to the front when a message arrives. Find is in <c>DiffWindow.Find.cs</c>, the
-/// remembered state in <c>DiffWindow.State.cs</c>.
+/// remembered state in <c>DiffWindow.State.cs</c>, the palette over the system accent in <c>DiffWindow.Theme.cs</c>.
 /// </summary>
 public sealed partial class DiffWindow : Window
 {
@@ -102,6 +102,7 @@ public sealed partial class DiffWindow : Window
         MinWidth = DiffWindowState.MinWidth;
         MinHeight = DiffWindowState.MinHeight;
         ApplyPlace();
+        LayPaletteOverAccent();
 
         FileList = new ListBox
         {

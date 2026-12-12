@@ -5,6 +5,7 @@ using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using AvaloniaEdit.Editing;
@@ -53,6 +54,34 @@ public class MergeToolWindowTests
         Assert.Equal(19, w.ResultCaretLine());
         Assert.True(w.SaveButton.IsEnabled);
         Assert.False(w.SaveAndExitButton.IsEnabled);
+    }
+
+    [AvaloniaFact]
+    public void The_merge_window_keeps_the_system_accent()
+    {
+        // The diff window lays its palette over the accent; the merge window resolves the accent as the application does.
+        using var accent = new AppAccent(Color.Parse("#FF0000"));
+        var w = MergeWindows.Criterion1(confirm: _ => Task.FromResult(true));
+        try
+        {
+            foreach (var (key, diffWindows) in new[]
+            {
+                ("ToggleButtonBackgroundChecked", DiffPalette.Accent),
+                ("TextControlBorderBrushFocused", DiffPalette.FocusBorder),
+                ("CheckBoxCheckBackgroundFillChecked", DiffPalette.Accent),
+            })
+            {
+                Assert.True(Application.Current!.TryFindResource(key, w.ActualThemeVariant, out var application));
+                Assert.True(w.TryFindResource(key, w.ActualThemeVariant, out var merge));
+                var colour = Assert.IsAssignableFrom<ISolidColorBrush>(merge).Color;
+                Assert.Equal(Assert.IsAssignableFrom<ISolidColorBrush>(application).Color, colour);
+                Assert.NotEqual(((ISolidColorBrush)diffWindows).Color, colour);
+            }
+        }
+        finally
+        {
+            w.Close();
+        }
     }
 
     [AvaloniaFact]
