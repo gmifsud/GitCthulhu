@@ -1090,6 +1090,42 @@ public sealed class DiffViewTests : IDisposable
         Assert.Equal(Color.Parse("#868A91"), MarkOf(RegionTint.Removed));
     }
 
+    /// <summary>The WCAG contrast ratio of two colours.</summary>
+    private static double Contrast(Color a, Color b)
+    {
+        static double Luminance(Color colour)
+        {
+            static double Channel(byte value)
+            {
+                var c = value / 255.0;
+                return c <= 0.03928 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4);
+            }
+            return (0.2126 * Channel(colour.R)) + (0.7152 * Channel(colour.G)) + (0.0722 * Channel(colour.B));
+        }
+        var (x, y) = (Luminance(a), Luminance(b));
+        return (Math.Max(x, y) + 0.05) / (Math.Min(x, y) + 0.05);
+    }
+
+    [Fact]
+    public void TheCurrentMatchReadsAtLeastAsWellAsTheOthers()
+    {
+        static Color Of(IBrush brush) => ((ISolidColorBrush)brush).Color;
+        var (current, other) = (Of(DiffPalette.FindCurrent), Of(DiffPalette.FindMatch));
+        // The text colour and every syntax colour: a comment found by find must stay readable.
+        Color[] inks =
+        [
+            Of(DiffPalette.Text), Color.Parse("#CF8E6D"), Color.Parse("#6AAB73"), Color.Parse("#7A7E85"),
+            Color.Parse("#2AACB8"), Color.Parse("#B3AE60"), Color.Parse("#56A8F5"), Color.Parse("#C77DBB"),
+            Color.Parse("#D5B778"), Color.Parse("#BABABA"),
+        ];
+
+        Assert.NotEqual(other, current);
+        Assert.True(Contrast(Of(DiffPalette.Text), current) >= 4.5, $"text on the current match: {Contrast(Of(DiffPalette.Text), current):0.00}");
+        Assert.All(inks, ink => Assert.True(
+            Contrast(ink, current) >= Contrast(ink, other),
+            $"{ink} reads {Contrast(ink, current):0.00} on the current match, {Contrast(ink, other):0.00} on the others"));
+    }
+
     [AvaloniaFact]
     public void ClickingAMarkGoesToItsRow()
     {

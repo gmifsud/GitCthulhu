@@ -32,8 +32,8 @@ internal static class DiffPalette
     internal static readonly IBrush CurrentRowOutline = Brush("#45484F");
     internal static readonly IBrush Selection = Brush("#214283");
     internal static readonly IBrush FindMatch = Brush("#32593D");
-    // The match find went to: stronger than the others.
-    internal static readonly IBrush FindCurrent = Brush("#4F8C5C");
+    // The match find went to: another hue than the others, no lighter, so every syntax colour reads on it as well.
+    internal static readonly IBrush FindCurrent = Brush("#5E4A16");
 
     private static readonly Color Keyword = Color.Parse("#CF8E6D");
     private static readonly Color StringLiteral = Color.Parse("#6AAB73");
