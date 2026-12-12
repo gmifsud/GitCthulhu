@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Media;
+using Avalonia.Media.TextFormatting;
 using Resolve.App.Editor;
 using Resolve.Core.Diff;
 
@@ -50,16 +51,20 @@ public sealed partial class DiffView
 
     /// <summary>
     /// Marks the matches on that line of that side that can show, mapped through the tab expansion and the drawing cut,
-    /// in a text column at <paramref name="x"/> of <paramref name="width"/>. Only those are visited: none past the cut
-    /// and, unwrapped, none scrolled out of the column across. O(log m + the matches drawn).
+    /// in a text column at <paramref name="x"/> of <paramref name="width"/>. Only those are visited: none past the cut;
+    /// unwrapped, none scrolled out of the column across; wrapped, none on a visual line above or below the view.
+    /// O(log m + the matches drawn), plus the row's visual lines while wrapping.
     /// </summary>
     private void DrawFindMarks(DrawingContext context, SideText text, Point origin, double x, double width, double y, DiffSide side, int line)
     {
         var matches = side == DiffSide.Old ? _oldMatches : _newMatches;
-        // The drawn columns in view, unwrapped: the text is monospaced (as the extent takes it), one column a character's width.
-        var (firstDrawn, endDrawn) = !_wrap && _charWidth > 0
-            ? ((int)Math.Floor((x - origin.X) / _charWidth), (int)Math.Ceiling((x + width - origin.X) / _charWidth))
-            : (0, int.MaxValue);
+        // The drawn columns in view. Unwrapped: the text is monospaced (as the extent takes it), one column a character's
+        // width. Wrapped: the characters of the visual lines the view's height crosses.
+        var (firstDrawn, endDrawn) = _wrap
+            ? DrawnColumnsInView(text.Layout, origin.Y)
+            : _charWidth > 0
+                ? ((int)Math.Floor((x - origin.X) / _charWidth), (int)Math.Ceiling((x + width - origin.X) / _charWidth))
+                : (0, int.MaxValue);
         // Matches on a line are sorted by start and do not overlap, so their ends ascend too: the first ending in view.
         var low = FirstAtOrAfter(matches, line, match => match.Line == line && DrawnColumn(text, match.Start + match.Length) > firstDrawn);
         for (var index = low; index < matches.Length && matches[index].Line == line; index++)
@@ -85,6 +90,36 @@ public sealed partial class DiffView
             FindMarksDrawn += drawn;
             CurrentFindMarksDrawn += current ? drawn : 0;
         }
+    }
+
+    /// <summary>
+    /// The drawn characters of a wrapped layout drawn at <paramref name="originY"/> (view coordinates) on the visual
+    /// lines that cross the view's height, <c>End</c> exclusive; an empty range when none does.
+    /// </summary>
+    private (int First, int End) DrawnColumnsInView(TextLayout layout, double originY)
+    {
+        var (top, bottom) = (-originY, _viewport.Height - originY);
+        int? first = null;
+        var end = 0;
+        var lineTop = 0.0;
+        foreach (var textLine in layout.TextLines)
+        {
+            var lineBottom = lineTop + textLine.Height;
+            if (lineTop >= bottom)
+            {
+                break;
+            }
+
+            if (lineBottom > top)
+            {
+                first ??= textLine.FirstTextSourceIndex;
+                end = textLine.FirstTextSourceIndex + textLine.Length;
+            }
+
+            lineTop = lineBottom;
+        }
+
+        return first is int start ? (start, end) : (0, 0);
     }
 
     /// <summary>

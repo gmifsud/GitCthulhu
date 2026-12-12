@@ -725,6 +725,34 @@ public sealed class DiffViewTests : IDisposable
     }
 
     [AvaloniaFact]
+    public void AWrappedRowVisitsOnlyTheMatchesOnItsVisibleLines()
+    {
+        var line = new string('x', 25_000);
+        var text = $"{line}\nshort\n";
+        var (window, scroller, view) = Host(DiffDocument.Create(text, text, []), EqualRows(2));
+        view.Wrap = true;
+        view.SetFindMatches(EveryCharacter(0, line.Length), 0);
+        Render(window, view);
+        Assert.True(view.HeightOf(0) > 4 * view.Viewport.Height, $"row 0 is {view.HeightOf(0)} px in a view {view.Viewport.Height} px tall");
+
+        // Halfway down the tall row: only some of its visual lines show, none of its first or last.
+        scroller.Offset = new Vector(0, view.HeightOf(0) / 2);
+        Render(window, view);
+        Assert.Equal((0, 1), view.VisibleRows);
+        var (marks, visited) = (view.FindMarksDrawn, view.FindMatchesVisited);
+        RenderFrame(view);
+
+        // Per side, the characters of the visual lines in view, with a line of slack either way: well under the cut.
+        var layout = view.LaidOut(0, DiffSide.New)!.Value.Layout;
+        var lineHeight = layout.TextLines[0].Height;
+        var perLine = layout.TextLines.Max(textLine => textLine.Length);
+        var bound = 2 * ((int)Math.Ceiling(view.Viewport.Height / lineHeight) + 2) * perLine;
+        Assert.True(bound < DiffView.DrawnLineLimit / 2, $"bound {bound}");
+        Assert.InRange(view.FindMatchesVisited - visited, 2, bound);
+        Assert.True(view.FindMarksDrawn - marks >= 2, "no marks drawn halfway down the row");
+    }
+
+    [AvaloniaFact]
     public void MatchesScrolledAwayAcrossAreNotVisited()
     {
         var line = new string('x', 9_000);
