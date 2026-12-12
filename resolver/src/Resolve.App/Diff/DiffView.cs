@@ -32,6 +32,7 @@ public sealed partial class DiffView : Control, ILogicalScrollable
     private const double ButtonFontSize = 11;
     private const double StripRightMargin = 18;   // clear of the scroller's vertical scroll bar
     private const double DragThreshold = 4;       // how far a press moves before it selects rather than clicks
+    private const double WheelSlack = 1e-9;       // ten deltas of 0.1 add up to a hair under 1
 
     private static readonly DiffDocument NoDocument = DiffDocument.Create(null, null, []);
     private static Cursor? _splitCursor;
@@ -55,6 +56,8 @@ public sealed partial class DiffView : Control, ILogicalScrollable
     // the pointer has moved past the threshold, or the press extended a selection, so that moves select.
     private (Point Start, RowSelection From, bool Selecting)? _press;
     private RowColumn _pointerSide = RowColumn.New;
+    // The Ctrl+wheel deltas not yet a whole step of the text size: under 1 either way.
+    private double _zoomWheel;
     // With no background only its buttons take the pointer.
     private readonly Canvas _strip = new();
     private IReadOnlyList<WindowHunk> _hunkActions = [];
@@ -81,7 +84,7 @@ public sealed partial class DiffView : Control, ILogicalScrollable
     /// <summary>Raised with the hunk's index and the action when one of a hunk's buttons is pressed.</summary>
     public event Action<int, HunkAction>? HunkRequested;
 
-    /// <summary>The wheel turned with Ctrl (Cmd on macOS) held: +1 for a larger text, -1 for a smaller. The view does not scroll, nor change its own size.</summary>
+    /// <summary>The wheel turned a whole notch with Ctrl (Cmd on macOS) held: +1 for a larger text, -1 for a smaller. The view does not scroll, nor change its own size.</summary>
     public event Action<int>? FontSizeRequested;
 
     public event EventHandler? ScrollInvalidated;
@@ -439,14 +442,43 @@ public sealed partial class DiffView : Control, ILogicalScrollable
         ArgumentNullException.ThrowIfNull(e);
         base.OnPointerWheelChanged(e);
         var command = Keymap.Current == KeyStyle.Mac ? KeyModifiers.Meta : KeyModifiers.Control;
-        if (e.Handled || e.KeyModifiers != command || e.Delta.Y == 0)
+        if (e.KeyModifiers != command)
+        {
+            _zoomWheel = 0;
+            return;
+        }
+
+        if (e.Handled || e.Delta.Y == 0)
         {
             return;
         }
 
-        // Handled, so the scroller does not scroll as well.
+        // Handled, so the scroller does not scroll as well. A touchpad sends many small deltas for one gesture: they add
+        // up, one step per whole notch, and a turn the other way drops what was left.
         e.Handled = true;
-        FontSizeRequested?.Invoke(e.Delta.Y > 0 ? 1 : -1);
+        if (Math.Sign(e.Delta.Y) != Math.Sign(_zoomWheel))
+        {
+            _zoomWheel = 0;
+        }
+
+        _zoomWheel += e.Delta.Y;
+        while (Math.Abs(_zoomWheel) >= 1 - WheelSlack)
+        {
+            var step = Math.Sign(_zoomWheel);
+            _zoomWheel -= step;
+            FontSizeRequested?.Invoke(step);
+        }
+    }
+
+    protected override void OnKeyUp(KeyEventArgs e)
+    {
+        ArgumentNullException.ThrowIfNull(e);
+        base.OnKeyUp(e);
+        var command = Keymap.Current == KeyStyle.Mac ? KeyModifiers.Meta : KeyModifiers.Control;
+        if (!e.KeyModifiers.HasFlag(command))
+        {
+            _zoomWheel = 0;
+        }
     }
 
     protected override void OnPointerPressed(PointerPressedEventArgs e)

@@ -131,6 +131,38 @@ public sealed class DiffViewTests : IDisposable
     }
 
     [AvaloniaFact]
+    public void ATouchpadZoomsOneStepPerWholeNotch()
+    {
+        var (window, _, view) = Host(Document(100), EqualRows(100));
+        List<int> steps = [];
+        view.FontSizeRequested += steps.Add;
+        var over = RowPoint(window, view, 2, 100);
+
+        // A precision touchpad's gesture: many small deltas, one step for each whole notch they add up to.
+        for (var tick = 0; tick < 10; tick++)
+        {
+            window.MouseWheel(over, new Vector(0, 0.1), Keys.Command);
+        }
+
+        Assert.Equal([1], steps);
+
+        // A mouse's notch is still one step.
+        window.MouseWheel(over, new Vector(0, 1), Keys.Command);
+        Assert.Equal([1, 1], steps);
+
+        // Half a notch, then the modifier let go: the half is forgotten.
+        window.MouseWheel(over, new Vector(0, -0.5), Keys.Command);
+        window.MouseWheel(over, new Vector(0, -0.1));
+        window.MouseWheel(over, new Vector(0, -0.5), Keys.Command);
+        Assert.Equal([1, 1], steps);
+
+        // A turn the other way starts afresh: the -0.5 left over does not cancel it.
+        window.MouseWheel(over, new Vector(0, 0.6), Keys.Command);
+        window.MouseWheel(over, new Vector(0, 0.4), Keys.Command);
+        Assert.Equal([1, 1, 1], steps);
+    }
+
+    [AvaloniaFact]
     public void TheExtentIsRowsTimesRowHeight()
     {
         var (_, _, view) = Host(Document(100), EqualRows(100));
