@@ -230,9 +230,15 @@ mod tests {
 
     #[test]
     fn a_newer_window_is_refused() {
-        let error = launcher(Some("2")).launch().err().expect("refused");
+        let error = launcher(Some("3")).launch().err().expect("refused");
         assert_eq!(error, DomainError::Unknown(WINDOW_OUT_OF_DATE.to_string()));
         assert_eq!(WINDOW_OUT_OF_DATE, "Cthulhu Resolve is out of date: rebuild it");
+    }
+
+    #[test]
+    fn a_protocol_1_window_is_refused() {
+        let error = launcher(Some("1")).launch().err().expect("refused");
+        assert_eq!(error, DomainError::Unknown(WINDOW_OUT_OF_DATE.to_string()));
     }
 
     #[test]

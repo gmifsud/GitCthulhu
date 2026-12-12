@@ -4,10 +4,45 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::DomainError;
+use crate::{ChangeKind, DomainError};
 
 /// The protocol version both sides say in `hello`.
-pub const DIFF_WINDOW_PROTOCOL: u32 = 1;
+pub const DIFF_WINDOW_PROTOCOL: u32 = 2;
+
+/// How a file in the window differs: git's status for a working-tree file, the patch's
+/// headers for a file in a commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileStatus {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+    Untracked,
+    Conflicted,
+}
+
+impl From<ChangeKind> for FileStatus {
+    fn from(kind: ChangeKind) -> Self {
+        match kind {
+            ChangeKind::Added => Self::Added,
+            ChangeKind::Modified => Self::Modified,
+            ChangeKind::Deleted => Self::Deleted,
+            ChangeKind::Renamed => Self::Renamed,
+            ChangeKind::Untracked => Self::Untracked,
+            ChangeKind::Conflicted => Self::Conflicted,
+        }
+    }
+}
+
+/// One entry of the window's file list. `old_path` is where a renamed file was.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowFile {
+    pub path: String,
+    pub status: FileStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
+}
 
 /// What a hunk's buttons can do. Which are offered depends on where the file sits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,7 +63,8 @@ pub struct WindowHunk {
     pub actions: Vec<HunkAction>,
 }
 
-/// GitCthulhu to the window.
+/// GitCthulhu to the window. In a `Show`, an absent side (`left_absent`, `right_absent`) is a
+/// version that does not exist, such as the left of an added file; its text is empty.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ToWindow {
@@ -36,12 +72,16 @@ pub enum ToWindow {
         seq: u64,
         repository: String,
         path: String,
+        status: FileStatus,
+        old_path: Option<String>,
         left_label: String,
         right_label: String,
         left_text: String,
         right_text: String,
+        left_absent: bool,
+        right_absent: bool,
         hunks: Vec<WindowHunk>,
-        files: Vec<String>,
+        files: Vec<WindowFile>,
     },
     Placeholder { seq: u64, text: String },
     Status { seq: u64, text: String },
@@ -88,10 +128,14 @@ mod tests {
             seq: 1,
             repository: "repo".into(),
             path: "a.txt".into(),
+            status: FileStatus::Modified,
+            old_path: None,
             left_label: "HEAD".into(),
             right_label: "Index".into(),
             left_text: "one\ntwo\n".into(),
             right_text: "one\n".into(),
+            left_absent: false,
+            right_absent: false,
             hunks: vec![WindowHunk {
                 old_start: 1,
                 old_lines: 2,
@@ -99,8 +143,30 @@ mod tests {
                 new_lines: 1,
                 actions: vec![HunkAction::Unstage],
             }],
-            files: vec!["a.txt".into()],
+            files: vec![WindowFile { path: "a.txt".into(), status: FileStatus::Modified, old_path: None }],
         }
+    }
+
+    #[test]
+    fn show_serialises_files_as_objects() {
+        let line = serde_json::to_string(&show()).expect("serialises");
+        assert!(line.contains("\"path\":\"a.txt\",\"status\":\"modified\",\"old_path\":null,"), "{line}");
+        assert!(line.contains("\"left_absent\":false,\"right_absent\":false,"), "{line}");
+        assert!(line.ends_with("\"files\":[{\"path\":\"a.txt\",\"status\":\"modified\"}]}"), "{line}");
+    }
+
+    #[test]
+    fn old_path_is_omitted_when_none() {
+        let file = |old_path: Option<&str>| WindowFile {
+            path: "b.txt".into(),
+            status: FileStatus::Renamed,
+            old_path: old_path.map(Into::into),
+        };
+        assert_eq!(serde_json::to_string(&file(None)).expect("serialises"), r#"{"path":"b.txt","status":"renamed"}"#);
+        assert_eq!(
+            serde_json::to_string(&file(Some("a.txt"))).expect("serialises"),
+            r#"{"path":"b.txt","status":"renamed","old_path":"a.txt"}"#
+        );
     }
 
     #[test]

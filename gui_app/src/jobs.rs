@@ -1735,6 +1735,8 @@ mod tests {
                 ],
             }],
             binary: false,
+            kind: core_domain::ChangeKind::Modified,
+            old_path: None,
         }
     }
 
@@ -1768,6 +1770,8 @@ mod tests {
                 lines: vec![core_domain::DiffLine { kind: core_domain::DiffLineKind::Added, text: "z".repeat(chars) }],
             }],
             binary: false,
+            kind: core_domain::ChangeKind::Modified,
+            old_path: None,
         }
     }
 

@@ -8289,7 +8289,7 @@ mod tests {
         let _ = app.update(Message::PatchLoaded {
             session: b_key,
             generation: 0,
-            result: Ok(vec![core_domain::Patch { path: "stale.rs".into(), hunks: vec![], binary: false }]),
+            result: Ok(vec![core_domain::Patch { path: "stale.rs".into(), hunks: vec![], binary: false, kind: core_domain::ChangeKind::Modified, old_path: None }]),
         });
         assert_eq!(app.session().patches, before, "a parked repository's result never reaches A");
     }
@@ -10246,6 +10246,8 @@ mod tests {
                 lines: Vec::new(),
             }],
             binary: false,
+            kind: core_domain::ChangeKind::Modified,
+            old_path: None,
         }];
         app.session_mut().selection = Some(Selection::Commit {
             id: "aaaaaaa1".to_string(),
@@ -10684,6 +10686,8 @@ mod tests {
             path: "a.txt".to_string(),
             hunks: vec![],
             binary: false,
+            kind: core_domain::ChangeKind::Modified,
+            old_path: None,
         };
 
         let _ = app.update(Message::PatchLoaded {
@@ -11142,6 +11146,8 @@ mod tests {
                 ],
             }],
             binary: false,
+            kind: core_domain::ChangeKind::Modified,
+            old_path: None,
         }];
         app
     }
@@ -13730,7 +13736,7 @@ mod tests {
         let _ = app.update(Message::OpenCompare { path: Some("a.rs".into()), against: Some("main".into()) });
         let first = app.compare.as_ref().expect("open").generation;
         let _ = app.update(Message::CompareSwap);
-        let patch = core_domain::Patch { path: "a.rs".into(), hunks: vec![], binary: false };
+        let patch = core_domain::Patch { path: "a.rs".into(), hunks: vec![], binary: false, kind: core_domain::ChangeKind::Modified, old_path: None };
         let _ = app.update(Message::CompareLoaded { generation: first, result: Ok(patch) });
         let compare = app.compare.as_ref().expect("open");
         assert!(compare.loading && compare.result.is_none(), "the older answer must not land");
@@ -14146,6 +14152,8 @@ mod tests {
                     line(DiffLineKind::Added, "c"),
                 ],
             }],
+            kind: core_domain::ChangeKind::Modified,
+            old_path: None,
         }];
         let _ = app.update(Message::StepDiffChange(true));
         assert_eq!(app.session().diff_change, Some(0));
@@ -14974,7 +14982,7 @@ mod diff_window_tests {
 
     // ---- Following the selection, and the window's requests ----
 
-    use core_domain::{DiffTexts, FromWindow, HunkAction, WindowHunk};
+    use core_domain::{ChangeKind, DiffTexts, FileStatus, FromWindow, HunkAction, WindowFile, WindowHunk};
 
     const PLACEHOLDER: &str = "Select a changed file or a commit to see its diff.";
 
@@ -14989,7 +14997,35 @@ mod diff_window_tests {
     }
 
     fn text(left: &str, right: &str) -> DiffTexts {
-        DiffTexts::Text { left: left.into(), right: right.into() }
+        DiffTexts::Text { left: Some(left.into()), right: Some(right.into()) }
+    }
+
+    /// A file in the window's list, not renamed.
+    fn listed(path: &str, status: FileStatus) -> WindowFile {
+        WindowFile { path: path.into(), status, old_path: None }
+    }
+
+    /// The working tree as `git status` sees it: only the kinds matter here.
+    fn kinds(staged: &[(&str, ChangeKind)], unstaged: &[(&str, ChangeKind)]) -> core_domain::RepoStatus {
+        let map = |entries: &[(&str, ChangeKind)]| entries.iter().map(|(path, kind)| ((*path).to_string(), *kind)).collect();
+        core_domain::RepoStatus {
+            staged_files: staged.iter().map(|(path, _)| (*path).to_string()).collect(),
+            unstaged_files: unstaged.iter().map(|(path, _)| (*path).to_string()).collect(),
+            untracked_files: vec![],
+            tracking: None,
+            head_commit_id: None,
+            kinds: core_domain::ChangeKinds { staged: map(staged), unstaged: map(unstaged) },
+            operation: None,
+            conflicted_files: vec![],
+        }
+    }
+
+    /// What the window was last sent, which must be a `Show`: (status, old path, left absent, right absent, files).
+    fn shown_file(app: &GitApp) -> (FileStatus, Option<String>, bool, bool, Vec<WindowFile>) {
+        let Some(ToWindow::Show { status, old_path, left_absent, right_absent, files, .. }) = shown(app).1 else {
+            panic!("a show")
+        };
+        (status, old_path, left_absent, right_absent, files)
     }
 
     fn patch(path: &str, headers: &[&str]) -> core_domain::Patch {
@@ -14997,6 +15033,8 @@ mod diff_window_tests {
             path: path.into(),
             hunks: headers.iter().map(|header| core_domain::Hunk { header: (*header).into(), lines: Vec::new() }).collect(),
             binary: false,
+            kind: core_domain::ChangeKind::Modified,
+            old_path: None,
         }
     }
 
@@ -15056,10 +15094,14 @@ mod diff_window_tests {
             seq: 2,
             repository: repository(&app),
             path: "a.txt".into(),
+            status: FileStatus::Modified,
+            old_path: None,
             left_label: "Index".into(),
             right_label: "Working tree".into(),
             left_text: "one\n".into(),
             right_text: "one\ntwo\n".into(),
+            left_absent: false,
+            right_absent: false,
             hunks: vec![WindowHunk {
                 old_start: 1,
                 old_lines: 1,
@@ -15067,7 +15109,7 @@ mod diff_window_tests {
                 new_lines: 2,
                 actions: vec![HunkAction::Stage, HunkAction::Discard],
             }],
-            files: vec!["a.txt".into()],
+            files: vec![listed("a.txt", FileStatus::Modified)],
         };
         assert_eq!(shown(&app), (2, Some(expected.clone())));
         assert!(sent_once(&window, &expected).contains(&expected));
@@ -15124,7 +15166,7 @@ mod diff_window_tests {
         assert_eq!(path, "a.txt", "nothing focused: the first file");
         assert_eq!((left_label.as_str(), right_label.as_str()), ("abcdef0^", "abcdef0"));
         assert_eq!(hunks[0].actions, Vec::<HunkAction>::new(), "a commit's hunks have no actions");
-        assert_eq!(files, vec!["a.txt".to_string(), "b.txt".to_string()]);
+        assert_eq!(files, vec![listed("a.txt", FileStatus::Modified), listed("b.txt", FileStatus::Modified)]);
 
         let _ = app.update(Message::FocusDiffPath("b.txt".into()));
         finish_texts(&mut app);
@@ -15141,6 +15183,69 @@ mod diff_window_tests {
         finish_texts(&mut app);
         let Some(ToWindow::Show { path, .. }) = shown(&app).1 else { panic!("a show") };
         assert_eq!(path, "a.txt");
+    }
+
+    #[test]
+    fn an_untracked_file_is_left_absent() {
+        let mut repo = FakeGitRepository::ok();
+        repo.diff_texts_result = Ok(DiffTexts::Text { left: None, right: Some("new\n".into()) });
+        let (mut app, _window) = on_with(repo);
+        select(&mut app, file("new.txt", FileDisposition::Untracked), vec![patch("new.txt", &["@@ -0,0 +1 @@"])]);
+        assert_eq!(
+            shown_file(&app),
+            (FileStatus::Untracked, None, true, false, vec![listed("new.txt", FileStatus::Untracked)])
+        );
+        let Some(ToWindow::Show { left_text, right_text, .. }) = shown(&app).1 else { panic!("a show") };
+        assert_eq!((left_text.as_str(), right_text.as_str()), ("", "new\n"), "an absent side is sent empty");
+    }
+
+    #[test]
+    fn a_deleted_file_is_right_absent() {
+        let mut repo = FakeGitRepository::ok();
+        repo.diff_texts_result = Ok(DiffTexts::Text { left: Some("gone\n".into()), right: None });
+        let (mut app, _window) = on_with(repo);
+        app.session_mut().state.current_status = Some(kinds(&[], &[("gone.txt", ChangeKind::Deleted)]));
+        select(&mut app, file("gone.txt", FileDisposition::Unstaged), vec![patch("gone.txt", &["@@ -1 +0,0 @@"])]);
+        assert_eq!(
+            shown_file(&app),
+            (FileStatus::Deleted, None, false, true, vec![listed("gone.txt", FileStatus::Deleted)])
+        );
+    }
+
+    #[test]
+    fn a_staged_rename_is_sent_as_added() {
+        let mut repo = FakeGitRepository::ok();
+        repo.diff_texts_result = Ok(DiffTexts::Text { left: None, right: Some("moved\n".into()) });
+        let (mut app, _window) = on_with(repo);
+        app.session_mut().state.current_status = Some(kinds(&[("b.txt", ChangeKind::Renamed)], &[]));
+        select(&mut app, file("b.txt", FileDisposition::Staged), vec![patch("b.txt", &["@@ -0,0 +1 @@"])]);
+        // Its diff is read against an empty `HEAD:b.txt`, so it is shown as the new file it is there.
+        assert_eq!(shown_file(&app), (FileStatus::Added, None, true, false, vec![listed("b.txt", FileStatus::Added)]));
+    }
+
+    #[test]
+    fn a_commit_rename_carries_its_old_path() {
+        let mut repo = FakeGitRepository::ok();
+        repo.diff_texts_result = Ok(text("one\n", "ONE\n"));
+        let (mut app, _window) = on_with(repo);
+        let renamed = core_domain::Patch { kind: ChangeKind::Renamed, old_path: Some("a.txt".into()), ..patch("b.txt", &["@@ -1 +1 @@"]) };
+        let added = core_domain::Patch { kind: ChangeKind::Added, ..patch("n.txt", &["@@ -0,0 +1 @@"]) };
+        select(&mut app, Selection::Commit { id: "abcdef0123".into() }, vec![renamed, added]);
+        let renamed_file = WindowFile { path: "b.txt".into(), status: FileStatus::Renamed, old_path: Some("a.txt".into()) };
+        assert_eq!(
+            shown_file(&app),
+            (FileStatus::Renamed, Some("a.txt".into()), false, false, vec![renamed_file, listed("n.txt", FileStatus::Added)])
+        );
+    }
+
+    #[test]
+    fn an_empty_tracked_file_is_not_absent() {
+        let mut repo = FakeGitRepository::ok();
+        repo.diff_texts_result = Ok(text("", "one\n"));
+        let (mut app, _window) = on_with(repo);
+        app.session_mut().state.current_status = Some(kinds(&[], &[("e.txt", ChangeKind::Modified)]));
+        select(&mut app, file("e.txt", FileDisposition::Unstaged), vec![patch("e.txt", &["@@ -0,0 +1 @@"])]);
+        assert_eq!(shown_file(&app), (FileStatus::Modified, None, false, false, vec![listed("e.txt", FileStatus::Modified)]));
     }
 
     #[test]
@@ -15339,6 +15444,8 @@ mod diff_window_tests {
             path: "a.txt".into(),
             hunks: vec![core_domain::Hunk { header: "@@ -1 +1,2 @@".into(), lines: vec![line(text)] }],
             binary: false,
+            kind: core_domain::ChangeKind::Modified,
+            old_path: None,
         };
         let (mut app, window) = on_with(FakeGitRepository::ok());
         select(&mut app, file("a.txt", FileDisposition::Unstaged), vec![with_line("shown")]);

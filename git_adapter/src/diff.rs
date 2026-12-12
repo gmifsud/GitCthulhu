@@ -1,6 +1,6 @@
 //! Parse unified diffs and turn one hunk back into a patch `git apply` accepts.
 
-use core_domain::{DiffLine, DiffLineKind, DomainError, Hunk, Patch};
+use core_domain::{ChangeKind, DiffLine, DiffLineKind, DomainError, Hunk, Patch};
 
 /// Parse `git diff` / `git show` output into one [`Patch`] per file.
 pub(crate) fn parse_patches(text: &str) -> Vec<Patch> {
@@ -23,6 +23,23 @@ pub(crate) fn parse_patches(text: &str) -> Vec<Patch> {
                 draft.binary = true;
             }
             continue;
+        }
+        // The extended headers say what happened to the file. A hunk's lines start with a
+        // sign or a space, so none is mistaken for one.
+        if let Some(draft) = current.as_mut() {
+            if line.starts_with("new file mode ") {
+                draft.kind = ChangeKind::Added;
+                continue;
+            }
+            if line.starts_with("deleted file mode ") {
+                draft.kind = ChangeKind::Deleted;
+                continue;
+            }
+            if let Some(path) = line.strip_prefix("rename from ") {
+                draft.kind = ChangeKind::Renamed;
+                draft.renamed_from = Some(path.trim_matches('"').to_string());
+                continue;
+            }
         }
         if let Some(path) = line.strip_prefix("--- ") {
             if let Some(draft) = current.as_mut() {
@@ -112,6 +129,8 @@ pub(crate) fn patch_from_worktree(path: &str, bytes: &[u8]) -> Patch {
             path: path.to_string(),
             hunks: Vec::new(),
             binary: true,
+            kind: ChangeKind::Untracked,
+            old_path: None,
         };
     }
     if bytes.is_empty() {
@@ -119,6 +138,8 @@ pub(crate) fn patch_from_worktree(path: &str, bytes: &[u8]) -> Patch {
             path: path.to_string(),
             hunks: Vec::new(),
             binary: false,
+            kind: ChangeKind::Untracked,
+            old_path: None,
         };
     }
     let text = String::from_utf8_lossy(bytes);
@@ -144,16 +165,35 @@ pub(crate) fn patch_from_worktree(path: &str, bytes: &[u8]) -> Patch {
             lines,
         }],
         binary: false,
+        kind: ChangeKind::Untracked,
+        old_path: None,
     }
 }
 
-#[derive(Default)]
 struct Draft {
     path: String,
+    /// The `---` line's path (`/dev/null` for an added file).
     old_path: Option<String>,
     hunks: Vec<Hunk>,
     hunk: Option<Hunk>,
     binary: bool,
+    kind: ChangeKind,
+    /// The `rename from` header's path.
+    renamed_from: Option<String>,
+}
+
+impl Default for Draft {
+    fn default() -> Self {
+        Self {
+            path: String::new(),
+            old_path: None,
+            hunks: Vec::new(),
+            hunk: None,
+            binary: false,
+            kind: ChangeKind::Modified,
+            renamed_from: None,
+        }
+    }
 }
 
 impl Draft {
@@ -184,6 +224,8 @@ fn push_draft(patches: &mut Vec<Patch>, draft: Option<Draft>) {
         path,
         hunks: draft.hunks,
         binary: draft.binary,
+        kind: draft.kind,
+        old_path: draft.renamed_from,
     });
 }
 
@@ -265,6 +307,50 @@ diff --git a/gone.txt b/gone.txt
         let patches = parse_patches(text);
         assert_eq!(patches[0].path, "gone.txt");
         assert_eq!(patches[0].hunks[0].lines[0].kind, DiffLineKind::Removed);
+    }
+
+    #[test]
+    fn the_extended_headers_give_the_kind() {
+        let text = "\
+diff --git a/new.txt b/new.txt
+new file mode 100644
+index 0000000..3e75765
+--- /dev/null
++++ b/new.txt
+@@ -0,0 +1 @@
++new
+diff --git a/gone.txt b/gone.txt
+deleted file mode 100644
+index 3e75765..0000000
+--- a/gone.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-gone
+diff --git a/old name.txt b/new name.txt
+similarity index 100%
+rename from old name.txt
+rename to new name.txt
+diff --git a/same.txt b/same.txt
+index 111..222 100644
+--- a/same.txt
++++ b/same.txt
+@@ -1 +1 @@
+-new file mode 100644
++deleted file mode 100644
+";
+        let kinds: Vec<_> = parse_patches(text)
+            .into_iter()
+            .map(|patch| (patch.path, patch.kind, patch.old_path))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                ("new.txt".to_string(), ChangeKind::Added, None),
+                ("gone.txt".to_string(), ChangeKind::Deleted, None),
+                ("new name.txt".to_string(), ChangeKind::Renamed, Some("old name.txt".to_string())),
+                ("same.txt".to_string(), ChangeKind::Modified, None),
+            ]
+        );
     }
 
     #[test]

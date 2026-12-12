@@ -463,6 +463,8 @@ mod tests {
             path: "a".into(),
             binary: false,
             hunks: vec![Hunk { header: header.into(), lines: vec![] }],
+            kind: core_domain::ChangeKind::Modified,
+            old_path: None,
         };
         assert_eq!(patch_kind(&with_header("@@ -0,0 +1,3 @@")), ChangeKind::Added);
         assert_eq!(patch_kind(&with_header("@@ -1,3 +0,0 @@")), ChangeKind::Deleted);
@@ -484,6 +486,8 @@ mod tests {
                     line(DiffLineKind::Removed, "old"),
                 ],
             }],
+            kind: core_domain::ChangeKind::Modified,
+            old_path: None,
         };
         assert_eq!(patch_stats(&sample), (2, 1));
     }

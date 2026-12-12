@@ -20,7 +20,7 @@ public class TwoPaneViewTests
     private const string LoneCarriageReturnNote = "Lone carriage returns in this file stop the panes aligning: hunk actions are off.";
 
     private static ToWindow.Show Show(string left, string right, params WindowHunk[] hunks) =>
-        new(1, "repo", "file.txt", "Index", "Working tree", left, right, hunks, ["file.txt"]);
+        new(1, "repo", "file.txt", FileStatus.Modified, null, "Index", "Working tree", left, right, false, false, hunks, [new WindowFile("file.txt", FileStatus.Modified)]);
 
     private static string Lines(int count, string newLine = "\n") =>
         string.Concat(Enumerable.Range(1, count).Select(number => $"line {number}{newLine}"));

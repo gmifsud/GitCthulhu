@@ -11,8 +11,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
 use core_domain::{
-    DiffSource, DiffTexts, DiffWindowLauncher, DiffWindowReceiver, DiffWindowSender, DomainError, FileDisposition, FromWindow,
-    Hunk, HunkAction, Patch, ToWindow, WindowHunk,
+    ChangeKind, DiffSource, DiffTexts, DiffWindowLauncher, DiffWindowReceiver, DiffWindowSender, DomainError, FileDisposition,
+    FileStatus, FromWindow, Hunk, HunkAction, Patch, ToWindow, WindowFile, WindowHunk,
 };
 use iced::futures::channel::{mpsc, oneshot};
 
@@ -166,15 +166,14 @@ impl DiffWindowState {
 }
 
 /// `message` with its number set to `seq`.
-fn numbered(message: ToWindow, seq: u64) -> ToWindow {
-    match message {
-        ToWindow::Show { repository, path, left_label, right_label, left_text, right_text, hunks, files, .. } => {
-            ToWindow::Show { seq, repository, path, left_label, right_label, left_text, right_text, hunks, files }
-        }
-        ToWindow::Placeholder { text, .. } => ToWindow::Placeholder { seq, text },
-        ToWindow::Status { text, .. } => ToWindow::Status { seq, text },
-        ToWindow::Close => ToWindow::Close,
+fn numbered(mut message: ToWindow, seq: u64) -> ToWindow {
+    match &mut message {
+        ToWindow::Show { seq: number, .. }
+        | ToWindow::Placeholder { seq: number, .. }
+        | ToWindow::Status { seq: number, .. } => *number = seq,
+        ToWindow::Close => {}
     }
+    message
 }
 
 /// The window, with nothing selected or a selection that has no diff (a branch, a remote).
@@ -256,18 +255,24 @@ pub(crate) fn show_for(
             (path.clone(), None, format!("{short}^"), short)
         }
     };
-    let mut files: Vec<String> = session.patches.iter().map(|patch| patch.path.clone()).collect();
+    let listed = |patch_path: &str| window_file(session, place, patch_path);
+    let mut files: Vec<WindowFile> = session.patches.iter().map(|patch| listed(&patch.path)).collect();
     if files.is_empty() {
-        files.push(path.clone());
+        files.push(listed(&path));
     }
-    let show = |left_text: String, right_text: String, hunks: Vec<WindowHunk>| ToWindow::Show {
+    let shown = files.iter().find(|file| file.path == path).cloned().unwrap_or_else(|| listed(&path));
+    let show = |left_text: Option<String>, right_text: Option<String>, hunks: Vec<WindowHunk>| ToWindow::Show {
         seq,
         repository: repository.to_string(),
         path: path.clone(),
+        status: shown.status,
+        old_path: shown.old_path.clone(),
         left_label: left_label.clone(),
         right_label: right_label.clone(),
-        left_text,
-        right_text,
+        left_absent: left_text.is_none(),
+        right_absent: right_text.is_none(),
+        left_text: left_text.unwrap_or_default(),
+        right_text: right_text.unwrap_or_default(),
         hunks,
         files: files.clone(),
     };
@@ -285,9 +290,33 @@ pub(crate) fn show_for(
         DiffTexts::TooLarge => TOO_LARGE,
     };
     if files.len() > 1 {
-        (show(String::new(), String::new(), Vec::new()), Some(note))
+        (show(Some(String::new()), Some(String::new()), Vec::new()), Some(note))
     } else {
         (ToWindow::Placeholder { seq, text: note.to_string() }, None)
+    }
+}
+
+/// `path` as the window lists it. A working-tree file (`place`) takes its status from git's
+/// status, except that a staged rename is sent as added with no old path: `file_patch` limits
+/// `diff --cached` to the new name, so its diff is against an empty `HEAD:<path>`. A file in a
+/// commit, stash or tag takes its patch's kind and old path.
+fn window_file(session: &WorktreeSession, place: Option<FileDisposition>, path: &str) -> WindowFile {
+    let file = |status: FileStatus, old_path: Option<String>| WindowFile { path: path.to_string(), status, old_path };
+    match place {
+        Some(place) => {
+            let kind = match &session.state.current_status {
+                Some(status) => status.kinds.of(place, path),
+                None => core_domain::ChangeKinds::default().of(place, path),
+            };
+            match (place, kind) {
+                (FileDisposition::Staged, ChangeKind::Renamed) => file(FileStatus::Added, None),
+                (_, kind) => file(kind.into(), None),
+            }
+        }
+        None => match session.patches.iter().find(|patch| patch.path == path) {
+            Some(patch) => file(patch.kind.into(), patch.old_path.clone()),
+            None => file(FileStatus::Modified, None),
+        },
     }
 }
 
@@ -487,10 +516,14 @@ mod tests {
             path: "a.txt".into(),
             left_label: "HEAD".into(),
             right_label: "Index".into(),
+            status: FileStatus::Modified,
+            old_path: None,
             left_text: String::new(),
             right_text: format!("{seq}\n"),
+            left_absent: false,
+            right_absent: false,
             hunks: Vec::new(),
-            files: vec!["a.txt".into()],
+            files: vec![WindowFile { path: "a.txt".into(), status: FileStatus::Modified, old_path: None }],
         }
     }
 

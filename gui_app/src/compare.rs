@@ -258,6 +258,8 @@ mod tests {
                     line(DiffLineKind::Added, "more"),
                 ],
             }],
+            kind: core_domain::ChangeKind::Modified,
+            old_path: None,
         };
         let reversed = reverse(patch);
         assert_eq!(reversed.hunks[0].header, "@@ -1,3 +1,2 @@ fn x");

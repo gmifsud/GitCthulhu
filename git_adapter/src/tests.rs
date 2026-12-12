@@ -2943,7 +2943,14 @@ fn head_id_text(dir: &std::path::Path) -> String {
     head_at(dir).to_string()
 }
 
+/// Both texts, an absent side read as empty.
 fn text_of(texts: core_domain::DiffTexts) -> (String, String) {
+    let (left, right) = sides_of(texts);
+    (left.unwrap_or_default(), right.unwrap_or_default())
+}
+
+/// Both texts, `None` for a side that does not exist.
+fn sides_of(texts: core_domain::DiffTexts) -> (Option<String>, Option<String>) {
     match texts {
         core_domain::DiffTexts::Text { left, right } => (left, right),
         other => panic!("expected text, got {other:?}"),
@@ -2978,9 +2985,9 @@ fn diff_texts_cover_new_deleted_and_renamed() {
     let adapter = repo.adapter();
 
     let added = adapter.diff_texts(&commit_source(&id, "n.txt")).unwrap();
-    assert_eq!(text_of(added), (String::new(), "new\n".to_string()));
+    assert_eq!(sides_of(added), (None, Some("new\n".to_string())), "an added file has no left");
     let deleted = adapter.diff_texts(&commit_source(&id, "d.txt")).unwrap();
-    assert_eq!(text_of(deleted), ("gone\n".to_string(), String::new()));
+    assert_eq!(sides_of(deleted), (Some("gone\n".to_string()), None), "a deleted file has no right");
     let renamed = adapter.diff_texts(&commit_source(&id, "b.txt")).unwrap();
     assert_eq!(
         text_of(renamed),
@@ -2996,7 +3003,57 @@ fn diff_texts_cover_new_deleted_and_renamed() {
     let first_root = first_root.trim();
     assert_ne!(first_root, root);
     let from_root = adapter.diff_texts(&commit_source(first_root, "a.txt")).unwrap();
-    assert_eq!(text_of(from_root), (String::new(), "one\ntwo\nthree\nfour\nfive\n".to_string()));
+    assert_eq!(sides_of(from_root), (None, Some("one\ntwo\nthree\nfour\nfive\n".to_string())));
+}
+
+#[test]
+fn patch_kinds_from_a_commit() {
+    let repo = TestRepo::new();
+    let dir = repo.workdir().to_path_buf();
+    std::fs::write(dir.join("d.txt"), "gone\n").unwrap();
+    std::fs::write(dir.join("m.txt"), "before\n").unwrap();
+    git_in(&dir, &["add", "d.txt", "m.txt"]);
+    commit_file(&dir, "a.txt", "one\ntwo\nthree\nfour\nfive\n", "first");
+    std::fs::write(dir.join("n.txt"), "new\n").unwrap();
+    git_in(&dir, &["add", "n.txt"]);
+    git_in(&dir, &["rm", "-q", "d.txt"]);
+    std::fs::write(dir.join("m.txt"), "after\n").unwrap();
+    git_in(&dir, &["add", "m.txt"]);
+    git_in(&dir, &["mv", "a.txt", "b.txt"]);
+    git_in(&dir, &["-c", "commit.gpgsign=false", "commit", "-m", "second"]);
+    let id = head_id_text(&dir);
+
+    let patches = repo.adapter().commit_patch(&id).unwrap();
+    let kind = |path: &str| {
+        let patch = patches.iter().find(|patch| patch.path == path).unwrap_or_else(|| panic!("{path} in {patches:?}"));
+        (patch.kind, patch.old_path.clone())
+    };
+    assert_eq!(kind("n.txt"), (core_domain::ChangeKind::Added, None));
+    assert_eq!(kind("d.txt"), (core_domain::ChangeKind::Deleted, None));
+    assert_eq!(kind("m.txt"), (core_domain::ChangeKind::Modified, None));
+    assert_eq!(kind("b.txt"), (core_domain::ChangeKind::Renamed, Some("a.txt".to_string())));
+    assert_eq!(patches.len(), 4, "{patches:?}");
+}
+
+#[test]
+fn an_empty_file_is_not_an_absent_side() {
+    let repo = TestRepo::new();
+    let dir = repo.workdir().to_path_buf();
+    commit_file(&dir, "e.txt", "", "first");
+    std::fs::write(dir.join("e.txt"), "now\n").unwrap();
+    std::fs::write(dir.join("u.txt"), "").unwrap();
+    commit_file(&dir, "s.txt", "staged\n", "second");
+    std::fs::write(dir.join("s.txt"), "").unwrap();
+    git_in(&dir, &["add", "s.txt"]);
+    std::fs::remove_file(dir.join("s.txt")).unwrap();
+    let adapter = repo.adapter();
+
+    let empty_left = adapter.diff_texts(&file_source("e.txt", FileDisposition::Unstaged)).unwrap();
+    assert_eq!(sides_of(empty_left), (Some(String::new()), Some("now\n".to_string())));
+    let untracked = adapter.diff_texts(&file_source("u.txt", FileDisposition::Untracked)).unwrap();
+    assert_eq!(sides_of(untracked), (None, Some(String::new())), "an untracked file has no left");
+    let gone = adapter.diff_texts(&file_source("s.txt", FileDisposition::Unstaged)).unwrap();
+    assert_eq!(sides_of(gone), (Some(String::new()), None), "deleted from the disk: no right");
 }
 
 /// `left` with `patch`'s hunks applied, line for line, as the window aligns them: `None` when a
@@ -3125,9 +3182,10 @@ fn a_committed_blob_over_the_limit_is_too_large_without_being_read() {
     let big = adapter.diff_texts(&commit_source(&id, "big.txt")).unwrap();
     assert_eq!(big, core_domain::DiffTexts::TooLarge);
     // Its size is asked first: the side comes back as over the limit, not as its bytes.
-    assert!(adapter.side(Some(&id), "big.txt").unwrap().is_none(), "the commit's blob was read");
-    assert!(adapter.side(None, "big.txt").unwrap().is_none(), "the index's blob was read");
-    assert_eq!(adapter.side(Some(&id), "a.txt").unwrap(), Some(b"text\n".to_vec()));
+    assert_eq!(adapter.side(Some(&id), "big.txt").unwrap(), super::Side::TooLarge, "the commit's blob was read");
+    assert_eq!(adapter.side(None, "big.txt").unwrap(), super::Side::TooLarge, "the index's blob was read");
+    assert_eq!(adapter.side(Some(&id), "a.txt").unwrap(), super::Side::Read(b"text\n".to_vec()));
+    assert_eq!(adapter.side(Some(&id), "nowhere.txt").unwrap(), super::Side::Absent);
 }
 
 #[test]

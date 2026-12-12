@@ -403,6 +403,8 @@ mod tests {
             path: "a.ts".into(),
             binary: false,
             hunks: vec![hunk("@@ -1 +1 @@", &[(DiffLineKind::Removed, "\tsetA();"), (DiffLineKind::Added, "\tif (x) setA();")])],
+            kind: core_domain::ChangeKind::Modified,
+            old_path: None,
         };
         for split in [true, false] {
             let laid = layout(std::slice::from_ref(&patch), None, 100, split);
@@ -485,7 +487,7 @@ mod tests {
     }
 
     fn patch(path: &str, hunks: Vec<Hunk>) -> Patch {
-        Patch { path: path.into(), hunks, binary: false }
+        Patch { path: path.into(), hunks, binary: false, kind: core_domain::ChangeKind::Modified, old_path: None }
     }
 
     #[test]

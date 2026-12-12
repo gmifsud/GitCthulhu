@@ -994,6 +994,8 @@ impl GitRepository for GitoxideAdapter {
             path: path.to_string(),
             hunks: Vec::new(),
             binary: false,
+            kind: core_domain::ChangeKind::Modified,
+            old_path: None,
         }))
     }
 
@@ -1030,13 +1032,13 @@ impl GitRepository for GitoxideAdapter {
                     require_safe_path(&old)?;
                     (self.side(Some(&parent), &old)?, self.side(Some(id), path)?)
                 } else {
-                    (Some(Vec::new()), self.side(Some(id), path)?)
+                    (Side::Absent, self.side(Some(id), path)?)
                 }
             }
             DiffSource::File { path, place } => {
                 require_safe_path(path)?;
                 match place {
-                    FileDisposition::Untracked => (Some(Vec::new()), self.disk_bytes(path)?),
+                    FileDisposition::Untracked => (Side::Absent, self.disk_bytes(path)?),
                     FileDisposition::Unstaged => {
                         (self.side(None, path)?, self.disk_bytes(path)?)
                     }
@@ -1049,26 +1051,27 @@ impl GitRepository for GitoxideAdapter {
                         )?
                         .status
                         .success();
-                        let left = if unborn { Some(Vec::new()) } else { self.side(Some("HEAD"), path)? };
+                        let left = if unborn { Side::Absent } else { self.side(Some("HEAD"), path)? };
                         (left, self.side(None, path)?)
                     }
                 }
             }
         };
-        let (Some(left), Some(right)) = (left, right) else {
-            return Ok(DiffTexts::TooLarge);
-        };
-        if left.len() > MAX_DIFF_SIDE || right.len() > MAX_DIFF_SIDE {
+        if left == Side::TooLarge || right == Side::TooLarge {
             return Ok(DiffTexts::TooLarge);
         }
-        let binary = |bytes: &[u8]| bytes.iter().take(BINARY_SNIFF).any(|byte| *byte == 0);
+        let (left, right) = (left.read(), right.read());
+        let too_large = |bytes: &Option<Vec<u8>>| bytes.as_ref().is_some_and(|bytes| bytes.len() > MAX_DIFF_SIDE);
+        if too_large(&left) || too_large(&right) {
+            return Ok(DiffTexts::TooLarge);
+        }
+        let binary =
+            |bytes: &Option<Vec<u8>>| bytes.iter().flatten().take(BINARY_SNIFF).any(|byte| *byte == 0);
         if binary(&left) || binary(&right) {
             return Ok(DiffTexts::Binary);
         }
-        Ok(DiffTexts::Text {
-            left: String::from_utf8_lossy(&left).into_owned(),
-            right: String::from_utf8_lossy(&right).into_owned(),
-        })
+        let text = |bytes: Option<Vec<u8>>| bytes.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+        Ok(DiffTexts::Text { left: text(left), right: text(right) })
     }
 
     fn discard_path(&self, path: &str, place: FileDisposition) -> Result<(), DomainError> {
@@ -1309,6 +1312,8 @@ impl GitRepository for GitoxideAdapter {
             path: path.to_string(),
             hunks: Vec::new(),
             binary: false,
+            kind: core_domain::ChangeKind::Modified,
+            old_path: None,
         });
         patch.path = path.to_string();
         Ok(patch)
@@ -1497,6 +1502,26 @@ impl GitoxideAdapter {
     }
 }
 
+/// One side of a diff window, as read.
+#[derive(Debug, PartialEq, Eq)]
+enum Side {
+    /// That version of the file does not exist.
+    Absent,
+    /// Over [`MAX_DIFF_SIDE`], and not read.
+    TooLarge,
+    Read(Vec<u8>),
+}
+
+impl Side {
+    /// The bytes read, if any.
+    fn read(self) -> Option<Vec<u8>> {
+        match self {
+            Self::Read(bytes) => Some(bytes),
+            Self::Absent | Self::TooLarge => None,
+        }
+    }
+}
+
 /// The most bytes of one side a diff window will take.
 const MAX_DIFF_SIDE: usize = 4 * 1024 * 1024;
 /// A NUL within this many leading bytes marks a side as binary.
@@ -1504,10 +1529,9 @@ const BINARY_SNIFF: usize = 8_000;
 
 impl GitoxideAdapter {
     /// One side of a diff through the checkout filters: `<revision>:<path>`, or the index
-    /// (`None`). A path that is not there reads as empty; anything else that stops git reading
-    /// it (an unmerged index entry, a bad object, a failing filter) is an error. `None` means the
-    /// blob is over the size limit, and was not read.
-    fn side(&self, revision: Option<&str>, path: &str) -> Result<Option<Vec<u8>>, DomainError> {
+    /// (`None`). A path that is not there is absent; anything else that stops git reading it
+    /// (an unmerged index entry, a bad object, a failing filter) is an error.
+    fn side(&self, revision: Option<&str>, path: &str) -> Result<Side, DomainError> {
         let present = match revision {
             Some(revision) => {
                 let output = command::git_output(
@@ -1534,7 +1558,7 @@ impl GitoxideAdapter {
             }
         };
         if !present {
-            return Ok(Some(Vec::new()));
+            return Ok(Side::Absent);
         }
         let spec = format!("{}:{path}", revision.unwrap_or(""));
         // Its size first: a blob over the limit is never read into memory. The filters can still
@@ -1546,25 +1570,25 @@ impl GitoxideAdapter {
             .parse()
             .map_err(|_| DomainError::Unknown(format!("git cat-file -s gave no size for {spec}")))?;
         if size > MAX_DIFF_SIDE as u64 {
-            return Ok(None);
+            return Ok(Side::TooLarge);
         }
         let output = command::git_output(&self.repo_path, &["cat-file", "--filters", &spec])?;
         require_listing(&output, "cat-file")?;
-        Ok(Some(output.stdout))
+        Ok(Side::Read(output.stdout))
     }
 
-    /// The file on disk; a missing file is empty, and `None` means over the size limit.
-    fn disk_bytes(&self, path: &str) -> Result<Option<Vec<u8>>, DomainError> {
+    /// The file on disk; a missing file is absent.
+    fn disk_bytes(&self, path: &str) -> Result<Side, DomainError> {
         let full = std::path::Path::new(&self.repo_path).join(path);
         match std::fs::metadata(&full) {
-            Ok(meta) if meta.len() > MAX_DIFF_SIDE as u64 => return Ok(None),
+            Ok(meta) if meta.len() > MAX_DIFF_SIDE as u64 => return Ok(Side::TooLarge),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Some(Vec::new()));
+                return Ok(Side::Absent);
             }
             _ => {}
         }
         match std::fs::read(&full) {
-            Ok(bytes) => Ok(Some(bytes)),
+            Ok(bytes) => Ok(Side::Read(bytes)),
             Err(error) => Err(DomainError::Unknown(format!("could not read {path}: {error}"))),
         }
     }

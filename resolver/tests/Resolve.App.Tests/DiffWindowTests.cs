@@ -33,7 +33,9 @@ public sealed class DiffWindowTests
         string[]? actions = null,
         string[]? files = null,
         object[]? hunks = null,
-        string repository = "D:\\work\\repo") =>
+        string repository = "D:\\work\\repo",
+        bool leftAbsent = false,
+        bool rightAbsent = false) =>
         JsonSerializer.Serialize(
             new
             {
@@ -41,12 +43,16 @@ public sealed class DiffWindowTests
                 Seq = seq,
                 Repository = repository,
                 Path = path,
+                Status = "modified",
+                OldPath = (string?)null,
                 LeftLabel = "Index",
                 RightLabel = "Working tree",
                 LeftText = left,
                 RightText = right,
+                LeftAbsent = leftAbsent,
+                RightAbsent = rightAbsent,
                 Hunks = hunks ?? [Hunk(2, 1, 2, 1, actions ?? ["stage", "discard"])],
-                Files = files ?? [path],
+                Files = (files ?? [path]).Select(file => new { Path = file, Status = "modified" }),
             },
             Snake);
 
@@ -111,6 +117,26 @@ public sealed class DiffWindowTests
         Assert.False(window.FileList.IsVisible);
         Assert.False(window.ShowActivated);
         Assert.Equal(string.Empty, output.ToString());
+    }
+
+    [AvaloniaFact]
+    public void AnAbsentSideReachesTheDocument()
+    {
+        foreach (var (show, leftAbsent, rightAbsent) in new[]
+        {
+            (ShowLine(left: string.Empty, right: "x\n", hunks: [Hunk(0, 0, 1, 1, StageOnly)], leftAbsent: true), true, false),
+            (ShowLine(left: "x\n", right: string.Empty, hunks: [Hunk(1, 1, 0, 0, StageOnly)], rightAbsent: true), false, true),
+            (ShowLine(left: string.Empty, right: "x\n", hunks: [Hunk(0, 0, 1, 1, StageOnly)]), false, false),
+        })
+        {
+            using var output = new StringWriter();
+            var (window, input) = Showing(output, null, show);
+            using (input)
+            {
+                Assert.Equal((leftAbsent, rightAbsent), (window.Document!.LeftAbsent, window.Document.RightAbsent));
+                window.Close();
+            }
+        }
     }
 
     [AvaloniaFact]

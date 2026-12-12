@@ -7,10 +7,11 @@ public class DiffWindowProtocolTests
 {
     // The exact line the Rust side writes for its `show()` test message.
     private const string RustShow =
-        "{\"type\":\"show\",\"seq\":1,\"repository\":\"repo\",\"path\":\"a.txt\",\"left_label\":\"HEAD\",\"right_label\":\"Index\"," +
-        "\"left_text\":\"one\\ntwo\\n\",\"right_text\":\"one\\n\"," +
+        "{\"type\":\"show\",\"seq\":1,\"repository\":\"repo\",\"path\":\"a.txt\",\"status\":\"modified\",\"old_path\":null," +
+        "\"left_label\":\"HEAD\",\"right_label\":\"Index\"," +
+        "\"left_text\":\"one\\ntwo\\n\",\"right_text\":\"one\\n\",\"left_absent\":false,\"right_absent\":false," +
         "\"hunks\":[{\"old_start\":1,\"old_lines\":2,\"new_start\":1,\"new_lines\":1,\"actions\":[\"unstage\"]}]," +
-        "\"files\":[\"a.txt\"]}";
+        "\"files\":[{\"path\":\"a.txt\",\"status\":\"modified\"}]}";
 
     [Fact]
     public void ParsesShow()
@@ -26,7 +27,54 @@ public class DiffWindowProtocolTests
         var hunk = Assert.Single(show.Hunks);
         Assert.Equal((1, 2, 1, 1), (hunk.OldStart, hunk.OldLines, hunk.NewStart, hunk.NewLines));
         Assert.Equal([HunkAction.Unstage], hunk.Actions);
-        Assert.Equal(["a.txt"], show.Files);
+        Assert.Equal([new WindowFile("a.txt", FileStatus.Modified, null)], show.Files);
+        Assert.Equal(FileStatus.Modified, show.Status);
+        Assert.Null(show.OldPath);
+        Assert.False(show.LeftAbsent);
+        Assert.False(show.RightAbsent);
+    }
+
+    [Fact]
+    public void ShowParsesFilesStatusAndAbsentSides()
+    {
+        var line = "{\"type\":\"show\",\"seq\":2,\"repository\":\"r\",\"path\":\"new.txt\",\"status\":\"renamed\",\"old_path\":\"old.txt\"," +
+            "\"left_label\":\"c^\",\"right_label\":\"c\",\"left_text\":\"\",\"right_text\":\"x\\n\",\"left_absent\":true,\"right_absent\":false," +
+            "\"hunks\":[],\"files\":[{\"path\":\"new.txt\",\"status\":\"renamed\",\"old_path\":\"old.txt\"}," +
+            "{\"path\":\"gone.txt\",\"status\":\"deleted\"},{\"path\":\"u.txt\",\"status\":\"untracked\"}," +
+            "{\"path\":\"c.txt\",\"status\":\"conflicted\"},{\"path\":\"a.txt\",\"status\":\"added\"}]}";
+        var show = Assert.IsType<ToWindow.Show>(Protocol.Parse(line));
+        Assert.Equal(FileStatus.Renamed, show.Status);
+        Assert.Equal("old.txt", show.OldPath);
+        Assert.True(show.LeftAbsent);
+        Assert.False(show.RightAbsent);
+        Assert.Equal(
+            [
+                new WindowFile("new.txt", FileStatus.Renamed, "old.txt"),
+                new WindowFile("gone.txt", FileStatus.Deleted, null),
+                new WindowFile("u.txt", FileStatus.Untracked, null),
+                new WindowFile("c.txt", FileStatus.Conflicted, null),
+                new WindowFile("a.txt", FileStatus.Added, null),
+            ],
+            show.Files);
+    }
+
+    [Theory]
+    [InlineData("\"status\":\"modified\",", "")]
+    [InlineData("\"status\":\"modified\",", "\"status\":null,")]
+    [InlineData("\"status\":\"modified\",", "\"status\":\"copied\",")]
+    [InlineData("{\"path\":\"a.txt\",\"status\":\"modified\"}", "{\"path\":\"a.txt\"}")]
+    [InlineData("\"files\":[{\"path\":\"a.txt\",\"status\":\"modified\"}]", "\"files\":[\"a.txt\"]")]
+    public void AShowWithoutStatusIsRefused(string part, string replacement)
+    {
+        Assert.Contains(part, RustShow, StringComparison.Ordinal);
+        Assert.Throws<FormatException>(() => Protocol.Parse(RustShow.Replace(part, replacement, StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void HelloSaysVersion2()
+    {
+        Assert.Equal(2, Protocol.Version);
+        Assert.Equal("{\"type\":\"hello\",\"protocol\":2}", Protocol.Hello());
     }
 
     [Fact]
@@ -56,7 +104,6 @@ public class DiffWindowProtocolTests
     {
         Assert.Equal("{\"type\":\"request\",\"seq\":4,\"hunk\":2,\"action\":\"discard\"}", Protocol.Request(4, 2, HunkAction.Discard));
         Assert.Equal("{\"type\":\"pick_file\",\"seq\":5,\"path\":\"src/a.rs\"}", Protocol.PickFile(5, "src/a.rs"));
-        Assert.Equal("{\"type\":\"hello\",\"protocol\":1}", Protocol.Hello());
         Assert.Equal("{\"type\":\"closed\"}", Protocol.Closed());
         Assert.DoesNotContain('\n', Protocol.PickFile(6, "a\nb"));
     }
@@ -84,17 +131,17 @@ public class DiffWindowProtocolTests
     [Fact]
     public void ShowWithNullHunkThrows()
     {
-        var line = "{\"type\":\"show\",\"seq\":1,\"repository\":\"r\",\"path\":\"a\",\"left_label\":\"l\",\"right_label\":\"r\"," +
-            "\"left_text\":\"\",\"right_text\":\"\",\"hunks\":[null],\"files\":[]}";
+        var line = "{\"type\":\"show\",\"seq\":1,\"repository\":\"r\",\"path\":\"a\",\"status\":\"modified\",\"old_path\":null,\"left_label\":\"l\",\"right_label\":\"r\"," +
+            "\"left_text\":\"\",\"right_text\":\"\",\"left_absent\":false,\"right_absent\":false,\"hunks\":[null],\"files\":[]}";
         Assert.Throws<FormatException>(() => Protocol.Parse(line));
     }
 
     [Theory]
-    [InlineData("{\"type\":\"show\",\"seq\":1,\"repository\":\"r\",\"path\":\"a\",\"left_label\":\"l\",\"right_label\":\"r\",\"left_text\":\"\",\"right_text\":\"\",\"hunks\":[],\"files\":null}")]
-    [InlineData("{\"type\":\"show\",\"seq\":1,\"repository\":\"r\",\"path\":\"a\",\"left_label\":\"l\",\"right_label\":\"r\",\"left_text\":\"\",\"right_text\":\"\",\"hunks\":[{\"old_start\":1,\"old_lines\":1,\"new_start\":1,\"new_lines\":1}],\"files\":[]}")]
-    [InlineData("{\"type\":\"show\",\"seq\":1,\"repository\":\"r\",\"path\":\"a\",\"left_label\":\"l\",\"right_label\":\"r\",\"left_text\":\"\",\"right_text\":\"\",\"hunks\":[{\"old_start\":1,\"old_lines\":1,\"new_start\":1,\"new_lines\":1,\"actions\":null}],\"files\":[]}")]
-    [InlineData("{\"type\":\"show\",\"seq\":1,\"repository\":\"r\",\"path\":\"a\",\"left_label\":\"l\",\"right_label\":\"r\",\"left_text\":\"\",\"right_text\":\"\",\"hunks\":[{\"old_lines\":1,\"new_start\":1,\"new_lines\":1,\"actions\":[]}],\"files\":[]}")]
-    [InlineData("{\"type\":\"show\",\"seq\":1,\"repository\":\"r\",\"path\":\"a\",\"left_label\":\"l\",\"right_label\":\"r\",\"left_text\":\"\",\"right_text\":\"\",\"hunks\":[{\"old_start\":1,\"old_lines\":1,\"new_start\":1,\"new_lines\":1,\"actions\":[\"explode\"]}],\"files\":[]}")]
+    [InlineData("{\"type\":\"show\",\"seq\":1,\"repository\":\"r\",\"path\":\"a\",\"status\":\"modified\",\"old_path\":null,\"left_label\":\"l\",\"right_label\":\"r\",\"left_text\":\"\",\"right_text\":\"\",\"left_absent\":false,\"right_absent\":false,\"hunks\":[],\"files\":null}")]
+    [InlineData("{\"type\":\"show\",\"seq\":1,\"repository\":\"r\",\"path\":\"a\",\"status\":\"modified\",\"old_path\":null,\"left_label\":\"l\",\"right_label\":\"r\",\"left_text\":\"\",\"right_text\":\"\",\"left_absent\":false,\"right_absent\":false,\"hunks\":[{\"old_start\":1,\"old_lines\":1,\"new_start\":1,\"new_lines\":1}],\"files\":[]}")]
+    [InlineData("{\"type\":\"show\",\"seq\":1,\"repository\":\"r\",\"path\":\"a\",\"status\":\"modified\",\"old_path\":null,\"left_label\":\"l\",\"right_label\":\"r\",\"left_text\":\"\",\"right_text\":\"\",\"left_absent\":false,\"right_absent\":false,\"hunks\":[{\"old_start\":1,\"old_lines\":1,\"new_start\":1,\"new_lines\":1,\"actions\":null}],\"files\":[]}")]
+    [InlineData("{\"type\":\"show\",\"seq\":1,\"repository\":\"r\",\"path\":\"a\",\"status\":\"modified\",\"old_path\":null,\"left_label\":\"l\",\"right_label\":\"r\",\"left_text\":\"\",\"right_text\":\"\",\"left_absent\":false,\"right_absent\":false,\"hunks\":[{\"old_lines\":1,\"new_start\":1,\"new_lines\":1,\"actions\":[]}],\"files\":[]}")]
+    [InlineData("{\"type\":\"show\",\"seq\":1,\"repository\":\"r\",\"path\":\"a\",\"status\":\"modified\",\"old_path\":null,\"left_label\":\"l\",\"right_label\":\"r\",\"left_text\":\"\",\"right_text\":\"\",\"left_absent\":false,\"right_absent\":false,\"hunks\":[{\"old_start\":1,\"old_lines\":1,\"new_start\":1,\"new_lines\":1,\"actions\":[\"explode\"]}],\"files\":[]}")]
     [InlineData("{\"type\":\"status\",\"text\":\"x\"}")]
     [InlineData("{\"type\":\"status\",\"seq\":1,\"text\":null}")]
     public void MissingOrNullRequiredFieldsThrow(string line)

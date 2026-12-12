@@ -751,7 +751,7 @@ mod tests {
         let mut session = WorktreeSession::test_stub();
         session.patches = ["a", "b", "c"]
             .into_iter()
-            .map(|path| core_domain::Patch { path: path.into(), hunks: vec![], binary: false })
+            .map(|path| core_domain::Patch { path: path.into(), hunks: vec![], binary: false, kind: core_domain::ChangeKind::Modified, old_path: None })
             .collect();
         assert_eq!(session.diff_step(true).as_deref(), Some("a"));
         assert_eq!(session.diff_step(false).as_deref(), Some("c"));
@@ -805,6 +805,8 @@ mod tests {
             path: "a.rs".into(),
             hunks: vec![],
             binary: false,
+            kind: core_domain::ChangeKind::Modified,
+            old_path: None,
         }];
         session.patch_pending = true;
         let generation = session.patch_generation;
@@ -821,6 +823,8 @@ mod tests {
             path: "a.rs".into(),
             hunks: vec![],
             binary: false,
+            kind: core_domain::ChangeKind::Modified,
+            old_path: None,
         }];
         apply_retention(&mut session, WorktreeTabRetention::Full);
         assert_eq!(session.patches.len(), 1);

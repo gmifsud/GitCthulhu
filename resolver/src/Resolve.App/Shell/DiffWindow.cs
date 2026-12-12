@@ -130,6 +130,9 @@ public sealed class DiffWindow : Window
     /// <summary>The diff view, once the first diff has arrived.</summary>
     internal DiffView? View { get; private set; }
 
+    /// <summary>The document the view was last given.</summary>
+    internal DiffDocument? Document { get; private set; }
+
     /// <summary>The bar of difference marks right of the view, made with it.</summary>
     internal RowChangeMarks? ChangeMarks { get; private set; }
 
@@ -204,7 +207,7 @@ public sealed class DiffWindow : Window
         PreviousChangeButton.IsEnabled = NextChangeButton.IsEnabled = differences > 0;
 
         var files = _show?.Files ?? [];
-        var index = _show is { } show ? files.ToList().IndexOf(show.Path) : -1;
+        var index = _show is { } show ? files.Select(file => file.Path).ToList().IndexOf(show.Path) : -1;
         FilesText.Text = _show is null ? string.Empty : index < 0 ? $"{files.Count} files" : $"{index + 1}/{files.Count} files";
         PreviousFileButton.IsEnabled = NextFileButton.IsEnabled = files.Count >= 2;
     }
@@ -239,7 +242,8 @@ public sealed class DiffWindow : Window
         NewDiff(show.Seq);
         _show = show;
         Title = $"{RepositoryFolder(show.Repository)} — {show.Path}";
-        var document = DiffDocument.Create(show.LeftText, show.RightText, show.Hunks);
+        var document = DiffDocument.Create(show.LeftAbsent ? null : show.LeftText, show.RightAbsent ? null : show.RightText, show.Hunks);
+        Document = document;
         var rows = RowBuilder.Build(document, new ViewOptions(), new HashSet<int>());
         var view = View ?? CreateView();
         _note = document.Note;
@@ -372,20 +376,21 @@ public sealed class DiffWindow : Window
     /// <summary>Selects the file on show without asking for it; the list shows only with two files or more.</summary>
     private void ListFiles(ToWindow.Show show)
     {
+        var paths = show.Files.Select(file => file.Path).ToArray();
         _selecting = true;
         try
         {
-            if (FileList.ItemsSource is not IReadOnlyList<string> listed || !listed.SequenceEqual(show.Files))
+            if (FileList.ItemsSource is not IReadOnlyList<string> listed || !listed.SequenceEqual(paths))
             {
-                FileList.ItemsSource = show.Files.ToArray();
+                FileList.ItemsSource = paths;
             }
-            FileList.SelectedItem = show.Files.Contains(show.Path) ? show.Path : null;
+            FileList.SelectedItem = paths.Contains(show.Path) ? show.Path : null;
         }
         finally
         {
             _selecting = false;
         }
-        ShowFileList(show.Files.Count >= 2);
+        ShowFileList(paths.Length >= 2);
     }
 
     private void ShowFileList(bool visible)

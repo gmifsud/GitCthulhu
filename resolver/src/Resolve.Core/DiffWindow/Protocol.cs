@@ -12,10 +12,27 @@ public enum HunkAction
     Discard,
 }
 
+/// <summary>How a file in the window differs. Serialised as snake_case strings.</summary>
+public enum FileStatus
+{
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+    Untracked,
+    Conflicted,
+}
+
+/// <summary>One entry of the window's file list; <paramref name="OldPath"/> is where a renamed file was (left out of the line when there is none).</summary>
+public sealed record WindowFile(string Path, FileStatus Status, string? OldPath = null);
+
 /// <summary>One hunk of the diff on show, with the 1-based ranges from its <c>@@</c> header.</summary>
 public sealed record WindowHunk(int OldStart, int OldLines, int NewStart, int NewLines, IReadOnlyList<HunkAction> Actions);
 
-/// <summary>GitCthulhu to the window.</summary>
+/// <summary>
+/// GitCthulhu to the window. In a <see cref="Show"/>, an absent side (<c>LeftAbsent</c>, <c>RightAbsent</c>) is a version
+/// that does not exist, such as the left of an added file; its text is empty.
+/// </summary>
 public abstract record ToWindow
 {
     private ToWindow() { }
@@ -24,12 +41,20 @@ public abstract record ToWindow
         long Seq,
         string Repository,
         string Path,
+        FileStatus Status,
+        string? OldPath,
         string LeftLabel,
         string RightLabel,
         string LeftText,
         string RightText,
+        bool LeftAbsent,
+        bool RightAbsent,
         IReadOnlyList<WindowHunk> Hunks,
-        IReadOnlyList<string> Files) : ToWindow;
+        IReadOnlyList<WindowFile> Files) : ToWindow
+    {
+        /// <summary>The file's status. Declared here because the name would otherwise mean the <see cref="ToWindow.Status"/> message.</summary>
+        public new FileStatus Status { get; init; } = Status;
+    }
 
     public sealed record Placeholder(long Seq, string Text) : ToWindow;
 
@@ -44,7 +69,7 @@ public abstract record ToWindow
 /// </summary>
 public static class Protocol
 {
-    public const int Version = 1;
+    public const int Version = 2;
 
     private static readonly JsonSerializerOptions Options = new()
     {
@@ -57,7 +82,7 @@ public static class Protocol
     /// <summary>
     /// Reads one line from GitCthulhu. Returns null for an unknown or missing <c>type</c> and for a root that is not an object.
     /// Throws <see cref="FormatException"/> for malformed JSON, for a known type with a missing or null required field
-    /// (including null elements in <c>hunks</c> and <c>actions</c>), and for an unknown action string.
+    /// (including null elements in <c>hunks</c>, <c>actions</c> and <c>files</c>), and for an unknown action or status string.
     /// </summary>
     public static ToWindow? Parse(string line)
     {

@@ -146,12 +146,16 @@ pub struct Hunk {
     pub lines: Vec<DiffLine>,
 }
 
-/// The text diff of one path. `binary` is set when git reports a binary file.
+/// The text diff of one path. `binary` is set when git reports a binary file. `kind` comes
+/// from the patch's `new file mode`, `deleted file mode` and `rename from` headers
+/// ([`ChangeKind::Modified`] when it has none), and `old_path` is where a renamed file was.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Patch {
     pub path: String,
     pub hunks: Vec<Hunk>,
     pub binary: bool,
+    pub kind: ChangeKind,
+    pub old_path: Option<String>,
 }
 
 /// The line ranges in a hunk header: `@@ -old_start,old_lines +new_start,new_lines @@`.
@@ -190,10 +194,12 @@ pub enum DiffSource {
     Commit { id: String, path: String },
 }
 
-/// The two texts of a [`DiffSource`], or why there are none to show.
+/// The two texts of a [`DiffSource`], or why there are none to show. A side is `None` when
+/// that version does not exist (the left of an added file, the right of a deleted one), which
+/// is not the same as an empty file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiffTexts {
-    Text { left: String, right: String },
+    Text { left: Option<String>, right: Option<String> },
     Binary,
     /// Either side is over 4 MiB.
     TooLarge,
