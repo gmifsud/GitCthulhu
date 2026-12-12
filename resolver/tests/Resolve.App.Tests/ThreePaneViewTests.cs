@@ -2,6 +2,7 @@ using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
+using Avalonia.Media;
 using Avalonia.Threading;
 using Resolve.Core.Resolution;
 using Resolve.Core.Merge;
@@ -253,7 +254,7 @@ public class ThreePaneViewTests
     [AvaloniaFact]
     public void TheMergeWindowKeepsItsOwnLook()
     {
-        // The diff window's look (syntax colours, dark background, changed words) is opt-in: none of it reaches here.
+        // The diff window's look (syntax colours, dark background) belongs to its own row view: none of it reaches here.
         var (_, view) = Host(Sessions.Criterion1());
 
         foreach (var surface in new[] { view.Left, view.Result, view.Right }.Cast<AvaloniaEditSurface>())
@@ -262,7 +263,54 @@ public class ThreePaneViewTests
             Assert.NotEqual(
                 Avalonia.Data.BindingPriority.LocalValue,
                 Avalonia.Diagnostics.AvaloniaObjectExtensions.GetDiagnostic(surface.View, Avalonia.Controls.Primitives.TemplatedControl.BackgroundProperty).Priority);
-            Assert.Empty(surface.Words);
+        }
+    }
+
+    [Fact]
+    public void MergeTintsKeepTheirColours()
+    {
+        static Color WashOf(RegionTint tint) => ((ISolidColorBrush)RegionBackground.WashFor(tint)).Color;
+        static Color InkOf(RegionTint tint) => ((ISolidColorBrush)RegionBackground.InkFor(tint)).Color;
+
+        Assert.Equal(Color.FromArgb(80, 239, 68, 68), WashOf(RegionTint.Unresolved));
+        Assert.Equal(Color.FromArgb(60, 59, 130, 246), WashOf(RegionTint.FromLeft));
+        Assert.Equal(Color.FromArgb(60, 34, 197, 94), WashOf(RegionTint.FromRight));
+        Assert.Equal(Color.FromArgb(50, 168, 85, 247), WashOf(RegionTint.Both));
+        Assert.Equal(Color.FromArgb(60, 245, 158, 11), WashOf(RegionTint.Manual));
+        Assert.Equal(Color.FromArgb(30, 148, 163, 184), WashOf(RegionTint.Applied));
+        Assert.Equal(Color.FromRgb(239, 68, 68), InkOf(RegionTint.Unresolved));
+        Assert.Equal(Color.FromRgb(59, 130, 246), InkOf(RegionTint.FromLeft));
+        Assert.Equal(Color.FromRgb(34, 197, 94), InkOf(RegionTint.FromRight));
+        Assert.Equal(Color.FromRgb(168, 85, 247), InkOf(RegionTint.Both));
+        Assert.Equal(Color.FromRgb(245, 158, 11), InkOf(RegionTint.Manual));
+        Assert.Equal(Color.FromRgb(148, 163, 184), InkOf(RegionTint.Applied));
+        Assert.Equal(Color.Parse("#294436"), WashOf(RegionTint.Added));
+        Assert.Equal(Color.Parse("#2A3A55"), WashOf(RegionTint.Changed));
+        Assert.Equal(Color.Parse("#3A3D41"), WashOf(RegionTint.Removed));
+    }
+
+    /// <summary>Every drawing a recorded frame holds, nested groups' included.</summary>
+    private static IEnumerable<Drawing> DrawingsOf(DrawingGroup group) =>
+        group.Children.SelectMany(child => child is DrawingGroup inner ? DrawingsOf(inner) : [child]);
+
+    [AvaloniaFact]
+    public void TheMergeWindowDrawsNoNumbers()
+    {
+        // The bands are connectors only: no gutter is reserved beside them and a frame draws no text, only the quads.
+        var (_, view) = Host(Sessions.Criterion1());
+
+        foreach (var band in new[] { view.LeftBand, view.RightBand })
+        {
+            var frame = new DrawingGroup();
+            using (var context = frame.Open())
+            {
+                band.Render(context);
+            }
+            var drawings = DrawingsOf(frame).ToList();
+
+            Assert.Equal(band.MinWidth, band.DesiredSize.Width);
+            Assert.Contains(drawings, drawing => drawing is GeometryDrawing);
+            Assert.DoesNotContain(drawings, drawing => drawing is GlyphRunDrawing);
         }
     }
 }

@@ -747,7 +747,7 @@ public class DiffViewTests
         Assert.Equal("same\nold only\nnew only\nsame 2", view.SelectedText);
     }
 
-    // ---- parity with the two-pane view: tints, words, numbers, hunk buttons, change marks ----
+    // ---- tints, words, numbers, hunk buttons, change marks ----
 
     private static string Lines(int count, string newLine = "\n") =>
         string.Concat(Enumerable.Range(1, count).Select(number => $"line {number}{newLine}"));
