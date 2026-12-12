@@ -678,6 +678,52 @@ public class DiffViewTests
         Assert.Equal(marks, view.FindMarksDrawn);
     }
 
+    /// <summary>Every character of the line is a match of a one-character needle, on both sides.</summary>
+    private static List<FindMatch> EveryCharacter(int line, int length) =>
+        [.. Enumerable.Range(0, length).SelectMany(column => new[] { new FindMatch(RowColumn.Old, line, column, 1), new FindMatch(RowColumn.New, line, column, 1) })];
+
+    [AvaloniaFact]
+    public void MatchesPastTheDrawingCutAreNotVisited()
+    {
+        // Wrapped, so every drawn character of the line is in its column: only the cut bounds the work.
+        var line = new string('x', 25_000);
+        var text = $"{line}\nshort\n";
+        var (window, _, view) = Host(DiffDocument.Create(text, text, []), EqualRows(2));
+        view.Wrap = true;
+        view.SetFindMatches(EveryCharacter(0, line.Length), 0);
+        Render(window, view);
+        var visited = view.FindMatchesVisited;
+
+        RenderFrame(view);
+
+        // Both sides: at most the drawn length each, never the 25,000 matches past the cut.
+        Assert.InRange(view.FindMatchesVisited - visited, 1, 2 * (DiffView.DrawnLineLimit + 1));
+        Assert.True(view.FindMarksDrawn > 0);
+    }
+
+    [AvaloniaFact]
+    public void MatchesScrolledAwayAcrossAreNotVisited()
+    {
+        var line = new string('x', 9_000);
+        var text = $"{line}\nshort\n";
+        var (window, scroller, view) = Host(DiffDocument.Create(text, text, []), EqualRows(2));
+        view.SetFindMatches(EveryCharacter(0, line.Length), 0);
+        Render(window, view);
+        var visited = view.FindMatchesVisited;
+        RenderFrame(view);
+
+        // About a column's width of characters per side (800 pixels between both), not 9,000.
+        Assert.InRange(view.FindMatchesVisited - visited, 2, 400);
+
+        // Scrolled halfway along: the marks there are drawn.
+        scroller.Offset = new Vector(scroller.Extent.Width / 2, 0);
+        Render(window, view);
+        var (marks, visitedThere) = (view.FindMarksDrawn, view.FindMatchesVisited);
+        RenderFrame(view);
+        Assert.InRange(view.FindMatchesVisited - visitedThere, 2, 400);
+        Assert.True(view.FindMarksDrawn - marks >= 2);
+    }
+
     /// <summary>One frame of the view, without settling the window first (which may draw a frame of its own).</summary>
     private static void RenderFrame(DiffView view)
     {

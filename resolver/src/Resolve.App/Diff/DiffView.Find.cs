@@ -23,6 +23,9 @@ public sealed partial class DiffView
     /// <summary>How many of those were the current match's.</summary>
     internal int CurrentFindMarksDrawn { get; private set; }
 
+    /// <summary>How many matches drawing has looked at: only those that can show, not every match on a visible line.</summary>
+    internal int FindMatchesVisited { get; private set; }
+
     /// <summary>
     /// The matches to mark, in lines of the document on show, and which of them is current (-1 for none); an empty list
     /// clears them. O(m log m) for a new list (O(1) for the same list with another current match), then
@@ -45,16 +48,57 @@ public sealed partial class DiffView
     private static FindMatch[] Sorted(IReadOnlyList<FindMatch> matches, RowColumn side) =>
         [.. matches.Where(match => match.Side == side).OrderBy(match => match.Line).ThenBy(match => match.Start)];
 
-    /// <summary>Marks the matches on that line of that side, mapped through the tab expansion and the drawing cut.</summary>
-    private void DrawFindMarks(DrawingContext context, SideText text, Point origin, double y, DiffSide side, int line)
+    /// <summary>
+    /// Marks the matches on that line of that side that can show, mapped through the tab expansion and the drawing cut,
+    /// in a text column at <paramref name="x"/> of <paramref name="width"/>. Only those are visited: none past the cut
+    /// and, unwrapped, none scrolled out of the column across. O(log m + the matches drawn).
+    /// </summary>
+    private void DrawFindMarks(DrawingContext context, SideText text, Point origin, double x, double width, double y, DiffSide side, int line)
     {
         var matches = side == DiffSide.Old ? _oldMatches : _newMatches;
-        // The first match on the line or after it.
+        // The drawn columns in view, unwrapped: the text is monospaced (as the extent takes it), one column a character's width.
+        var (firstDrawn, endDrawn) = !_wrap && _charWidth > 0
+            ? ((int)Math.Floor((x - origin.X) / _charWidth), (int)Math.Ceiling((x + width - origin.X) / _charWidth))
+            : (0, int.MaxValue);
+        // Matches on a line are sorted by start and do not overlap, so their ends ascend too: the first ending in view.
+        var low = FirstAtOrAfter(matches, line, match => match.Line == line && DrawnColumn(text, match.Start + match.Length) > firstDrawn);
+        for (var index = low; index < matches.Length && matches[index].Line == line; index++)
+        {
+            var match = matches[index];
+            var start = DrawnColumn(text, match.Start);
+            // Past the cut nothing of the line is drawn but the "…"; past the column's right edge nothing shows.
+            if (match.Start >= text.SourceLength || start >= endDrawn)
+            {
+                break;
+            }
+
+            FindMatchesVisited++;
+            var current = match == _currentMatch;
+            var drawn = DrawBands(
+                context,
+                text.Layout,
+                origin,
+                y,
+                start,
+                DrawnColumn(text, match.Start + match.Length),
+                current ? DiffPalette.FindCurrent : DiffPalette.FindMatch);
+            FindMarksDrawn += drawn;
+            CurrentFindMarksDrawn += current ? drawn : 0;
+        }
+    }
+
+    /// <summary>
+    /// The first match on <paramref name="line"/> or a later line for which <paramref name="onLineAndAfter"/> holds, by
+    /// binary search: it must be false for every earlier match on the line, and true from there to the line's end.
+    /// </summary>
+    private static int FirstAtOrAfter(FindMatch[] matches, int line, Func<FindMatch, bool> onLineAndAfter)
+    {
         int low = 0, high = matches.Length;
         while (low < high)
         {
             var middle = (low + high) / 2;
-            if (matches[middle].Line < line)
+            var match = matches[middle];
+            if (match.Line < line || (match.Line == line && !onLineAndAfter(match)))
             {
                 low = middle + 1;
             }
@@ -64,20 +108,6 @@ public sealed partial class DiffView
             }
         }
 
-        for (var index = low; index < matches.Length && matches[index].Line == line; index++)
-        {
-            var match = matches[index];
-            var current = match == _currentMatch;
-            var drawn = DrawBands(
-                context,
-                text.Layout,
-                origin,
-                y,
-                DrawnColumn(text, match.Start),
-                DrawnColumn(text, match.Start + match.Length),
-                current ? DiffPalette.FindCurrent : DiffPalette.FindMatch);
-            FindMarksDrawn += drawn;
-            CurrentFindMarksDrawn += current ? drawn : 0;
-        }
+        return low;
     }
 }

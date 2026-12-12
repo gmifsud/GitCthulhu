@@ -294,7 +294,7 @@ public sealed partial class DiffView
                 DrawBands(context, layout, origin, y, start, end, DiffPalette.ChangedWord);
             }
 
-            DrawFindMarks(context, text, origin, y, side, rowSide.Line);
+            DrawFindMarks(context, text, origin, x, width, y, side, rowSide.Line);
             if (SelectedColumns(row, side) is var (from, to))
             {
                 // Past the drawn source, the "…" too: it stands for the rest of the line.
