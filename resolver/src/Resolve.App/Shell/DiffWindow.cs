@@ -1,20 +1,23 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using Resolve.App.Diff;
 using Resolve.App.Editor;
-using Resolve.App.Panes;
+using Resolve.Core.Diff;
 using Resolve.Core.DiffWindow;
 
 namespace Resolve.App.Shell;
 
 /// <summary>
 /// The diff window GitCthulhu drives over stdin and stdout: a toolbar (step through the changes and the files, and
-/// their counts), a file list (with two files or more), the two read-only panes or a placeholder, and a status line. It draws what it is told and sends back what the user asks for; it never
+/// their counts), a file list (with two files or more), the diff view (a header over each side, the rows, the change
+/// marks) or a placeholder, and a status line. It draws what it is told and sends back what the user asks for; it never
 /// runs git, and it never takes focus or comes to the front when a message arrives.
 /// </summary>
 public sealed class DiffWindow : Window
@@ -22,6 +25,7 @@ public sealed class DiffWindow : Window
     internal const string AppTitle = "Cthulhu Resolve";
     private const double Gap = 8;
     private const double FileListWidth = 200;
+    private const double HeaderFontSize = 12;
 
     /// <summary>How long a status stays unless something replaces it: it may stop being true without word.</summary>
     internal static readonly TimeSpan StatusLifetime = TimeSpan.FromSeconds(5);
@@ -30,7 +34,13 @@ public sealed class DiffWindow : Window
     private readonly Func<string, Task<bool>> _confirm;
     private readonly TimeProvider _clock;
     private readonly Grid _body;
+    /// <summary>The headers, the view in its scroller and the change marks; made with the view.</summary>
+    private Grid? _pane;
+    /// <summary>The two headers, the left one as wide as the view's old side.</summary>
+    private readonly Grid _headers;
     private ToWindow.Show? _show;
+    /// <summary>Why the diff on show is not aligned, or null.</summary>
+    private string? _note;
     private long? _seq;
     private string _status = string.Empty;
     /// <summary>Counts the shown status down; disposed when it goes, and when the window closes.</summary>
@@ -67,6 +77,12 @@ public sealed class DiffWindow : Window
             IsVisible = false,
         };
         StatusLine = new TextBlock { Margin = new Thickness(0, Gap, 0, 0), TextWrapping = TextWrapping.Wrap };
+        LeftHeader = Header();
+        RightHeader = Header();
+        _headers = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*") };
+        Grid.SetColumn(RightHeader, 1);
+        _headers.Children.Add(LeftHeader);
+        _headers.Children.Add(RightHeader);
 
         _body = new Grid { ColumnDefinitions = new ColumnDefinitions("200,*"), RowDefinitions = new RowDefinitions("*,Auto"), Margin = new Thickness(Gap) };
         Place(FileList, 0, 0);
@@ -111,8 +127,17 @@ public sealed class DiffWindow : Window
         Closed += OnClosed;
     }
 
-    /// <summary>The panes, once the first diff has arrived.</summary>
-    internal TwoPaneView? View { get; private set; }
+    /// <summary>The diff view, once the first diff has arrived.</summary>
+    internal DiffView? View { get; private set; }
+
+    /// <summary>The bar of difference marks right of the view, made with it.</summary>
+    internal RowChangeMarks? ChangeMarks { get; private set; }
+
+    /// <summary>The left side's label and the file's path, over the old side.</summary>
+    internal TextBlock LeftHeader { get; }
+
+    /// <summary>The right side's label and the file's path, over the new side.</summary>
+    internal TextBlock RightHeader { get; }
 
     internal ListBox FileList { get; }
 
@@ -141,7 +166,15 @@ public sealed class DiffWindow : Window
         _body.Children.Add(control);
     }
 
-    /// <summary>A toolbar button that does what its key does, then gives focus back to the panes so the keys keep working.</summary>
+    private static TextBlock Header() => new()
+    {
+        Foreground = DiffPalette.Text,
+        FontSize = HeaderFontSize,
+        Margin = new Thickness(8, 4),
+        TextTrimming = TextTrimming.CharacterEllipsis,
+    };
+
+    /// <summary>A toolbar button that does what its key does, then gives focus back to the view so the keys keep working.</summary>
     private Button ToolbarButton(string glyph, string tip, Action act)
     {
         var button = new Button { Content = glyph, Padding = new Thickness(8, 2), MinWidth = 0 };
@@ -165,10 +198,10 @@ public sealed class DiffWindow : Window
     private void UpdateToolbar()
     {
         var view = _show is not null && View is { IsVisible: true } shown ? shown : null;
-        var differences = view?.DifferenceCount ?? 0;
-        // Under a note the panes are not aligned, so there is no count to give: the status line says why.
-        DifferencesText.Text = view is null || view.Note is not null ? string.Empty : differences == 1 ? "1 difference" : $"{differences} differences";
-        PreviousChangeButton.IsEnabled = NextChangeButton.IsEnabled = view is { DifferenceCount: > 0 };
+        var differences = view?.Rows.DifferenceCount ?? 0;
+        // Under a note the sides are not aligned, so there is no count to give: the status line says why.
+        DifferencesText.Text = view is null || _note is not null ? string.Empty : differences == 1 ? "1 difference" : $"{differences} differences";
+        PreviousChangeButton.IsEnabled = NextChangeButton.IsEnabled = differences > 0;
 
         var files = _show?.Files ?? [];
         var index = _show is { } show ? files.ToList().IndexOf(show.Path) : -1;
@@ -206,17 +239,17 @@ public sealed class DiffWindow : Window
         NewDiff(show.Seq);
         _show = show;
         Title = $"{RepositoryFolder(show.Repository)} — {show.Path}";
-        if (View is null)
-        {
-            View = new TwoPaneView(show);
-            View.HunkRequested += (hunk, action) => _ = RequestAsync(hunk, action);
-            Place(View, 1, 0);
-        }
-        else
-        {
-            View.Load(show);
-        }
-        View.IsVisible = true;
+        var document = DiffDocument.Create(show.LeftText, show.RightText, show.Hunks);
+        var rows = RowBuilder.Build(document, new ViewOptions(), new HashSet<int>());
+        var view = View ?? CreateView();
+        _note = document.Note;
+        // A reload of the same file keeps its place: the view finds the top and current rows' lines in the new rows.
+        view.Show(document, rows, RowHighlighter.For(show.Path, document));
+        view.SetHunkActions(document.Note is null ? show.Hunks : []);
+        ChangeMarks!.Set(rows);
+        LeftHeader.Text = $"{show.LeftLabel}  {show.Path}";
+        RightHeader.Text = $"{show.RightLabel}  {show.Path}";
+        ShowView(true);
         PlaceholderText.IsVisible = false;
         ListFiles(show);
         UpdateStatus();
@@ -230,15 +263,53 @@ public sealed class DiffWindow : Window
         // No diff on show: nothing to act on, and no list of files that belongs to it.
         _show = null;
         Title = AppTitle;
-        if (View is not null)
-        {
-            View.IsVisible = false;
-        }
+        ShowView(false);
         PlaceholderText.Text = placeholder.Text;
         PlaceholderText.IsVisible = true;
         ShowFileList(false);
         UpdateStatus();
         UpdateToolbar();
+    }
+
+    /// <summary>The view in a scroller, with the headers above it and the change marks right of it.</summary>
+    private DiffView CreateView()
+    {
+        var view = new DiffView();
+        view.HunkRequested += (hunk, action) => _ = RequestAsync(hunk, action);
+        // The extent, the viewport and the split all raise it: the left header stays as wide as the old side.
+        view.ScrollInvalidated += (_, _) => PlaceHeaders();
+        var scroller = new ScrollViewer { Content = view, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto };
+        ChangeMarks = new RowChangeMarks(view);
+        var headerBar = new Border { Background = DiffPalette.Gutter };
+        _pane = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        Grid.SetColumnSpan(headerBar, 2);
+        Grid.SetRow(scroller, 1);
+        Grid.SetRow(ChangeMarks, 1);
+        Grid.SetColumn(ChangeMarks, 1);
+        _pane.Children.Add(headerBar);
+        _pane.Children.Add(_headers);
+        _pane.Children.Add(scroller);
+        _pane.Children.Add(ChangeMarks);
+        Place(_pane, 1, 0);
+        View = view;
+        return view;
+    }
+
+    private void PlaceHeaders()
+    {
+        var width = View?.DividerCentre is double centre ? new GridLength(centre) : new GridLength(1, GridUnitType.Star);
+        if (_headers.ColumnDefinitions[0].Width != width)
+        {
+            _headers.ColumnDefinitions[0].Width = width;
+        }
+    }
+
+    private void ShowView(bool visible)
+    {
+        if (View is not null && _pane is not null)
+        {
+            View.IsVisible = _pane.IsVisible = visible;
+        }
     }
 
     /// <summary>A status belongs to the diff it was sent with: a different diff drops it.</summary>
@@ -294,7 +365,7 @@ public sealed class DiffWindow : Window
 
     private void UpdateStatus()
     {
-        var note = View is { IsVisible: true } view ? view.Note : null;
+        var note = View is { IsVisible: true } ? _note : null;
         StatusLine.Text = note ?? _status;
     }
 
@@ -431,42 +502,30 @@ public sealed class DiffWindow : Window
                 StepFile(forward: false);
                 break;
             case DiffCommand.StageOrUnstage:
-                ActAtCaret(HunkAction.Stage, HunkAction.Unstage);
+                ActAtCurrentRow(HunkAction.Stage, HunkAction.Unstage);
                 break;
             case DiffCommand.Discard:
-                ActAtCaret(HunkAction.Discard);
+                ActAtCurrentRow(HunkAction.Discard);
                 break;
         }
     }
 
     /// <summary>
-    /// To the difference after (or before) the one at the caret, or after (before) the caret's line; past either end,
-    /// wrap. It steps through the differences the toolbar counts (the display diff's runs), not git's hunks: one hunk
-    /// may hold several.
+    /// To the first row of the difference after (or before) the one at the current row, or after (before) the current
+    /// row; past either end, wrap. It steps through the differences the toolbar counts (the display diff's runs), not
+    /// git's hunks: one hunk may hold several.
     /// </summary>
     private void StepHunk(bool forward)
     {
-        if (View is not { IsVisible: true } view || view.DifferenceCount == 0)
+        if (View is not { IsVisible: true } view)
         {
             return;
         }
-        var line = view.Right.CaretLine;
-        var current = view.DifferenceAt(line);
-        var count = view.DifferenceCount;
-        int target;
-        if (current >= 0)
+        var target = view.Rows.NextDifference(view.CurrentRow, forward);
+        if (target >= 0)
         {
-            target = ((forward ? current + 1 : current - 1) + count) % count;
+            view.GoToRow(view.Rows.FirstRowOfDifference(target));
         }
-        else if (forward)
-        {
-            target = Enumerable.Range(0, count).FirstOrDefault(index => view.DifferenceLine(index) > line, 0);
-        }
-        else
-        {
-            target = Enumerable.Range(0, count).LastOrDefault(index => view.DifferenceLine(index) < line, count - 1);
-        }
-        view.GoToDifference(target);
     }
 
     /// <summary>Selects the next (or previous) file in the list, wrapping; the selection asks GitCthulhu for it.</summary>
@@ -483,14 +542,14 @@ public sealed class DiffWindow : Window
             : ((forward ? index + 1 : index - 1) + count) % count;
     }
 
-    /// <summary>The first of <paramref name="wanted"/> that the hunk at the right pane's caret offers, if any.</summary>
-    private void ActAtCaret(params HunkAction[] wanted)
+    /// <summary>The first of <paramref name="wanted"/> that the hunk at the current row offers, if any.</summary>
+    private void ActAtCurrentRow(params HunkAction[] wanted)
     {
         if (_show is not { } show || View is not { IsVisible: true } view)
         {
             return;
         }
-        var hunk = view.HunkAt(view.Right.CaretLine);
+        var hunk = view.Rows.HunkAt(view.CurrentRow);
         if (hunk < 0 || hunk >= show.Hunks.Count)
         {
             return;
@@ -507,9 +566,9 @@ public sealed class DiffWindow : Window
     }
 
     /// <summary>
-    /// A hunk button that took focus is gone once the diff reloads: give focus back to the right pane so the keys keep
-    /// working. Focus in the file list, a pane or a search box stays where it is. Focus moves inside this window only:
-    /// it never activates the window.
+    /// A hunk button that took focus is gone once the diff reloads: give focus back to the view so the keys keep
+    /// working. Focus in the file list or the view stays where it is. Focus moves inside this window only: it never
+    /// activates the window.
     /// </summary>
     private void KeepKeysWorking()
     {
@@ -522,9 +581,9 @@ public sealed class DiffWindow : Window
             || !focused.IsAttachedToVisualTree()
             || !((focused as Control)?.IsEffectivelyVisible ?? true)
             || focused is Button;
-        if (stranded && view.Right is AvaloniaEditSurface right)
+        if (stranded)
         {
-            right.Focus();
+            view.Focus();
         }
     }
 }

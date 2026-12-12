@@ -2,8 +2,10 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
+using Avalonia.Layout;
 using Resolve.App.Shell;
 using Resolve.Core.Diff;
+using Resolve.Core.DiffWindow;
 
 namespace Resolve.App.Diff;
 
@@ -12,13 +14,19 @@ namespace Resolve.App.Diff;
 /// divider | new number | new text) or one (old number | new number | text). One control, hosted in a
 /// <see cref="ScrollViewer"/> as a logical scrollable: every row has one height, so the visible rows are found by
 /// division and only they are laid out (ADR 0007). There is no text caret: a current row moves with the keys.
-/// This file holds state, scrolling and input; <c>DiffView.Draw.cs</c> holds drawing.
+/// Each visible hunk's actions are buttons at the right of its first row, in a canvas over the rows.
+/// This file holds state, scrolling, input and the hunk buttons; <c>DiffView.Draw.cs</c> holds drawing.
 /// </summary>
 public sealed partial class DiffView : Control, ILogicalScrollable
 {
     public const int DrawnLineLimit = 10_000;
     public const double MinSplit = 0.15, MaxSplit = 0.85;
+    internal const string StageLabel = "Stage hunk";
+    internal const string UnstageLabel = "Unstage hunk";
+    internal const string DiscardLabel = "Discard hunk";
     private const double DefaultFontSize = 12, MinFontSize = 8, MaxFontSize = 24;
+    private const double ButtonFontSize = 11;
+    private const double StripRightMargin = 18;   // clear of the scroller's vertical scroll bar
 
     private static readonly DiffDocument NoDocument = DiffDocument.Create(null, null, []);
     private static Cursor? _splitCursor;
@@ -33,11 +41,18 @@ public sealed partial class DiffView : Control, ILogicalScrollable
     private Size _viewport;
     private Size _extent;
     private (double StartX, double StartSplit)? _drag;
+    // With no background only its buttons take the pointer.
+    private readonly Canvas _strip = new();
+    private IReadOnlyList<WindowHunk> _hunkActions = [];
+    // The button rows of the hunks on show, by hunk: only visible hunks have one.
+    private readonly Dictionary<int, Control> _hunkRows = [];
 
     public DiffView()
     {
         Focusable = true;
         ClipToBounds = true;
+        LogicalChildren.Add(_strip);
+        VisualChildren.Add(_strip);
         UpdateMetrics();
     }
 
@@ -48,6 +63,9 @@ public sealed partial class DiffView : Control, ILogicalScrollable
 
     /// <summary>The split a divider drag ended on.</summary>
     public event Action<double>? SplitChanged;
+
+    /// <summary>Raised with the hunk's index and the action when one of a hunk's buttons is pressed.</summary>
+    public event Action<int, HunkAction>? HunkRequested;
 
     public event EventHandler? ScrollInvalidated;
 
@@ -112,6 +130,7 @@ public sealed partial class DiffView : Control, ILogicalScrollable
 
             _offset = offset;
             InvalidateVisual();
+            PlaceHunkButtons();
         }
     }
 
@@ -148,18 +167,25 @@ public sealed partial class DiffView : Control, ILogicalScrollable
     /// <summary>The divider's centre across the view in <see cref="RowLayout.TwoColumns"/>; null in one column.</summary>
     internal double? DividerCentre => Geometry().DividerCentre;
 
+    /// <summary>The hunk buttons that exist: those of the hunks whose first row is visible, in hunk order.</summary>
+    internal IReadOnlyList<Control> VisibleHunkButtons =>
+        [.. _hunkRows.OrderBy(pair => pair.Key).SelectMany(pair => ((Panel)pair.Value).Children)];
+
     /// <param name="document">The texts the rows' sides index.</param>
     /// <param name="rows">The rows to draw.</param>
     /// <param name="colours">Syntax colours, or null for plain text.</param>
     /// <remarks>
     /// The first call starts at the top with no current row. A later one keeps the top visible line row and the current
     /// row by their lines (the new line, else the old) where the new rows still show them; otherwise the pixel offset
-    /// stays, clamped, and the current row is dropped.
+    /// stays, clamped, and the current row is dropped. The hunk buttons go: <see cref="SetHunkActions"/> brings them back.
     /// </remarks>
     public void Show(DiffDocument document, RowList rows, IRowColours? colours)
     {
         ArgumentNullException.ThrowIfNull(document);
         ArgumentNullException.ThrowIfNull(rows);
+        // The buttons name hunks of the old rows.
+        _hunkActions = [];
+        ClearHunkButtons();
         var top = -1;
         var current = -1;
         if (_shown)
@@ -205,15 +231,31 @@ public sealed partial class DiffView : Control, ILogicalScrollable
         }
     }
 
+    /// <summary>
+    /// The actions each hunk of the rows on show offers, by hunk index: buttons at the right of the hunk's first row,
+    /// for visible hunks only. Call after <see cref="Show"/>; under a note the rows have no hunks and nothing shows.
+    /// </summary>
+    public void SetHunkActions(IReadOnlyList<WindowHunk> hunks)
+    {
+        ArgumentNullException.ThrowIfNull(hunks);
+        ClearHunkButtons();
+        _hunkActions = hunks;
+        PlaceHunkButtons();
+    }
+
     public bool BringIntoView(Control target, Rect targetRect) => false;
 
     public Control? GetControlInDirection(NavigationDirection direction, Control? from) => null;
 
     public void RaiseScrollInvalidated(EventArgs e) => ScrollInvalidated?.Invoke(this, e);
 
-    protected override Size MeasureOverride(Size availableSize) => new(
-        double.IsInfinity(availableSize.Width) ? 0 : availableSize.Width,
-        double.IsInfinity(availableSize.Height) ? 0 : availableSize.Height);
+    protected override Size MeasureOverride(Size availableSize)
+    {
+        _strip.Measure(availableSize);
+        return new Size(
+            double.IsInfinity(availableSize.Width) ? 0 : availableSize.Width,
+            double.IsInfinity(availableSize.Height) ? 0 : availableSize.Height);
+    }
 
     protected override Size ArrangeOverride(Size finalSize)
     {
@@ -223,6 +265,7 @@ public sealed partial class DiffView : Control, ILogicalScrollable
             UpdateExtent();
         }
 
+        _strip.Arrange(new Rect(finalSize));
         return finalSize;
     }
 
@@ -431,8 +474,104 @@ public sealed partial class DiffView : Control, ILogicalScrollable
     {
         _offset = Clamp(offset);
         InvalidateVisual();
+        PlaceHunkButtons();
         RaiseScrollInvalidated(EventArgs.Empty);
     }
+
+    private void ClearHunkButtons()
+    {
+        _strip.Children.Clear();
+        _hunkRows.Clear();
+    }
+
+    /// <summary>
+    /// Gives each hunk whose first row is visible its row of buttons, at that row, and drops the rows of hunks that
+    /// left the view: O(log n + visible), never O(hunks) (ADR 0007). Hunks are ordered by their first rows.
+    /// </summary>
+    private void PlaceHunkButtons()
+    {
+        var count = Math.Min(Rows.HunkCount, _hunkActions.Count);
+        var (from, to) = VisibleRows;
+        int first = 0, high = count;
+        while (first < high)
+        {
+            var middle = (first + high) / 2;
+            if (Rows.FirstRowOfHunk(middle) >= from)
+            {
+                high = middle;
+            }
+            else
+            {
+                first = middle + 1;
+            }
+        }
+
+        var end = first;
+        while (end < count && Rows.FirstRowOfHunk(end) < to)
+        {
+            end++;
+        }
+
+        List<int>? gone = null;
+        foreach (var hunk in _hunkRows.Keys)
+        {
+            if (hunk < first || hunk >= end)
+            {
+                (gone ??= []).Add(hunk);
+            }
+        }
+
+        foreach (var hunk in gone ?? [])
+        {
+            _strip.Children.Remove(_hunkRows[hunk]);
+            _hunkRows.Remove(hunk);
+        }
+
+        for (var hunk = first; hunk < end; hunk++)
+        {
+            if (!_hunkRows.TryGetValue(hunk, out var row))
+            {
+                if (_hunkActions[hunk].Actions.Count == 0)
+                {
+                    continue;
+                }
+
+                row = HunkRow(hunk);
+                _hunkRows[hunk] = row;
+                _strip.Children.Add(row);
+            }
+
+            Canvas.SetTop(row, (Rows.FirstRowOfHunk(hunk) * RowHeight) - _offset.Y);
+        }
+    }
+
+    private StackPanel HunkRow(int hunk)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
+        foreach (var action in _hunkActions[hunk].Actions)
+        {
+            var button = new Button
+            {
+                Content = LabelOf(action),
+                FontSize = ButtonFontSize,
+                Padding = new Thickness(6, 0),
+                MinHeight = 0,
+            };
+            button.Click += (_, _) => HunkRequested?.Invoke(hunk, action);
+            row.Children.Add(button);
+        }
+
+        Canvas.SetRight(row, StripRightMargin);
+        return row;
+    }
+
+    private static string LabelOf(HunkAction action) => action switch
+    {
+        HunkAction.Stage => StageLabel,
+        HunkAction.Unstage => UnstageLabel,
+        HunkAction.Discard => DiscardLabel,
+        _ => throw new ArgumentOutOfRangeException(nameof(action), action, "Not a hunk action."),
+    };
 
     private Vector Clamp(Vector offset)
     {
@@ -455,6 +594,7 @@ public sealed partial class DiffView : Control, ILogicalScrollable
         _extent = new Size(_viewport.Width + overflow, Rows.Rows.Count * RowHeight);
         _offset = Clamp(_offset);
         InvalidateVisual();
+        PlaceHunkButtons();
         RaiseScrollInvalidated(EventArgs.Empty);
     }
 }

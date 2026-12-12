@@ -7,9 +7,12 @@ using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Resolve.App.Diff;
+using Resolve.App.Editor;
 using Resolve.App.Tests.Support;
 using Resolve.Core.Diff;
+using Resolve.Core.DiffWindow;
 using Resolve.Core.Merge;
 
 namespace Resolve.App.Tests;
@@ -361,5 +364,340 @@ public class DiffViewTests
         Settle(window);
         Assert.Equal(0, view.VisibleRows.From);
         Assert.Equal(-1, view.CurrentRow);
+    }
+
+    // ---- parity with the two-pane view: tints, words, numbers, hunk buttons, change marks ----
+
+    private static string Lines(int count, string newLine = "\n") =>
+        string.Concat(Enumerable.Range(1, count).Select(number => $"line {number}{newLine}"));
+
+    private static string[] LinesOf(string text) => text.Split('\n')[..^1];
+
+    private static (DiffDocument Document, RowList Rows) Build(string left, string right, params WindowHunk[] hunks)
+    {
+        var document = DiffDocument.Create(left, right, hunks);
+        return (document, RowBuilder.Build(document, new ViewOptions(), new HashSet<int>()));
+    }
+
+    /// <summary>The view in a scroller with the change marks right of it, as the diff window hosts them, showing the texts and their hunks.</summary>
+    private static (Window Window, ScrollViewer Scroller, DiffView View, RowChangeMarks Marks) HostDiff(
+        string left, string right, params WindowHunk[] hunks)
+    {
+        var view = new DiffView();
+        var scroller = new ScrollViewer { Content = view, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var marks = new RowChangeMarks(view);
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        Grid.SetColumn(marks, 1);
+        grid.Children.Add(scroller);
+        grid.Children.Add(marks);
+        var window = new Window { Width = 1000, Height = 600, Content = grid };
+        window.Show();
+        ShowDiff(view, marks, left, right, hunks);
+        Settle(window);
+        return (window, scroller, view, marks);
+    }
+
+    private static void ShowDiff(DiffView view, RowChangeMarks marks, string left, string right, params WindowHunk[] hunks)
+    {
+        var (document, rows) = Build(left, right, hunks);
+        view.Show(document, rows, null);
+        view.SetHunkActions(hunks);
+        marks.Set(rows);
+    }
+
+    /// <summary>Ten lines; the right drops line 3 and gains "new" after line 7.</summary>
+    private static (string Left, string Right, WindowHunk[] Hunks) RemovedAndAdded() => (
+        Lines(10),
+        "line 1\nline 2\nline 4\nline 5\nline 6\nline 7\nnew\nline 8\nline 9\nline 10\n",
+        [new WindowHunk(3, 1, 2, 0, [HunkAction.Stage]), new WindowHunk(7, 0, 7, 1, [HunkAction.Stage])]);
+
+    /// <summary>Ten lines; line 5 is "LINE five" on the right, in one hunk with three lines of context either side.</summary>
+    private static (string Left, string Right, WindowHunk[] Hunks) OneChangedLineInContext() => (
+        Lines(10),
+        Lines(10).Replace("line 5\n", "LINE five\n", StringComparison.Ordinal),
+        [new WindowHunk(2, 7, 2, 7, [HunkAction.Stage])]);
+
+    /// <summary>The rows of <paramref name="view"/> with a tint on either side.</summary>
+    private static List<int> TintedRows(DiffView view) =>
+        [.. Enumerable.Range(0, view.Rows.Rows.Count).Where(row => view.TintAt(row, DiffSide.Old) is not null || view.TintAt(row, DiffSide.New) is not null)];
+
+    [AvaloniaFact]
+    public void AddedAndRemovedLinesTakeTheirTints()
+    {
+        var (left, right, hunks) = RemovedAndAdded();
+        var (_, _, view, _) = HostDiff(left, right, hunks);
+        var removed = view.Rows.RowOfOldLine(2);
+        var added = view.Rows.RowOfNewLine(6);
+
+        Assert.Equal(RegionTint.Removed, view.TintAt(removed, DiffSide.Old));
+        Assert.Null(view.TintAt(removed, DiffSide.New));                 // the filler side
+        Assert.Equal(RegionTint.Added, view.TintAt(added, DiffSide.New));
+        Assert.Null(view.TintAt(added, DiffSide.Old));
+        Assert.Equal([removed, added], TintedRows(view));
+        Assert.All(Enumerable.Range(0, view.Rows.Rows.Count), row =>
+        {
+            Assert.Empty(view.WordsAt(row, DiffSide.Old));
+            Assert.Empty(view.WordsAt(row, DiffSide.New));
+        });
+    }
+
+    [AvaloniaFact]
+    public void OnlyChangedLinesAreTinted()
+    {
+        var (left, right, hunks) = OneChangedLineInContext();
+        var (_, _, view, _) = HostDiff(left, right, hunks);
+
+        Assert.Equal([4], TintedRows(view));
+        Assert.Equal(RegionTint.Changed, view.TintAt(4, DiffSide.Old));
+        Assert.Equal(RegionTint.Changed, view.TintAt(4, DiffSide.New));
+    }
+
+    [AvaloniaFact]
+    public void ChangedWordsAreTinted()
+    {
+        var (left, right, hunks) = OneChangedLineInContext();
+        var expected = DisplayDiff.Of(LinesOf(left)[1..8], 1, LinesOf(right)[1..8], 1);
+        var (window, _, view, _) = HostDiff(left, right, hunks);
+        Render(window, view);
+
+        // The two sides' spans differ ("5" against "five"), so swapping them would show.
+        Assert.NotEqual(expected.OldWords, expected.NewWords);
+        Assert.Equal(expected.OldWords, view.WordsAt(4, DiffSide.Old));
+        Assert.Equal(expected.NewWords, view.WordsAt(4, DiffSide.New));
+        Assert.Empty(view.WordsAt(3, DiffSide.New));
+    }
+
+    [AvaloniaFact]
+    public void TintsFollowRunsNotHunks()
+    {
+        // One hunk: line 3 changes, line 4 is context, "new" is added before line 5.
+        var right = "line 1\nline 2\nLINE 3\nline 4\nnew\nline 5\nline 6\n";
+        var (_, _, view, _) = HostDiff(Lines(6), right, new WindowHunk(3, 3, 3, 4, [HunkAction.Stage]));
+
+        Assert.Equal(RegionTint.Changed, view.TintAt(view.Rows.RowOfNewLine(2), DiffSide.New));
+        Assert.Null(view.TintAt(view.Rows.RowOfNewLine(3), DiffSide.New));
+        Assert.Equal(RegionTint.Added, view.TintAt(view.Rows.RowOfNewLine(4), DiffSide.New));
+        Assert.Equal(2, view.Rows.DifferenceCount);
+    }
+
+    [AvaloniaFact]
+    public void ChangedLinesHaveBrightNumbers()
+    {
+        var (left, right, hunks) = OneChangedLineInContext();
+        var (_, _, view, _) = HostDiff(left, right, hunks);
+
+        Assert.True(view.NumberIsBright(4, DiffSide.Old));
+        Assert.True(view.NumberIsBright(4, DiffSide.New));
+        Assert.All(Enumerable.Range(0, 10).Where(row => row != 4), row =>
+        {
+            Assert.False(view.NumberIsBright(row, DiffSide.Old));
+            Assert.False(view.NumberIsBright(row, DiffSide.New));
+        });
+    }
+
+    [AvaloniaFact]
+    public void ChangedNumbersUseEachSidesOwnRange()
+    {
+        var rightLines = LinesOf(Lines(10)).ToList();
+        rightLines.InsertRange(5, ["new a", "new b"]);
+        var right = string.Concat(rightLines.Select(line => line + "\n"));
+        var (_, _, view, _) = HostDiff(Lines(10), right, new WindowHunk(5, 0, 6, 2, [HunkAction.Stage]));
+
+        var bright = Enumerable.Range(0, view.Rows.Rows.Count).Where(row => view.NumberIsBright(row, DiffSide.New));
+
+        Assert.Equal([view.Rows.RowOfNewLine(5), view.Rows.RowOfNewLine(6)], bright);
+        Assert.DoesNotContain(Enumerable.Range(0, view.Rows.Rows.Count), row => view.NumberIsBright(row, DiffSide.Old));
+    }
+
+    [AvaloniaFact]
+    public void ANoteShowsPlainRowsWithoutTintsMarksOrButtons()
+    {
+        var left = Lines(5);
+        var right = Lines(5).Replace("line 3", "LINE 3", StringComparison.Ordinal);
+        // The hunk runs past the end of both texts: they changed after the diff was taken.
+        var (window, _, view, marks) = HostDiff(left, right, new WindowHunk(10, 2, 10, 2, [HunkAction.Stage, HunkAction.Discard]));
+        Render(window, view);
+
+        Assert.Equal(5, view.Rows.Rows.Count);
+        Assert.Empty(TintedRows(view));
+        Assert.All(Enumerable.Range(0, 5), row =>
+        {
+            Assert.Empty(view.WordsAt(row, DiffSide.New));
+            Assert.False(view.NumberIsBright(row, DiffSide.New));
+        });
+        Assert.Empty(view.VisibleHunkButtons);
+        Assert.Empty(marks.Marks);
+        Assert.Equal(-1, view.Rows.HunkAt(2));
+
+        ShowDiff(view, marks, left, right, new WindowHunk(3, 1, 3, 1, [HunkAction.Stage]));
+        Settle(window);
+
+        Assert.Equal([2], TintedRows(view));
+        Assert.NotEmpty(view.WordsAt(2, DiffSide.New));
+        Assert.Single(marks.Marks);
+        Assert.Equal(["Stage hunk"], view.VisibleHunkButtons.Select(button => (button as Button)?.Content as string));
+        Assert.Equal(0, view.Rows.HunkAt(2));
+    }
+
+    [AvaloniaFact]
+    public void CrlfAndMissingFinalNewlineAlign()
+    {
+        // Sixty CRLF lines. The right changes line 10 into two lines, and ends its last line with a newline the left lacks.
+        var left = Lines(60, "\r\n")[..^2].Replace("line 10\r\n", "ten\r\n", StringComparison.Ordinal);
+        var right = Lines(60, "\r\n").Replace("line 10\r\n", "TEN\r\nmore\r\n", StringComparison.Ordinal);
+        var (_, _, view, _) = HostDiff(
+            left,
+            right,
+            new WindowHunk(10, 1, 10, 2, [HunkAction.Stage]),
+            new WindowHunk(60, 1, 61, 1, [HunkAction.Stage]));
+
+        Assert.Equal(RegionTint.Changed, view.TintAt(view.Rows.RowOfNewLine(10), DiffSide.New));
+        Assert.Null(view.TintAt(view.Rows.RowOfNewLine(11), DiffSide.New));
+        // The last hunk differs only in its line ending, which the display diff does not see: it is tinted whole.
+        var last = view.Rows.RowOfNewLine(60);
+        Assert.Equal(last, view.Rows.RowOfOldLine(59));
+        Assert.Equal(RegionTint.Changed, view.TintAt(last, DiffSide.Old));
+        Assert.Equal(RegionTint.Changed, view.TintAt(last, DiffSide.New));
+        Assert.Equal(2, view.Rows.DifferenceCount);
+    }
+
+    [AvaloniaFact]
+    public void ActionsFollowTheHunk()
+    {
+        var left = Lines(200);
+        var right = left.Replace("line 31\n", "LINE 31\n", StringComparison.Ordinal);
+        var (window, scroller, view, _) = HostDiff(left, right, new WindowHunk(31, 1, 31, 1, [HunkAction.Stage, HunkAction.Discard]));
+        List<(int, HunkAction)> requested = [];
+        view.HunkRequested += (hunk, action) => requested.Add((hunk, action));
+
+        var buttons = view.VisibleHunkButtons.Cast<Button>().ToList();
+        Assert.Equal(["Stage hunk", "Discard hunk"], buttons.Select(button => button.Content as string));
+        Assert.All(buttons, button => Assert.Equal(11, button.FontSize));
+        var discard = buttons[1];
+        double Top() => discard.TranslatePoint(new Point(0, 0), view)!.Value.Y;
+        // Within a pixel: layout rounds the row's position.
+        Assert.Equal(30 * view.RowHeight, Top(), tolerance: 1.0);
+        Assert.True(discard.TranslatePoint(new Point(discard.Bounds.Width, 0), view)!.Value.X > view.DividerCentre);
+
+        scroller.Offset = new Vector(0, 20 * view.RowHeight);
+        Settle(window);
+        Assert.Equal(10 * view.RowHeight, Top(), tolerance: 1.0);
+
+        var centre = discard.TranslatePoint(new Point(discard.Bounds.Width / 2, discard.Bounds.Height / 2), window)!.Value;
+        window.MouseDown(centre, MouseButton.Left);
+        window.MouseUp(centre, MouseButton.Left);
+
+        Assert.Equal([(0, HunkAction.Discard)], requested);
+        Assert.Equal(-1, view.CurrentRow);                      // the press was the button's, not the row's
+    }
+
+    [AvaloniaFact]
+    public void HunkButtonsExistOnlyForVisibleHunks()
+    {
+        // Every third line of 3,000 changes: 1,000 hunks.
+        var left = Lines(3_000);
+        var right = string.Concat(LinesOf(left).Select((line, index) => (index % 3 == 0 ? line.ToUpperInvariant() : line) + "\n"));
+        var hunks = Enumerable.Range(0, 1_000).Select(index => new WindowHunk((3 * index) + 1, 1, (3 * index) + 1, 1, [HunkAction.Stage])).ToArray();
+        var (window, scroller, view, _) = HostDiff(left, right, hunks);
+        Assert.Equal(1_000, view.Rows.HunkCount);
+
+        var count = view.VisibleHunkButtons.Count;
+        Assert.InRange(count, 1, 59);
+        Assert.Equal(count, view.GetVisualDescendants().OfType<Button>().Count());
+
+        scroller.Offset = new Vector(0, view.Extent.Height);
+        Settle(window);
+
+        Assert.InRange(view.VisibleHunkButtons.Count, 1, 59);
+        Assert.Equal(view.VisibleHunkButtons.Count, view.GetVisualDescendants().OfType<Button>().Count());
+        Assert.All(view.VisibleHunkButtons, button =>
+        {
+            var top = button.TranslatePoint(new Point(0, 0), view)!.Value.Y;
+            Assert.InRange(top, -1, view.Bounds.Height);
+        });
+    }
+
+    [AvaloniaFact]
+    public void MarksStayInsideTheBar()
+    {
+        // A one-line file changed whole, and a long file whose first line changes and whose last line goes.
+        var longRight = Lines(100_000)[..^"line 100000\n".Length].Replace("line 1\n", "LINE 1\n", StringComparison.Ordinal);
+        (string Left, string Right, WindowHunk[] Hunks)[] shows =
+        [
+            ("a\n", "b\n", [new WindowHunk(1, 1, 1, 1, [HunkAction.Stage])]),
+            (Lines(100_000), longRight, [new WindowHunk(1, 1, 1, 1, [HunkAction.Stage]), new WindowHunk(100_000, 1, 99_999, 0, [HunkAction.Stage])]),
+        ];
+        RegionTint[][] tints = [[RegionTint.Changed], [RegionTint.Changed, RegionTint.Removed]];
+
+        for (var index = 0; index < shows.Length; index++)
+        {
+            var (_, _, view, marks) = HostDiff(shows[index].Left, shows[index].Right, shows[index].Hunks);
+            var height = marks.Bounds.Height;
+
+            Assert.True(height > 100, $"the bar is {height} px tall");
+            Assert.Equal(RowChangeMarks.BarWidth, marks.Bounds.Width, 3);
+            Assert.Equal(tints[index], marks.Marks.Select(mark => mark.Tint));
+            Assert.Equal(view.Rows.DifferenceCount, marks.Marks.Count);
+            Assert.All(marks.Marks, mark =>
+            {
+                Assert.True(mark.Top >= 0, $"{mark} starts above the bar");
+                Assert.True(mark.Height >= RowChangeMarks.MinimumMarkHeight, $"{mark} is too thin to see");
+                Assert.True(mark.Top + mark.Height <= height + 0.001, $"{mark} ends below the bar of {height}");
+            });
+        }
+    }
+
+    [AvaloniaFact]
+    public void AWholeFileChangeFillsTheBar()
+    {
+        var (_, _, _, marks) = HostDiff("a\n", "b\n", new WindowHunk(1, 1, 1, 1, [HunkAction.Stage]));
+
+        var mark = Assert.Single(marks.Marks);
+
+        Assert.Equal(0, mark.Top, 3);
+        Assert.Equal(marks.Bounds.Height, mark.Height, 3);
+    }
+
+    [Fact]
+    public void MarksAreBrightOnTheDarkBackground()
+    {
+        static Color MarkOf(RegionTint tint) => ((ISolidColorBrush)RowChangeMarks.MarkFor(tint)).Color;
+
+        Assert.Equal(Color.Parse("#5FB865"), MarkOf(RegionTint.Added));
+        Assert.Equal(Color.Parse("#5A8DD6"), MarkOf(RegionTint.Changed));
+        Assert.Equal(Color.Parse("#868A91"), MarkOf(RegionTint.Removed));
+    }
+
+    [AvaloniaFact]
+    public void ClickingAMarkGoesToItsRow()
+    {
+        var right = Lines(200).Replace("line 150\n", "LINE 150\n", StringComparison.Ordinal);
+        var (window, _, view, marks) = HostDiff(Lines(200), right, new WindowHunk(150, 1, 150, 1, [HunkAction.Stage]));
+        Assert.Equal(0, view.Offset.Y);
+
+        var mark = Assert.Single(marks.Marks);
+        var point = marks.TranslatePoint(new Point(marks.Bounds.Width / 2, mark.Top + (mark.Height / 2)), window)!.Value;
+        window.MouseDown(point, MouseButton.Left);
+        window.MouseUp(point, MouseButton.Left);
+        Settle(window);
+
+        Assert.Equal(149, view.CurrentRow);
+        Assert.True(view.Offset.Y > 0);
+        Assert.InRange(149, view.VisibleRows.From, view.VisibleRows.To - 1);
+    }
+
+    [AvaloniaFact]
+    public void TheHandShowsOnlyOverAMark()
+    {
+        var right = Lines(200).Replace("line 150\n", "LINE 150\n", StringComparison.Ordinal);
+        var (window, _, _, marks) = HostDiff(Lines(200), right, new WindowHunk(150, 1, 150, 1, [HunkAction.Stage]));
+        var mark = Assert.Single(marks.Marks);
+        Point At(double y) => marks.TranslatePoint(new Point(marks.Bounds.Width / 2, y), window)!.Value;
+
+        window.MouseMove(At(mark.Top + (mark.Height / 2)));
+        Assert.NotNull(marks.Cursor);
+
+        window.MouseMove(At(5));
+        Assert.Null(marks.Cursor);
     }
 }

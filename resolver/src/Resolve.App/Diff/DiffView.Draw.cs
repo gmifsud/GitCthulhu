@@ -7,10 +7,15 @@ using Avalonia.Media.TextFormatting;
 using Avalonia.Utilities;
 using Resolve.App.Editor;
 using Resolve.Core.Diff;
+using Resolve.Core.DiffWindow;
 
 namespace Resolve.App.Diff;
 
-/// <summary>Drawing: column geometry, metrics, the per-row text layouts and their cache, numbers and fold rows.</summary>
+/// <summary>
+/// Drawing: column geometry, metrics, the per-row text layouts and their cache, numbers, tints, changed words and fold
+/// rows. Equal rows are untinted; a row's present sides take its kind's tint (Added green, Removed grey, Changed blue),
+/// its changed words <see cref="DiffPalette.ChangedWord"/>, and its numbers the brighter colour.
+/// </summary>
 public sealed partial class DiffView
 {
     private const double NumberMargin = 6;
@@ -22,6 +27,7 @@ public sealed partial class DiffView
 
     private static readonly Typeface TextTypeface = new("DejaVu Sans Mono, Cascadia Code, Consolas, Menlo, monospace");
     private static readonly Dictionary<Color, IBrush> ColourBrushes = [];
+    private static readonly IReadOnlyList<WordSpan> NoWords = [];
 
     private double _charWidth;
     private double _numberWidth;
@@ -33,8 +39,11 @@ public sealed partial class DiffView
     private Dictionary<(int Line, IBrush Brush), FormattedText> _numbers = [];
     private Dictionary<(int Line, IBrush Brush), FormattedText> _nextNumbers = [];
 
-    /// <summary>A side's drawn text (cut, tabs expanded) and its layout.</summary>
-    private readonly record struct SideText(string Text, TextLayout Layout);
+    /// <summary>
+    /// A side's drawn text (cut, tabs expanded) and its layout; where each source character up to the cut starts in the
+    /// drawn text (null when they agree), and how many source characters were drawn.
+    /// </summary>
+    private readonly record struct SideText(string Text, TextLayout Layout, int[]? ColumnOf, int SourceLength);
 
     /// <summary>
     /// Where the columns sit across the view. In one column the text is the "new" text column and the old one is empty.
@@ -53,6 +62,25 @@ public sealed partial class DiffView
     /// <summary>The drawn text and layout of the row's side, if this frame laid it out; for tests.</summary>
     internal (string Text, TextLayout Layout)? LaidOut(int row, DiffSide side) =>
         _layouts.TryGetValue((row, side), out var text) ? (text.Text, text.Layout) : null;
+
+    /// <summary>The tint of the row's side: its kind's, when the row is a line row with a line on that side; null otherwise.</summary>
+    internal RegionTint? TintAt(int row, DiffSide side) =>
+        SideOf(row, side) is not null ? TintOf(((DiffRow.Line)Rows.Rows[row]).Kind) : null;
+
+    /// <summary>The changed words on the row's side, in columns of its source line.</summary>
+    internal IReadOnlyList<WordSpan> WordsAt(int row, DiffSide side) => SideOf(row, side)?.Words ?? NoWords;
+
+    /// <summary>Whether the row's side has a number drawn in the brighter colour: a line on that side of a non-Equal row.</summary>
+    internal bool NumberIsBright(int row, DiffSide side) =>
+        SideOf(row, side) is not null && ((DiffRow.Line)Rows.Rows[row]).Kind != RowKind.Equal;
+
+    internal static RegionTint? TintOf(RowKind kind) => kind switch
+    {
+        RowKind.Added => RegionTint.Added,
+        RowKind.Removed => RegionTint.Removed,
+        RowKind.Changed => RegionTint.Changed,
+        _ => null,
+    };
 
     public override void Render(DrawingContext context)
     {
@@ -131,21 +159,22 @@ public sealed partial class DiffView
             context.FillRectangle(DiffPalette.CurrentRow, new Rect(0, y, _viewport.Width, RowHeight));
         }
 
+        var bright = line.Kind != RowKind.Equal;
         if (line.Old is { } old)
         {
-            DrawNumber(context, columns.OldNumberX, old.Line, y);
+            DrawNumber(context, columns.OldNumberX, old.Line, y, bright);
         }
 
         if (line.New is { } added)
         {
-            DrawNumber(context, columns.NewNumberX, added.Line, y);
+            DrawNumber(context, columns.NewNumberX, added.Line, y, bright);
         }
 
         if (Rows.Layout == RowLayout.OneColumn)
         {
             if ((line.New ?? line.Old) is { } shown)
             {
-                DrawText(context, row, line.New is null ? DiffSide.Old : DiffSide.New, shown.Line, columns.NewTextX, columns.NewTextWidth, y);
+                DrawText(context, row, line.New is null ? DiffSide.Old : DiffSide.New, shown, columns.NewTextX, columns.NewTextWidth, y);
             }
 
             return;
@@ -164,7 +193,7 @@ public sealed partial class DiffView
     {
         if (rowSide is { } present)
         {
-            DrawText(context, row, side, present.Line, x, width, y);
+            DrawText(context, row, side, present, x, width, y);
         }
         else
         {
@@ -172,24 +201,53 @@ public sealed partial class DiffView
         }
     }
 
-    private void DrawText(DrawingContext context, int row, DiffSide side, int line, double x, double width, double y)
+    /// <summary>One side's text column: its tint, its changed words, then its text.</summary>
+    private void DrawText(DrawingContext context, int row, DiffSide side, RowSide rowSide, double x, double width, double y)
     {
         var lines = side == DiffSide.Old ? _document.OldLines : _document.NewLines;
-        if (line < 0 || line >= lines.Count || width <= 0)
+        if (rowSide.Line < 0 || rowSide.Line >= lines.Count || width <= 0)
         {
             return;
         }
 
-        var layout = LayoutOf(row, side, line).Layout;
+        if (TintAt(row, side) is { } tint)
+        {
+            context.FillRectangle(RegionBackground.WashFor(tint), new Rect(x, y, width, RowHeight));
+        }
+
+        var text = LayoutOf(row, side, rowSide.Line);
+        var layout = text.Layout;
+        var origin = new Point(x + TextPadding - _offset.X, y + ((RowHeight - layout.Height) / 2));
         using (context.PushClip(new Rect(x, y, width, RowHeight)))
         {
-            layout.Draw(context, new Point(x + TextPadding - _offset.X, y + ((RowHeight - layout.Height) / 2)));
+            foreach (var word in rowSide.Words)
+            {
+                // Clamped to the drawn source (never the "…"), mapped through the tab expansion.
+                var start = Math.Clamp(word.Column, 0, text.SourceLength);
+                var end = Math.Clamp(word.Column + word.Length, start, text.SourceLength);
+                if (text.ColumnOf is { } columnOf)
+                {
+                    (start, end) = (columnOf[start], columnOf[end]);
+                }
+
+                if (end <= start)
+                {
+                    continue;
+                }
+
+                foreach (var rect in layout.HitTestTextRange(start, end - start))
+                {
+                    context.FillRectangle(DiffPalette.ChangedWord, new Rect(origin.X + rect.X, y, rect.Width, RowHeight));
+                }
+            }
+
+            layout.Draw(context, origin);
         }
     }
 
-    private void DrawNumber(DrawingContext context, double fieldX, int line, double y)
+    private void DrawNumber(DrawingContext context, double fieldX, int line, double y, bool bright)
     {
-        var text = NumberText(line + 1, DiffPalette.LineNumber);
+        var text = NumberText(line + 1, bright ? DiffPalette.ChangedLineNumber : DiffPalette.LineNumber);
         context.DrawText(text, new Point(fieldX + _numberWidth - NumberMargin - text.Width, y + ((RowHeight - text.Height) / 2)));
     }
 
@@ -279,6 +337,7 @@ public sealed partial class DiffView
     {
         var source = (side == DiffSide.Old ? _document.OldLines : _document.NewLines)[line];
         var (text, columnOf) = DrawnText(source);
+        var sourceLength = Math.Min(source.Length, DrawnLineLimit);
         var spans = _colours?.ColoursOf(side, line) ?? [];
         var layout = new TextLayout(
             text,
@@ -286,8 +345,8 @@ public sealed partial class DiffView
             _fontSize,
             DiffPalette.Text,
             textWrapping: TextWrapping.NoWrap,
-            textStyleOverrides: spans.Count == 0 ? null : StyleOverrides(spans, columnOf, Math.Min(source.Length, DrawnLineLimit), text.Length));
-        return new SideText(text, layout);
+            textStyleOverrides: spans.Count == 0 ? null : StyleOverrides(spans, columnOf, sourceLength, text.Length));
+        return new SideText(text, layout, columnOf, sourceLength);
     }
 
     /// <summary>
@@ -388,6 +447,12 @@ public sealed partial class DiffView
 
         return brush;
     }
+
+    /// <summary>The row's side when the row is a line row with a line on that side; null otherwise.</summary>
+    private RowSide? SideOf(int row, DiffSide side) =>
+        row >= 0 && row < Rows.Rows.Count && Rows.Rows[row] is DiffRow.Line line
+            ? side == DiffSide.Old ? line.Old : line.New
+            : null;
 
     private static int DigitsOf(int number)
     {

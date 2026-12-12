@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
@@ -7,11 +8,13 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
-using AvaloniaEdit;
+using Avalonia.Controls.Primitives;
 using Microsoft.Extensions.Time.Testing;
+using Resolve.App.Diff;
 using Resolve.App.Editor;
 using Resolve.App.Shell;
 using Resolve.App.Tests.Support;
+using Resolve.Core.Diff;
 
 namespace Resolve.App.Tests;
 
@@ -101,8 +104,10 @@ public sealed class DiffWindowTests
         Pump(() => window.View is not null);
 
         Assert.Equal("repo — src/file.txt", window.Title);
-        Assert.Equal("a\nb\nc\n", ((AvaloniaEditSurface)window.View!.Left).Text);
-        Assert.Equal("a\nB\nc\n", ((AvaloniaEditSurface)window.View.Right).Text);
+        Assert.Equal(3, window.View!.Rows.Rows.Count);
+        Assert.Equal(RegionTint.Changed, window.View.TintAt(1, DiffSide.Old));
+        Assert.Equal(RegionTint.Changed, window.View.TintAt(1, DiffSide.New));
+        Assert.IsType<ScrollViewer>(window.View.Parent);
         Assert.False(window.FileList.IsVisible);
         Assert.False(window.ShowActivated);
         Assert.Equal(string.Empty, output.ToString());
@@ -170,46 +175,14 @@ public sealed class DiffWindowTests
         using (input)
         {
             Assert.Equal(["Unstage hunk"], VisibleButtons(window.View!).Select(button => (string)button.Content!));
-            window.View!.Right.MoveCaretToLine(1);
+            window.View!.GoToRow(1);
 
-            // Alt+S stages or unstages, whichever the hunk at the caret offers.
+            // Alt+S stages or unstages, whichever the hunk at the current row offers.
             window.KeyPressQwerty(PhysicalKey.S, Keys.Exit);
             window.KeyReleaseQwerty(PhysicalKey.S, Keys.Exit);
 
             Assert.Empty(asked);
             Assert.Equal("{\"type\":\"request\",\"seq\":9,\"hunk\":0,\"action\":\"unstage\"}\n", output.ToString());
-            window.Close();
-        }
-    }
-
-    [AvaloniaFact]
-    public void EnterInTheSearchBoxIsNotSwallowed()
-    {
-        using var output = new StringWriter();
-        const string text = "needle one\nhay\nneedle two\nhay\n";
-        var (window, input) = Showing(output, null, ShowLine(left: text, right: text, files: ["src/file.txt"]));
-        using (input)
-        {
-            var editor = (TextEditor)window.View!.Right.View;
-            ((AvaloniaEditSurface)window.View.Right).Focus();
-
-            // Ctrl+F (Cmd+F on macOS) opens AvaloniaEdit's own search panel.
-            window.KeyPressQwerty(PhysicalKey.F, Keys.Command);
-            window.KeyReleaseQwerty(PhysicalKey.F, Keys.Command);
-            Dispatcher.UIThread.RunJobs();
-            Assert.True(editor.SearchPanel.IsOpened);
-
-            editor.SearchPanel.SearchPattern = "needle";
-            Dispatcher.UIThread.RunJobs();
-            var first = editor.SelectionStart;
-
-            window.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
-            window.KeyReleaseQwerty(PhysicalKey.Enter, RawInputModifiers.None);
-            Dispatcher.UIThread.RunJobs();
-
-            // Enter in the search box finds the next match instead of being eaten by the pane.
-            Assert.NotEqual(first, editor.SelectionStart);
-            Assert.Equal("needle", editor.SelectedText);
             window.Close();
         }
     }
@@ -243,8 +216,8 @@ public sealed class DiffWindowTests
         using (input)
         {
             Assert.Equal("repo — b.txt", window.Title);
-            var right = window.View!.Right;
-            right.MoveCaretToLine(0);
+            var view = window.View!;
+            view.GoToRow(0);
 
             void Press(PhysicalKey key, RawInputModifiers modifiers = RawInputModifiers.None)
             {
@@ -253,13 +226,13 @@ public sealed class DiffWindowTests
             }
 
             Press(PhysicalKey.F7);
-            Assert.Equal(1, right.CaretLine);
+            Assert.Equal(1, view.CurrentRow);
             Press(PhysicalKey.F7);
-            Assert.Equal(6, right.CaretLine);
+            Assert.Equal(6, view.CurrentRow);
             Press(PhysicalKey.F7);                              // past the last difference, wrap
-            Assert.Equal(1, right.CaretLine);
+            Assert.Equal(1, view.CurrentRow);
             Press(PhysicalKey.F7, RawInputModifiers.Shift);     // before the first, wrap
-            Assert.Equal(6, right.CaretLine);
+            Assert.Equal(6, view.CurrentRow);
 
             Press(PhysicalKey.F8);                              // past the last file, wrap
             Assert.Equal("{\"type\":\"pick_file\",\"seq\":3,\"path\":\"a.txt\"}\n", output.ToString());
@@ -280,8 +253,8 @@ public sealed class DiffWindowTests
         var (window, input) = Showing(output, null, show);
         using (input)
         {
-            var right = window.View!.Right;
-            right.MoveCaretToLine(0);
+            var view = window.View!;
+            view.GoToRow(0);
             Assert.Equal("2 differences", window.DifferencesText.Text);
 
             void Press(PhysicalKey key, RawInputModifiers modifiers = RawInputModifiers.None)
@@ -291,17 +264,17 @@ public sealed class DiffWindowTests
             }
 
             Press(PhysicalKey.F7);
-            Assert.Equal(1, right.CaretLine);
+            Assert.Equal(1, view.CurrentRow);
             Press(PhysicalKey.F7);                              // the second difference of the same hunk
-            Assert.Equal(3, right.CaretLine);
+            Assert.Equal(3, view.CurrentRow);
             Press(PhysicalKey.F7);                              // past the last, wrap
-            Assert.Equal(1, right.CaretLine);
+            Assert.Equal(1, view.CurrentRow);
             Press(PhysicalKey.F7, RawInputModifiers.Shift);     // before the first, wrap
-            Assert.Equal(3, right.CaretLine);
+            Assert.Equal(3, view.CurrentRow);
             Click(window.PreviousChangeButton);
-            Assert.Equal(1, right.CaretLine);
+            Assert.Equal(1, view.CurrentRow);
             Click(window.NextChangeButton);
-            Assert.Equal(3, right.CaretLine);
+            Assert.Equal(3, view.CurrentRow);
 
             // Alt+S still stages the git hunk that holds the caret.
             Press(PhysicalKey.S, Keys.Exit);
@@ -352,13 +325,15 @@ public sealed class DiffWindowTests
         var (window, input) = Showing(output, null, ShowLine(hunks: [Hunk(10, 2, 10, 2, StageOnly)]));
         using (input)
         {
-            Assert.NotNull(window.View!.Note);
+            Assert.Equal(DiffDocument.MismatchNote, window.StatusLine.Text);
             Assert.Equal(string.Empty, window.DifferencesText.Text);
+            Assert.Empty(window.ChangeMarks!.Marks);
 
             input.Feed(ShowLine(seq: 8));
             Pump(() => window.DifferencesText.Text == "1 difference");
 
-            Assert.Null(window.View.Note);
+            Assert.Equal(string.Empty, window.StatusLine.Text);
+            Assert.Single(window.ChangeMarks.Marks);
             window.Close();
         }
     }
@@ -370,20 +345,20 @@ public sealed class DiffWindowTests
         var (window, input) = Showing(output, null, TwoHunksInTheSecondOfTwoFiles());
         using (input)
         {
-            var right = (AvaloniaEditSurface)window.View!.Right;
-            right.MoveCaretToLine(0);
+            var view = window.View!;
+            view.GoToRow(0);
             Assert.Equal("Next change (F7)", Avalonia.Controls.ToolTip.GetTip(window.NextChangeButton));
             Assert.Equal("Previous file (Shift+F8)", Avalonia.Controls.ToolTip.GetTip(window.PreviousFileButton));
 
             // A pressed button may take focus: the editor gets it back, so the keys keep working.
             window.NextChangeButton.Focus();
             Click(window.NextChangeButton);
-            Assert.Equal(1, right.CaretLine);
-            Assert.True(right.HasFocus);
+            Assert.Equal(1, view.CurrentRow);
+            Assert.True(view.IsFocused);
             Click(window.NextChangeButton);
-            Assert.Equal(6, right.CaretLine);
+            Assert.Equal(6, view.CurrentRow);
             Click(window.PreviousChangeButton);
-            Assert.Equal(1, right.CaretLine);
+            Assert.Equal(1, view.CurrentRow);
 
             Click(window.NextFileButton);                       // past the last file, wrap
             Assert.Equal("{\"type\":\"pick_file\",\"seq\":3,\"path\":\"a.txt\"}\n", output.ToString());
@@ -493,6 +468,90 @@ public sealed class DiffWindowTests
 
             Assert.EndsWith("{\"type\":\"pick_file\",\"seq\":7,\"path\":\"b.txt\"}\n", output.ToString(), StringComparison.Ordinal);
             Assert.Equal(string.Empty, window.StatusLine.Text);
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void HeadersShowLabelAndPath()
+    {
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, ShowLine());
+        using (input)
+        {
+            Assert.Equal("Index  src/file.txt", window.LeftHeader.Text);
+            Assert.Equal("Working tree  src/file.txt", window.RightHeader.Text);
+
+            input.Feed(ShowLine(seq: 8, path: "src/other.txt").Replace("\"Index\"", "\"HEAD\"", StringComparison.Ordinal));
+            Pump(() => window.RightHeader.Text == "Working tree  src/other.txt");
+
+            Assert.Equal("HEAD  src/other.txt", window.LeftHeader.Text);
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void HeadersSitOverTheirSidesAndMarksRightOfTheView()
+    {
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, ShowLine());
+        using (input)
+        {
+            var view = window.View!;
+            var scroller = (ScrollViewer)view.Parent!;
+            double X(Control control) => control.TranslatePoint(default, window)!.Value.X;
+            var divider = X(view) + view.DividerCentre!.Value;
+
+            Assert.Equal(X(view), X(window.LeftHeader) - window.LeftHeader.Margin.Left, 1);
+            Assert.InRange(X(window.RightHeader) - window.RightHeader.Margin.Left, divider - 4, divider + 4);
+            Assert.Equal(X(scroller) + scroller.Bounds.Width, X(window.ChangeMarks!), 1);
+            Assert.Equal(RowChangeMarks.BarWidth, window.ChangeMarks!.Bounds.Width, 3);
+
+            // The right header follows the divider when the split changes.
+            view.Split = 0.3;
+            window.UpdateLayout();
+            divider = X(view) + view.DividerCentre!.Value;
+            Assert.InRange(X(window.RightHeader) - window.RightHeader.Margin.Left, divider - 4, divider + 4);
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void AReloadKeepsThePlace()
+    {
+        using var output = new StringWriter();
+        // Ten lines (51 to 60) are gone from the working tree and line 900 changed: new line n sits on row n + 10 past them.
+        var lines = Enumerable.Range(1, 1_000).Select(number => $"line {number}").ToList();
+        var index = string.Concat(lines.Select(line => line + "\n"));
+        var kept = lines.Where((_, at) => at is < 50 or >= 60).ToList();
+        var tree = string.Concat(kept.Select(line => (line == "line 900" ? "LINE 900" : line) + "\n"));
+        var before = ShowLine(
+            seq: 7,
+            left: index,
+            right: tree,
+            hunks: [Hunk(51, 10, 50, 0, StageOnly), Hunk(900, 1, 890, 1, StageOnly)]);
+        var (window, input) = Showing(output, null, before);
+        using (input)
+        {
+            var view = window.View!;
+            var scroller = (ScrollViewer)view.Parent!;
+            scroller.Offset = new Vector(0, view.Rows.RowOfNewLine(300) * view.RowHeight);
+            window.UpdateLayout();
+            view.GoToRow(view.Rows.RowOfNewLine(310));
+            window.UpdateLayout();
+            Assert.Equal(310, view.VisibleRows.From);
+            Assert.Equal(320, view.CurrentRow);
+
+            // The first hunk is staged: the index loses the ten lines, and only the change at line 900 is left.
+            var stagedIndex = string.Concat(kept.Select(line => line + "\n"));
+            input.Feed(ShowLine(seq: 8, left: stagedIndex, right: tree, hunks: [Hunk(890, 1, 890, 1, StageOnly)]));
+            Pump(() => view.Rows.Rows.Count == 990);
+            window.UpdateLayout();
+
+            Assert.Equal(view.Rows.RowOfNewLine(300), view.VisibleRows.From);
+            Assert.Equal(300, view.VisibleRows.From);
+            Assert.Equal(view.Rows.RowOfNewLine(310), view.CurrentRow);
+            Assert.Equal(310, view.CurrentRow);
             window.Close();
         }
     }
