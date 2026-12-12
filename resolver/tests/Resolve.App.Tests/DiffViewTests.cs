@@ -1146,6 +1146,28 @@ public sealed class DiffViewTests : IDisposable
     }
 
     [AvaloniaFact]
+    public void MarksHaveTheSameColourInBothModes()
+    {
+        foreach (var (left, right, hunks, tints) in new[]
+        {
+            (OneChangedLineInContext().Left, OneChangedLineInContext().Right, OneChangedLineInContext().Hunks, new[] { RegionTint.Changed }),
+            (RemovedAndAdded().Left, RemovedAndAdded().Right, RemovedAndAdded().Hunks, new[] { RegionTint.Removed, RegionTint.Added }),
+        })
+        {
+            var (window, _, view, marks) = HostDiff(left, right, hunks);
+            Assert.Equal(tints, marks.Marks.Select(mark => mark.Tint));
+
+            // Unified, a changed line is a removed row then an added one: still one change.
+            var document = DiffDocument.Create(left, right, hunks);
+            var unified = RowBuilder.Build(document, new ViewOptions(Mode: DiffMode.Unified), new HashSet<int>());
+            view.Show(document, unified, null);
+            marks.Set(unified);
+            Settle(window);
+            Assert.Equal(tints, marks.Marks.Select(mark => mark.Tint));
+        }
+    }
+
+    [AvaloniaFact]
     public void AWholeFileChangeFillsTheBar()
     {
         var (_, _, _, marks) = HostDiff("a\n", "b\n", new WindowHunk(1, 1, 1, 1, [HunkAction.Stage]));

@@ -55,7 +55,11 @@ internal sealed class RowChangeMarks : Control
         _ => throw new ArgumentOutOfRangeException(nameof(tint), tint, "Not a diff tint."),
     };
 
-    /// <summary>Takes the rows on show: each difference is marked over its rows, coloured as its kind. Walks the changed rows only.</summary>
+    /// <summary>
+    /// Takes the rows on show: each difference is marked over its rows, coloured as its kind, the same in either layout:
+    /// Changed when its rows are, or hold both removed and added lines (a change in one column), else theirs. Walks the
+    /// changed rows only.
+    /// </summary>
     public void Set(RowList rows)
     {
         ArgumentNullException.ThrowIfNull(rows);
@@ -63,13 +67,18 @@ internal sealed class RowChangeMarks : Control
         for (var difference = 0; difference < differences.Length; difference++)
         {
             var first = rows.FirstRowOfDifference(difference);
+            var kind = KindAt(rows, first);
             var end = first + 1;
             while (rows.DifferenceAt(end) == difference)
             {
+                if (KindAt(rows, end) != kind)
+                {
+                    kind = RowKind.Changed;
+                }
+
                 end++;
             }
 
-            var kind = rows.Rows[first] is DiffRow.Line line ? line.Kind : RowKind.Changed;
             differences[difference] = (first, end, DiffView.TintOf(kind) ?? RegionTint.Changed);
         }
 
@@ -78,6 +87,8 @@ internal sealed class RowChangeMarks : Control
         _laidOutFor = double.NaN;
         InvalidateVisual();
     }
+
+    private static RowKind KindAt(RowList rows, int row) => rows.Rows[row] is DiffRow.Line line ? line.Kind : RowKind.Changed;
 
     public override void Render(DrawingContext context)
     {
