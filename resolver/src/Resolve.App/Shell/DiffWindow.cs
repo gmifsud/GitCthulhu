@@ -7,6 +7,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.TextFormatting;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -417,10 +418,23 @@ public sealed class DiffWindow : Window
             (false, true) => show.LeftLabel,
             _ => $"{show.LeftLabel} → {show.RightLabel}",
         };
-        LeftHeader.Text = oneColumn ? $"{label}  {show.Path}" : $"{show.LeftLabel}  {show.Path}";
+        var leftLabel = oneColumn ? label : show.LeftLabel;
+        LeftHeader.Text = $"{leftLabel}  {show.Path}";
+        LeftHeader.TextTrimming = new LabelKeepingTrimming(leftLabel.Length + 2);
         RightHeader.Text = $"{show.RightLabel}  {show.Path}";
+        RightHeader.TextTrimming = new LabelKeepingTrimming(show.RightLabel.Length + 2);
         Grid.SetColumnSpan(LeftHeader, oneColumn ? 2 : 1);
         RightHeader.IsVisible = !oneColumn;
+    }
+
+    /// <summary>
+    /// A header too long for its pane keeps its first <paramref name="labelLength"/> characters (the side's label) and
+    /// the end of the path, the file's name, with an ellipsis for the folders between.
+    /// </summary>
+    private sealed class LabelKeepingTrimming(int labelLength) : TextTrimming
+    {
+        public override TextCollapsingProperties CreateCollapsingProperties(TextCollapsingCreateInfo createInfo) =>
+            new TextLeadingPrefixCharacterEllipsis("\u2026", labelLength, createInfo.Width, createInfo.TextRunProperties, createInfo.FlowDirection);
     }
 
     /// <summary>A toggle changed: the choice is the window's, applied to the diff on show (if any) and saved.</summary>

@@ -1045,6 +1045,28 @@ public sealed class DiffWindowTests
     }
 
     [AvaloniaFact]
+    public void ALongPathKeepsItsLabelAndFileNameInTheHeaders()
+    {
+        using var output = new StringWriter();
+        var path = string.Join('/', Enumerable.Repeat("a-very-long-folder-name", 20)) + "/Deep.cs";
+        var (window, input) = Showing(output, null, ShowLine(path: path));
+        using (input)
+        {
+            window.UpdateLayout();
+
+            // Folders go from the middle: the side's label and the file's name stay.
+            foreach (var (header, label) in new[] { (window.LeftHeader, "Index"), (window.RightHeader, "Working tree") })
+            {
+                var shown = Shown(header);
+                Assert.NotEqual(header.Text, shown);
+                Assert.StartsWith(label + "  ", shown, StringComparison.Ordinal);
+                Assert.EndsWith("/Deep.cs", shown, StringComparison.Ordinal);
+            }
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
     public void HeadersSitOverTheirSidesAndMarksRightOfTheView()
     {
         using var output = new StringWriter();
