@@ -255,12 +255,13 @@ pub(crate) fn show_for(
             (path.clone(), None, format!("{short}^"), short)
         }
     };
-    let listed = |patch_path: &str| window_file(session, place, patch_path);
-    let mut files: Vec<WindowFile> = session.patches.iter().map(|patch| listed(&patch.path)).collect();
+    let mut files: Vec<WindowFile> =
+        session.patches.iter().map(|patch| window_file(session, place, &patch.path, Some(patch))).collect();
     if files.is_empty() {
-        files.push(listed(&path));
+        files.push(window_file(session, place, &path, None));
     }
-    let shown = files.iter().find(|file| file.path == path).cloned().unwrap_or_else(|| listed(&path));
+    let shown =
+        files.iter().find(|file| file.path == path).cloned().unwrap_or_else(|| window_file(session, place, &path, None));
     let show = |left_text: Option<String>, right_text: Option<String>, hunks: Vec<WindowHunk>| ToWindow::Show {
         seq,
         repository: repository.to_string(),
@@ -299,8 +300,9 @@ pub(crate) fn show_for(
 /// `path` as the window lists it. A working-tree file (`place`) takes its status from git's
 /// status, except that a staged rename is sent as added with no old path: `file_patch` limits
 /// `diff --cached` to the new name, so its diff is against an empty `HEAD:<path>`. A file in a
-/// commit, stash or tag takes its patch's kind and old path.
-fn window_file(session: &WorktreeSession, place: Option<FileDisposition>, path: &str) -> WindowFile {
+/// commit, stash or tag takes its patch's kind and old path: `patch` when the caller has it in
+/// hand, else the session's patch for `path`.
+fn window_file(session: &WorktreeSession, place: Option<FileDisposition>, path: &str, patch: Option<&Patch>) -> WindowFile {
     let file = |status: FileStatus, old_path: Option<String>| WindowFile { path: path.to_string(), status, old_path };
     match place {
         Some(place) => {
@@ -313,7 +315,7 @@ fn window_file(session: &WorktreeSession, place: Option<FileDisposition>, path: 
                 (_, kind) => file(kind.into(), None),
             }
         }
-        None => match session.patches.iter().find(|patch| patch.path == path) {
+        None => match patch.or_else(|| session.patches.iter().find(|patch| patch.path == path)) {
             Some(patch) => file(patch.kind.into(), patch.old_path.clone()),
             None => file(FileStatus::Modified, None),
         },

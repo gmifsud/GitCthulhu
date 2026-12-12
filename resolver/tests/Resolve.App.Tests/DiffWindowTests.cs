@@ -134,6 +134,7 @@ public sealed class DiffWindowTests
             using (input)
             {
                 Assert.Equal((leftAbsent, rightAbsent), (window.Document!.LeftAbsent, window.Document.RightAbsent));
+                Assert.Null(window.Document.Note);   // an absent side leaves the hunk actions on
                 window.Close();
             }
         }

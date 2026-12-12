@@ -354,6 +354,36 @@ index 111..222 100644
     }
 
     #[test]
+    fn a_rename_with_changes_keeps_its_old_path_and_hunk() {
+        let text = "\
+diff --git a/old.txt b/new.txt
+similarity index 80%
+rename from old.txt
+rename to new.txt
+index 111..222 100644
+--- a/old.txt
++++ b/new.txt
+@@ -1,2 +1,2 @@
+ keep
+-before
++after
+";
+        let patches = parse_patches(text);
+        assert_eq!(patches.len(), 1);
+        let patch = &patches[0];
+        assert_eq!(patch.path, "new.txt");
+        assert_eq!(patch.kind, ChangeKind::Renamed);
+        assert_eq!(patch.old_path.as_deref(), Some("old.txt"));
+        assert_eq!(patch.hunks.len(), 1);
+        assert_eq!(patch.hunks[0].header, "@@ -1,2 +1,2 @@");
+        let kinds: Vec<_> = patch.hunks[0].lines.iter().map(|line| (line.kind, line.text.as_str())).collect();
+        assert_eq!(
+            kinds,
+            vec![(DiffLineKind::Context, "keep"), (DiffLineKind::Removed, "before"), (DiffLineKind::Added, "after")]
+        );
+    }
+
+    #[test]
     fn a_binary_file_has_no_hunks() {
         let text = "\
 diff --git a/pic.bin b/pic.bin
