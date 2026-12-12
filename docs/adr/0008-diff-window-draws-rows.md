@@ -1,6 +1,6 @@
 # ADR 0008: The diff window draws rows
 
-Status: Accepted (2026-12-11)
+Status: Accepted (2026-12-12)
 
 ## Context
 
@@ -10,7 +10,7 @@ Every change asked of the window fought that design. Resizing the sides had to k
 
 ## Decision
 
-Decided by grego on 2026-12-11.
+The approach was chosen by grego on 2026-12-11; the spec was approved on 2026-12-12.
 
 1. **The diff is a row list, built headless.** `Resolve.Core/Diff` turns the two texts and git's hunks into a `RowList`: line rows with an optional side each, fold rows, and a one- or two-column layout. It has no Avalonia or AvaloniaEdit type.
 2. **One control draws any row list.** `Resolve.App/Diff/DiffView` draws the rows it is given with `TextLayout`, only those in view (ADR 0007): numbers, tints, changed words, fillers, folds, selection and find marks.
