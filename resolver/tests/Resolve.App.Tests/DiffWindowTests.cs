@@ -5,6 +5,7 @@ using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -443,6 +444,60 @@ public sealed class DiffWindowTests
         Assert.Equal(DiffCommand.FontLarger, Keymap.ForDiff(Key.OemPlus, KeyModifiers.Meta, KeyStyle.Mac));
         Assert.Equal(DiffCommand.FontSmaller, Keymap.ForDiff(Key.OemMinus, KeyModifiers.Meta, KeyStyle.Mac));
         Assert.Null(Keymap.ForDiff(Key.OemPlus, KeyModifiers.Control, KeyStyle.Mac));
+
+        // Copy and select all: Ctrl+C and Ctrl+A, Cmd on macOS.
+        Assert.Equal(DiffCommand.Copy, Keymap.ForDiff(Key.C, KeyModifiers.Control, KeyStyle.Standard));
+        Assert.Equal(DiffCommand.SelectAll, Keymap.ForDiff(Key.A, KeyModifiers.Control, KeyStyle.Standard));
+        Assert.Equal(DiffCommand.Copy, Keymap.ForDiff(Key.C, KeyModifiers.Meta, KeyStyle.Mac));
+        Assert.Equal(DiffCommand.SelectAll, Keymap.ForDiff(Key.A, KeyModifiers.Meta, KeyStyle.Mac));
+        Assert.Null(Keymap.ForDiff(Key.C, KeyModifiers.Control, KeyStyle.Mac));
+        Assert.Null(Keymap.ForDiff(Key.C, KeyModifiers.None, KeyStyle.Standard));
+    }
+
+    /// <summary>The clipboard's text, waited for on the UI thread.</summary>
+    private static string? ClipboardText(Window window)
+    {
+        var read = window.Clipboard!.TryGetTextAsync();
+        Pump(() => read.IsCompleted);
+        return read.Result;
+    }
+
+    [AvaloniaFact]
+    public void CtrlCPutsTheTextOnTheClipboard()
+    {
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, ShowLine(left: "a\nb\nc\n", right: "a\nB\nc\n"));
+        using (input)
+        {
+            void Press(PhysicalKey key)
+            {
+                window.KeyPressQwerty(key, Keys.Command);
+                window.KeyReleaseQwerty(key, Keys.Command);
+                Dispatcher.UIThread.RunJobs();
+            }
+
+            var set = window.Clipboard!.SetTextAsync("before");
+            Pump(() => set.IsCompleted);
+
+            // Nothing selected: nothing copied.
+            Press(PhysicalKey.C);
+            Assert.Equal("before", ClipboardText(window));
+
+            // Select all takes the new side when the pointer has not been in the old one.
+            Press(PhysicalKey.A);
+            Assert.Equal(RowColumn.New, window.View!.Selection?.Side);
+            Press(PhysicalKey.C);
+            Assert.Equal("a\nB\nc", ClipboardText(window));
+
+            // After the pointer was in the old column, the old side.
+            var view = window.View!;
+            var old = view.TranslatePoint(view.PointAt(0, RowColumn.Old, 0), window)!.Value;
+            window.MouseMove(old);
+            Press(PhysicalKey.A);
+            Press(PhysicalKey.C);
+            Assert.Equal("a\nb\nc", ClipboardText(window));
+            window.Close();
+        }
     }
 
     private static string SettingsLine(int fontSize) => JsonSerializer.Serialize(new { Type = "settings", FontSize = fontSize }, Snake);

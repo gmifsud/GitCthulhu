@@ -39,6 +39,10 @@ public enum DiffCommand
     FontLarger,
     /// <summary>The text one point smaller.</summary>
     FontSmaller,
+    /// <summary>The selected text onto the clipboard.</summary>
+    Copy,
+    /// <summary>Every line of the side the pointer was last in.</summary>
+    SelectAll,
 }
 
 /// <summary>Which keyboard conventions the window follows.</summary>
@@ -88,7 +92,7 @@ public static class Keymap
 
     /// <summary>
     /// The diff window's command for a key under <paramref name="style"/>, with the same macOS reading as
-    /// <see cref="For(Key, KeyModifiers, KeyStyle)"/>: Alt+S is Cmd+Option+S there. Ctrl+F is AvaloniaEdit's own.
+    /// <see cref="For(Key, KeyModifiers, KeyStyle)"/>: Alt+S is Cmd+Option+S there, Ctrl+C is Cmd+C. Ctrl+F is AvaloniaEdit's own.
     /// </summary>
     public static DiffCommand? ForDiff(Key key, KeyModifiers modifiers, KeyStyle style)
     {
@@ -152,6 +156,8 @@ public static class Keymap
         (Key.D, KeyModifiers.Alt) => DiffCommand.Discard,
         (Key.OemPlus or Key.Add, KeyModifiers.Control) => DiffCommand.FontLarger,       // Ctrl+=, and the keypad's +
         (Key.OemMinus or Key.Subtract, KeyModifiers.Control) => DiffCommand.FontSmaller,
+        (Key.C, KeyModifiers.Control) => DiffCommand.Copy,
+        (Key.A, KeyModifiers.Control) => DiffCommand.SelectAll,
         _ => null,
     };
 }

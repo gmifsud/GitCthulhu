@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Layout;
 using Resolve.App.Shell;
 using Resolve.Core.Diff;
@@ -15,7 +16,8 @@ namespace Resolve.App.Diff;
 /// <see cref="ScrollViewer"/> as a logical scrollable. Unwrapped, every row has one height, so the visible rows are
 /// found by division; wrapped, a <see cref="HeightIndex"/> holds the row tops, one line's height for every row until it
 /// comes into view and is measured. Either way only visible rows are laid out (ADR 0007). There is no text caret: a
-/// current row moves with the keys.
+/// current row moves with the keys. The pointer selects text on one side (<see cref="Selection"/>), whose text comes
+/// from the document, never from layouts, so a selection of any size costs only its visible rows to draw.
 /// Each visible hunk's actions are buttons at the right of its first row, in a canvas over the rows.
 /// This file holds state, scrolling, input and the hunk buttons; <c>DiffView.Draw.cs</c> holds drawing.
 /// </summary>
@@ -29,6 +31,7 @@ public sealed partial class DiffView : Control, ILogicalScrollable
     public const double DefaultFontSize = 12, MinFontSize = 8, MaxFontSize = 24;
     private const double ButtonFontSize = 11;
     private const double StripRightMargin = 18;   // clear of the scroller's vertical scroll bar
+    private const double DragThreshold = 4;       // how far a press moves before it selects rather than clicks
 
     private static readonly DiffDocument NoDocument = DiffDocument.Create(null, null, []);
     private static Cursor? _splitCursor;
@@ -47,6 +50,11 @@ public sealed partial class DiffView : Control, ILogicalScrollable
     private Size _viewport;
     private Size _extent;
     private (double StartX, double StartSplit)? _drag;
+    private RowSelection? _selection;
+    // A press on a line row: where it was, the selection a drag from it makes (caret still at the anchor), and whether
+    // the pointer has moved past the threshold, or the press extended a selection, so that moves select.
+    private (Point Start, RowSelection From, bool Selecting)? _press;
+    private RowColumn _pointerSide = RowColumn.New;
     // With no background only its buttons take the pointer.
     private readonly Canvas _strip = new();
     private IReadOnlyList<WindowHunk> _hunkActions = [];
@@ -150,6 +158,15 @@ public sealed partial class DiffView : Control, ILogicalScrollable
             SetOffset(new Vector(_offset.X, TopOf(top)));
         }
     }
+
+    /// <summary>The selected text's place, or null for none. A new <see cref="Show"/> and a plain click clear it.</summary>
+    public RowSelection? Selection => _selection;
+
+    /// <summary>The selection's text, from the document's whole lines; empty for none.</summary>
+    public string SelectedText => _selection?.TextIn(_document, Rows) ?? string.Empty;
+
+    /// <summary>The text column the pointer was last in: the new one until it has been over the old.</summary>
+    public RowColumn PointerSide => _pointerSide;
 
     /// <summary>The current row, or -1 for none.</summary>
     public int CurrentRow => _currentRow;
@@ -258,6 +275,8 @@ public sealed partial class DiffView : Control, ILogicalScrollable
         }
 
         _shown = true;
+        _selection = null;
+        _press = null;
         _document = document;
         _colours = colours;
         Rows = rows;
@@ -291,6 +310,28 @@ public sealed partial class DiffView : Control, ILogicalScrollable
         {
             SetOffset(new Vector(_offset.X, top - (_viewport.Height / 3)));
         }
+    }
+
+    /// <summary>Selects every line of <paramref name="side"/> (in one column, every row's shown side).</summary>
+    public void SelectAll(RowColumn side)
+    {
+        var count = Rows.Rows.Count;
+        if (count == 0)
+        {
+            return;
+        }
+
+        // A column past the end of the last row's line means its end, whatever that row shows.
+        SetSelection(new RowSelection(SelectionSide(side), new RowPosition(0, 0), new RowPosition(count - 1, int.MaxValue)));
+    }
+
+    /// <summary>Puts <see cref="SelectedText"/> on the clipboard; with nothing selected, does nothing.</summary>
+    public Task CopyAsync()
+    {
+        var text = SelectedText;
+        return text.Length == 0 || TopLevel.GetTopLevel(this)?.Clipboard is not { } clipboard
+            ? Task.CompletedTask
+            : clipboard.SetTextAsync(text);
     }
 
     /// <summary>
@@ -368,15 +409,14 @@ public sealed partial class DiffView : Control, ILogicalScrollable
         var command = Keymap.Current == KeyStyle.Mac ? KeyModifiers.Meta : KeyModifiers.Control;
         var from = _currentRow >= 0 ? _currentRow : VisibleRows.From;
         var step = _currentRow >= 0 ? 1 : 0;
-        var page = Math.Max(1, (int)(_viewport.Height / RowHeight) - 1);
         int? target = e.KeyModifiers switch
         {
             KeyModifiers.None => e.Key switch
             {
                 Key.Up => from - step,
                 Key.Down => from + step,
-                Key.PageUp => from - page,
-                Key.PageDown => from + page,
+                Key.PageUp => PageFrom(from, forward: false),
+                Key.PageDown => PageFrom(from, forward: true),
                 _ => null,
             },
             _ when e.KeyModifiers == command => e.Key switch
@@ -434,13 +474,32 @@ public sealed partial class DiffView : Control, ILogicalScrollable
             return;
         }
 
-        MoveCurrent(row);
+        e.Handled = true;
         if (Rows.Rows[row] is DiffRow.Fold fold)
         {
+            SetSelection(null);
+            MoveCurrent(row);
             FoldActivated?.Invoke(fold.Key);
+            return;
         }
 
-        e.Handled = true;
+        var side = NotePointerSide(point);
+        if (e.ClickCount == 2)
+        {
+            SetSelection(WordAt(row, side, ColumnAt(point, row, side, under: true)));
+            MoveCurrent(row);
+            return;
+        }
+
+        // Shift extends the selection on its own side from its anchor; otherwise a press clears it and may start one.
+        var extend = _selection is not null && e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+        var origin = extend
+            ? _selection! with { Caret = _selection.Anchor }
+            : new RowSelection(SelectionSide(side), PositionAt(point, side), PositionAt(point, side));
+        SetSelection(extend ? origin with { Caret = PositionAt(point, origin.Side) } : null);
+        _press = (point, origin, extend);
+        e.Pointer.Capture(this);
+        MoveCurrent(row);
     }
 
     protected override void OnPointerMoved(PointerEventArgs e)
@@ -460,6 +519,20 @@ public sealed partial class DiffView : Control, ILogicalScrollable
             return;
         }
 
+        if (_press is var (start, origin, selecting))
+        {
+            if (!selecting && Math.Abs(point.X - start.X) < DragThreshold && Math.Abs(point.Y - start.Y) < DragThreshold)
+            {
+                return;
+            }
+
+            // In two columns the caret stays in the column the drag started in, wherever the pointer goes.
+            _press = (start, origin, true);
+            SetSelection(origin with { Caret = PositionAt(point, origin.Side) });
+            return;
+        }
+
+        NotePointerSide(point);
         Cursor = IsOnDivider(point) ? _splitCursor ??= new Cursor(StandardCursorType.SizeWestEast) : null;
     }
 
@@ -467,10 +540,11 @@ public sealed partial class DiffView : Control, ILogicalScrollable
     {
         ArgumentNullException.ThrowIfNull(e);
         base.OnPointerReleased(e);
-        if (_drag is not null)
+        if (_drag is not null || _press is not null)
         {
             e.Pointer.Capture(null);
             EndDrag();
+            _press = null;
         }
     }
 
@@ -478,6 +552,145 @@ public sealed partial class DiffView : Control, ILogicalScrollable
     {
         base.OnPointerCaptureLost(e);
         EndDrag();
+        _press = null;
+    }
+
+    /// <summary>The side a selection of <paramref name="side"/> names: in one column, nominally the new side.</summary>
+    private RowColumn SelectionSide(RowColumn side) => Rows.Layout == RowLayout.OneColumn ? RowColumn.New : side;
+
+    /// <summary>Notes the text column under the point (the divider's left is the old one) and returns it; in one column, the new one.</summary>
+    private RowColumn NotePointerSide(Point point)
+    {
+        if (Geometry().DividerCentre is double centre)
+        {
+            _pointerSide = point.X < centre ? RowColumn.Old : RowColumn.New;
+            return _pointerSide;
+        }
+
+        return RowColumn.New;
+    }
+
+    private void SetSelection(RowSelection? selection)
+    {
+        if (selection == _selection)
+        {
+            return;
+        }
+
+        _selection = selection;
+        InvalidateVisual();
+    }
+
+    /// <summary>
+    /// The place under the point in <paramref name="side"/>'s column: above the first row, the start; below the last,
+    /// the end of the last row; across a row, the column its layout hits (the column's edge when the point is beyond it).
+    /// </summary>
+    private RowPosition PositionAt(Point point, RowColumn side)
+    {
+        var count = Rows.Rows.Count;
+        var y = point.Y + _offset.Y;
+        if (count == 0 || y < 0)
+        {
+            return new RowPosition(0, 0);
+        }
+
+        if (y >= TopOf(count))
+        {
+            return new RowPosition(count - 1, int.MaxValue);
+        }
+
+        var row = Math.Clamp(RowAt(y), 0, count - 1);
+        return new RowPosition(row, ColumnAt(point, row, side, under: false));
+    }
+
+    /// <summary>The word, run of spaces or run of other characters at the column of the row's line in that column; null on an empty line, a filler or a fold.</summary>
+    private RowSelection? WordAt(int row, RowColumn side, int column)
+    {
+        if (Shown(row, side) is not { } shown || SourceLine(shown.Side, shown.Row.Line) is not { Length: > 0 } line)
+        {
+            return null;
+        }
+
+        static int KindOf(char c) => char.IsLetterOrDigit(c) || c == '_' ? 0 : char.IsWhiteSpace(c) ? 1 : 2;
+        var at = Math.Clamp(column, 0, line.Length - 1);
+        var kind = KindOf(line[at]);
+        var start = at;
+        while (start > 0 && KindOf(line[start - 1]) == kind)
+        {
+            start--;
+        }
+
+        var end = at + 1;
+        while (end < line.Length && KindOf(line[end]) == kind)
+        {
+            end++;
+        }
+
+        return new RowSelection(SelectionSide(side), new RowPosition(row, start), new RowPosition(row, end));
+    }
+
+    /// <summary>
+    /// The text side a row shows in <paramref name="side"/>'s column, and its line: in one column, the side the row
+    /// shows; null for a fold row or a filler.
+    /// </summary>
+    private (DiffSide Side, RowSide Row)? Shown(int row, RowColumn side)
+    {
+        if (row < 0 || row >= Rows.Rows.Count || Rows.Rows[row] is not DiffRow.Line line)
+        {
+            return null;
+        }
+
+        if (Rows.Layout == RowLayout.OneColumn)
+        {
+            return line.New is { } shown ? (DiffSide.New, shown) : line.Old is { } old ? (DiffSide.Old, old) : null;
+        }
+
+        var present = side == RowColumn.Old ? line.Old : line.New;
+        return present is { } rowSide ? (side == RowColumn.Old ? DiffSide.Old : DiffSide.New, rowSide) : null;
+    }
+
+    /// <summary>The 0-based line of that side's text; null when it has no such line.</summary>
+    private string? SourceLine(DiffSide side, int line)
+    {
+        var lines = side == DiffSide.Old ? _document.OldLines : _document.NewLines;
+        return line >= 0 && line < lines.Count ? lines[line] : null;
+    }
+
+    /// <summary>
+    /// The row a page away from <paramref name="from"/>. Unwrapped, a view's height of rows less one. Wrapped, the row at
+    /// a view's height below (above) the row's top, found in the height index after measuring the rows on the way:
+    /// at most a view's height of rows, as no row is shorter than one line. At least one row either way.
+    /// </summary>
+    private int PageFrom(int from, bool forward)
+    {
+        if (_heights is null)
+        {
+            var page = Math.Max(1, (int)(_viewport.Height / RowHeight) - 1);
+            return forward ? from + page : from - page;
+        }
+
+        var rows = (int)Math.Ceiling(_viewport.Height / RowHeight) + 1;
+        if (forward)
+        {
+            MeasureRows(from, from + rows);
+            return Math.Max(_heights.RowAt(_heights.TopOf(from) + _viewport.Height), from + 1);
+        }
+
+        MeasureRows(from - rows, from + 1);
+        var y = _heights.TopOf(from) - _viewport.Height;
+        if (y <= 0)
+        {
+            return 0;
+        }
+
+        // The first row starting within a view's height above.
+        var up = _heights.RowAt(y);
+        if (_heights.TopOf(up) < y)
+        {
+            up++;
+        }
+
+        return Math.Max(0, Math.Min(up, from - 1));
     }
 
     private void EndDrag()

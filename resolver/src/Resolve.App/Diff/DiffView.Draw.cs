@@ -69,6 +69,9 @@ public sealed partial class DiffView
     /// <summary>How many times the current row's outline has been drawn: once per frame showing it.</summary>
     internal int CurrentRowOutlinesDrawn { get; private set; }
 
+    /// <summary>How many selection bands have been drawn: only visible rows draw theirs.</summary>
+    internal int SelectionBandsDrawn { get; private set; }
+
     /// <summary>The tint of the row's side: its kind's, when the row is a line row with a line on that side; null otherwise.</summary>
     internal RegionTint? TintAt(int row, DiffSide side) =>
         SideOf(row, side) is not null ? TintOf(((DiffRow.Line)Rows.Rows[row]).Kind) : null;
@@ -275,8 +278,7 @@ public sealed partial class DiffView
 
         var text = LayoutOf(row, side, rowSide.Line, width);
         var layout = text.Layout;
-        var lineHeight = _wrap && layout.TextLines.Count > 0 ? layout.TextLines[0].Height : layout.Height;
-        var origin = new Point(x + TextPadding - _offset.X, y + ((RowHeight - lineHeight) / 2));
+        var origin = TextOrigin(layout, x, y);
         using (context.PushClip(new Rect(x, y, width, height)))
         {
             foreach (var word in rowSide.Words)
@@ -289,23 +291,141 @@ public sealed partial class DiffView
                     (start, end) = (columnOf[start], columnOf[end]);
                 }
 
-                if (end <= start)
-                {
-                    continue;
-                }
+                DrawBands(context, layout, origin, y, start, end, DiffPalette.ChangedWord);
+            }
 
-                foreach (var rect in layout.HitTestTextRange(start, end - start))
-                {
-                    // Unwrapped, a word's tint fills the row's height; wrapped, the height of its line.
-                    var band = _wrap
-                        ? new Rect(origin.X + rect.X, origin.Y + rect.Y, rect.Width, rect.Height)
-                        : new Rect(origin.X + rect.X, y, rect.Width, RowHeight);
-                    context.FillRectangle(DiffPalette.ChangedWord, band);
-                }
+            if (SelectedColumns(row, side) is var (from, to))
+            {
+                // Past the drawn source, the "…" too: it stands for the rest of the line.
+                SelectionBandsDrawn += DrawBands(context, layout, origin, y, DrawnColumn(text, from), DrawnColumn(text, to), DiffPalette.Selection);
             }
 
             layout.Draw(context, origin);
         }
+    }
+
+    /// <summary>
+    /// Fills the drawn characters <paramref name="start"/> to <paramref name="end"/>: unwrapped, to the row's height;
+    /// wrapped, to the height of each line they lie on. How many bands it filled.
+    /// </summary>
+    private int DrawBands(DrawingContext context, TextLayout layout, Point origin, double y, int start, int end, IBrush brush)
+    {
+        if (end <= start)
+        {
+            return 0;
+        }
+
+        var bands = 0;
+        foreach (var rect in layout.HitTestTextRange(start, end - start))
+        {
+            var band = _wrap
+                ? new Rect(origin.X + rect.X, origin.Y + rect.Y, rect.Width, rect.Height)
+                : new Rect(origin.X + rect.X, y, rect.Width, RowHeight);
+            context.FillRectangle(brush, band);
+            bands++;
+        }
+
+        return bands;
+    }
+
+    /// <summary>Where a side's text is drawn in a column at <paramref name="x"/> of a row at <paramref name="y"/> (both in view coordinates): its first line where an unwrapped one would sit.</summary>
+    private Point TextOrigin(TextLayout layout, double x, double y)
+    {
+        var lineHeight = _wrap && layout.TextLines.Count > 0 ? layout.TextLines[0].Height : layout.Height;
+        return new Point(x + TextPadding - _offset.X, y + ((RowHeight - lineHeight) / 2));
+    }
+
+    /// <summary>The source columns of the row's side that the selection covers, the end past the line meaning its end; null when it covers none.</summary>
+    private (int From, int To)? SelectedColumns(int row, DiffSide side)
+    {
+        if (_selection is not { IsEmpty: false } selection
+            || (Rows.Layout == RowLayout.TwoColumns && (selection.Side == RowColumn.Old) != (side == DiffSide.Old)))
+        {
+            return null;
+        }
+
+        var (start, end) = (selection.Start, selection.End);
+        if (row < start.Row || row > end.Row)
+        {
+            return null;
+        }
+
+        return (row == start.Row ? Math.Max(0, start.Column) : 0, row == end.Row ? end.Column : int.MaxValue);
+    }
+
+    /// <summary>The text column of <paramref name="side"/> in view coordinates: in one column, the one text column.</summary>
+    private (double X, double Width) TextColumn(Columns columns, RowColumn side) =>
+        Rows.Layout == RowLayout.TwoColumns && side == RowColumn.Old
+            ? (columns.OldTextX, columns.OldTextWidth)
+            : (columns.NewTextX, columns.NewTextWidth);
+
+    /// <summary>
+    /// The source column the point hits on the row's line in <paramref name="side"/>'s column, through its layout: the
+    /// caret position nearest the point, or with <paramref name="under"/> the character under it. 0 on a filler or a
+    /// fold row. Lays out that one row at most.
+    /// </summary>
+    private int ColumnAt(Point point, int row, RowColumn side, bool under)
+    {
+        var (x, width) = TextColumn(Geometry(), side);
+        if (Shown(row, side) is not { } shown || SourceLine(shown.Side, shown.Row.Line) is not { } line || width <= 0)
+        {
+            return 0;
+        }
+
+        var text = LayoutOf(row, shown.Side, shown.Row.Line, width);
+        var origin = TextOrigin(text.Layout, x, TopOf(row) - _offset.Y);
+        var hit = text.Layout.HitTestPoint(new Point(point.X - origin.X, point.Y - origin.Y));
+        return SourceColumn(text, under ? hit.CharacterHit.FirstCharacterIndex : hit.TextPosition, line.Length, under);
+    }
+
+    /// <summary>The point in view coordinates at the source <paramref name="column"/> of the row's line in <paramref name="side"/>'s column, half a pixel in, on its line's middle; for tests.</summary>
+    internal Point PointAt(int row, RowColumn side, int column)
+    {
+        var (x, width) = TextColumn(Geometry(), side);
+        var shown = Shown(row, side) ?? throw new ArgumentException("No line there.", nameof(row));
+        var text = LayoutOf(row, shown.Side, shown.Row.Line, width);
+        var origin = TextOrigin(text.Layout, x, TopOf(row) - _offset.Y);
+        var rect = text.Layout.HitTestTextPosition(DrawnColumn(text, column));
+        return new Point(origin.X + rect.X + 0.5, origin.Y + rect.Y + (rect.Height / 2));
+    }
+
+    /// <summary>Where a source column (up to the line's end; past it, the end) starts in the drawn text; past the drawn source, the drawn end.</summary>
+    private static int DrawnColumn(SideText text, int column)
+    {
+        if (column > text.SourceLength)
+        {
+            return text.Text.Length;
+        }
+
+        var source = Math.Max(0, column);
+        return text.ColumnOf?[source] ?? source;
+    }
+
+    /// <summary>
+    /// The source column of a drawn position: inside a tab, the nearer edge (or with <paramref name="under"/> the tab);
+    /// on or past the "…", the line's end, <paramref name="lineLength"/>.
+    /// </summary>
+    private static int SourceColumn(SideText text, int drawn, int lineLength, bool under)
+    {
+        if (text.ColumnOf is not { } columnOf)
+        {
+            return drawn <= text.SourceLength ? Math.Max(0, drawn) : lineLength;
+        }
+
+        if (drawn > columnOf[text.SourceLength])
+        {
+            return lineLength;
+        }
+
+        var index = Array.BinarySearch(columnOf, 0, text.SourceLength + 1, Math.Max(0, drawn));
+        if (index >= 0)
+        {
+            return index;
+        }
+
+        // Between two source characters' starts: inside a tab's spaces.
+        index = ~index;
+        return under || drawn - columnOf[index - 1] <= columnOf[index] - drawn ? index - 1 : index;
     }
 
     private void DrawNumber(DrawingContext context, double fieldX, int line, double y, bool bright)

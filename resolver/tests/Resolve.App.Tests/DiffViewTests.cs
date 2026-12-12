@@ -58,10 +58,10 @@ public class DiffViewTests
     private static Point RowPoint(Window window, DiffView view, int row, double x) =>
         view.TranslatePoint(new Point(x, (row * view.RowHeight) - view.Offset.Y + (view.RowHeight / 2)), window)!.Value;
 
-    private static void Click(Window window, Point point)
+    private static void Click(Window window, Point point, RawInputModifiers modifiers = RawInputModifiers.None)
     {
-        window.MouseDown(point, MouseButton.Left);
-        window.MouseUp(point, MouseButton.Left);
+        window.MouseDown(point, MouseButton.Left, modifiers);
+        window.MouseUp(point, MouseButton.Left, modifiers);
     }
 
     private static void Press(Window window, PhysicalKey key, RawInputModifiers modifiers = RawInputModifiers.None)
@@ -488,6 +488,183 @@ public class DiffViewTests
         Assert.Equal(row + 1, view.CurrentRow);
         Assert.True(view.TopOf(row + 1) >= view.Offset.Y);
         Assert.True(view.TopOf(row + 1) + Math.Min(view.HeightOf(row + 1), view.Viewport.Height) <= view.Offset.Y + view.Viewport.Height + 0.5);
+    }
+
+    [AvaloniaFact]
+    public void PageDownInAWrappedViewMovesAboutOneScreen()
+    {
+        // Every row wraps onto a few lines, shorter than the view.
+        var text = string.Concat(Enumerable.Range(0, 300).Select(line => $"{line} {LongLine(300)}\n"));
+        var (window, _, view) = Host(DiffDocument.Create(text, text, []), EqualRows(300));
+        view.Wrap = true;
+        Render(window, view);
+        view.Focus();
+        view.GoToRow(100);
+        Render(window, view);
+        Assert.InRange(view.HeightOf(100), view.RowHeight + 1, view.Viewport.Height / 2);
+
+        Press(window, PhysicalKey.PageDown);
+        Render(window, view);
+        var down = view.CurrentRow;
+        Assert.True(down > 101, $"PageDown went from 100 to {down}");
+        Assert.True(view.TopOf(down) - view.TopOf(100) <= view.Viewport.Height, $"PageDown went {view.TopOf(down) - view.TopOf(100)} px in a view {view.Viewport.Height} px tall");
+
+        Press(window, PhysicalKey.PageUp);
+        Render(window, view);
+        var up = view.CurrentRow;
+        Assert.True(up < down - 1, $"PageUp went from {down} to {up}");
+        Assert.True(view.TopOf(down) - view.TopOf(up) <= view.Viewport.Height, $"PageUp went {view.TopOf(down) - view.TopOf(up)} px in a view {view.Viewport.Height} px tall");
+    }
+
+    // ---- selection and copy ----
+
+    /// <summary>The window point at the source <paramref name="column"/> of the row's text in <paramref name="side"/>'s column.</summary>
+    private static Point TextPoint(Window window, DiffView view, int row, RowColumn side, int column) =>
+        view.TranslatePoint(view.PointAt(row, side, column), window)!.Value;
+
+    private static void Drag(Window window, Point from, Point to, RawInputModifiers modifiers = RawInputModifiers.None)
+    {
+        window.MouseDown(from, MouseButton.Left, modifiers);
+        window.MouseMove((from + to) / 2, modifiers);
+        window.MouseMove(to, modifiers);
+        window.MouseUp(to, MouseButton.Left, modifiers);
+    }
+
+    /// <summary>Old lines "old 1".. and new lines "new 1"..: a side's text shows which side it came from.</summary>
+    private static DiffDocument TwoTexts(int lines) =>
+        DiffDocument.Create(
+            string.Concat(Enumerable.Range(1, lines).Select(number => $"old {number}\n")),
+            string.Concat(Enumerable.Range(1, lines).Select(number => $"new {number}\n")),
+            []);
+
+    [AvaloniaFact]
+    public void DraggingSelectsOnOneSideOnly()
+    {
+        var (window, _, view) = Host(TwoTexts(20), EqualRows(20));
+        Render(window, view);
+        Assert.Null(view.Selection);
+
+        // From the old side's row 1, column 2, to well inside the new column on row 3: the caret stays on the old side.
+        var newColumn = RowPoint(window, view, 3, view.DividerCentre!.Value + 100);
+        Drag(window, TextPoint(window, view, 1, RowColumn.Old, 2), newColumn);
+
+        var selection = view.Selection;
+        Assert.NotNull(selection);
+        Assert.Equal(RowColumn.Old, selection.Side);
+        Assert.Equal(new RowPosition(1, 2), selection.Anchor);
+        Assert.Equal(new RowPosition(3, "old 4".Length), selection.Caret);
+        Assert.Equal("d 2\nold 3\nold 4", view.SelectedText);
+        Assert.Equal(1, view.CurrentRow);
+
+        // Shift+click extends it from the same anchor.
+        Click(window, TextPoint(window, view, 5, RowColumn.Old, 3), RawInputModifiers.Shift);
+        Assert.Equal(new RowSelection(RowColumn.Old, new RowPosition(1, 2), new RowPosition(5, 3)), view.Selection);
+        Assert.Equal("d 2\nold 3\nold 4\nold 5\nold", view.SelectedText);
+
+        // A drag on the new side selects there, backwards too.
+        Drag(window, TextPoint(window, view, 7, RowColumn.New, 3), TextPoint(window, view, 6, RowColumn.New, 1));
+        Assert.Equal(new RowSelection(RowColumn.New, new RowPosition(7, 3), new RowPosition(6, 1)), view.Selection);
+        Assert.Equal("ew 7\nnew", view.SelectedText);
+
+        // A click without a drag clears it and moves the current row.
+        Click(window, TextPoint(window, view, 9, RowColumn.New, 2));
+        Assert.Null(view.Selection);
+        Assert.Equal(string.Empty, view.SelectedText);
+        Assert.Equal(9, view.CurrentRow);
+
+        // So does another show.
+        Drag(window, TextPoint(window, view, 1, RowColumn.New, 0), TextPoint(window, view, 2, RowColumn.New, 0));
+        Assert.Equal("new 2\n", view.SelectedText);
+        view.Show(TwoTexts(20), EqualRows(20), null);
+        Assert.Null(view.Selection);
+    }
+
+    [AvaloniaFact]
+    public void ADragFromTheDividerOrAFoldSelectsNothing()
+    {
+        List<DiffRow> rows = [.. Enumerable.Range(0, 10).Select(line => (DiffRow)Equal(line, line))];
+        rows.Add(new DiffRow.Fold(new LineRange(10, 15), new LineRange(10, 15)));
+        rows.AddRange(Enumerable.Range(15, 5).Select(line => (DiffRow)Equal(line, line)));
+        var (window, _, view) = Host(TwoTexts(20), new RowList(RowLayout.TwoColumns, rows));
+        Render(window, view);
+
+        Drag(window, RowPoint(window, view, 2, view.DividerCentre!.Value), TextPoint(window, view, 4, RowColumn.New, 2));
+        Assert.Null(view.Selection);
+
+        Drag(window, RowPoint(window, view, 10, 100), TextPoint(window, view, 12, RowColumn.New, 2));
+        Assert.Null(view.Selection);
+    }
+
+    [AvaloniaFact]
+    public void DoubleClickSelectsAWord()
+    {
+        var document = DiffDocument.Create("alpha beta_2 gamma\n", "a\ttwo three\n", []);
+        var (window, _, view) = Host(document, EqualRows(1));
+        Render(window, view);
+
+        var beta = TextPoint(window, view, 0, RowColumn.Old, 8);
+        Click(window, beta);
+        Click(window, beta);
+
+        Assert.Equal(new RowSelection(RowColumn.Old, new RowPosition(0, 6), new RowPosition(0, 12)), view.Selection);
+        Assert.Equal("beta_2", view.SelectedText);
+
+        // After a tab drawn three columns wide, the word is found by its source column, not its drawn one.
+        Assert.Equal("a   two three", view.LaidOut(0, DiffSide.New)?.Text);
+        var two = TextPoint(window, view, 0, RowColumn.New, 3);
+        Click(window, two);
+        Click(window, two);
+        Assert.Equal(new RowSelection(RowColumn.New, new RowPosition(0, 2), new RowPosition(0, 5)), view.Selection);
+        Assert.Equal("two", view.SelectedText);
+    }
+
+    [AvaloniaFact]
+    public void CopyGivesTheWholeLongLine()
+    {
+        var line = new string('x', 1_000_000);
+        var text = $"{line}\nshort\n";
+        var (window, _, view) = Host(DiffDocument.Create(text, text, []), EqualRows(2));
+        Render(window, view);
+        Assert.Equal(DiffView.DrawnLineLimit + 1, view.LaidOut(0, DiffSide.New)?.Text.Length);
+
+        // Dragged to the start of the next row: the whole line, though only its start was drawn.
+        Drag(window, TextPoint(window, view, 0, RowColumn.New, 0), TextPoint(window, view, 1, RowColumn.New, 0));
+        Assert.Equal(line + "\n", view.SelectedText);
+
+        view.SelectAll(RowColumn.Old);
+        Assert.Equal(RowColumn.Old, view.Selection?.Side);
+        Assert.Equal(text[..^1], view.SelectedText);
+    }
+
+    [AvaloniaFact]
+    public void TheSelectionIsDrawnOnlyOnVisibleRows()
+    {
+        var (window, _, view) = Host(Document(50_000), EqualRows(50_000));
+        Render(window, view);
+        var before = view.LayoutsCreated;
+
+        view.SelectAll(RowColumn.New);
+        Render(window, view);
+
+        Assert.Equal(50_000, view.SelectedText.Split('\n').Length);
+        Assert.InRange(view.LayoutsCreated - before, 0, 2 * (view.VisibleRows.To - view.VisibleRows.From));
+        Assert.True(view.SelectionBandsDrawn > 0);
+    }
+
+    [AvaloniaFact]
+    public void UnifiedDragTakesEachRowsSide()
+    {
+        var left = "same\nold only\nsame 2\n";
+        var right = "same\nnew only\nsame 2\n";
+        var document = DiffDocument.Create(left, right, [new WindowHunk(2, 1, 2, 1, [])]);
+        var rows = RowBuilder.Build(document, new ViewOptions(Mode: DiffMode.Unified), new HashSet<int>());
+        Assert.Equal(RowLayout.OneColumn, rows.Layout);
+        var (window, _, view) = Host(document, rows);
+        Render(window, view);
+
+        Drag(window, TextPoint(window, view, 0, RowColumn.New, 0), TextPoint(window, view, rows.Rows.Count - 1, RowColumn.New, 6));
+
+        Assert.Equal("same\nold only\nnew only\nsame 2", view.SelectedText);
     }
 
     // ---- parity with the two-pane view: tints, words, numbers, hunk buttons, change marks ----

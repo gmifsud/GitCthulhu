@@ -766,6 +766,34 @@ public sealed class DiffWindow : Window
             case DiffCommand.FontSmaller:
                 ChangeFontSize(-1);
                 break;
+            case DiffCommand.Copy:
+                _ = CopyAsync();
+                break;
+            case DiffCommand.SelectAll:
+                if (View is { IsVisible: true } view)
+                {
+                    view.SelectAll(view.PointerSide);
+                }
+                break;
+        }
+    }
+
+    /// <summary>The view's selected text onto the clipboard; a clipboard that fails is diagnosed, and the window carries on.</summary>
+    private async Task CopyAsync()
+    {
+        if (View is not { IsVisible: true } view)
+        {
+            return;
+        }
+        try
+        {
+            await view.CopyAsync();
+        }
+#pragma warning disable CA1031 // Whatever the clipboard throws, nothing is lost: the text is still selected.
+        catch (Exception error)
+#pragma warning restore CA1031
+        {
+            _link.Diagnose($"The copy failed: {error.Message}");
         }
     }
 
