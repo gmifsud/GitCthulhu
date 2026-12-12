@@ -46,6 +46,8 @@ public sealed class DiffWindow : Window
     /// <summary>Counts the shown status down; disposed when it goes, and when the window closes.</summary>
     private ITimer? _statusTimer;
     private long _statusNumber;
+    /// <summary>The text size, kept here so a view made later takes it.</summary>
+    private double _fontSize = DiffView.DefaultFontSize;
     private bool _selecting;
     private bool _linkClosed;
     private bool _closed;
@@ -231,6 +233,9 @@ public sealed class DiffWindow : Window
             case ToWindow.Status status:
                 SetStatus(status.Text);
                 break;
+            case ToWindow.Settings settings:
+                SetFontSize(settings.FontSize);
+                break;
             case ToWindow.Close:
                 CloseFromLink();
                 break;
@@ -278,8 +283,9 @@ public sealed class DiffWindow : Window
     /// <summary>The view in a scroller, with the headers above it and the change marks right of it.</summary>
     private DiffView CreateView()
     {
-        var view = new DiffView();
+        var view = new DiffView { FontSize = _fontSize };
         view.HunkRequested += (hunk, action) => _ = RequestAsync(hunk, action);
+        view.FontSizeRequested += ChangeFontSize;
         // The extent, the viewport and the split all raise it: the left header stays as wide as the old side.
         view.ScrollInvalidated += (_, _) => PlaceHeaders();
         var scroller = new ScrollViewer { Content = view, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto };
@@ -297,6 +303,16 @@ public sealed class DiffWindow : Window
         Place(_pane, 1, 0);
         View = view;
         return view;
+    }
+
+    /// <summary>The size GitCthulhu holds, clamped; the view takes it whether or not a diff is on show.</summary>
+    private void SetFontSize(double size)
+    {
+        _fontSize = Math.Clamp(size, DiffView.MinFontSize, DiffView.MaxFontSize);
+        if (View is not null)
+        {
+            View.FontSize = _fontSize;
+        }
     }
 
     private void PlaceHeaders()
@@ -467,6 +483,17 @@ public sealed class DiffWindow : Window
         KeepKeysWorking();
     }
 
+    /// <summary>One point larger (+1) or smaller (-1), at once, within the limits; GitCthulhu is told only of a change.</summary>
+    private void ChangeFontSize(int delta)
+    {
+        var before = _fontSize;
+        SetFontSize(_fontSize + delta);
+        if (_fontSize != before && !_closed)
+        {
+            _link.Send(Protocol.SetFontSize((int)_fontSize));
+        }
+    }
+
     /// <summary>The confirmation, read as No if it fails: a dialog that cannot open must not discard, nor end the window.</summary>
     private async Task<bool> ConfirmAsync(string message)
     {
@@ -511,6 +538,12 @@ public sealed class DiffWindow : Window
                 break;
             case DiffCommand.Discard:
                 ActAtCurrentRow(HunkAction.Discard);
+                break;
+            case DiffCommand.FontLarger:
+                ChangeFontSize(1);
+                break;
+            case DiffCommand.FontSmaller:
+                ChangeFontSize(-1);
                 break;
         }
     }

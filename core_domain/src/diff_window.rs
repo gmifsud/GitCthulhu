@@ -85,6 +85,9 @@ pub enum ToWindow {
     },
     Placeholder { seq: u64, text: String },
     Status { seq: u64, text: String },
+    /// The user's choices for the window, sent after it starts and whenever one changes. It
+    /// carries no `seq`: it is about the window, not the diff on show.
+    Settings { font_size: u8 },
     Close,
 }
 
@@ -95,6 +98,8 @@ pub enum FromWindow {
     Hello { protocol: u32 },
     Request { seq: u64, hunk: usize, action: HunkAction },
     PickFile { seq: u64, path: String },
+    /// The user changed the text size in the window (it already shows `size`).
+    SetFontSize { size: u8 },
     Closed,
 }
 
@@ -182,6 +187,16 @@ mod tests {
         let parsed: FromWindow =
             serde_json::from_str(r#"{"type":"request","seq":4,"hunk":2,"action":"discard"}"#).expect("parses");
         assert_eq!(parsed, FromWindow::Request { seq: 4, hunk: 2, action: HunkAction::Discard });
+    }
+
+    #[test]
+    fn the_font_size_travels_both_ways() {
+        assert_eq!(
+            serde_json::to_string(&ToWindow::Settings { font_size: 14 }).expect("serialises"),
+            r#"{"type":"settings","font_size":14}"#
+        );
+        let parsed: FromWindow = serde_json::from_str(r#"{"type":"set_font_size","size":15}"#).expect("parses");
+        assert_eq!(parsed, FromWindow::SetFontSize { size: 15 });
     }
 
     #[test]

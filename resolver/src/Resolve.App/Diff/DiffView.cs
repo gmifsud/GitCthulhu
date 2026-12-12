@@ -24,7 +24,7 @@ public sealed partial class DiffView : Control, ILogicalScrollable
     internal const string StageLabel = "Stage hunk";
     internal const string UnstageLabel = "Unstage hunk";
     internal const string DiscardLabel = "Discard hunk";
-    private const double DefaultFontSize = 12, MinFontSize = 8, MaxFontSize = 24;
+    public const double DefaultFontSize = 12, MinFontSize = 8, MaxFontSize = 24;
     private const double ButtonFontSize = 11;
     private const double StripRightMargin = 18;   // clear of the scroller's vertical scroll bar
 
@@ -66,6 +66,9 @@ public sealed partial class DiffView : Control, ILogicalScrollable
 
     /// <summary>Raised with the hunk's index and the action when one of a hunk's buttons is pressed.</summary>
     public event Action<int, HunkAction>? HunkRequested;
+
+    /// <summary>The wheel turned with Ctrl (Cmd on macOS) held: +1 for a larger text, -1 for a smaller. The view does not scroll, nor change its own size.</summary>
+    public event Action<int>? FontSizeRequested;
 
     public event EventHandler? ScrollInvalidated;
 
@@ -317,6 +320,21 @@ public sealed partial class DiffView : Control, ILogicalScrollable
             MoveCurrent(Math.Clamp(row, 0, count - 1));
             e.Handled = true;
         }
+    }
+
+    protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
+    {
+        ArgumentNullException.ThrowIfNull(e);
+        base.OnPointerWheelChanged(e);
+        var command = Keymap.Current == KeyStyle.Mac ? KeyModifiers.Meta : KeyModifiers.Control;
+        if (e.Handled || e.KeyModifiers != command || e.Delta.Y == 0)
+        {
+            return;
+        }
+
+        // Handled, so the scroller does not scroll as well.
+        e.Handled = true;
+        FontSizeRequested?.Invoke(e.Delta.Y > 0 ? 1 : -1);
     }
 
     protected override void OnPointerPressed(PointerPressedEventArgs e)

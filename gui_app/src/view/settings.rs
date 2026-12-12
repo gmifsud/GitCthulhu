@@ -3,6 +3,9 @@ use crate::appearance::UI_FONTS;
 use crate::theme::DesignTokens;
 use core_domain::{AppSettings, GitBehaviour, PullMode, WorktreeTabRetention};
 
+/// The Appearance row for the Diff window's text size.
+const DIFF_WINDOW_TEXT_SIZE: &str = "Diff window text size";
+
 /// Wraps [`WorktreeTabRetention`] so the Settings pick list can show friendly labels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RetentionChoice(WorktreeTabRetention);
@@ -201,6 +204,9 @@ fn appearance_tab<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -
     let settings = &app.settings;
     let selected = UI_FONTS.iter().copied().find(|font| *font == settings.ui_font);
     let size = settings.ui_size.clamp(AppSettings::MIN_UI_SIZE, AppSettings::MAX_UI_SIZE);
+    let diff_size = settings
+        .diff_window_font_size
+        .clamp(AppSettings::MIN_DIFF_WINDOW_FONT_SIZE, AppSettings::MAX_DIFF_WINDOW_FONT_SIZE);
     form(vec![
         heading("Font", tokens, reading),
         pick_list(UI_FONTS, selected, |font| Message::UiFontChosen(font.to_string())).text_size(reading.size).width(Length::Fill).into(),
@@ -208,6 +214,18 @@ fn appearance_tab<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -
             heading("Size", tokens, reading),
             slider(AppSettings::MIN_UI_SIZE..=AppSettings::MAX_UI_SIZE, size, Message::UiSizeChosen),
             text(size.to_string()).font(reading.mono).size(reading.size).style(move |_| text::Style { color: Some(tokens.text_primary) }),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .into(),
+        row![
+            heading(DIFF_WINDOW_TEXT_SIZE, tokens, reading),
+            slider(
+                AppSettings::MIN_DIFF_WINDOW_FONT_SIZE..=AppSettings::MAX_DIFF_WINDOW_FONT_SIZE,
+                diff_size,
+                Message::DiffWindowFontSizeChosen
+            ),
+            text(diff_size.to_string()).font(reading.mono).size(reading.size).style(move |_| text::Style { color: Some(tokens.text_primary) }),
         ]
         .spacing(12)
         .align_y(Alignment::Center)

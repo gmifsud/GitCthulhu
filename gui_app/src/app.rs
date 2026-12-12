@@ -712,6 +712,8 @@ pub(crate) enum Message {
     SettingsSaved,
     UiFontChosen(String),
     UiSizeChosen(u8),
+    /// The Diff window's text size, chosen under Appearance.
+    DiffWindowFontSizeChosen(u8),
     /// The user picked a worktree tab retention mode in Settings.
     WorktreeRetentionChosen(WorktreeTabRetention),
     /// A choice under Settings → Git changed; the whole group as it now stands.
@@ -1774,6 +1776,7 @@ impl GitApp {
                 let outbox = spawn_writer(sender);
                 let stream = receiver_stream(receiver, Arc::clone(&outbox));
                 self.diff_window = DiffWindowState::on(outbox);
+                self.diff_window.send_settings(self.settings.diff_window_font_size);
                 // It starts empty: show it what is selected now.
                 Task::batch([Task::run(stream, Message::DiffWindowEvent), self.follow_selection()])
             }
@@ -1787,7 +1790,8 @@ impl GitApp {
         }
     }
 
-    /// What the window said: a hunk request, a file picked from its list, or its going away.
+    /// What the window said: a hunk request, a file picked from its list, a new text size, or its
+    /// going away.
     fn diff_window_event(&mut self, event: Option<Result<core_domain::FromWindow, DomainError>>) -> Task<Message> {
         use crate::diff_window::{stopped, DiffWindowState, IT_CLOSED};
         use core_domain::FromWindow;
@@ -1803,6 +1807,14 @@ impl GitApp {
                 self.update(Message::FocusDiffPath(path))
             }
             Some(Ok(FromWindow::PickFile { .. })) => Task::none(),
+            // The window shows `size` already: it is told only when it asked for more than it may have.
+            Some(Ok(FromWindow::SetFontSize { size })) => {
+                let saved = self.store_diff_window_font_size(size);
+                if self.settings.diff_window_font_size != size {
+                    self.diff_window.send_settings(self.settings.diff_window_font_size);
+                }
+                saved
+            }
             Some(Ok(FromWindow::Closed)) => self.diff_window_off(None),
             // `hello` was read by the launch; another is nothing to act on.
             Some(Ok(FromWindow::Hello { .. })) => Task::none(),
@@ -2270,6 +2282,17 @@ impl GitApp {
         self.settings.ui_font = font_family(font).to_string();
         self.settings.ui_size = font_size(size);
         self.apply_settings_to_sessions();
+        self.persist_settings(self.settings.clone())
+    }
+
+    /// Keep the Diff window's text size, clamped, and save it when it changed. Telling the
+    /// window is the caller's choice.
+    fn store_diff_window_font_size(&mut self, size: u8) -> Task<Message> {
+        let size = size.clamp(AppSettings::MIN_DIFF_WINDOW_FONT_SIZE, AppSettings::MAX_DIFF_WINDOW_FONT_SIZE);
+        if size == self.settings.diff_window_font_size {
+            return Task::none();
+        }
+        self.settings.diff_window_font_size = size;
         self.persist_settings(self.settings.clone())
     }
 
@@ -4132,6 +4155,11 @@ impl GitApp {
             Message::UiSizeChosen(size) => {
                 let font = self.settings.ui_font.clone();
                 self.store_appearance(&font, size)
+            }
+            Message::DiffWindowFontSizeChosen(size) => {
+                let saved = self.store_diff_window_font_size(size);
+                self.diff_window.send_settings(self.settings.diff_window_font_size);
+                saved
             }
             Message::WorktreeRetentionChosen(mode) => {
                 self.settings.worktree_tab_retention = mode;
@@ -14978,6 +15006,63 @@ mod diff_window_tests {
         assert!(matches!(app.diff_window, DiffWindowState::On { .. }));
         assert!(app.diff_window_toggle().on);
         assert!(!shows_the_diff_pane(&app));
+    }
+
+    // ---- The window's text size ----
+
+    #[test]
+    fn settings_are_sent_after_launch() {
+        let window = Arc::new(FakeDiffWindow::new(true));
+        let mut app = app_with(&window);
+        app.settings.diff_window_font_size = 15;
+        let _ = app.update(Message::ToggleDiffWindow);
+        finish_launch(&mut app);
+
+        let placeholder = ToWindow::Placeholder { seq: 1, text: crate::diff_window::PLACEHOLDER.into() };
+        let sent = sent_once(&window, &placeholder);
+        assert_eq!(sent, vec![ToWindow::Settings { font_size: 15 }, placeholder], "the size comes first");
+        assert!(matches!(app.diff_window, DiffWindowState::On { seq: 1, .. }), "settings take no number");
+    }
+
+    #[test]
+    fn changing_the_setting_sends_settings() {
+        let window = Arc::new(FakeDiffWindow::new(true));
+        let mut app = app_with(&window);
+        // Off: it is only saved.
+        let _ = app.update(Message::DiffWindowFontSizeChosen(10));
+        assert_eq!(app.settings.diff_window_font_size, 10);
+
+        let _ = app.update(Message::ToggleDiffWindow);
+        finish_launch(&mut app);
+        let _ = app.update(Message::DiffWindowFontSizeChosen(16));
+        assert_eq!(app.settings.diff_window_font_size, 16);
+        let sent = sent_once(&window, &ToWindow::Settings { font_size: 16 });
+        assert_eq!(sent.last(), Some(&ToWindow::Settings { font_size: 16 }));
+        assert_eq!(sent.first(), Some(&ToWindow::Settings { font_size: 10 }), "the saved size went at launch");
+        assert!(matches!(app.diff_window, DiffWindowState::On { seq: 1, .. }), "settings take no number");
+    }
+
+    #[test]
+    fn set_font_size_is_clamped_and_saved() {
+        let window = Arc::new(FakeDiffWindow::new(true));
+        let mut app = app_with(&window);
+        let _ = app.update(Message::ToggleDiffWindow);
+        finish_launch(&mut app);
+
+        let _ = app.update(Message::DiffWindowEvent(Some(Ok(core_domain::FromWindow::SetFontSize { size: 30 }))));
+        assert_eq!(app.settings.diff_window_font_size, AppSettings::MAX_DIFF_WINDOW_FONT_SIZE);
+        assert_eq!(AppSettings::MAX_DIFF_WINDOW_FONT_SIZE, 24);
+        // The window asked for more than it may have: it is told what it got.
+        let told = ToWindow::Settings { font_size: 24 };
+        assert!(sent_once(&window, &told).contains(&told));
+
+        // A size in range is saved and not echoed.
+        let _ = app.update(Message::DiffWindowEvent(Some(Ok(core_domain::FromWindow::SetFontSize { size: 13 }))));
+        assert_eq!(app.settings.diff_window_font_size, 13);
+        let _ = app.update(Message::ToggleDiffWindow);
+        let sent = sent_once(&window, &ToWindow::Close);
+        assert_eq!(sent.last(), Some(&ToWindow::Close));
+        assert!(!sent.contains(&ToWindow::Settings { font_size: 13 }), "{sent:?}");
     }
 
     // ---- Following the selection, and the window's requests ----

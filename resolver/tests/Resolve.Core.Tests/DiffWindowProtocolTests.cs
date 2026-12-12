@@ -88,6 +88,16 @@ public class DiffWindowProtocolTests
     }
 
     [Fact]
+    public void TheFontSizeTravelsBothWays()
+    {
+        // The exact lines the Rust side writes and reads.
+        var settings = Assert.IsType<ToWindow.Settings>(Protocol.Parse("{\"type\":\"settings\",\"font_size\":14}"));
+        Assert.Equal(14, settings.FontSize);
+        Assert.Equal("{\"type\":\"set_font_size\",\"size\":15}", Protocol.SetFontSize(15));
+        Assert.Throws<FormatException>(() => Protocol.Parse("{\"type\":\"settings\"}"));
+    }
+
+    [Fact]
     public void UnknownTypeIsNull()
     {
         Assert.Null(Protocol.Parse("{\"type\":\"surprise\",\"seq\":1}"));

@@ -155,6 +155,13 @@ impl DiffWindowState {
         }
     }
 
+    /// Tell the window its text size. Not about the diff on show, so `seq` stays.
+    pub(crate) fn send_settings(&self, font_size: u8) {
+        if let Self::On { outbox, .. } = self {
+            outbox.push(ToWindow::Settings { font_size });
+        }
+    }
+
     /// The number of the diff on show, what it is and what it was built from, while the window
     /// is on.
     pub(crate) fn current(&self) -> Option<(u64, Option<&ToWindow>, Option<&Basis>)> {
@@ -171,7 +178,7 @@ fn numbered(mut message: ToWindow, seq: u64) -> ToWindow {
         ToWindow::Show { seq: number, .. }
         | ToWindow::Placeholder { seq: number, .. }
         | ToWindow::Status { seq: number, .. } => *number = seq,
-        ToWindow::Close => {}
+        ToWindow::Settings { .. } | ToWindow::Close => {}
     }
     message
 }
@@ -398,7 +405,8 @@ pub(crate) fn release(launched: Launched) {
 }
 
 /// What waits to be written to the window. A newer `Show` or `Placeholder` replaces one still
-/// waiting, so a run of selections sends only the last; `Status` and `Close` keep their place.
+/// waiting, so a run of selections sends only the last; `Status`, `Settings` and `Close` keep
+/// their place.
 /// Nothing is queued after `Close`, or once the window cannot be written to.
 pub(crate) struct Outbox {
     queue: Mutex<Queue>,
@@ -430,7 +438,7 @@ impl Outbox {
                 queue.waiting.retain(|waiting| !matches!(waiting, ToWindow::Show { .. } | ToWindow::Placeholder { .. }));
             }
             ToWindow::Close => queue.closed = true,
-            ToWindow::Status { .. } => {}
+            ToWindow::Status { .. } | ToWindow::Settings { .. } => {}
         }
         queue.waiting.push_back(message);
         drop(queue);
@@ -557,6 +565,20 @@ mod tests {
         outbox.push(ToWindow::Close);
         write(&outbox, sender);
         assert_eq!(*window.sent.lock().expect("unpoisoned"), vec![placeholder, ToWindow::Close]);
+    }
+
+    #[test]
+    fn settings_neither_drop_nor_are_dropped_by_a_show() {
+        let window = FakeDiffWindow::new(true);
+        let (sender, _receiver) = window.launch().expect("launches");
+        let outbox = Outbox::new();
+        let settings = ToWindow::Settings { font_size: 15 };
+        outbox.push(show(1));
+        outbox.push(settings.clone());
+        outbox.push(show(2));
+        outbox.push(ToWindow::Close);
+        write(&outbox, sender);
+        assert_eq!(*window.sent.lock().expect("unpoisoned"), vec![settings, show(2), ToWindow::Close]);
     }
 
     #[test]

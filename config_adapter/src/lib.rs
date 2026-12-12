@@ -58,6 +58,13 @@ struct AppSettingsDto {
     /// the app did before.
     #[serde(default)]
     pub git: GitBehaviour,
+    /// Absent in settings written before the Diff window's text size could be chosen.
+    #[serde(default = "default_diff_window_font_size")]
+    pub diff_window_font_size: u8,
+}
+
+fn default_diff_window_font_size() -> u8 {
+    AppSettings::DEFAULT_DIFF_WINDOW_FONT_SIZE
 }
 
 fn default_repositories_pinned() -> bool {
@@ -105,6 +112,7 @@ impl Default for AppSettingsDto {
             inspector_open: default_inspector_open(),
             history_columns: HistoryColumnWidths::default(),
             git: GitBehaviour::default(),
+            diff_window_font_size: default_diff_window_font_size(),
         }
     }
 }
@@ -130,6 +138,7 @@ impl From<AppSettingsDto> for AppSettings {
             inspector_open: dto.inspector_open,
             history_columns: dto.history_columns,
             git: dto.git,
+            diff_window_font_size: dto.diff_window_font_size,
         }
     }
 }
@@ -155,6 +164,7 @@ impl From<&AppSettings> for AppSettingsDto {
             inspector_open: domain.inspector_open,
             history_columns: domain.history_columns,
             git: domain.git,
+            diff_window_font_size: domain.diff_window_font_size,
         }
     }
 }
@@ -308,6 +318,24 @@ mod tests {
             assert!(settings.inspector_open, "and the Inspector");
             assert_eq!(settings.window_layout, WindowLayout::default());
             assert_eq!(settings.git, GitBehaviour::default(), "an old file runs git as before");
+        });
+    }
+
+    #[test]
+    fn an_old_settings_file_gets_the_default() {
+        with_store("diff_font", |store| {
+            let path = store.path().expect("config path");
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("config dir");
+            }
+            std::fs::write(&path, "theme = \"DeepFocus\"\nrepository_shortcuts = []\n").expect("write old settings");
+            let mut settings = store.load_settings().expect("load old settings");
+            assert_eq!(settings.diff_window_font_size, AppSettings::DEFAULT_DIFF_WINDOW_FONT_SIZE);
+            assert_eq!(AppSettings::DEFAULT_DIFF_WINDOW_FONT_SIZE, 12);
+
+            settings.diff_window_font_size = 17;
+            store.save_settings(&settings).expect("save");
+            assert_eq!(store.load_settings().expect("reload"), settings);
         });
     }
 

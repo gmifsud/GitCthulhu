@@ -35,6 +35,10 @@ public enum DiffCommand
     /// <summary>Stage or unstage the hunk at the caret, whichever it offers.</summary>
     StageOrUnstage,
     Discard,
+    /// <summary>The text one point larger.</summary>
+    FontLarger,
+    /// <summary>The text one point smaller.</summary>
+    FontSmaller,
 }
 
 /// <summary>Which keyboard conventions the window follows.</summary>
@@ -146,6 +150,8 @@ public static class Keymap
         (Key.F8, KeyModifiers.Shift) => DiffCommand.PreviousFile,
         (Key.S, KeyModifiers.Alt) => DiffCommand.StageOrUnstage,
         (Key.D, KeyModifiers.Alt) => DiffCommand.Discard,
+        (Key.OemPlus or Key.Add, KeyModifiers.Control) => DiffCommand.FontLarger,       // Ctrl+=, and the keypad's +
+        (Key.OemMinus or Key.Subtract, KeyModifiers.Control) => DiffCommand.FontSmaller,
         _ => null,
     };
 }

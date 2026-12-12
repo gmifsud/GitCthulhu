@@ -406,6 +406,122 @@ public sealed class DiffWindowTests
         Assert.Equal(DiffCommand.Discard, Keymap.ForDiff(Key.D, KeyModifiers.Meta | KeyModifiers.Alt, KeyStyle.Mac));
         Assert.Null(Keymap.ForDiff(Key.S, KeyModifiers.Alt, KeyStyle.Mac));
         Assert.Equal(DiffCommand.PreviousHunk, Keymap.ForDiff(Key.F7, KeyModifiers.Shift, KeyStyle.Mac));
+
+        // The text size: Ctrl+= and Ctrl+-, the keypad's + and - too; Cmd on macOS, where Ctrl alone is no command.
+        Assert.Equal(DiffCommand.FontLarger, Keymap.ForDiff(Key.OemPlus, KeyModifiers.Control, KeyStyle.Standard));
+        Assert.Equal(DiffCommand.FontLarger, Keymap.ForDiff(Key.Add, KeyModifiers.Control, KeyStyle.Standard));
+        Assert.Equal(DiffCommand.FontSmaller, Keymap.ForDiff(Key.OemMinus, KeyModifiers.Control, KeyStyle.Standard));
+        Assert.Equal(DiffCommand.FontSmaller, Keymap.ForDiff(Key.Subtract, KeyModifiers.Control, KeyStyle.Standard));
+        Assert.Null(Keymap.ForDiff(Key.OemPlus, KeyModifiers.None, KeyStyle.Standard));
+        Assert.Equal(DiffCommand.FontLarger, Keymap.ForDiff(Key.OemPlus, KeyModifiers.Meta, KeyStyle.Mac));
+        Assert.Equal(DiffCommand.FontSmaller, Keymap.ForDiff(Key.OemMinus, KeyModifiers.Meta, KeyStyle.Mac));
+        Assert.Null(Keymap.ForDiff(Key.OemPlus, KeyModifiers.Control, KeyStyle.Mac));
+    }
+
+    private static string SettingsLine(int fontSize) => JsonSerializer.Serialize(new { Type = "settings", FontSize = fontSize }, Snake);
+
+    /// <summary>A show of <paramref name="count"/> lines, the second changed: long enough to scroll.</summary>
+    private static string LongShow(int count = 400)
+    {
+        var left = string.Concat(Enumerable.Range(1, count).Select(number => $"line {number}\n"));
+        return ShowLine(left: left, right: left.Replace("line 2\n", "LINE 2\n", StringComparison.Ordinal));
+    }
+
+    [AvaloniaFact]
+    public void SettingsSetTheViewFontSize()
+    {
+        using var output = new StringWriter();
+        // Before any diff: the view made later takes the size.
+        var (window, input) = Showing(output, null, SettingsLine(16), ShowLine());
+        using (input)
+        {
+            Assert.Equal(16, window.View!.FontSize);
+
+            input.Feed(SettingsLine(18));
+            Pump(() => window.View.FontSize == 18);
+
+            // A placeholder on show: the hidden view still takes it.
+            input.Feed(JsonSerializer.Serialize(new { Type = "placeholder", Seq = 8, Text = "Pick one." }, Snake));
+            input.Feed(SettingsLine(10));
+            Pump(() => window.View.FontSize == 10);
+
+            Assert.Equal(string.Empty, output.ToString());   // GitCthulhu's own size is not sent back
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void CtrlWheelChangesTheFontAndTellsGitCthulhu()
+    {
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, LongShow());
+        using (input)
+        {
+            var view = window.View!;
+            var scroller = (ScrollViewer)view.Parent!;
+            var over = view.TranslatePoint(new Point(100, 100), window)!.Value;
+
+            window.MouseWheel(over, new Vector(0, 1), Keys.Command);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(13, view.FontSize);
+            Assert.Equal(0, scroller.Offset.Y);                   // it zooms and does not scroll
+            window.MouseWheel(over, new Vector(0, -1), Keys.Command);
+            window.MouseWheel(over, new Vector(0, -1), Keys.Command);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(11, view.FontSize);
+            Assert.Equal(
+                "{\"type\":\"set_font_size\",\"size\":13}\n{\"type\":\"set_font_size\",\"size\":12}\n{\"type\":\"set_font_size\",\"size\":11}\n",
+                output.ToString());
+
+            // Without the modifier the wheel scrolls, as before.
+            window.MouseWheel(over, new Vector(0, -1));
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(scroller.Offset.Y > 0);
+            Assert.Equal(11, view.FontSize);
+
+            // The keys do the same.
+            window.KeyPressQwerty(PhysicalKey.Equal, Keys.Command);
+            window.KeyReleaseQwerty(PhysicalKey.Equal, Keys.Command);
+            Assert.Equal(12, view.FontSize);
+            Assert.EndsWith("{\"type\":\"set_font_size\",\"size\":12}\n", output.ToString(), StringComparison.Ordinal);
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void TheFontStopsAtItsLimits()
+    {
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, SettingsLine(24), LongShow());
+        using (input)
+        {
+            var view = window.View!;
+            var over = view.TranslatePoint(new Point(100, 100), window)!.Value;
+            void Press(PhysicalKey key)
+            {
+                window.KeyPressQwerty(key, Keys.Command);
+                window.KeyReleaseQwerty(key, Keys.Command);
+            }
+
+            Press(PhysicalKey.Equal);
+            window.MouseWheel(over, new Vector(0, 1), Keys.Command);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(24, view.FontSize);
+            Assert.Equal(string.Empty, output.ToString());        // nothing changed, nothing to tell
+
+            input.Feed(SettingsLine(8));
+            Pump(() => view.FontSize == 8);
+            Press(PhysicalKey.Minus);
+            window.MouseWheel(over, new Vector(0, -1), Keys.Command);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(8, view.FontSize);
+            Assert.Equal(string.Empty, output.ToString());
+
+            Press(PhysicalKey.Equal);
+            Assert.Equal(9, view.FontSize);
+            Assert.Equal("{\"type\":\"set_font_size\",\"size\":9}\n", output.ToString());
+            window.Close();
+        }
     }
 
     [AvaloniaFact]

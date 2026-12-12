@@ -58,6 +58,7 @@ pub fn merge_window_settings(stored: &mut AppSettings, incoming: AppSettings) {
     stored.window_layout = incoming.window_layout;
     stored.window_placement = incoming.window_placement;
     stored.git = incoming.git;
+    stored.diff_window_font_size = incoming.diff_window_font_size;
 }
 
 #[cfg(test)]
@@ -129,6 +130,7 @@ mod tests {
             inspector_open: true,
             history_columns: Default::default(),
             git: Default::default(),
+            diff_window_font_size: AppSettings::DEFAULT_DIFF_WINDOW_FONT_SIZE,
         }
     }
 
@@ -152,6 +154,7 @@ mod tests {
         incoming.git.pull_mode = core_domain::PullMode::Rebase;
         incoming.git.auto_fetch_minutes = 5;
         incoming.git.push_rewritten_without_asking = true;
+        incoming.diff_window_font_size = 20;
 
         merge_window_settings(&mut stored, incoming);
 
@@ -169,6 +172,7 @@ mod tests {
         assert_eq!(stored.git.pull_mode, core_domain::PullMode::Rebase, "Settings → Git is kept");
         assert_eq!(stored.git.auto_fetch_minutes, 5);
         assert!(stored.git.push_rewritten_without_asking);
+        assert_eq!(stored.diff_window_font_size, 20, "the diff window's text size is kept");
         assert_eq!(stored.recent_repositories, vec![r"D:\last".to_string()]);
     }
 

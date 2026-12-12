@@ -60,6 +60,9 @@ public abstract record ToWindow
 
     public sealed record Status(long Seq, string Text) : ToWindow;
 
+    /// <summary>The user's choices for the window, sent after it starts and whenever one changes; no <c>seq</c>, as it is not about the diff on show.</summary>
+    public sealed record Settings(int FontSize) : ToWindow;
+
     public sealed record Close : ToWindow;
 }
 
@@ -103,6 +106,7 @@ public static class Protocol
                 "show" => CheckedShow(root.Deserialize<ToWindow.Show>(Options)),
                 "placeholder" => root.Deserialize<ToWindow.Placeholder>(Options),
                 "status" => root.Deserialize<ToWindow.Status>(Options),
+                "settings" => root.Deserialize<ToWindow.Settings>(Options),
                 "close" => new ToWindow.Close(),
                 _ => null,
             };
@@ -137,6 +141,9 @@ public static class Protocol
 
     public static string Closed() => JsonSerializer.Serialize(new ClosedLine("closed"), Options);
 
+    /// <summary>The user changed the text size in the window, which already shows <paramref name="size"/>.</summary>
+    public static string SetFontSize(int size) => JsonSerializer.Serialize(new SetFontSizeLine("set_font_size", size), Options);
+
     /// <summary>
     /// The aligned blocks of a diff: per hunk, its line range on the left (<c>Side</c>) and on the right (<c>Result</c>),
     /// 0-based and half-open. A count of 0 puts the hunk after line <c>start</c>, so the range is empty there.
@@ -157,4 +164,6 @@ public static class Protocol
     private sealed record PickFileLine(string Type, long Seq, string Path);
 
     private sealed record ClosedLine(string Type);
+
+    private sealed record SetFontSizeLine(string Type, int Size);
 }

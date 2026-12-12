@@ -557,6 +557,10 @@ pub struct AppSettings {
     pub history_columns: HistoryColumnWidths,
     /// Pull mode, merge, fetch and push choices under Settings → Git.
     pub git: GitBehaviour,
+    /// The Diff window's text size, clamped to
+    /// [`Self::MIN_DIFF_WINDOW_FONT_SIZE`]..=[`Self::MAX_DIFF_WINDOW_FONT_SIZE`]. Under Appearance,
+    /// and changed in the window itself.
+    pub diff_window_font_size: u8,
 }
 
 impl AppSettings {
@@ -564,6 +568,9 @@ impl AppSettings {
     pub const DEFAULT_UI_SIZE: u8 = 14;
     pub const MIN_UI_SIZE: u8 = 12;
     pub const MAX_UI_SIZE: u8 = 18;
+    pub const DEFAULT_DIFF_WINDOW_FONT_SIZE: u8 = 12;
+    pub const MIN_DIFF_WINDOW_FONT_SIZE: u8 = 8;
+    pub const MAX_DIFF_WINDOW_FONT_SIZE: u8 = 24;
     pub const DEFAULT_AGENT_MODEL: &'static str = "kilo-auto/free";
 
     /// Add `path` to the end of [`Self::recent_repositories`] unless the folder is already
@@ -735,6 +742,7 @@ impl Default for AppSettings {
             inspector_open: true,
             history_columns: HistoryColumnWidths::default(),
             git: GitBehaviour::default(),
+            diff_window_font_size: Self::DEFAULT_DIFF_WINDOW_FONT_SIZE,
         }
     }
 }
