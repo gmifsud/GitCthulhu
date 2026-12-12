@@ -9,6 +9,7 @@ using AvaloniaEdit.Document;
 using AvaloniaEdit.Highlighting;
 using AvaloniaEdit.Rendering;
 using AvaloniaEdit.Search;
+using Resolve.App.Diff;
 using Resolve.Core.DiffWindow;
 using Resolve.Core.Resolution;
 
@@ -20,9 +21,6 @@ namespace Resolve.App.Editor;
 /// </summary>
 public sealed class AvaloniaEditSurface : IEditorSurface
 {
-    /// <summary>Highlighting definitions are shared singletons: each is retuned to the diff palette once, ever.</summary>
-    private static readonly HashSet<IHighlightingDefinition> Retuned = [];
-
     private readonly TextEditor _editor;
     private readonly string _newLine;
     private readonly RegionBackground _background = new();
@@ -111,80 +109,8 @@ public sealed class AvaloniaEditSurface : IEditorSurface
         ArgumentNullException.ThrowIfNull(path);
         _editor.Background = DiffPalette.EditorBackground;
         _editor.Foreground = DiffPalette.Text;
-        var definition = HighlightingFor(Path.GetExtension(path));
-        _editor.SyntaxHighlighting = definition is not null && Retune(definition) ? definition : null;
-    }
-
-    private static IHighlightingDefinition? HighlightingFor(string extension) => extension.ToUpperInvariant() switch
-    {
-        "" => null,
-        ".TS" or ".TSX" or ".JSX" or ".MJS" or ".CJS" => HighlightingManager.Instance.GetDefinition("JavaScript"),
-        // "MarkDownWithFontSize" claims .md too, and wins the lookup by extension.
-        ".MD" => HighlightingManager.Instance.GetDefinition("MarkDown"),
-        _ => HighlightingManager.Instance.GetDefinitionByExtension(extension),
-    };
-
-    /// <summary>
-    /// Recolours every colour the definition can paint with (its named colours, and every colour its rule sets reach,
-    /// embedded languages' included) for the dark background: the palette's colour where its name has one, otherwise
-    /// the text colour; never a background, and never bold (JetBrains uses none). Style stays. False when the definition cannot load:
-    /// AvaloniaEdit 12.0.0's own TeX definition has no main rule set.
-    /// </summary>
-    private static bool Retune(IHighlightingDefinition definition)
-    {
-        lock (Retuned)
-        {
-            if (Retuned.Contains(definition))
-            {
-                return true;
-            }
-            List<HighlightingColor> colours;
-            try
-            {
-                colours = ColoursOf(definition);
-            }
-            catch (HighlightingDefinitionInvalidException)
-            {
-                return false;
-            }
-            foreach (var colour in colours)
-            {
-                colour.Foreground = DiffPalette.SyntaxColourFor(colour.Name) is { } syntax ? new SimpleHighlightingBrush(syntax) : null;
-                colour.Background = null;
-                colour.FontWeight = null;
-            }
-            Retuned.Add(definition);
-            return true;
-        }
-    }
-
-    /// <summary>The named colours, then every colour the rule sets reach; each rule set is walked once.</summary>
-    private static List<HighlightingColor> ColoursOf(IHighlightingDefinition definition)
-    {
-        var colours = new List<HighlightingColor>(definition.NamedHighlightingColors);
-        var seen = new HashSet<HighlightingRuleSet>(ReferenceEqualityComparer.Instance);
-        var pending = new Stack<HighlightingRuleSet>();
-        pending.Push(definition.MainRuleSet);
-        while (pending.TryPop(out var ruleSet))
-        {
-            if (ruleSet is null || !seen.Add(ruleSet))
-            {
-                continue;
-            }
-            foreach (var rule in ruleSet.Rules)
-            {
-                colours.Add(rule.Color);
-            }
-            foreach (var span in ruleSet.Spans)
-            {
-                colours.Add(span.SpanColor);
-                colours.Add(span.StartColor);
-                colours.Add(span.EndColor);
-                pending.Push(span.RuleSet);
-            }
-        }
-        colours.RemoveAll(colour => colour is null);
-        return colours;
+        var definition = RowHighlighter.DefinitionFor(Path.GetExtension(path));
+        _editor.SyntaxHighlighting = definition is not null && RowHighlighter.Retune(definition) ? definition : null;
     }
 
     /// <summary>Gives keyboard focus to the text area (the TextEditor itself is not focusable).</summary>
