@@ -1,3 +1,4 @@
+using Avalonia.Media;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -33,7 +34,7 @@ public sealed partial class DiffView : Control, ILogicalScrollable
     private const string DiscardGlyph = "\u21BA";
     private const char StageKey = 'S';
     private const char DiscardKey = 'D';
-    public const double DefaultFontSize = 12, MinFontSize = 8, MaxFontSize = 24;
+    public const double DefaultFontSize = 12, MinFontSize = 6, MaxFontSize = 24;
     private const double ButtonGap = 2;           // between the hunk buttons, and either side of their strip
     private const double DragThreshold = 4;       // how far a press moves before it selects rather than clicks
     private const double WheelSlack = 1e-9;       // ten deltas of 0.1 add up to a hair under 1
@@ -45,6 +46,8 @@ public sealed partial class DiffView : Control, ILogicalScrollable
     private IRowColours? _colours;
     private bool _shown;
     private double _fontSize = DefaultFontSize;
+    private string? _textFont;
+    private Typeface _typeface = TypefaceFor(null);
     private double _split = 0.5;
     private bool _wrap;
     // The row tops while wrapping, null otherwise; and the rows measured taller than one line, which a new width resets.
@@ -109,16 +112,42 @@ public sealed partial class DiffView : Control, ILogicalScrollable
                 return;
             }
 
-            var top = VisibleRows.From;
-            _fontSize = size;
-            ClearLayouts();
-            UpdateMetrics();
-            // The buttons are as big as a row: those in view are made again at the new size.
-            ClearHunkButtons();
-            EstimateHeights();
-            UpdateExtent();
-            SetOffset(new Vector(_offset.X, TopOf(top)));
+            Reset(() => _fontSize = size);
         }
+    }
+
+    /// <summary>The installed font of the text and the numbers, before the window's own; null for the window's own alone.</summary>
+    public string? TextFont
+    {
+        get => _textFont;
+        set
+        {
+            var font = string.IsNullOrWhiteSpace(value) ? null : value;
+            if (font == _textFont)
+            {
+                return;
+            }
+
+            Reset(() =>
+            {
+                _textFont = font;
+                _typeface = TypefaceFor(font);
+            });
+        }
+    }
+
+    /// <summary>Takes a new size or font and lays everything out again, keeping the top row on top.</summary>
+    private void Reset(Action change)
+    {
+        var top = VisibleRows.From;
+        change();
+        ClearLayouts();
+        UpdateMetrics();
+        // The buttons are as big as a row: those in view are made again at the new size.
+        ClearHunkButtons();
+        EstimateHeights();
+        UpdateExtent();
+        SetOffset(new Vector(_offset.X, TopOf(top)));
     }
 
     /// <summary>The old side's share of the text width in <see cref="RowLayout.TwoColumns"/>, clamped to <see cref="MinSplit"/>..<see cref="MaxSplit"/>.</summary>

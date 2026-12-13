@@ -302,7 +302,7 @@ fn files_head<'a>(tokens: DesignTokens, reading: Reading) -> Element<'a, Message
         row![
             text(title)
                 .font(reading.font)
-                .size((reading.size - 2.0).max(11.0))
+                .size(crate::appearance::step_down(reading.size, 2.0, 11.0))
                 .style(move |_| text::Style {
                     color: Some(tokens.text_muted),
                 }),

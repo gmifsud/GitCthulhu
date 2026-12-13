@@ -402,7 +402,7 @@ fn worktree_row<'a>(
     let branch = if entry.branch.is_empty() { DETACHED.to_string() } else { entry.branch.clone() };
     let (ahead, behind) = tracking_for_worktree(app, entry);
     // The folder, then its branch, each whole: a long one wraps and the row grows.
-    let small = (reading.size - 1.0).max(10.0);
+    let small = crate::appearance::step_down(reading.size, 1.0, 10.0);
     let folder = container(super::chrome::full_text(
         // Two worktrees in folders of the same name read apart (`a/wt`, `b/wt`).
         app.worktree_folder(&entry.path),
@@ -427,7 +427,7 @@ fn worktree_row<'a>(
     tree_row(
         1,
         None,
-        Some(glyph(Icon::Worktree, (reading.size - 2.0).max(9.0), colour, &reading)),
+        Some(glyph(Icon::Worktree, crate::appearance::step_down(reading.size, 2.0, 9.0), colour, &reading)),
         content.into(),
         active || inspected,
         Message::WorktreeClicked(entry.path.clone()),
@@ -442,7 +442,7 @@ fn worktree_row<'a>(
 
 fn wt_tag<'a>(label: &'static str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     use iced::widget::Theme;
-    let size = (reading.size - 3.0).max(10.0);
+    let size = crate::appearance::step_down(reading.size, 3.0, 10.0);
     container(one_line(
         text(label)
             .font(reading.font)
@@ -510,7 +510,7 @@ pub(super) fn tracking_badges<'a>(
     if ahead == 0 && behind == 0 {
         return Space::with_width(0).into();
     }
-    let size = (reading.size - 1.0).max(11.0);
+    let size = crate::appearance::step_down(reading.size, 1.0, 11.0);
     let badge = |value: String, colour: Color| -> Element<'a, Message> {
         one_line(
             text(value)

@@ -23,7 +23,7 @@ pub(super) fn status_bar<'a>(
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
-    let quiet = (reading.size - 2.0).max(11.0);
+    let quiet = crate::appearance::step_down(reading.size, 2.0, 11.0);
     let expanded = app.error.is_some() && app.error_expanded;
     let height = if expanded {
         STATUS_BAR_EXPANDED

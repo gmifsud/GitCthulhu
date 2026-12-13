@@ -89,12 +89,12 @@ fn tab<'a>(
             .style(move |_| text::Style { color: Some(ink) }),
         text(branch)
             .font(reading.font)
-            .size((reading.size - 2.0).max(10.0))
+            .size(crate::appearance::step_down(reading.size, 2.0, 10.0))
             .wrapping(Wrapping::None)
             .style(move |_| text::Style { color: Some(colour) }),
     ]
     .spacing(1);
-    let label = row![glyph(Icon::Worktree, (reading.size - 2.0).max(9.0), colour, &reading), label]
+    let label = row![glyph(Icon::Worktree, crate::appearance::step_down(reading.size, 2.0, 9.0), colour, &reading), label]
         .spacing(6)
         .align_y(Alignment::Center);
 
@@ -179,7 +179,7 @@ fn tab<'a>(
         container(
             text(tooltip_text(app, session))
                 .font(reading.mono)
-                .size((reading.size - 1.0).max(10.0)),
+                .size(crate::appearance::step_down(reading.size, 1.0, 10.0)),
         )
         .padding([4, 8])
         .style(move |_theme: &Theme| container::Style {
@@ -199,7 +199,7 @@ fn tab<'a>(
 
 /// What the window is working on, in words: "Opening worktree feature-x…".
 fn busy_chip<'a>(label: String, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    let size = (reading.size - 1.0).max(11.0);
+    let size = crate::appearance::step_down(reading.size, 1.0, 11.0);
     container(
         row![
             glyph(Icon::Refresh, size, tokens.accent_primary, &reading),
@@ -325,7 +325,7 @@ fn picker<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Elemen
         list = list.push(
             button(
                 row![
-                    glyph(Icon::Worktree, (reading.size - 2.0).max(9.0), colour, &reading),
+                    glyph(Icon::Worktree, crate::appearance::step_down(reading.size, 2.0, 9.0), colour, &reading),
                     text(basename(&entry.path).to_string())
                         .font(reading.font)
                         .size(reading.size)
@@ -338,7 +338,7 @@ fn picker<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Elemen
                         .style(move |_| text::Style { color: Some(colour) }),
                     text(entry.path.clone())
                         .font(reading.mono)
-                        .size((reading.size - 2.0).max(11.0))
+                        .size(crate::appearance::step_down(reading.size, 2.0, 11.0))
                         .wrapping(Wrapping::None)
                         .style(move |_| text::Style {
                             color: Some(tokens.text_muted),

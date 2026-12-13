@@ -27,7 +27,7 @@ public sealed partial class DiffView
     private const double OutlineThickness = 1;
     private const string Ellipsis = "…";
 
-    internal static readonly Typeface TextTypeface = new("DejaVu Sans Mono, Cascadia Code, Consolas, Menlo, monospace");
+    private const string OwnFonts = "DejaVu Sans Mono, Cascadia Code, Consolas, Menlo, monospace";
     private static readonly Dictionary<Color, IBrush> ColourBrushes = [];
     private static readonly IReadOnlyList<WordSpan> NoWords = [];
 
@@ -158,10 +158,14 @@ public sealed partial class DiffView
         return new Columns(0, newNumberX, stripX, strip, _numberWidth, old, newNumberX + _numberWidth, shared - old, shared, dividerX + (DividerWidth / 2));
     }
 
+    /// <summary>The chosen font, then the window's own for what it lacks. A name with a comma or a # would read as several families or a file, so it is not used.</summary>
+    internal static Typeface TypefaceFor(string? font) =>
+        new(string.IsNullOrWhiteSpace(font) || font.AsSpan().IndexOfAny(',', '#') >= 0 ? OwnFonts : $"{font}, {OwnFonts}");
+
     /// <summary>Row height, character width and number field width: once per font or rows.</summary>
     private void UpdateMetrics()
     {
-        using (var probe = new TextLayout("0", TextTypeface, _fontSize, DiffPalette.Text))
+        using (var probe = new TextLayout("0", _typeface, _fontSize, DiffPalette.Text))
         {
             _charWidth = probe.WidthIncludingTrailingWhitespace;
             RowHeight = Math.Ceiling(probe.Height) + RowPadding;
@@ -464,7 +468,7 @@ public sealed partial class DiffView
             string.Create(CultureInfo.InvariantCulture, $"⋯ {fold.Count} unchanged lines"),
             CultureInfo.InvariantCulture,
             FlowDirection.LeftToRight,
-            TextTypeface,
+            _typeface,
             _fontSize,
             DiffPalette.ChangedLineNumber);
         context.DrawText(label, new Point((_viewport.Width - label.Width) / 2, y + ((RowHeight - label.Height) / 2)));
@@ -502,7 +506,7 @@ public sealed partial class DiffView
                     number.ToString(CultureInfo.InvariantCulture),
                     CultureInfo.InvariantCulture,
                     FlowDirection.LeftToRight,
-                    TextTypeface,
+                    _typeface,
                     _fontSize,
                     brush);
             }
@@ -553,7 +557,7 @@ public sealed partial class DiffView
         var spans = _colours?.ColoursOf(side, line) ?? [];
         var layout = new TextLayout(
             text,
-            TextTypeface,
+            _typeface,
             _fontSize,
             DiffPalette.Text,
             textWrapping: _wrap ? TextWrapping.Wrap : TextWrapping.NoWrap,
@@ -641,7 +645,7 @@ public sealed partial class DiffView
                 overrides.Add(new ValueSpan<TextRunProperties>(
                     start,
                     end - start,
-                    new GenericTextRunProperties(TextTypeface, _fontSize, foregroundBrush: brush)));
+                    new GenericTextRunProperties(_typeface, _fontSize, foregroundBrush: brush)));
             }
 
             start = end;

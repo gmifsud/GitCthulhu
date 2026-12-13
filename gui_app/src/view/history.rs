@@ -344,6 +344,7 @@ fn index_key(app: &GitApp, session: &WorktreeSession, reading: Reading) -> crate
     crate::history_index::IndexKey {
         generation: session.history_generation,
         size_tenths: (reading.size * 10.0) as u32,
+        fonts: (reading.font, reading.mono),
         query: app.history_query.trim().to_string(),
         author: session.author_filter.clone(),
         branch_filter: session.branch_filter.clone(),
@@ -576,7 +577,7 @@ fn hash_cell<'a>(hash: &str, unpushed: bool, width: f32, tokens: DesignTokens, r
 
 /// The author with Zed's avatar mark before the name.
 fn author_cell<'a>(author: &str, width: f32, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    let mark = (reading.size - 1.0).max(10.0);
+    let mark = crate::appearance::step_down(reading.size, 1.0, 10.0);
     let room = width - CELL_PAD * 2.0 - mark - AUTHOR_MARK_GAP;
     container(
         row![
@@ -696,7 +697,7 @@ fn header_cell<'a>(
     container(
         text(label)
             .font(reading.font)
-            .size((reading.size - 1.0).max(HEADER_SIZE))
+            .size(crate::appearance::step_down(reading.size, 1.0, HEADER_SIZE))
             .wrapping(Wrapping::None)
             .style(move |_| text::Style {
                 color: Some(tokens.text_secondary),
@@ -783,7 +784,7 @@ fn refs_cell<'a>(
 
 /// The font size inside pills.
 fn pill_size(reading: Reading) -> f32 {
-    (reading.size - 2.0).max(10.0)
+    crate::appearance::step_down(reading.size, 2.0, 10.0)
 }
 
 /// How wide the "+n" chip is.
@@ -833,15 +834,15 @@ fn filter_summary<'a>(
     row![
         text(note)
             .font(reading.font)
-            .size(HEADER_SIZE)
+            .size(HEADER_SIZE.min(reading.size))
             .wrapping(Wrapping::None)
             .style(move |_| text::Style {
                 color: Some(if unloaded { tokens.accent_primary } else { tokens.text_muted }),
             }),
         button(
             row![
-                glyph(Icon::Close, HEADER_SIZE, tokens.text_secondary, &reading),
-                text("Show all").font(reading.font).size(HEADER_SIZE),
+                glyph(Icon::Close, HEADER_SIZE.min(reading.size), tokens.text_secondary, &reading),
+                text("Show all").font(reading.font).size(HEADER_SIZE.min(reading.size)),
             ]
             .spacing(4)
             .align_y(Alignment::Center),
@@ -871,7 +872,7 @@ fn search_summary<'a>(
     container(
         text(format!("{matches} of {loaded} loaded commits match{capped}"))
             .font(reading.font)
-            .size(HEADER_SIZE)
+            .size(HEADER_SIZE.min(reading.size))
             .wrapping(Wrapping::None)
             .style(move |_| text::Style {
                 color: Some(tokens.text_muted),
@@ -982,7 +983,7 @@ pub(super) fn hover_tip_at<'a>(
 ) -> Element<'a, Message> {
     tooltip(
         content,
-        container(text(tip).font(reading.mono).size((reading.size - 1.0).max(10.0)))
+        container(text(tip).font(reading.mono).size(crate::appearance::step_down(reading.size, 1.0, 10.0)))
             .padding([4, 8])
             .style(move |_theme: &Theme| container::Style {
                 background: Some(Background::Color(tokens.bg_app)),

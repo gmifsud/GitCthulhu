@@ -159,10 +159,10 @@ impl DiffWindowState {
         }
     }
 
-    /// Tell the window its text size. Not about the diff on show, so `seq` stays.
-    pub(crate) fn send_settings(&self, font_size: u8) {
+    /// Tell the window its text size and font (empty: its own). Not about the diff on show, so `seq` stays.
+    pub(crate) fn send_settings(&self, font_size: u8, font: &str) {
         if let Self::On { outbox, .. } = self {
-            outbox.push(ToWindow::Settings { font_size });
+            outbox.push(ToWindow::Settings { font_size, font_family: font.to_string() });
         }
     }
 
@@ -1216,7 +1216,7 @@ mod tests {
         let window = FakeDiffWindow::new(true);
         let (sender, _receiver) = window.launch().expect("launches");
         let outbox = Outbox::new();
-        let settings = ToWindow::Settings { font_size: 15 };
+        let settings = ToWindow::Settings { font_size: 15, font_family: String::new() };
         outbox.push(show(1));
         outbox.push(settings.clone());
         outbox.push(show(2));

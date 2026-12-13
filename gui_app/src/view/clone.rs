@@ -13,7 +13,7 @@ const WIDTH: f32 = 600.0;
 const SCRIM_ALPHA: f32 = 0.72;
 
 pub(super) fn clone_dialog<'a>(dialog: &'a CloneDialog, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    let small = (reading.size - 1.0).max(11.0);
+    let small = crate::appearance::step_down(reading.size, 1.0, 11.0);
     let label = |value: &'static str| {
         text(value).font(reading.font).size(small).style(move |_| text::Style { color: Some(tokens.text_secondary) })
     };

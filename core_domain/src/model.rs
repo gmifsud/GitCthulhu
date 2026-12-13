@@ -547,8 +547,14 @@ pub struct AppSettings {
     pub repository_shortcuts: Vec<String>,
     /// Last folder opened, when one has been remembered.
     pub last_repo_path: Option<String>,
-    /// Face chosen under Appearance. Unknown names fall back to [`Self::DEFAULT_UI_FONT`].
+    /// The installed font for menus, lists and messages, by its family name. One that is not
+    /// installed is kept and drawn as [`Self::DEFAULT_UI_FONT`].
     pub ui_font: String,
+    /// The installed font for diffs, hashes, paths and branch names. Empty is the system's
+    /// monospace.
+    pub text_font: String,
+    /// The installed font for the terminal. Empty is the text font.
+    pub terminal_font: String,
     /// Point size chosen under Appearance, clamped to [`Self::MIN_UI_SIZE`]..=[`Self::MAX_UI_SIZE`].
     pub ui_size: u8,
     /// Kilo gateway token. Empty until the user saves one under Agents and Models.
@@ -593,10 +599,10 @@ pub struct AppSettings {
 impl AppSettings {
     pub const DEFAULT_UI_FONT: &'static str = "Segoe UI";
     pub const DEFAULT_UI_SIZE: u8 = 14;
-    pub const MIN_UI_SIZE: u8 = 12;
+    pub const MIN_UI_SIZE: u8 = 6;
     pub const MAX_UI_SIZE: u8 = 18;
     pub const DEFAULT_DIFF_WINDOW_FONT_SIZE: u8 = 12;
-    pub const MIN_DIFF_WINDOW_FONT_SIZE: u8 = 8;
+    pub const MIN_DIFF_WINDOW_FONT_SIZE: u8 = 6;
     pub const MAX_DIFF_WINDOW_FONT_SIZE: u8 = 24;
     pub const DEFAULT_AGENT_MODEL: &'static str = "kilo-auto/free";
 
@@ -755,6 +761,8 @@ impl Default for AppSettings {
             repository_shortcuts: vec![],
             last_repo_path: None,
             ui_font: Self::DEFAULT_UI_FONT.to_string(),
+            text_font: String::new(),
+            terminal_font: String::new(),
             ui_size: Self::DEFAULT_UI_SIZE,
             agent_token: String::new(),
             agent_model: Self::DEFAULT_AGENT_MODEL.to_string(),

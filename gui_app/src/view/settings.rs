@@ -8,12 +8,12 @@ use iced::widget::{
 use iced::{font, mouse, Alignment, Background, Border, Color, Element, Font, Length, Padding, Shadow, Theme};
 
 use super::chrome::{
-    command_button, field_style, hairline, icon_button, pick_menu_style, pick_style, reading, scroll_style, slider_style,
+    command_button, field_style, glyph, hairline, icon_button, pick_menu_style, pick_style, reading, scroll_style, slider_style,
     tick_style, Reading,
 };
 use super::gate::gate;
 use crate::app::{GitApp, Message};
-use crate::appearance::UI_FONTS;
+use crate::appearance::{self, FontRole};
 use crate::icons::Icon;
 use crate::settings_panel::{found, Setting, SettingId, SettingsSection, PAGE_ID, PANEL_ID};
 use crate::theme::DesignTokens;
@@ -26,8 +26,8 @@ const LIST_WIDTH: f32 = 150.0;
 const SETTING_GAP: f32 = 22.0;
 /// Over a section's heading, inside what is scrolled to: the page shows it clear of its edge.
 const HEADING_GAP: f32 = 14.0;
-/// A slider's value, at the width of two digits.
-const VALUE_WIDTH: f32 = 24.0;
+/// The box a size is typed in.
+const VALUE_WIDTH: f32 = 52.0;
 /// The page's scroll bar, slim and clear of the panel's edge.
 const SCROLL_BAR: f32 = 6.0;
 const SCROLL_BAR_INSET: f32 = 4.0;
@@ -330,7 +330,7 @@ fn words<'a>(value: impl text::IntoFragment<'a>, color: Color, reading: Reading)
 
 /// A description, a step smaller than the title it sits under.
 fn note<'a>(value: &'static str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    words(value, tokens.text_muted, Reading { size: (reading.size - 1.0).max(11.0), ..reading })
+    words(value, tokens.text_muted, Reading { size: crate::appearance::step_down(reading.size, 1.0, 11.0), ..reading })
 }
 
 /// One setting: its title, what it does, and its control. A tick box has what it does beside it.
@@ -369,12 +369,12 @@ fn control<'a>(app: &'a GitApp, id: SettingId, tokens: DesignTokens, reading: Re
     };
     let pick = Pick { app, id, tokens, reading };
     match id {
-        SettingId::Font => Control::Below(pick.list(
-            UI_FONTS,
-            UI_FONTS.iter().copied().find(|font| *font == settings.ui_font),
-            |font: &str| Message::UiFontChosen(font.to_string()),
-        )),
-        SettingId::TextSize => Control::Below(size_slider(
+        SettingId::UiFont => Control::Below(font_control(app, FontRole::Ui, tokens, reading)),
+        SettingId::TextFont => Control::Below(font_control(app, FontRole::Text, tokens, reading)),
+        SettingId::TerminalFont => Control::Below(font_control(app, FontRole::Terminal, tokens, reading)),
+        SettingId::TextSize => Control::Below(size_control(
+            app,
+            id,
             AppSettings::MIN_UI_SIZE..=AppSettings::MAX_UI_SIZE,
             settings.ui_size,
             Message::UiSizeChosen,
@@ -386,7 +386,9 @@ fn control<'a>(app: &'a GitApp, id: SettingId, tokens: DesignTokens, reading: Re
             Some(MarkChoice(settings.header_mark)),
             |choice: MarkChoice| Message::HeaderMarkChosen(choice.0),
         )),
-        SettingId::DiffTextSize => Control::Below(size_slider(
+        SettingId::DiffTextSize => Control::Below(size_control(
+            app,
+            id,
             AppSettings::MIN_DIFF_WINDOW_FONT_SIZE..=AppSettings::MAX_DIFF_WINDOW_FONT_SIZE,
             settings.diff_window_font_size,
             Message::DiffWindowFontSizeChosen,
@@ -467,9 +469,42 @@ fn field<'a>(placeholder: &str, value: &str, tokens: DesignTokens, reading: Read
     text_input(placeholder, value).font(reading.font).size(reading.size).padding([6.0, 8.0]).width(Length::Fill).style(field_style(tokens))
 }
 
-/// A size in points, and its number. iced's slider takes every key while merely hovered, so it is
-/// given none: the arrows are the list's.
-fn size_slider<'a>(
+/// The font in use, drawn in itself. A press looks another up among all that are installed.
+fn font_control<'a>(app: &'a GitApp, role: FontRole, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let chosen = role.chosen(&app.settings);
+    let missing = appearance::installed().missing(&app.settings, role);
+    let name = if chosen.is_empty() { role.default_label() } else { chosen };
+    let face = text(name)
+        .font(appearance::font(&app.settings, role))
+        .size(reading.size)
+        .width(Length::Fill)
+        .style(move |_| text::Style { color: Some(tokens.text_primary) });
+    let find = glyph(Icon::Search, reading.size, tokens.text_secondary, &reading);
+    let field = button(row![face, find].align_y(Alignment::Center))
+        .width(Length::Fill)
+        .padding([6.0, 8.0])
+        .on_press(Message::OpenFontPicker(role))
+        .style(move |_theme, status| button::Style {
+            background: Some(Background::Color(tokens.bg_app)),
+            text_color: tokens.text_primary,
+            border: Border {
+                color: if matches!(status, button::Status::Active) { tokens.chip_border } else { tokens.text_muted },
+                width: 1.0,
+                radius: tokens.radius.control.into(),
+            },
+            shadow: Shadow::default(),
+        });
+    let gone = missing.then(|| {
+        words(format!("{chosen} is not installed, so another font stands in for it."), tokens.accent_primary, reading)
+    });
+    column![field].push_maybe(gone).spacing(6).into()
+}
+
+/// A size: its slider, and a box to type it in. iced's slider takes every key while merely
+/// hovered, so it is given none: the arrows are the list's.
+fn size_control<'a>(
+    app: &'a GitApp,
+    id: SettingId,
     range: std::ops::RangeInclusive<u8>,
     value: u8,
     on_change: fn(u8) -> Message,
@@ -477,11 +512,14 @@ fn size_slider<'a>(
     reading: Reading,
 ) -> Element<'a, Message> {
     let value = value.clamp(*range.start(), *range.end());
-    let number = text(value.to_string())
+    let number = text_input("", &app.settings_panel.size_shown(id, value))
+        .on_input(move |typed| Message::SettingsSizeTyped(id, typed))
+        .on_submit(Message::SettingsSizeSubmitted)
         .font(reading.mono)
         .size(reading.size)
+        .padding([4.0, 8.0])
         .width(Length::Fixed(VALUE_WIDTH))
-        .style(move |_| text::Style { color: Some(tokens.text_primary) });
+        .style(field_style(tokens));
     let bar = gate(slider(range, value, on_change).style(slider_style(tokens))).without_keys();
     row![Element::from(bar), number].spacing(tokens.space.bar_inset).align_y(Alignment::Center).into()
 }

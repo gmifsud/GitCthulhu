@@ -44,6 +44,8 @@ pub fn remember(store: &impl ConfigStore, path: &str) {
 /// behind the disk for longer than one open; the next save writes it whole again.
 pub fn merge_window_settings(stored: &mut AppSettings, incoming: AppSettings) {
     stored.ui_font = incoming.ui_font;
+    stored.text_font = incoming.text_font;
+    stored.terminal_font = incoming.terminal_font;
     stored.ui_size = incoming.ui_size;
     stored.agent_token = incoming.agent_token;
     stored.agent_model = incoming.agent_model;
@@ -117,6 +119,8 @@ mod tests {
             repository_shortcuts: vec!["one".to_string()],
             last_repo_path: path.map(str::to_string),
             ui_font: AppSettings::DEFAULT_UI_FONT.to_string(),
+            text_font: String::new(),
+            terminal_font: String::new(),
             ui_size: AppSettings::DEFAULT_UI_SIZE,
             agent_token: String::new(),
             agent_model: AppSettings::DEFAULT_AGENT_MODEL.to_string(),
@@ -157,6 +161,9 @@ mod tests {
         incoming.git.auto_fetch_minutes = 5;
         incoming.git.push_rewritten_without_asking = true;
         incoming.diff_window_font_size = 20;
+        incoming.ui_font = "Arial".to_string();
+        incoming.text_font = "Zed Mono".to_string();
+        incoming.terminal_font = "Cascadia Code".to_string();
         incoming.editor_command = "zed {file}:{line}".to_string();
 
         merge_window_settings(&mut stored, incoming);
@@ -164,6 +171,8 @@ mod tests {
         assert_eq!(stored.last_repo_path.as_deref(), Some(r"D:\last"));
         assert_eq!(stored.theme, "DeepFocus");
         assert_eq!(stored.ui_size, AppSettings::MAX_UI_SIZE);
+        let fonts = (stored.ui_font.as_str(), stored.text_font.as_str(), stored.terminal_font.as_str());
+        assert_eq!(fonts, ("Arial", "Zed Mono", "Cascadia Code"), "each font survives a restart");
         assert_eq!(stored.header_mark, core_domain::HeaderMark::Prompt);
         assert!(!stored.repositories_pinned);
         assert_eq!(stored.history_columns.date, Some(90));

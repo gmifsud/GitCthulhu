@@ -114,11 +114,11 @@ fn search_field<'a>(
             container(one_line(
                 text(SEARCH_SHORTCUT)
                     .font(reading.mono)
-                    .size((reading.size - 2.0).max(10.0))
+                    .size(crate::appearance::step_down(reading.size, 2.0, 10.0))
                     .style(move |_| text::Style {
                         color: Some(tokens.text_muted),
                     }),
-                (reading.size - 2.0).max(10.0),
+                crate::appearance::step_down(reading.size, 2.0, 10.0),
                 Length::Shrink,
             ))
             .padding([1, 5])

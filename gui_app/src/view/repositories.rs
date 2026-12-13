@@ -74,7 +74,7 @@ pub(super) fn repositories_flyout<'a>(
 
 fn panel<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let pinned = app.settings.repositories_pinned;
-    let small = (reading.size - 2.0).max(10.0);
+    let small = crate::appearance::step_down(reading.size, 2.0, 10.0);
     let header = row![
         text("REPOSITORIES")
             .font(iced::Font {
@@ -195,7 +195,7 @@ fn repository_row<'a>(
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
-    let small = (reading.size - 2.0).max(10.0);
+    let small = crate::appearance::step_down(reading.size, 2.0, 10.0);
     let name = basename(path).to_string();
     let parent = parent_folder(path);
     let labels = column![

@@ -4,6 +4,7 @@
 //! query. No adapter calls, so ranking is deterministic and tested without a window.
 
 use crate::actions::{availability, ActionContext, ActionId, ACTIONS};
+use crate::appearance::{Catalogue, FontRole};
 use crate::compare::{self, CompareSide};
 use core_domain::{Branch, Commit, FileDisposition, RepoStatus, Stash, Tag, Worktree};
 
@@ -13,6 +14,11 @@ pub(crate) const PALETTE_LIMIT: usize = 60;
 /// What a palette row names. Order is the tie-break order between kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum PaletteKind {
+    /// The font a setting has until the user chooses one.
+    DefaultFont,
+    /// A font to put before the others, because its columns line up.
+    MonoFont,
+    Font,
     /// A Compare side that is no ref: the working tree, HEAD, a conflict stage.
     Side,
     Branch,
@@ -29,6 +35,9 @@ pub(crate) enum PaletteKind {
 impl PaletteKind {
     pub(crate) fn badge(self) -> &'static str {
         match self {
+            Self::DefaultFont => "default",
+            Self::MonoFont => "mono",
+            Self::Font => "font",
             Self::Side => "side",
             Self::Branch => "branch",
             Self::Remote => "remote",
@@ -88,6 +97,11 @@ pub(crate) enum PaletteTarget {
     Upstream {
         name: String,
     },
+    /// Draw this part of the window in this font. An empty name is the part's default.
+    Font {
+        role: FontRole,
+        name: String,
+    },
 }
 
 /// What the palette is open for: going somewhere (Ctrl+P), or picking for the Compare window.
@@ -102,6 +116,8 @@ pub(crate) enum PalettePurpose {
     /// The remote branch the current branch should track. The branch is the current one at
     /// pick time, so the purpose carries nothing.
     Upstream,
+    /// An installed font for one part of the window.
+    Font(FontRole),
 }
 
 impl PalettePurpose {
@@ -112,6 +128,9 @@ impl PalettePurpose {
             Self::CompareSide { left: false } => "Compare with: working tree, HEAD, branch, tag or commit",
             Self::CompareFile => "Compare which changed file?",
             Self::Upstream => "Track which remote branch?",
+            Self::Font(FontRole::Ui) => "Find an installed font for menus, lists and messages",
+            Self::Font(FontRole::Text) => "Find an installed font for diffs, hashes, paths and branch names",
+            Self::Font(FontRole::Terminal) => "Find an installed font for the terminal",
         }
     }
 
@@ -122,6 +141,8 @@ impl PalettePurpose {
             Self::CompareSide { .. } => "b: branches · t: tags · c: commits",
             Self::CompareFile => "type any part of a path",
             Self::Upstream => "",
+            Self::Font(FontRole::Ui) => "",
+            Self::Font(_) => "mono: columns line up",
         }
     }
 
@@ -406,6 +427,32 @@ pub(crate) fn upstream_items(branches: &[Branch]) -> Vec<PaletteItem> {
         .collect()
 }
 
+/// What a font setting's lookup lists: its default, then every installed font by name. For text
+/// and the terminal the monospaced ones come first. `chosen` is marked as the current one.
+pub(crate) fn font_items(catalogue: &Catalogue, role: FontRole, chosen: &str) -> Vec<PaletteItem> {
+    let item = |kind, label: &str, name: &str| PaletteItem {
+        kind,
+        label: label.to_string(),
+        detail: if name.eq_ignore_ascii_case(chosen) { "current".to_string() } else { String::new() },
+        target: PaletteTarget::Font { role, name: name.to_string() },
+    };
+    let default = item(PaletteKind::DefaultFont, role.default_label(), role.default_name());
+    let installed = catalogue.fonts().iter().map(|font| {
+        let first = font.monospaced && role != FontRole::Ui;
+        item(if first { PaletteKind::MonoFont } else { PaletteKind::Font }, font.name, font.name)
+    });
+    std::iter::once(default).chain(installed).collect()
+}
+
+/// [`rank_all`] for fonts: a name that has what was typed as it stands comes before one that only
+/// has its letters in order, so "casc" finds Cascadia before CaskaydiaCove.
+pub(crate) fn rank_fonts(items: &[PaletteItem], query: &str) -> Vec<usize> {
+    let typed = query.trim().to_lowercase();
+    let mut ranked = rank_all(items, query);
+    ranked.sort_by_key(|&index| !items[index].label.to_lowercase().contains(&typed));
+    ranked
+}
+
 /// What the Compare window's file picker lists: the changed files, conflicts first.
 pub(crate) fn compare_file_items(status: Option<&RepoStatus>) -> Vec<PaletteItem> {
     let Some(found) = status else {
@@ -455,6 +502,13 @@ fn scoped(query: &str) -> (Option<&'static [PaletteKind]>, &str) {
 ///
 /// Ties break on kind order, then original position, so the result is stable.
 pub(crate) fn rank(items: &[PaletteItem], query: &str) -> Vec<usize> {
+    let mut ranked = rank_all(items, query);
+    ranked.truncate(PALETTE_LIMIT);
+    ranked
+}
+
+/// [`rank`] with no limit, for a list that is there to be looked through, such as the fonts.
+pub(crate) fn rank_all(items: &[PaletteItem], query: &str) -> Vec<usize> {
     let (kinds, needle) = scoped(query);
     let mut scored: Vec<(i64, PaletteKind, usize)> = items
         .iter()
@@ -470,11 +524,7 @@ pub(crate) fn rank(items: &[PaletteItem], query: &str) -> Vec<usize> {
         })
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
-    scored
-        .into_iter()
-        .take(PALETTE_LIMIT)
-        .map(|(_, _, index)| index)
-        .collect()
+    scored.into_iter().map(|(_, _, index)| index).collect()
 }
 
 /// Case-insensitive subsequence score, or `None` when `needle` is not a subsequence.
@@ -611,6 +661,20 @@ mod tests {
             current_path: r"D:\Repos\ISL\ISL-Backend",
             show_untracked: true,
         })
+    }
+
+    #[test]
+    fn a_font_is_found_by_its_name_as_typed_before_its_letters_in_order() {
+        let items: Vec<PaletteItem> = ["CaskaydiaCove Nerd Font", "Cascadia Code", "Arial"]
+            .map(|name| PaletteItem {
+                kind: PaletteKind::Font,
+                label: name.to_string(),
+                detail: String::new(),
+                target: PaletteTarget::Font { role: FontRole::Ui, name: name.to_string() },
+            })
+            .to_vec();
+        assert_eq!(rank_fonts(&items, " casc "), [1, 0]);
+        assert_eq!(rank_fonts(&items, ""), [0, 1, 2]);
     }
 
     #[test]

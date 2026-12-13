@@ -103,7 +103,7 @@ fn grip<'a>(open: bool, tokens: DesignTokens) -> Element<'a, Message> {
 }
 
 fn header<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    let small = (reading.size - 1.0).max(10.0);
+    let small = crate::appearance::step_down(reading.size, 1.0, 10.0);
     let on_activity = app.bottom_tab == BottomTab::Activity;
     let failures = app
         .repository_root()
@@ -205,7 +205,7 @@ fn count_badge<'a>(count: usize, tokens: DesignTokens, reading: Reading) -> Elem
     container(
         text(count.to_string())
             .font(reading.font)
-            .size((reading.size - 3.0).max(9.0))
+            .size(crate::appearance::step_down(reading.size, 3.0, 9.0))
             .style(|_| text::Style { color: Some(Color::WHITE) }),
     )
     .padding([0, 5])

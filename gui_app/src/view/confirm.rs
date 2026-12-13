@@ -419,7 +419,7 @@ fn merge_dialog<'a>(
             previewed = previewed.push(
                 text(name)
                     .font(reading.mono)
-                    .size((reading.size - 1.0).max(11.0))
+                    .size(crate::appearance::step_down(reading.size, 1.0, 11.0))
                     .style(move |_| text::Style { color: Some(tokens.text_secondary) }),
             );
         }

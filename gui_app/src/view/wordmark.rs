@@ -51,7 +51,7 @@ pub(super) fn wordmark<'a>(mark: HeaderMark, tokens: DesignTokens, reading: Read
                 weight: Weight::Semibold,
                 ..reading.font
             })
-            .size((reading.size - 1.0).max(10.0))
+            .size(crate::appearance::step_down(reading.size, 1.0, 10.0))
             .style(ink(tokens.text_muted))
             .into(),
         HeaderMark::Prompt => row![

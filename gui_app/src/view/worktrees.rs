@@ -133,7 +133,7 @@ fn worktree_row<'a>(
 
     let marker: Element<'a, Message> = glyph(
         Icon::CircleFilled,
-        (reading.size - 4.0).max(7.0),
+        crate::appearance::step_down(reading.size, 4.0, 7.0),
         if open {
             tokens.accent_primary
         } else {
@@ -149,7 +149,7 @@ fn worktree_row<'a>(
                 name,
                 text(branch)
                     .font(reading.font)
-                    .size((reading.size - 2.0).max(11.0))
+                    .size(crate::appearance::step_down(reading.size, 2.0, 11.0))
                     .wrapping(Wrapping::None)
                     .style(move |_| text::Style {
                         color: Some(tokens.accent_primary),
@@ -216,7 +216,7 @@ fn tag<'a>(label: &'static str, tokens: DesignTokens, reading: Reading) -> Eleme
     container(
         text(label)
             .font(reading.font)
-            .size((reading.size - 3.0).max(10.0))
+            .size(crate::appearance::step_down(reading.size, 3.0, 10.0))
             .style(move |_| text::Style {
                 color: Some(tokens.text_muted),
             }),

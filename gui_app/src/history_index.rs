@@ -31,6 +31,8 @@ pub(crate) struct IndexKey {
     /// Bumped whenever the tab's commits, branches, tags or status change.
     pub(crate) generation: u64,
     pub(crate) size_tenths: u32,
+    /// The fonts the rows were measured in: the UI font and the text font.
+    pub(crate) fonts: (iced::Font, iced::Font),
     pub(crate) query: String,
     pub(crate) author: Option<String>,
     pub(crate) branch_filter: Option<String>,
@@ -187,6 +189,7 @@ pub(crate) fn index_of(ids: &[&str]) -> HistoryIndex {
         key: IndexKey {
             generation: 0,
             size_tenths: 0,
+            fonts: (iced::Font::DEFAULT, iced::Font::MONOSPACE),
             query: String::new(),
             author: None,
             branch_filter: None,
@@ -230,6 +233,7 @@ mod tests {
             key: IndexKey {
                 generation: 0,
                 size_tenths: 0,
+                fonts: (iced::Font::DEFAULT, iced::Font::MONOSPACE),
                 query: String::new(),
                 author: None,
                 branch_filter: None,

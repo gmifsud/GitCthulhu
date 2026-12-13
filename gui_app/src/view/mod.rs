@@ -38,6 +38,8 @@ mod worktrees;
 pub(crate) use history::{MAX_DRAGGED_COLUMN, MIN_GRAPH_COL_WIDTH};
 /// A patch's kind and line counts, which the commit suggestion lists for the last commit's files.
 pub(crate) use patch::{patch_kind, patch_stats};
+/// Where to scroll the palette's list so that a row shows.
+pub(crate) use palette::scroll_to_row as palette_scroll;
 /// Where the area under the header starts, which Settings first opens in.
 pub(crate) use top_bar::HEADER_HEIGHT;
 

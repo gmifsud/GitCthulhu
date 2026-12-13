@@ -7,7 +7,7 @@ use core_domain::{
 use iced::widget::{pane_grid, text_editor};
 use iced::Task;
 
-use crate::appearance::{font_family, font_size};
+use crate::appearance::font_size;
 use crate::changes::{filtered_marked_paths, matching_change_paths, ChangeChip, MarkedFile};
 use crate::context_menu::{gitignore_pattern, ContextTarget};
 use crate::jobs::{
@@ -81,6 +81,8 @@ pub(crate) const STASH_MESSAGE_ID: &str = "stash-message";
 pub(crate) const BRANCH_POPUP_ID: &str = "branch-popup-filter";
 /// Text-input id of the quick-open palette field.
 pub(crate) const PALETTE_INPUT_ID: &str = "quick-open";
+/// The palette's list of rows.
+pub(crate) const PALETTE_LIST_ID: &str = "palette-list";
 /// Text-input id of the terminal's command line.
 pub(crate) const SHELL_INPUT_ID: &str = "shell-input";
 /// Text-input id of the Repositories filter.
@@ -703,7 +705,14 @@ pub(crate) enum Message {
     ShowUntrackedChanged(bool),
     /// Disk write finished. No UI effect; keeps the task from being discarded silently.
     SettingsSaved,
-    UiFontChosen(String),
+    /// Settings: an installed font, or the default (an empty name), for one part of the window.
+    FontChosen { role: crate::appearance::FontRole, name: String },
+    /// Look an installed font up for one part of the window.
+    OpenFontPicker(crate::appearance::FontRole),
+    /// Typing in the box beside a size's slider.
+    SettingsSizeTyped(crate::settings_panel::SettingId, String),
+    /// Enter in that box.
+    SettingsSizeSubmitted,
     UiSizeChosen(u8),
     /// The Diff window's text size, chosen under Appearance.
     DiffWindowFontSizeChosen(u8),
@@ -1779,7 +1788,7 @@ impl GitApp {
                 let outbox = spawn_writer(sender);
                 let stream = receiver_stream(receiver, Arc::clone(&outbox));
                 self.diff_window = DiffWindowState::on(outbox);
-                self.diff_window.send_settings(self.settings.diff_window_font_size);
+                self.tell_diff_window_settings();
                 // It starts empty: show it what is selected now.
                 Task::batch([Task::run(stream, Message::DiffWindowEvent), self.follow_selection()])
             }
@@ -1815,7 +1824,7 @@ impl GitApp {
             Some(Ok(FromWindow::SetFontSize { size })) => {
                 let saved = self.store_diff_window_font_size(size);
                 if self.settings.diff_window_font_size != size {
-                    self.diff_window.send_settings(self.settings.diff_window_font_size);
+                    self.tell_diff_window_settings();
                 }
                 saved
             }
@@ -2294,6 +2303,7 @@ impl GitApp {
     /// A press at `at`, with Settings open. The side it was not on may never hear of it, so the
     /// keyboard is taken from that side here: two fields must not both be typed in.
     fn press_at(&mut self, at: iced::Point) -> Task<Message> {
+        let sized = self.finish_typed_size();
         let chosen = std::mem::take(&mut self.settings_panel.choice_press);
         // An open list is the panel's wherever it hangs.
         let list = chosen || self.settings_panel.menu.is_some();
@@ -2302,9 +2312,9 @@ impl GitApp {
         if on_panel {
             // The diff's caret is the app's own, not a widget's.
             self.diff_focus = None;
-            iced::advanced::widget::operate(crate::settings_panel::Unfocus::app())
+            Task::batch([sized, iced::advanced::widget::operate(crate::settings_panel::Unfocus::app())])
         } else {
-            iced::advanced::widget::operate(crate::settings_panel::Unfocus::panel())
+            Task::batch([sized, iced::advanced::widget::operate(crate::settings_panel::Unfocus::panel())])
         }
     }
 
@@ -2387,11 +2397,53 @@ impl GitApp {
         )
     }
 
-    fn store_appearance(&mut self, font: &str, size: u8) -> Task<Message> {
-        self.settings.ui_font = font_family(font).to_string();
-        self.settings.ui_size = font_size(size);
+    /// Tell the Diff window its text size and font, if it is on.
+    fn tell_diff_window_settings(&self) {
+        let font = crate::appearance::installed().find(&self.settings.text_font).map_or("", |font| font.name);
+        self.diff_window.send_settings(self.settings.diff_window_font_size, font);
+    }
+
+    /// A font or the text size changed: show it everywhere and save it.
+    fn appearance_changed(&mut self) -> Task<Message> {
         self.apply_settings_to_sessions();
+        let font = self.terminal_font();
+        if let Some(shell) = self.pty.as_mut() {
+            let _ = shell.handle(terminal_widget::Command::ChangeFont(font));
+        }
         self.persist_settings(self.settings.clone())
+    }
+
+    /// How the terminal is drawn: in its own font, a step smaller than the rest.
+    fn terminal_font(&self) -> terminal_widget::settings::FontSettings {
+        use crate::appearance::{font, step_down, FontRole};
+        terminal_widget::settings::FontSettings {
+            size: step_down(f32::from(font_size(self.settings.ui_size)), 1.0, 11.0),
+            font_type: font(&self.settings, FontRole::Terminal),
+            ..Default::default()
+        }
+    }
+
+    /// Change one of the two text sizes, as its slider does.
+    fn set_size(&mut self, id: crate::settings_panel::SettingId, size: u8) -> Task<Message> {
+        match id {
+            crate::settings_panel::SettingId::TextSize => self.update(Message::UiSizeChosen(size)),
+            crate::settings_panel::SettingId::DiffTextSize => self.update(Message::DiffWindowFontSizeChosen(size)),
+            _ => Task::none(),
+        }
+    }
+
+    /// Done typing a size: take the nearest one allowed. An emptied box changes nothing.
+    fn finish_typed_size(&mut self) -> Task<Message> {
+        let Some((id, text)) = self.settings_panel.size_draft.take() else {
+            return Task::none();
+        };
+        match text.parse::<u16>() {
+            Ok(size) => {
+                let range = size_range(id);
+                self.set_size(id, size.clamp(u16::from(*range.start()), u16::from(*range.end())) as u8)
+            }
+            Err(_) => Task::none(),
+        }
     }
 
     /// Keep the Diff window's text size, clamped, and save it when it changed. Telling the
@@ -2967,7 +3019,8 @@ impl GitApp {
                 let count = self.palette_results().1.len();
                 if let Some(palette) = &mut self.palette {
                     palette.selected = step_selection(palette.selected, step, count);
-                    return Task::none();
+                    // A press on the palette moves by nothing, and must not scroll it.
+                    return if step == 0 { Task::none() } else { scroll_palette_to(palette.selected) };
                 }
                 // No palette: ask what has focus. The terminal's line recalls commands, another
                 // field keeps its arrows, and with nothing focused the list walks
@@ -4322,6 +4375,7 @@ impl GitApp {
                 )
             }
             Message::CloseSettings => {
+                let sized = self.finish_typed_size();
                 self.settings_panel.open = false;
                 self.settings_panel.query.clear();
                 self.settings_panel.has_keys = false;
@@ -4334,7 +4388,7 @@ impl GitApp {
                 if self.settings_panel.drag.take().is_some() {
                     self.settings.window_layout.settings_panel = self.settings_panel.place;
                 }
-                self.persist_settings(self.settings.clone())
+                Task::batch([sized, self.persist_settings(self.settings.clone())])
             }
             Message::SettingsSectionChosen(section) => {
                 let panel = &mut self.settings_panel;
@@ -4378,16 +4432,44 @@ impl GitApp {
                 Task::batch([shown, self.persist_settings(self.settings.clone())])
             }
             Message::SettingsSaved => Task::none(),
-            Message::UiFontChosen(font) => {
-                self.store_appearance(&font, self.settings.ui_size)
+            Message::FontChosen { role, name } => {
+                role.choose(&mut self.settings, &name);
+                if role == crate::appearance::FontRole::Text {
+                    self.tell_diff_window_settings();
+                }
+                self.appearance_changed()
             }
+            Message::OpenFontPicker(role) => {
+                let purpose = crate::palette::PalettePurpose::Font(role);
+                let opened = self.open_palette(String::new(), purpose);
+                let (items, ranked) = self.palette_results();
+                let current = ranked.iter().position(|&index| !items[index].detail.is_empty()).unwrap_or(0);
+                if let Some(palette) = &mut self.palette {
+                    palette.selected = current;
+                }
+                Task::batch([opened, scroll_palette_to(current)])
+            }
+            Message::SettingsSizeTyped(id, text) => {
+                let digits: String = text.chars().filter(char::is_ascii_digit).take(3).collect();
+                let typed = digits.parse().ok().filter(|size| size_range(id).contains(size));
+                let applied = typed.map_or_else(Task::none, |size| self.set_size(id, size));
+                self.settings_panel.size_draft = Some((id, digits));
+                applied
+            }
+            Message::SettingsSizeSubmitted => self.finish_typed_size(),
             Message::UiSizeChosen(size) => {
-                let font = self.settings.ui_font.clone();
-                self.store_appearance(&font, size)
+                self.settings_panel.size_draft = None;
+                let size = font_size(size);
+                if size == self.settings.ui_size {
+                    return Task::none();
+                }
+                self.settings.ui_size = size;
+                self.appearance_changed()
             }
             Message::DiffWindowFontSizeChosen(size) => {
+                self.settings_panel.size_draft = None;
                 let saved = self.store_diff_window_font_size(size);
-                self.diff_window.send_settings(self.settings.diff_window_font_size);
+                self.tell_diff_window_settings();
                 saved
             }
             Message::WorktreeRetentionChosen(mode) => {
@@ -6257,10 +6339,7 @@ impl GitApp {
             let folder = self.shell_folder().unwrap_or_else(|| ".".to_string());
             let (program, args) = crate::jobs::shell_launch();
             let settings = terminal_widget::settings::Settings {
-                font: terminal_widget::settings::FontSettings {
-                    size: (f32::from(crate::appearance::font_size(self.settings.ui_size)) - 1.0).max(11.0),
-                    ..Default::default()
-                },
+                font: self.terminal_font(),
                 theme: terminal_widget::settings::ThemeSettings::new(Box::new(terminal_widget::ColorPalette {
                     background: "#0a0a0b".to_string(),
                     ..Default::default()
@@ -8063,6 +8142,23 @@ pub(crate) enum KeyFocus {
     Field,
 }
 
+/// The sizes a size setting can have.
+fn size_range(id: crate::settings_panel::SettingId) -> std::ops::RangeInclusive<u8> {
+    match id {
+        crate::settings_panel::SettingId::DiffTextSize => {
+            AppSettings::MIN_DIFF_WINDOW_FONT_SIZE..=AppSettings::MAX_DIFF_WINDOW_FONT_SIZE
+        }
+        _ => AppSettings::MIN_UI_SIZE..=AppSettings::MAX_UI_SIZE,
+    }
+}
+
+/// Scroll the palette's list so that the row at `selected` shows.
+fn scroll_palette_to(selected: usize) -> Task<Message> {
+    use iced::widget::scrollable;
+    let y = crate::view::palette_scroll(selected);
+    scrollable::scroll_to(scrollable::Id::new(PALETTE_LIST_ID), scrollable::AbsoluteOffset { x: 0.0, y })
+}
+
 /// Scroll Settings' page to `top` pixels from its start, or as near as it goes.
 fn scroll_settings_to(top: f32) -> Task<Message> {
     use iced::widget::scrollable;
@@ -8300,6 +8396,7 @@ fn palette_message(target: crate::palette::PaletteTarget) -> Message {
         PaletteTarget::CompareSide { left, side } => Message::CompareSidePicked { left, side },
         PaletteTarget::ComparePath { path } => Message::ComparePathPicked(path),
         PaletteTarget::Upstream { name } => Message::SetUpstream { upstream: name },
+        PaletteTarget::Font { role, name } => Message::FontChosen { role, name },
     }
 }
 
@@ -8412,6 +8509,11 @@ impl GitApp {
         let Some(palette) = self.palette.as_ref() else {
             return (Vec::new(), Vec::new());
         };
+        if let PalettePurpose::Font(role) = palette.purpose {
+            let items = crate::palette::font_items(crate::appearance::installed(), role, role.chosen(&self.settings));
+            let ranked = crate::palette::rank_fonts(&items, &palette.query);
+            return (items, ranked);
+        }
         if palette.purpose == PalettePurpose::Upstream {
             let Some(session) = self.active_session() else {
                 return (Vec::new(), Vec::new());
@@ -9676,14 +9778,114 @@ mod tests {
     }
 
     #[test]
+    fn a_font_is_looked_up_among_all_that_are_installed() {
+        use crate::appearance::{installed, FontRole};
+        let mut app = app_with_settings();
+        let _ = app.update(Message::OpenFontPicker(FontRole::Text));
+        let (items, ranked) = app.palette_results();
+        assert_eq!(ranked.len(), installed().fonts().len() + 1, "every one of them, and the default");
+        assert_eq!(items[ranked[0]].label, "System monospace");
+        let monospaced = installed().fonts().iter().filter(|font| font.monospaced).count();
+        let badges: Vec<&str> = ranked.iter().map(|&index| items[index].kind.badge()).collect();
+        assert!(badges[1..=monospaced].iter().all(|badge| *badge == "mono"), "fonts whose columns line up come first");
+
+        let wanted = installed().fonts().last().expect("a font").name;
+        let _ = app.update(Message::PaletteQueryChanged(wanted.to_string()));
+        let (items, ranked) = app.palette_results();
+        assert_eq!(items[ranked[0]].label, wanted);
+        let _ = app.update(Message::PaletteActivate(0));
+        assert_eq!(app.settings.text_font, wanted);
+        assert!(app.palette.is_none() && app.settings_panel.open);
+        assert_eq!(app.session().state.settings.text_font, wanted);
+    }
+
+    #[test]
+    fn each_role_keeps_its_own_font_and_can_go_back_to_its_default() {
+        use crate::appearance::FontRole::{Terminal, Text, Ui};
+        let mut app = app_with_settings();
+        for role in [Ui, Text, Terminal] {
+            let _ = app.update(Message::FontChosen { role, name: format!("{role:?} choice") });
+        }
+        let fonts = |app: &GitApp| [&app.settings.ui_font, &app.settings.text_font, &app.settings.terminal_font].map(String::clone);
+        assert_eq!(fonts(&app), ["Ui choice", "Text choice", "Terminal choice"], "kept though not installed here");
+        for role in [Ui, Text, Terminal] {
+            let _ = app.update(Message::OpenFontPicker(role));
+            let _ = app.update(Message::PaletteQueryChanged(String::new()));
+            let _ = app.update(Message::PaletteActivate(0));
+        }
+        assert_eq!(fonts(&app), [AppSettings::DEFAULT_UI_FONT, "", ""], "the first row is the default");
+    }
+
+    #[test]
+    fn the_lookup_opens_on_the_font_in_use() {
+        use crate::appearance::{installed, FontRole};
+        let mut app = app_with_settings();
+        let wanted = installed().fonts().last().expect("a font").name;
+        let _ = app.update(Message::FontChosen { role: FontRole::Ui, name: wanted.to_string() });
+        let _ = app.update(Message::OpenFontPicker(FontRole::Ui));
+        let (items, ranked) = app.palette_results();
+        let selected = &items[ranked[app.palette.as_ref().expect("open").selected]];
+        assert_eq!((selected.label.as_str(), selected.detail.as_str()), (wanted, "current"));
+    }
+
+    #[test]
+    fn a_size_can_be_typed() {
+        use crate::settings_panel::SettingId::{DiffTextSize, TextSize};
+        let mut app = app_with_settings();
+        let typed = |app: &mut GitApp, id, text: &str| drop(app.update(Message::SettingsSizeTyped(id, text.into())));
+        typed(&mut app, TextSize, "1");
+        assert_eq!(app.settings.ui_size, 14, "not yet a size that is allowed");
+        assert_eq!(app.settings_panel.size_shown(TextSize, 14), "1", "what is typed stays in the box");
+        typed(&mut app, TextSize, "10px");
+        assert_eq!(app.settings.ui_size, 10);
+        assert_eq!(app.settings_panel.size_shown(TextSize, 10), "10");
+        assert_eq!(app.settings_panel.size_shown(DiffTextSize, 12), "12", "the other box is its own");
+
+        typed(&mut app, TextSize, "99");
+        assert_eq!(app.settings.ui_size, 10);
+        let _ = app.update(Message::SettingsSizeSubmitted);
+        assert_eq!(app.settings.ui_size, AppSettings::MAX_UI_SIZE, "Enter takes the nearest allowed");
+        assert_eq!(app.settings_panel.size_shown(TextSize, 18), "18");
+
+        typed(&mut app, DiffTextSize, "3");
+        let _ = app.press_at(iced::Point::new(100.0, 400.0));
+        assert_eq!(app.settings.diff_window_font_size, 6, "so does a press elsewhere");
+        typed(&mut app, DiffTextSize, "");
+        let _ = app.update(Message::CloseSettings);
+        assert_eq!(app.settings.diff_window_font_size, 6, "an emptied box changes nothing");
+    }
+
+    #[test]
+    fn the_slider_drops_what_was_typed() {
+        use crate::settings_panel::SettingId::TextSize;
+        let mut app = app_with_settings();
+        let _ = app.update(Message::SettingsSizeTyped(TextSize, "99".into()));
+        let _ = app.update(Message::UiSizeChosen(8));
+        let _ = app.press_at(app.settings_rect().center());
+        assert_eq!(app.settings.ui_size, 8);
+    }
+
+    #[test]
+    fn the_terminal_is_drawn_in_its_font_at_a_size_that_shrinks_with_the_rest() {
+        use crate::appearance::{installed, FontRole};
+        let mut app = app_with_settings();
+        assert_eq!((app.terminal_font().font_type, app.terminal_font().size), (iced::Font::MONOSPACE, 13.0));
+        let wanted = installed().fonts().last().expect("a font").name;
+        let _ = app.update(Message::FontChosen { role: FontRole::Terminal, name: wanted.to_string() });
+        let _ = app.update(Message::UiSizeChosen(6));
+        assert_eq!(app.terminal_font().font_type.family, iced::font::Family::Name(wanted));
+        assert_eq!(app.terminal_font().size, 6.0);
+    }
+
+    #[test]
     fn a_choice_outside_the_panel_is_still_settings() {
         use crate::settings_panel::SettingId;
         let mut app = app_with_settings();
         let rect = app.settings_rect();
         let below = iced::Point::new(rect.center_x(), rect.y + rect.height + 20.0);
-        let _ = app.update(Message::SettingsMenuOpened(SettingId::Font));
-        let _ = app.update(Message::SettingsChosen(Box::new(Message::UiFontChosen("Fragment Mono".into()))));
-        assert_eq!(app.settings.ui_font, "Fragment Mono");
+        let _ = app.update(Message::SettingsMenuOpened(SettingId::UiFont));
+        let _ = app.update(Message::SettingsChosen(Box::new(Message::HeaderMarkChosen(core_domain::HeaderMark::Prompt))));
+        assert_eq!(app.settings.header_mark, core_domain::HeaderMark::Prompt);
         assert_eq!(app.settings_panel.menu, None);
         let _ = app.press_at(below);
         assert!(app.settings_panel.has_keys, "the press that chose hung below the panel");
@@ -9697,17 +9899,17 @@ mod tests {
         let mut app = app_with_settings();
         let _ = app.update(Message::SettingsMenuOpened(SettingId::HeaderMark));
         // One press on Font, above it: iced tells the upper one first.
-        let _ = app.update(Message::SettingsMenuOpened(SettingId::Font));
+        let _ = app.update(Message::SettingsMenuOpened(SettingId::UiFont));
         let _ = app.update(Message::SettingsMenuClosed(SettingId::HeaderMark));
-        assert_eq!(app.settings_panel.menu, Some(SettingId::Font));
-        let _ = app.update(Message::SettingsMenuClosed(SettingId::Font));
+        assert_eq!(app.settings_panel.menu, Some(SettingId::UiFont));
+        let _ = app.update(Message::SettingsMenuClosed(SettingId::UiFont));
         assert_eq!(app.settings_panel.menu, None);
     }
 
     #[test]
     fn a_choice_made_without_a_list_claims_no_press() {
         let mut app = app_with_settings();
-        let _ = app.update(Message::SettingsChosen(Box::new(Message::UiFontChosen("Fragment Mono".into()))));
+        let _ = app.update(Message::SettingsChosen(Box::new(Message::HeaderMarkChosen(core_domain::HeaderMark::Prompt))));
         let _ = app.press_at(iced::Point::new(100.0, 400.0));
         assert!(!app.settings_panel.has_keys, "that press was on the app");
     }
@@ -15717,7 +15919,7 @@ mod diff_window_tests {
 
         let placeholder = ToWindow::Placeholder { seq: 1, text: crate::diff_window::PLACEHOLDER.into() };
         let sent = sent_once(&window, &placeholder);
-        assert_eq!(sent, vec![ToWindow::Settings { font_size: 15 }, placeholder], "the size comes first");
+        assert_eq!(sent, vec![ToWindow::Settings { font_size: 15, font_family: String::new() }, placeholder], "the size comes first");
         assert!(matches!(app.diff_window, DiffWindowState::On { seq: 1, .. }), "settings take no number");
     }
 
@@ -15733,10 +15935,31 @@ mod diff_window_tests {
         finish_launch(&mut app);
         let _ = app.update(Message::DiffWindowFontSizeChosen(16));
         assert_eq!(app.settings.diff_window_font_size, 16);
-        let sent = sent_once(&window, &ToWindow::Settings { font_size: 16 });
-        assert_eq!(sent.last(), Some(&ToWindow::Settings { font_size: 16 }));
-        assert_eq!(sent.first(), Some(&ToWindow::Settings { font_size: 10 }), "the saved size went at launch");
+        let sent = sent_once(&window, &ToWindow::Settings { font_size: 16, font_family: String::new() });
+        assert_eq!(sent.last(), Some(&ToWindow::Settings { font_size: 16, font_family: String::new() }));
+        assert_eq!(sent.first(), Some(&ToWindow::Settings { font_size: 10, font_family: String::new() }), "the saved size went at launch");
         assert!(matches!(app.diff_window, DiffWindowState::On { seq: 1, .. }), "settings take no number");
+    }
+
+    #[test]
+    fn the_diff_window_is_drawn_in_the_text_font() {
+        use crate::appearance::{installed, FontRole};
+        let wanted = installed().fonts().last().expect("a font").name.to_string();
+        let window = Arc::new(FakeDiffWindow::new(true));
+        let mut app = app_with(&window);
+        let _ = app.update(Message::ToggleDiffWindow);
+        finish_launch(&mut app);
+        let told = |font_family: &str| ToWindow::Settings { font_size: 12, font_family: font_family.to_string() };
+
+        let _ = app.update(Message::FontChosen { role: FontRole::Text, name: wanted.clone() });
+        let sent = sent_once(&window, &told(&wanted));
+        assert_eq!(sent.first(), Some(&told("")), "until a font is chosen it draws in its own");
+        let _ = app.update(Message::FontChosen { role: FontRole::Text, name: "Not installed here".into() });
+        // The next message, to wait for: the lines before it have all been written by then.
+        let _ = app.update(Message::DiffWindowFontSizeChosen(13));
+        let sent = sent_once(&window, &ToWindow::Settings { font_size: 13, font_family: String::new() });
+        let named = sent.iter().position(|line| *line == told(&wanted)).expect("told before");
+        assert_eq!(sent[named + 1], told(""), "never a font it cannot draw");
     }
 
     #[test]
@@ -15750,7 +15973,7 @@ mod diff_window_tests {
         assert_eq!(app.settings.diff_window_font_size, AppSettings::MAX_DIFF_WINDOW_FONT_SIZE);
         assert_eq!(AppSettings::MAX_DIFF_WINDOW_FONT_SIZE, 24);
         // The window asked for more than it may have: it is told what it got.
-        let told = ToWindow::Settings { font_size: 24 };
+        let told = ToWindow::Settings { font_size: 24, font_family: String::new() };
         assert!(sent_once(&window, &told).contains(&told));
 
         // A size in range is saved and not echoed.
@@ -15759,7 +15982,7 @@ mod diff_window_tests {
         let _ = app.update(Message::ToggleDiffWindow);
         let sent = sent_once(&window, &ToWindow::Close);
         assert_eq!(sent.last(), Some(&ToWindow::Close));
-        assert!(!sent.contains(&ToWindow::Settings { font_size: 13 }), "{sent:?}");
+        assert!(!sent.contains(&ToWindow::Settings { font_size: 13, font_family: String::new() }), "{sent:?}");
     }
 
     // ---- Following the selection, and the window's requests ----

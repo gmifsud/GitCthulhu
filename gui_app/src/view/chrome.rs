@@ -1,5 +1,5 @@
 use crate::app::Message;
-use crate::appearance::{font_family, font_size};
+use crate::appearance::{font, font_size, FontRole};
 use crate::icons::{self, Icon};
 use crate::theme::DesignTokens;
 use core_domain::AppSettings;
@@ -8,7 +8,7 @@ use iced::widget::text::Wrapping;
 use iced::widget::{button, checkbox, column, container, pick_list, row, scrollable, slider, text};
 // mouse_area + tooltip used by icon_button
 use iced::{
-    font::Family, Alignment, Background, Border, Color, Element, Font, Length, Shadow, Theme,
+    Alignment, Background, Border, Color, Element, Font, Length, Shadow, Theme,
 };
 
 
@@ -60,22 +60,9 @@ pub(super) fn full_text<'a>(value: String, font: Font, size: f32, colour: Color)
 }
 
 pub(super) fn reading(settings: &AppSettings) -> Reading {
-    let family = font_family(&settings.ui_font);
-    let font = Font {
-        family: Family::Name(family),
-        ..Font::DEFAULT
-    };
-    let mono = if family == "Fragment Mono" {
-        font
-    } else {
-        Font {
-            family: Family::Monospace,
-            ..Font::DEFAULT
-        }
-    };
     Reading {
-        font,
-        mono,
+        font: font(settings, FontRole::Ui),
+        mono: font(settings, FontRole::Text),
         size: f32::from(font_size(settings.ui_size)),
     }
 }
@@ -124,7 +111,7 @@ pub(super) fn branch_chip<'a>(
             ),
             glyph(
                 chevron,
-                (reading.size - 1.0).max(10.0),
+                crate::appearance::step_down(reading.size, 1.0, 10.0),
                 tokens.text_muted,
                 &reading,
             ),
@@ -190,7 +177,7 @@ pub(super) fn hairline(tokens: DesignTokens) -> Element<'static, Message> {
 
 pub(super) fn compact(reading: Reading) -> Reading {
     Reading {
-        size: (reading.size - 2.0).max(11.0),
+        size: crate::appearance::step_down(reading.size, 2.0, 11.0),
         ..reading
     }
 }
@@ -415,7 +402,7 @@ pub(super) fn icon_button<'a>(
 
     let title = title.into();
     let tip_key = tip_key.into();
-    let size = (reading.size + 1.0).max(12.0);
+    let size = reading.size + 1.0;
     let ink = if accent && enabled {
         tokens.text_primary
     } else if enabled {
@@ -439,7 +426,7 @@ pub(super) fn icon_button<'a>(
         container(
             text(title)
                 .font(reading.font)
-                .size((reading.size - 1.0).max(10.0)),
+                .size(crate::appearance::step_down(reading.size, 1.0, 10.0)),
         )
         .padding([4, 8])
         .style(move |_theme: &Theme| container::Style {
@@ -506,7 +493,7 @@ pub(super) fn pane_title<'a>(
 ) -> Element<'a, Message> {
     text(label.into())
         .font(reading.font)
-        .size((reading.size - 2.0).max(11.0))
+        .size(crate::appearance::step_down(reading.size, 2.0, 11.0))
         .style(move |_| text::Style {
             color: Some(tokens.text_muted),
         })
@@ -560,7 +547,7 @@ pub(super) fn with_reason<'a>(
     match reason {
         Some(reason) if !enabled => iced::widget::tooltip(
             drawn,
-            container(text(reason).font(reading.font).size((reading.size - 1.0).max(11.0)))
+            container(text(reason).font(reading.font).size(crate::appearance::step_down(reading.size, 1.0, 11.0)))
                 .padding([4, 8])
                 .style(move |_theme: &Theme| container::Style {
                     background: Some(Background::Color(tokens.bg_raised)),

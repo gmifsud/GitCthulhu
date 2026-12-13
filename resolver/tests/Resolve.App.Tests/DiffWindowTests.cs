@@ -1504,13 +1504,29 @@ public sealed class DiffWindowTests : IDisposable
         }
     }
 
-    private static string SettingsLine(int fontSize) => JsonSerializer.Serialize(new { Type = "settings", FontSize = fontSize }, Snake);
+    private static string SettingsLine(int fontSize, string? fontFamily = null) =>
+        JsonSerializer.Serialize(new { Type = "settings", FontSize = fontSize, FontFamily = fontFamily }, Snake);
 
     /// <summary>A show of <paramref name="count"/> lines, the second changed: long enough to scroll.</summary>
     private static string LongShow(int count = 400)
     {
         var left = string.Concat(Enumerable.Range(1, count).Select(number => $"line {number}\n"));
         return ShowLine(left: left, right: left.Replace("line 2\n", "LINE 2\n", StringComparison.Ordinal));
+    }
+
+    [AvaloniaFact]
+    public void SettingsSetTheViewTextFont()
+    {
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, SettingsLine(16, "Zed Mono"), ShowLine());
+        using (input)
+        {
+            Assert.Equal("Zed Mono", window.View!.TextFont);
+
+            input.Feed(SettingsLine(16));
+            Pump(() => window.View.TextFont is null);
+            Assert.Equal(16, window.View.FontSize);
+        }
     }
 
     [AvaloniaFact]
@@ -1592,17 +1608,17 @@ public sealed class DiffWindowTests : IDisposable
             Assert.Equal(24, view.FontSize);
             Assert.Equal(string.Empty, output.ToString());        // nothing changed, nothing to tell
 
-            input.Feed(SettingsLine(8));
-            Pump(() => view.FontSize == 8);
+            input.Feed(SettingsLine(6));
+            Pump(() => view.FontSize == 6);
             Press(PhysicalKey.Minus);
             window.MouseWheel(over, new Vector(0, -1), Keys.Command);
             Dispatcher.UIThread.RunJobs();
-            Assert.Equal(8, view.FontSize);
+            Assert.Equal(6, view.FontSize);
             Assert.Equal(string.Empty, output.ToString());
 
             Press(PhysicalKey.Equal);
-            Assert.Equal(9, view.FontSize);
-            Assert.Equal("{\"type\":\"set_font_size\",\"size\":9}\n", output.ToString());
+            Assert.Equal(7, view.FontSize);
+            Assert.Equal("{\"type\":\"set_font_size\",\"size\":7}\n", output.ToString());
             window.Close();
         }
     }

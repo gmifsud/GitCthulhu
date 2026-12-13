@@ -1,9 +1,9 @@
 //! Ctrl+P quick-open overlay: one field filtering branches, remotes, worktrees, tags,
 //! stashes, changed files, loaded commits, and recent repositories.
 
-use crate::app::{GitApp, Message, PALETTE_INPUT_ID};
+use crate::app::{GitApp, Message, PALETTE_INPUT_ID, PALETTE_LIST_ID};
 use crate::actions::availability;
-use crate::palette::{PaletteTarget, COMMAND_SCOPE};
+use crate::palette::{PalettePurpose, PaletteTarget, COMMAND_SCOPE};
 use crate::theme::DesignTokens;
 use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, mouse_area, row, scrollable, text, text_input};
@@ -12,11 +12,21 @@ use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Theme}
 use super::chrome::{field_style, Reading};
 
 const PALETTE_WIDTH: f32 = 640.0;
+/// One font's letters, and the characters that tell a font for code from another.
+const FONT_SAMPLE: &str = "The quick brown fox  0O 1lI  {} => != 0123456789";
 const PALETTE_TOP: f32 = 56.0;
 const LIST_HEIGHT: f32 = 380.0;
 const BADGE_WIDTH: f32 = 64.0;
 /// iced 0.13 can wrap `Wrapping::None` text in a narrow cell; rows clamp to one line.
 const ROW_HEIGHT: f32 = 22.0;
+
+/// Where to scroll the list so that the row at `selected` is in the middle of it, or as near as
+/// the list's ends allow.
+pub(crate) fn scroll_to_row(selected: usize) -> f32 {
+    /// A row, its padding, and the gap to the next.
+    const PITCH: f32 = ROW_HEIGHT + 2.0 * 4.0 + 1.0;
+    (selected as f32 * PITCH - (LIST_HEIGHT - PITCH) / 2.0).max(0.0)
+}
 
 pub(super) fn palette_overlay<'a>(
     app: &'a GitApp,
@@ -25,7 +35,7 @@ pub(super) fn palette_overlay<'a>(
 ) -> Option<Element<'a, Message>> {
     let palette = app.palette.as_ref()?;
     let (items, ranked) = app.palette_results();
-    let small = (reading.size - 2.0).max(10.0);
+    let small = crate::appearance::step_down(reading.size, 2.0, 10.0);
     // Only the `>` scope has rows that can be unavailable; they read in muted ink.
     let command_context = palette
         .query
@@ -42,7 +52,8 @@ pub(super) fn palette_overlay<'a>(
         .padding([6, 10])
         .style(field_style(tokens));
 
-    let mut list = column![].spacing(1);
+    // Clear of the scroll bar, which iced draws over the rows' ends.
+    let mut list = column![].spacing(1).padding(iced::Padding { right: 12.0, ..iced::Padding::ZERO });
     for (position, &index) in ranked.iter().enumerate() {
         let item = &items[index];
         let selected = position == palette.selected;
@@ -138,7 +149,7 @@ pub(super) fn palette_overlay<'a>(
         );
     }
 
-    let enter = if palette.purpose == crate::palette::PalettePurpose::Go { "open" } else { "pick" };
+    let enter = if palette.purpose == PalettePurpose::Go { "open" } else { "pick" };
     let footer = text(format!("↑↓ move · Enter {enter} · Esc close   {}", palette.purpose.hint()))
         .font(reading.font)
         .size(small)
@@ -147,12 +158,34 @@ pub(super) fn palette_overlay<'a>(
             color: Some(tokens.text_muted),
         });
 
+    // The row under the highlight, drawn in its own font: one font is loaded, not all of them.
+    let sample = matches!(palette.purpose, PalettePurpose::Font(_)).then(|| {
+        let font = ranked.get(palette.selected).and_then(|&index| match &items[index].target {
+            PaletteTarget::Font { role, name } => {
+                let mut tried = app.settings.clone();
+                role.choose(&mut tried, name);
+                Some(crate::appearance::font(&tried, *role))
+            }
+            _ => None,
+        });
+        container(
+            text(FONT_SAMPLE)
+                .font(font.unwrap_or(reading.font))
+                .size(reading.size + 3.0)
+                .wrapping(Wrapping::None)
+                .style(move |_| text::Style { color: Some(tokens.text_primary) }),
+        )
+        .padding([4, 8])
+        .clip(true)
+    });
+
     let panel = container(
         column![
             field,
-            container(scrollable(list).height(Length::Shrink)).max_height(LIST_HEIGHT),
-            container(footer).clip(true),
+            container(scrollable(list).id(scrollable::Id::new(PALETTE_LIST_ID)).height(Length::Shrink)).max_height(LIST_HEIGHT),
         ]
+        .push_maybe(sample)
+        .push(container(footer).clip(true))
         .spacing(8),
     )
     .padding(10)

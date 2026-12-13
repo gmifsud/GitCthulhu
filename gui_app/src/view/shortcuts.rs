@@ -22,7 +22,7 @@ pub(super) fn shortcuts_overlay<'a>(
     if !app.shortcuts_open {
         return None;
     }
-    let small = (reading.size - 2.0).max(10.0);
+    let small = crate::appearance::step_down(reading.size, 2.0, 10.0);
 
     // Categories in the order the catalogue first names them.
     let mut categories: Vec<&'static str> = Vec::new();

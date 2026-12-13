@@ -250,7 +250,7 @@ fn repository_name<'a>(path: &str, tokens: DesignTokens, reading: Reading) -> El
 /// The full folder, muted, in the room that is left. It says which worktree this window is
 /// working in, so it wraps rather than being cut.
 fn repository_folder<'a>(path: &str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    container(super::chrome::full_text(path.to_string(), reading.mono, (reading.size - 1.0).max(10.0), tokens.text_muted))
+    container(super::chrome::full_text(path.to_string(), reading.mono, crate::appearance::step_down(reading.size, 1.0, 10.0), tokens.text_muted))
         .width(Length::Fill)
         .into()
 }

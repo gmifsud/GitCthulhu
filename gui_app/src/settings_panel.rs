@@ -41,9 +41,19 @@ pub(crate) struct SettingsPanel {
     /// A drop-down's list was just chosen from. Its press is still to be reported, and counts as
     /// on the panel wherever it was: the list may hang below.
     pub choice_press: bool,
+    /// A size being typed, which may not be one that is allowed yet.
+    pub size_draft: Option<(SettingId, String)>,
 }
 
 impl SettingsPanel {
+    /// What a size's box shows: what is being typed in it, else the size in use.
+    pub fn size_shown(&self, id: SettingId, size: u8) -> String {
+        match &self.size_draft {
+            Some((typed, text)) if *typed == id => text.clone(),
+            _ => size.to_string(),
+        }
+    }
+
     pub fn shut_menu(&mut self) {
         if self.menu.take().is_some() {
             self.menu_epoch += 1;
@@ -184,7 +194,9 @@ impl SettingsSection {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SettingId {
-    Font,
+    UiFont,
+    TextFont,
+    TerminalFont,
     TextSize,
     HeaderMark,
     DiffTextSize,
@@ -223,18 +235,33 @@ const fn setting(
 /// Every setting, in the order the page shows them.
 pub(crate) const SETTINGS: &[Setting] = &[
     setting(
-        SettingId::Font,
+        SettingId::UiFont,
         SettingsSection::Appearance,
         None,
-        "Font",
-        "The typeface used across the window.",
+        "UI font",
+        "Menus, lists, buttons and messages. Any font installed on this computer.",
+    ),
+    setting(
+        SettingId::TextFont,
+        SettingsSection::Appearance,
+        None,
+        "Text font",
+        "Diffs, the Diff window, hashes, paths and branch names. Any installed font; only a \
+         monospaced one keeps columns in line.",
+    ),
+    setting(
+        SettingId::TerminalFont,
+        SettingsSection::Appearance,
+        None,
+        "Terminal font",
+        "The terminal. Any installed font; a monospaced one, or its columns will not line up.",
     ),
     setting(
         SettingId::TextSize,
         SettingsSection::Appearance,
         None,
         "Text size",
-        "The size of text across the window.",
+        "The size of text across the window, 6 to 18. Drag it or type it.",
     ),
     setting(
         SettingId::HeaderMark,
@@ -248,7 +275,7 @@ pub(crate) const SETTINGS: &[Setting] = &[
         SettingsSection::Appearance,
         Some("Diff window"),
         "Text size",
-        "The size of text in the separate Diff window. Ctrl+wheel there changes it too.",
+        "The size of text in the separate Diff window, 6 to 24. Ctrl+wheel there changes it too.",
     ),
     setting(
         SettingId::PullMode,

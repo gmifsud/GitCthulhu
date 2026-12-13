@@ -144,7 +144,7 @@ fn pill<'a>(value: &'a str, tokens: DesignTokens, reading: Reading) -> Element<'
     container(
         text(value)
             .font(reading.font)
-            .size((reading.size - 3.0).max(9.0))
+            .size(crate::appearance::step_down(reading.size, 3.0, 9.0))
             .style(|_| text::Style { color: Some(iced::Color::BLACK) }),
     )
     .padding([1, 6])
@@ -181,7 +181,7 @@ fn side_picker<'a>(
     column![
         text(if left { "Left" } else { "Right" })
             .font(reading.font)
-            .size((reading.size - 1.0).max(10.0))
+            .size(crate::appearance::step_down(reading.size, 1.0, 10.0))
             .style(move |_| text::Style { color: Some(tokens.text_muted) }),
         picker,
         typed,
@@ -248,7 +248,7 @@ fn conflict_actions<'a>(
             };
             tooltip(
                 labelled_button(Icon::Merge, "Open in merge tool".into(), Message::OpenMergeTool(path.to_string()), false, false, tokens, reading),
-                container(text(reason).font(reading.font).size((reading.size - 1.0).max(10.0)))
+                container(text(reason).font(reading.font).size(crate::appearance::step_down(reading.size, 1.0, 10.0)))
                     .padding([4, 8])
                     .style(move |_theme: &Theme| container::Style {
                         background: Some(Background::Color(tokens.bg_app)),

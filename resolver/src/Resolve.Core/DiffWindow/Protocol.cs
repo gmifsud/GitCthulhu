@@ -68,7 +68,9 @@ public abstract record ToWindow
     public sealed record Status(long Seq, string Text) : ToWindow;
 
     /// <summary>The user's choices for the window, sent after it starts and whenever one changes; no <c>seq</c>, as it is not about the diff on show.</summary>
-    public sealed record Settings(int FontSize) : ToWindow;
+    /// <param name="FontSize">The size of the text.</param>
+    /// <param name="FontFamily">An installed font for the text; null or empty for the window's own.</param>
+    public sealed record Settings(int FontSize, string? FontFamily = null) : ToWindow;
 
     public sealed record Close : ToWindow;
 }

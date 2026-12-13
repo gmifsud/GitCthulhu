@@ -121,7 +121,7 @@ public sealed class DiffViewTests : IDisposable
     public void LongFilesShowWholeNumbers()
     {
         var (_, _, view) = Host(Document(100_000), EqualRows(100_000));
-        using var sixDigits = new TextLayout("100000", DiffView.TextTypeface, view.FontSize, Brushes.White);
+        using var sixDigits = new TextLayout("100000", DiffView.TypefaceFor(null), view.FontSize, Brushes.White);
         var wide = view.NumberWidth;
 
         // The number and the margins either side of it.
@@ -428,7 +428,21 @@ public sealed class DiffViewTests : IDisposable
         view.FontSize = 100;
         Assert.Equal(24, view.FontSize);
         view.FontSize = 2;
-        Assert.Equal(8, view.FontSize);
+        Assert.Equal(6, view.FontSize);
+    }
+
+    [Theory]
+    [InlineData("Zed Mono", "Zed Mono")]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    [InlineData("A, B", null)]          // Avalonia would read two families,
+    [InlineData("a#b", null)]           // or a file and a family in it
+    public void ATextFontComesBeforeTheWindowsOwn(string? chosen, string? first)
+    {
+        var families = DiffView.TypefaceFor(chosen).FontFamily.FamilyNames;
+
+        Assert.Equal(first ?? "DejaVu Sans Mono", families[0]);
+        Assert.Contains("Consolas", families);
     }
 
     [AvaloniaFact]
@@ -1284,7 +1298,7 @@ public sealed class DiffViewTests : IDisposable
         var longRight = Lines(100_000).Replace("line 1\n", "LINE 1\n", StringComparison.Ordinal);
         var (window, _, view, _) = HostDiff(Lines(100_000), longRight, new WindowHunk(1, 1, 1, 1, [HunkAction.Stage, HunkAction.Discard]));
         Render(window, view);
-        using var sixDigits = new TextLayout("100000", DiffView.TextTypeface, view.FontSize, Brushes.White);
+        using var sixDigits = new TextLayout("100000", DiffView.TypefaceFor(null), view.FontSize, Brushes.White);
 
         Assert.True(view.NumberWidth >= sixDigits.WidthIncludingTrailingWhitespace + (2 * DiffView.NumberMargin), $"a field of {view.NumberWidth} px cannot hold 100000");
         Assert.NotEmpty(view.VisibleHunkButtons);

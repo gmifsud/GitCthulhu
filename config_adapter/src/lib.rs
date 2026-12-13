@@ -17,6 +17,10 @@ struct AppSettingsDto {
     /// Absent in settings written before Appearance existed.
     #[serde(default = "default_ui_font")]
     pub ui_font: String,
+    #[serde(default)]
+    pub text_font: String,
+    #[serde(default)]
+    pub terminal_font: String,
     #[serde(default = "default_ui_size")]
     pub ui_size: u8,
     /// Absent until the user saves a Kilo token.
@@ -101,6 +105,8 @@ impl Default for AppSettingsDto {
             repository_shortcuts: vec![],
             last_repo_path: None,
             ui_font: default_ui_font(),
+            text_font: String::new(),
+            terminal_font: String::new(),
             ui_size: default_ui_size(),
             agent_token: String::new(),
             agent_model: default_agent_model(),
@@ -128,6 +134,8 @@ impl From<AppSettingsDto> for AppSettings {
             repository_shortcuts: dto.repository_shortcuts,
             last_repo_path: dto.last_repo_path,
             ui_font: dto.ui_font,
+            text_font: dto.text_font,
+            terminal_font: dto.terminal_font,
             ui_size: dto.ui_size,
             agent_token: dto.agent_token,
             agent_model: dto.agent_model,
@@ -155,6 +163,8 @@ impl From<&AppSettings> for AppSettingsDto {
             repository_shortcuts: domain.repository_shortcuts.clone(),
             last_repo_path: domain.last_repo_path.clone(),
             ui_font: domain.ui_font.clone(),
+            text_font: domain.text_font.clone(),
+            terminal_font: domain.terminal_font.clone(),
             ui_size: domain.ui_size,
             agent_token: domain.agent_token.clone(),
             agent_model: domain.agent_model.clone(),
@@ -408,6 +418,20 @@ mod tests {
             assert!(settings.show_untracked);
             settings.show_untracked = false;
             settings.inspector_open = false;
+            store.save_settings(&settings).expect("save");
+            assert_eq!(store.load_settings().expect("reload"), settings);
+        });
+    }
+
+    #[test]
+    fn fonts_of_the_users_own_round_trip_and_an_old_file_has_none() {
+        with_store("fonts", |store| {
+            let mut settings = store.load_settings().expect("default");
+            assert_eq!((settings.text_font.as_str(), settings.terminal_font.as_str()), ("", ""));
+            settings.ui_font = "Not installed here".into();
+            settings.text_font = "Zed Mono".into();
+            settings.terminal_font = "Cascadia Code".into();
+            settings.ui_size = 6;
             store.save_settings(&settings).expect("save");
             assert_eq!(store.load_settings().expect("reload"), settings);
         });

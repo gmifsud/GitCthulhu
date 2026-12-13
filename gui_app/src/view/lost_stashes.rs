@@ -24,7 +24,7 @@ pub(super) fn lost_stashes_overlay<'a>(
     reading: Reading,
 ) -> Option<Element<'a, Message>> {
     let view = app.lost_stashes.as_ref()?;
-    let small = (reading.size - 2.0).max(10.0);
+    let small = crate::appearance::step_down(reading.size, 2.0, 10.0);
     let muted = move |_: &Theme| text::Style { color: Some(tokens.text_muted) };
 
     let body: Element<'a, Message> = match view {

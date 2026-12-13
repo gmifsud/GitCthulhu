@@ -25,8 +25,8 @@ One theme, `Deep Focus`. Four grounds step up from the window: `bg-app` (panes),
 
 ## Type
 
-- The reading size is a setting (12 to 18 px, default 14) and every style is an offset from it: `body` is the size itself; `heading` is +2; `wordmark` and `glyph` are +1; `caption` is −1 (floor 10); `compact` is −2 (floor 11). Build with the offsets, not the pixel values, so the Appearance setting still works.
-- The face is also a setting, one of three: `Segoe UI` (default), `Familjen Grotesk`, `Fragment Mono`. `sans` is whichever is chosen; `mono` is the system monospace unless `Fragment Mono` is the UI face, in which case everything is mono.
+- The reading size is a setting (6 to 18 px, default 14) and every style is an offset from it: `body` is the size itself; `heading` is +2; `wordmark` and `glyph` are +1; `caption` is −1 (floor 10); `compact` is −2 (floor 11). A floor never lifts text above the body it goes with (`appearance::step_down`). Build with the offsets, not the pixel values, so the Appearance setting still works.
+- The faces are settings too, each any font installed on the machine: the UI font (`sans`, default `Segoe UI`), the text font (`mono`, default the system monospace: diffs, hashes, paths, ref names) and the terminal font (default the text font). One that is not installed falls back to its default, and Settings says so.
 - Hashes, paths, ref names in the popup and diff text are always `mono`, whatever the UI face.
 - Line height is 1.3 everywhere (iced's default). A cell that must stay on one line is `ceil(size × 1.3) + 1` tall and clips; it never wraps.
 - iced has no letter spacing: the `wordmark-caps` mark spaces its capitals with a thin space (U+2009) between letters.

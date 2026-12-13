@@ -106,7 +106,7 @@ pub(super) fn find_bar<'a>(app: &'a GitApp, surface: Surface, tokens: DesignToke
                     .style(super::chrome::field_style(tokens)),
                 text(count)
                     .font(reading.font)
-                    .size((reading.size - 1.0).max(11.0))
+                    .size(crate::appearance::step_down(reading.size, 1.0, 11.0))
                     .style(move |_| text::Style {
                         color: Some(if found || find.query.is_empty() { tokens.text_muted } else { tokens.removed }),
                     }),
@@ -249,7 +249,7 @@ fn hunk_row<'a>(
     let mut line = row![
         text(header.to_string())
             .font(reading.mono)
-            .size((reading.size - 1.0).max(11.0))
+            .size(crate::appearance::step_down(reading.size, 1.0, 11.0))
             .style(move |_| text::Style { color: Some(tokens.text_muted) }),
         horizontal_space(),
     ]
@@ -286,7 +286,7 @@ fn line_number<'a>(number: Option<u32>, tokens: DesignTokens, reading: Reading) 
     container(
         text(number.map(|n| n.to_string()).unwrap_or_default())
             .font(reading.mono)
-            .size((reading.size - 1.0).max(11.0))
+            .size(crate::appearance::step_down(reading.size, 1.0, 11.0))
             .style(move |_| text::Style { color: Some(tokens.text_muted) }),
     )
     .width(Length::Fixed(LINE_NO_WIDTH))

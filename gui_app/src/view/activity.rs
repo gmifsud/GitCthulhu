@@ -18,7 +18,7 @@ const TIME_WIDTH: f32 = 116.0;
 const DURATION_WIDTH: f32 = 76.0;
 
 pub(super) fn activity_list<'a>(app: &'a GitApp, background: Color, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    let small = (reading.size - 1.0).max(10.0);
+    let small = crate::appearance::step_down(reading.size, 1.0, 10.0);
     let Some(repository) = app.repository_root() else {
         return note("Open a repository to see its activity.", tokens, reading);
     };

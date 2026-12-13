@@ -56,6 +56,7 @@ public sealed partial class DiffWindow : Window
     private long _statusNumber;
     /// <summary>The text size, kept here so a view made later takes it.</summary>
     private double _fontSize = DiffView.DefaultFontSize;
+    private string? _textFont;
     private bool _selecting;
     /// <summary>The key that jumped to the source, until it is let go: held down it repeats, and each jump starts an editor.</summary>
     private Key? _heldJumpKey;
@@ -291,6 +292,7 @@ public sealed partial class DiffWindow : Window
                 break;
             case ToWindow.Settings settings:
                 SetFontSize(settings.FontSize);
+                SetTextFont(settings.FontFamily);
                 break;
             case ToWindow.Close:
                 CloseFromLink();
@@ -374,7 +376,7 @@ public sealed partial class DiffWindow : Window
     /// <summary>The view in a scroller, with the find bar and the headers above it and the change marks right of it.</summary>
     private DiffView CreateView()
     {
-        var view = new DiffView { FontSize = _fontSize, Split = _state.Split, Wrap = _state.Wrap };
+        var view = new DiffView { FontSize = _fontSize, TextFont = _textFont, Split = _state.Split, Wrap = _state.Wrap };
         view.HunkRequested += (hunk, action) => _ = RequestAsync(hunk, action);
         view.FontSizeRequested += ChangeFontSize;
         view.FoldActivated += OnFoldActivated;
@@ -409,6 +411,15 @@ public sealed partial class DiffWindow : Window
         if (View is not null)
         {
             View.FontSize = _fontSize;
+        }
+    }
+
+    private void SetTextFont(string? font)
+    {
+        _textFont = font;
+        if (View is not null)
+        {
+            View.TextFont = font;
         }
     }
 
