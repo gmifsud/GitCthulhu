@@ -1,0 +1,270 @@
+//! Settings: what it holds and how it is found.
+//!
+//! Every setting is described once, in [`SETTINGS`]. The page, the section list and the search
+//! all read that list, and the view draws each entry's control by its [`SettingId`].
+
+// The page takes these up in the next steps of its plan.
+#![cfg_attr(not(test), allow(dead_code))]
+
+/// The sections of the page, top to bottom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum SettingsSection {
+    #[default]
+    Appearance,
+    Git,
+    Changes,
+    WorktreeTabs,
+    Agents,
+}
+
+impl SettingsSection {
+    pub(crate) const ALL: [SettingsSection; 5] = [
+        SettingsSection::Appearance,
+        SettingsSection::Git,
+        SettingsSection::Changes,
+        SettingsSection::WorktreeTabs,
+        SettingsSection::Agents,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            SettingsSection::Appearance => "Appearance",
+            SettingsSection::Git => "Git",
+            SettingsSection::Changes => "Changes",
+            SettingsSection::WorktreeTabs => "Worktree tabs",
+            SettingsSection::Agents => "Agents and models",
+        }
+    }
+
+    /// The widget id of the section's heading, which the page is measured and scrolled by.
+    pub(crate) fn anchor(self) -> &'static str {
+        match self {
+            SettingsSection::Appearance => "settings-appearance",
+            SettingsSection::Git => "settings-git",
+            SettingsSection::Changes => "settings-changes",
+            SettingsSection::WorktreeTabs => "settings-worktree-tabs",
+            SettingsSection::Agents => "settings-agents",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingId {
+    Font,
+    TextSize,
+    HeaderMark,
+    DiffTextSize,
+    PullMode,
+    MergeNoFf,
+    FetchPrune,
+    AutoFetch,
+    ForcePush,
+    ShowUnversioned,
+    KeepTab,
+    KiloKey,
+    KiloModel,
+}
+
+/// One setting, in words. Its title reads "Group: Name", or the name alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Setting {
+    pub id: SettingId,
+    pub section: SettingsSection,
+    pub group: Option<&'static str>,
+    pub name: &'static str,
+    pub about: &'static str,
+}
+
+const fn setting(
+    id: SettingId,
+    section: SettingsSection,
+    group: Option<&'static str>,
+    name: &'static str,
+    about: &'static str,
+) -> Setting {
+    Setting { id, section, group, name, about }
+}
+
+/// Every setting, in the order the page shows them.
+pub(crate) const SETTINGS: &[Setting] = &[
+    setting(
+        SettingId::Font,
+        SettingsSection::Appearance,
+        None,
+        "Font",
+        "The typeface used across the window.",
+    ),
+    setting(
+        SettingId::TextSize,
+        SettingsSection::Appearance,
+        None,
+        "Text size",
+        "The size of text across the window.",
+    ),
+    setting(
+        SettingId::HeaderMark,
+        SettingsSection::Appearance,
+        None,
+        "Header mark",
+        "How the header draws the app's name.",
+    ),
+    setting(
+        SettingId::DiffTextSize,
+        SettingsSection::Appearance,
+        Some("Diff window"),
+        "Text size",
+        "The size of text in the separate Diff window. Ctrl+wheel there changes it too.",
+    ),
+    setting(
+        SettingId::PullMode,
+        SettingsSection::Git,
+        Some("Pull"),
+        "Mode",
+        "Fast-forward only never starts a merge or a rebase: a diverged branch is refused. \
+         Merge records a merge commit when the branch has diverged. Rebase replays your \
+         commits onto the upstream. A conflict stops either one for you to resolve.",
+    ),
+    setting(
+        SettingId::MergeNoFf,
+        SettingsSection::Git,
+        Some("Merge"),
+        "Always create a merge commit",
+        "The Merge dialog starts with --no-ff ticked. Each merge can still change it.",
+    ),
+    setting(
+        SettingId::FetchPrune,
+        SettingsSection::Git,
+        Some("Fetch"),
+        "Prune",
+        "Remove remote branches deleted on the remote (--prune).",
+    ),
+    setting(
+        SettingId::AutoFetch,
+        SettingsSection::Git,
+        Some("Fetch"),
+        "Automatically",
+        "Fetches the tab in front while nothing else is running and no dialog is open. It never \
+         covers the window, and Activity lists it only when it brought something or failed.",
+    ),
+    setting(
+        SettingId::ForcePush,
+        SettingsSection::Git,
+        Some("Push"),
+        "Force push after an amend or rebase",
+        "Force push with lease without asking. Only when Push already offers Force push: the \
+         branch diverged because you rewrote it here. The lease still refuses if the remote moved \
+         since your last fetch. A branch that is behind someone else's commits still has to pull \
+         first.",
+    ),
+    setting(
+        SettingId::ShowUnversioned,
+        SettingsSection::Changes,
+        None,
+        "Show unversioned files",
+        "When off, the changes list leaves Unversioned Files out and says how many it hid. \
+         Select all, Shift-click and the arrow keys skip them. The Hide and Show links in the \
+         list switch the same setting.",
+    ),
+    setting(
+        SettingId::KeepTab,
+        SettingsSection::WorktreeTabs,
+        None,
+        "Keep when leaving a tab",
+        "What a tab remembers when you switch to another: everything, the message and marks, or \
+         only its path.",
+    ),
+    setting(
+        SettingId::KiloKey,
+        SettingsSection::Agents,
+        Some("Kilo"),
+        "API key",
+        "From kilo.ai → API keys. Used by Suggest commit message.",
+    ),
+    setting(
+        SettingId::KiloModel,
+        SettingsSection::Agents,
+        Some("Kilo"),
+        "Model",
+        "The model that writes commit messages.",
+    ),
+];
+
+/// The settings a search leaves, in order: every word typed must appear, in any letter case, in
+/// the setting's section, group, name or description.
+pub(crate) fn found(query: &str) -> impl Iterator<Item = &'static Setting> {
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    SETTINGS.iter().filter(move |setting| {
+        let texts = [setting.section.label(), setting.group.unwrap_or_default(), setting.name, setting.about].map(str::to_lowercase);
+        words.iter().all(|word| texts.iter().any(|text| text.contains(word.as_str())))
+    })
+}
+
+/// The section the list marks, for a page scrolled to `offset` out of `reach`. `tops` are the
+/// headings' offsets in the page. A section just `chosen` stays marked where the page stopped for
+/// it, though a short page end kept its heading from reaching the top.
+pub(crate) fn section_in_front(
+    tops: &[(SettingsSection, f32)],
+    offset: f32,
+    reach: f32,
+    chosen: Option<SettingsSection>,
+) -> Option<SettingsSection> {
+    /// Scroll offsets are floats: a heading this near the top is at it.
+    const NEAR: f32 = 1.0;
+
+    let stopped_for = tops
+        .iter()
+        .find(|(section, top)| Some(*section) == chosen && (top.min(reach) - offset).abs() <= NEAR);
+    let at_the_end = || (reach > 0.0 && offset >= reach - NEAR).then(|| tops.last()).flatten();
+    let last_above = || tops.iter().rev().find(|(_, top)| *top <= offset + NEAR);
+    stopped_for.or_else(at_the_end).or_else(last_above).or_else(|| tops.first()).map(|(section, _)| *section)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(query: &str) -> Vec<SettingId> {
+        found(query).map(|setting| setting.id).collect()
+    }
+
+    #[test]
+    fn every_setting_is_listed_once_and_grouped_by_section() {
+        for (index, setting) in SETTINGS.iter().enumerate() {
+            assert!(SETTINGS[..index].iter().all(|earlier| earlier.id != setting.id), "{:?} twice", setting.id);
+        }
+        let mut sections: Vec<SettingsSection> = SETTINGS.iter().map(|setting| setting.section).collect();
+        sections.dedup();
+        assert_eq!(sections, SettingsSection::ALL);
+    }
+
+    #[test]
+    fn search_looks_everywhere_for_every_word() {
+        assert_eq!(ids("pull mode"), [SettingId::PullMode]);
+        assert_eq!(ids("PRUNE"), [SettingId::FetchPrune]);
+        assert_eq!(ids("agents"), [SettingId::KiloKey, SettingId::KiloModel], "by section");
+        assert_eq!(ids("lease"), [SettingId::ForcePush], "by description");
+        assert_eq!(ids("font prune"), []);
+    }
+
+    #[test]
+    fn spaces_do_not_count() {
+        assert_eq!(ids("   ").len(), SETTINGS.len());
+        assert_eq!(ids("  pull   mode "), [SettingId::PullMode]);
+    }
+
+    #[test]
+    fn the_highlight_follows_the_page() {
+        use SettingsSection::*;
+        let tops = [(Appearance, 0.0), (Git, 300.0), (Changes, 900.0), (WorktreeTabs, 1000.0), (Agents, 1100.0)];
+        let front = |offset, chosen| section_in_front(&tops, offset, 800.0, chosen);
+        assert_eq!(front(0.0, None), Some(Appearance));
+        assert_eq!(front(298.0, None), Some(Appearance));
+        assert_eq!(front(299.0, None), Some(Git), "within a pixel of the top");
+        assert_eq!(front(500.0, None), Some(Git));
+        assert_eq!(front(800.0, None), Some(Agents), "the end of the page");
+        assert_eq!(front(800.0, Some(Changes)), Some(Changes), "as near the top as it can get");
+        assert_eq!(front(600.0, Some(Changes)), Some(Git), "scrolled away by hand");
+        assert_eq!(section_in_front(&tops, 0.0, 0.0, None), Some(Appearance), "a page that fits");
+        assert_eq!(section_in_front(&[], 0.0, 0.0, None), None);
+    }
+}

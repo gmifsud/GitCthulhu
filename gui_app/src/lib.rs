@@ -31,6 +31,7 @@ mod ref_tree;
 mod ref_pills;
 mod selection;
 mod session;
+mod settings_panel;
 mod suggestion;
 mod terminal;
 mod theme;
