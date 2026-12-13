@@ -3,9 +3,6 @@
 //! Every setting is described once, in [`SETTINGS`]. The page, the section list and the search
 //! all read that list, and the view draws each entry's control by its [`SettingId`].
 
-// The page takes these up in the next steps of its plan.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use iced::advanced::widget::operation::{Focusable, Operation, Outcome};
 use iced::advanced::widget::Id;
 use iced::{Rectangle, Size, Vector};
@@ -29,6 +26,11 @@ pub(crate) struct SettingsPanel {
     pub place: Option<PanelPlace>,
     /// Held by its title bar: how far from the panel's corner it was taken.
     pub drag: Option<Vector>,
+    pub query: String,
+    /// The section the list marks; kept while Settings is closed, so it reopens where it was.
+    pub section: SettingsSection,
+    /// The section last asked for, marked while the page is where it stopped for it.
+    pub chosen: Option<SettingsSection>,
     /// The last press was on the panel: shortcuts that touch git wait until the app is pressed.
     pub has_keys: bool,
     /// The drop-down that is open.

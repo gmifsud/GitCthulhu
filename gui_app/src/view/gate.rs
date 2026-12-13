@@ -50,14 +50,12 @@ impl<Message, Theme, Renderer> Gate<'_, Message, Theme, Renderer> {
         self
     }
 
-    #[allow(dead_code)] // Settings takes these two up in the next steps of its plan.
     /// The content is given no key events.
     pub(super) fn without_keys(mut self) -> Self {
         self.keys = false;
         self
     }
 
-    #[allow(dead_code)]
     /// When this number changes, the content's widget state starts afresh.
     pub(super) fn epoch(mut self, epoch: u64) -> Self {
         self.epoch = epoch;

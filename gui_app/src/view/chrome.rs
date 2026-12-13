@@ -5,7 +5,7 @@ use crate::theme::DesignTokens;
 use core_domain::AppSettings;
 use iced::widget::button::Status;
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, row, text};
+use iced::widget::{button, checkbox, column, container, pick_list, row, scrollable, slider, text};
 // mouse_area + tooltip used by icon_button
 use iced::{
     font::Family, Alignment, Background, Border, Color, Element, Font, Length, Shadow, Theme,
@@ -216,6 +216,97 @@ pub(super) fn field_style(
             value: tokens.text_primary,
             selection: tokens.accent_primary,
         }
+    }
+}
+
+/// A tick box: the accent with a dark tick when on, a quiet field when off.
+pub(super) fn tick_style(tokens: DesignTokens) -> impl Fn(&Theme, checkbox::Status) -> checkbox::Style {
+    move |_theme, status| {
+        let (on, hovered) = match status {
+            checkbox::Status::Active { is_checked } | checkbox::Status::Disabled { is_checked } => (is_checked, false),
+            checkbox::Status::Hovered { is_checked } => (is_checked, true),
+        };
+        let edge = if on {
+            tokens.accent_primary
+        } else if hovered {
+            tokens.text_muted
+        } else {
+            tokens.chip_border
+        };
+        checkbox::Style {
+            background: Background::Color(if on { tokens.accent_primary } else { tokens.bg_app }),
+            icon_color: Color::BLACK,
+            border: Border { color: edge, width: 1.0, radius: tokens.radius.row.into() },
+            text_color: Some(tokens.text_secondary),
+        }
+    }
+}
+
+/// A slider: an accent rail up to a round accent handle, and a quiet one after it.
+pub(super) fn slider_style(tokens: DesignTokens) -> impl Fn(&Theme, slider::Status) -> slider::Style {
+    move |_theme, status| slider::Style {
+        rail: slider::Rail {
+            backgrounds: (Background::Color(tokens.accent_primary), Background::Color(tokens.chip_border)),
+            width: 4.0,
+            border: Border { radius: 2.0.into(), ..Border::default() },
+        },
+        handle: slider::Handle {
+            shape: slider::HandleShape::Circle { radius: if matches!(status, slider::Status::Active) { 6.0 } else { 7.0 } },
+            background: Background::Color(tokens.accent_primary),
+            border_width: 0.0,
+            border_color: Color::TRANSPARENT,
+        },
+    }
+}
+
+/// A slim scroll bar on no rail, a step brighter under the pointer.
+pub(super) fn scroll_style(tokens: DesignTokens) -> impl Fn(&Theme, scrollable::Status) -> scrollable::Style {
+    move |_theme, status| {
+        let hot = match status {
+            scrollable::Status::Active => false,
+            scrollable::Status::Hovered { is_vertical_scrollbar_hovered: on, .. }
+            | scrollable::Status::Dragged { is_vertical_scrollbar_dragged: on, .. } => on,
+        };
+        let rail = scrollable::Rail {
+            background: None,
+            border: Border::default(),
+            scroller: scrollable::Scroller {
+                color: if hot { tokens.text_muted } else { tokens.chip_border },
+                border: Border { radius: tokens.radius.row.into(), ..Border::default() },
+            },
+        };
+        scrollable::Style { container: container::Style::default(), vertical_rail: rail, horizontal_rail: rail, gap: None }
+    }
+}
+
+/// A drop-down, drawn like [`field_style`]'s text input: its edge is the accent while it is open.
+pub(super) fn pick_style(tokens: DesignTokens) -> impl Fn(&Theme, pick_list::Status) -> pick_list::Style {
+    move |_theme, status| pick_list::Style {
+        text_color: tokens.text_primary,
+        placeholder_color: tokens.text_muted,
+        handle_color: tokens.text_secondary,
+        background: Background::Color(tokens.bg_app),
+        border: Border {
+            color: match status {
+                pick_list::Status::Opened => tokens.accent_primary,
+                pick_list::Status::Hovered => tokens.text_muted,
+                pick_list::Status::Active => tokens.chip_border,
+            },
+            width: 1.0,
+            radius: tokens.radius.control.into(),
+        },
+    }
+}
+
+/// The list under an open drop-down.
+pub(super) fn pick_menu_style(tokens: DesignTokens) -> impl Fn(&Theme) -> iced::overlay::menu::Style {
+    move |_theme| iced::overlay::menu::Style {
+        background: Background::Color(tokens.bg_raised),
+        border: Border { color: tokens.chip_border, width: 1.0, radius: tokens.radius.control.into() },
+        text_color: tokens.text_primary,
+        // Black on the ember, as every ember fill has.
+        selected_text_color: Color::BLACK,
+        selected_background: Background::Color(tokens.accent_primary),
     }
 }
 

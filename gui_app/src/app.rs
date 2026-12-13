@@ -316,8 +316,6 @@ pub(crate) struct GitApp {
     pub(crate) error_expanded: bool,
     pub(crate) tokens: DesignTokens,
     pub(crate) settings_panel: crate::settings_panel::SettingsPanel,
-    /// The Settings tab in front; kept while Settings is closed, so it reopens where it was.
-    pub(crate) settings_tab: SettingsTab,
     /// Paths to discard after the confirm dialog (one file, or every match under a folder).
     pub(crate) confirm_discard: Option<Vec<MarkedFile>>,
     pub(crate) confirm_drop: Option<Stash>,
@@ -395,37 +393,6 @@ impl HistoryColumn {
             HistoryColumn::Graph => crate::view::MIN_GRAPH_COL_WIDTH,
             HistoryColumn::Description => 80.0,
             _ => 40.0,
-        }
-    }
-}
-
-/// The tabs across the top of Settings, left to right.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum SettingsTab {
-    #[default]
-    Appearance,
-    Git,
-    Changes,
-    WorktreeTabs,
-    Agents,
-}
-
-impl SettingsTab {
-    pub(crate) const ALL: [SettingsTab; 5] = [
-        SettingsTab::Appearance,
-        SettingsTab::Git,
-        SettingsTab::Changes,
-        SettingsTab::WorktreeTabs,
-        SettingsTab::Agents,
-    ];
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            SettingsTab::Appearance => "Appearance",
-            SettingsTab::Git => "Git",
-            SettingsTab::Changes => "Changes",
-            SettingsTab::WorktreeTabs => "Worktree tabs",
-            SettingsTab::Agents => "Agents and models",
         }
     }
 }
@@ -723,8 +690,14 @@ pub(crate) enum Message {
     /// The next chunk of a tab's history arrived (streamed in the background).
     HistoryPageLoaded(SessionKey, Result<Vec<core_domain::Commit>, DomainError>),
     CloseSettings,
-    /// A tab of Settings was chosen.
-    SettingsTabChosen(SettingsTab),
+    /// A section was picked from Settings' list: the page goes to it.
+    SettingsSectionChosen(crate::settings_panel::SettingsSection),
+    /// Typing in Settings' search box.
+    SettingsSearchChanged(String),
+    /// Settings' page scrolled to `offset` of the `reach` it can.
+    SettingsScrolled { offset: f32, reach: f32 },
+    /// Where the headings on that page are, for the list to mark the one in front.
+    SettingsMeasured { tops: Vec<(crate::settings_panel::SettingsSection, f32)>, offset: f32, reach: f32 },
     /// Show (true) or hide Unversioned Files in the changes list: Settings → Changes, or the
     /// Hide / Show links in the list itself.
     ShowUntrackedChanged(bool),
@@ -1477,7 +1450,6 @@ impl GitApp {
             error_expanded: false,
             tokens: DesignTokens::deep_focus(),
             settings_panel,
-            settings_tab: SettingsTab::default(),
             confirm_discard: None,
             confirm_drop: None,
             branch_prompt: None,
@@ -2290,6 +2262,29 @@ impl GitApp {
     /// What the header's Settings button does: it opens Settings, and puts it away again.
     pub(crate) fn settings_button(&self) -> Message {
         if self.settings_panel.open { Message::CloseSettings } else { Message::OpenSettings }
+    }
+
+    /// Scroll Settings' page to a section, which the list then marks.
+    fn show_settings_section(&mut self, section: crate::settings_panel::SettingsSection) -> Task<Message> {
+        self.settings_panel.section = section;
+        self.settings_panel.chosen = Some(section);
+        iced::advanced::widget::operate(crate::settings_panel::MeasureHeadings::default()).then(move |tops| {
+            match tops.iter().find(|(heading, _)| *heading == section) {
+                Some((_, top)) => scroll_settings_to(*top),
+                None => Task::none(),
+            }
+        })
+    }
+
+    /// What Settings' Model drop-down lists: every model while it is open, else the one in use.
+    /// iced writes each option out again on every layout, and Settings can stay open all day.
+    pub(crate) fn model_options(&self) -> &[String] {
+        let open = self.settings_panel.menu == Some(crate::settings_panel::SettingId::KiloModel);
+        if open && !self.agent_models.is_empty() {
+            &self.agent_models
+        } else {
+            std::slice::from_ref(&self.settings.agent_model)
+        }
     }
 
     fn grab_settings(&mut self, at: iced::Point) {
@@ -3460,7 +3455,6 @@ impl GitApp {
                 let window = self.window_size();
                 // Settings is open beside the work: it stays, with what was typed in it.
                 let settings_panel = std::mem::take(&mut self.settings_panel);
-                let settings_tab = self.settings_tab;
                 let settings_unsaved = self.settings_unsaved;
                 let agent_models = std::mem::take(&mut self.agent_models);
                 let agent_models_loading = self.agent_models_loading;
@@ -3477,7 +3471,6 @@ impl GitApp {
                 self.window_width = window.width;
                 self.window_height = window.height;
                 self.settings_panel = settings_panel;
-                self.settings_tab = settings_tab;
                 self.settings_unsaved = settings_unsaved;
                 self.agent_models = agent_models;
                 self.agent_models_loading = agent_models_loading;
@@ -3718,15 +3711,16 @@ impl GitApp {
                 Task::none()
             }
             Message::OpenSettings => {
-                self.settings_panel.open = true;
+                let shown = if std::mem::replace(&mut self.settings_panel.open, true) {
+                    Task::none()
+                } else {
+                    self.show_settings_section(self.settings_panel.section)
+                };
                 // A tip the panel covers would be drawn over it until the pointer next moved.
                 self.tip_hover = None;
                 self.tip_ready_key = None;
-                if self.agent_models.is_empty() && !self.agent_models_loading {
-                    self.refresh_models()
-                } else {
-                    Task::none()
-                }
+                let models = if self.agent_models.is_empty() { self.refresh_models() } else { Task::none() };
+                Task::batch([shown, models])
             }
             Message::RefreshAgentModels => self.refresh_models(),
             Message::AgentTokenChanged(token) => {
@@ -4317,6 +4311,7 @@ impl GitApp {
             }
             Message::CloseSettings => {
                 self.settings_panel.open = false;
+                self.settings_panel.query.clear();
                 self.settings_panel.has_keys = false;
                 self.settings_panel.choice_press = false;
                 self.settings_panel.shut_menu();
@@ -4326,8 +4321,31 @@ impl GitApp {
                 }
                 self.persist_settings(self.settings.clone())
             }
-            Message::SettingsTabChosen(tab) => {
-                self.settings_tab = tab;
+            Message::SettingsSectionChosen(section) => {
+                let panel = &mut self.settings_panel;
+                if crate::settings_panel::found(&panel.query).all(|setting| setting.section != section) {
+                    panel.query.clear();
+                }
+                self.show_settings_section(section)
+            }
+            Message::SettingsSearchChanged(query) => {
+                let panel = &mut self.settings_panel;
+                panel.query = query;
+                panel.chosen = None;
+                if let Some(first) = crate::settings_panel::found(&panel.query).next() {
+                    panel.section = first.section;
+                }
+                scroll_settings_to(0.0)
+            }
+            Message::SettingsScrolled { offset, reach } => {
+                iced::advanced::widget::operate(crate::settings_panel::MeasureHeadings::default())
+                    .map(move |tops| Message::SettingsMeasured { tops, offset, reach })
+            }
+            Message::SettingsMeasured { tops, offset, reach } => {
+                let panel = &mut self.settings_panel;
+                if let Some(front) = crate::settings_panel::section_in_front(&tops, offset, reach, panel.chosen) {
+                    panel.section = front;
+                }
                 Task::none()
             }
             Message::ShowUntrackedChanged(show) => {
@@ -7932,6 +7950,9 @@ impl GitApp {
             self.settings_panel.shut_menu();
             return Some(Task::none());
         }
+        if !self.settings_panel.query.trim().is_empty() {
+            return Some(self.update(Message::SettingsSearchChanged(String::new())));
+        }
         if self.settings_panel.open {
             return Some(self.update(Message::CloseSettings));
         }
@@ -8024,6 +8045,15 @@ pub(crate) enum KeyFocus {
 }
 
 /// Ask which widget has focus and answer with `to_message`.
+/// Scroll Settings' page to `top` pixels from its start, or as near as it goes.
+fn scroll_settings_to(top: f32) -> Task<Message> {
+    use iced::widget::scrollable;
+    scrollable::scroll_to(
+        scrollable::Id::new(crate::settings_panel::PAGE_ID),
+        scrollable::AbsoluteOffset { x: 0.0, y: top },
+    )
+}
+
 fn when_key_focus(to_message: impl Fn(KeyFocus) -> Message + Send + 'static) -> Task<Message> {
     iced::advanced::widget::operate(FindFocus::new()).map(to_message)
 }
@@ -9678,16 +9708,65 @@ mod tests {
     }
 
     #[test]
-    fn settings_remember_the_tab_in_front_across_closing() {
-        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
-        let _ = app.update(Message::OpenSettings);
-        assert_eq!(app.settings_tab, SettingsTab::Appearance);
-
-        let _ = app.update(Message::SettingsTabChosen(SettingsTab::Changes));
+    fn settings_reopen_at_the_section_in_front() {
+        use crate::settings_panel::SettingsSection;
+        let mut app = app_with_settings();
+        assert_eq!(app.settings_panel.section, SettingsSection::Appearance);
+        let _ = app.update(Message::SettingsSectionChosen(SettingsSection::Changes));
         let _ = app.update(Message::CloseSettings);
         let _ = app.update(Message::OpenSettings);
+        assert_eq!(app.settings_panel.section, SettingsSection::Changes);
+        assert_eq!(app.settings_panel.chosen, Some(SettingsSection::Changes), "the page goes there");
+    }
 
-        assert_eq!(app.settings_tab, SettingsTab::Changes);
+    #[test]
+    fn escape_clears_the_search_then_closes() {
+        let mut app = app_with_settings();
+        let _ = app.update(Message::SettingsSearchChanged("prune".into()));
+        let _ = app.update(Message::EscapeWhileTyping);
+        assert_eq!((app.settings_panel.query.as_str(), app.settings_panel.open), ("", true));
+
+        let _ = app.update(Message::SettingsSearchChanged("  ".into()));
+        let _ = app.update(Message::EscapeWhileTyping);
+        assert!(!app.settings_panel.open, "spaces are no search");
+        assert_eq!(app.settings_panel.query, "", "closing clears it");
+    }
+
+    #[test]
+    fn a_dimmed_section_clears_the_search() {
+        use crate::settings_panel::SettingsSection;
+        let mut app = app_with_settings();
+        let _ = app.update(Message::SettingsSearchChanged("prune".into()));
+        assert_eq!(app.settings_panel.section, SettingsSection::Git, "the first that is left");
+        let _ = app.update(Message::SettingsSectionChosen(SettingsSection::Git));
+        assert_eq!(app.settings_panel.query, "prune");
+        let _ = app.update(Message::SettingsSectionChosen(SettingsSection::Appearance));
+        assert_eq!(app.settings_panel.query, "");
+        assert_eq!(app.settings_panel.section, SettingsSection::Appearance);
+    }
+
+    #[test]
+    fn scrolling_moves_the_highlight() {
+        use crate::settings_panel::SettingsSection::*;
+        let mut app = app_with_settings();
+        let tops = vec![(Appearance, 0.0), (Git, 300.0), (Changes, 900.0), (WorktreeTabs, 1000.0), (Agents, 1100.0)];
+        let _ = app.update(Message::SettingsMeasured { tops, offset: 500.0, reach: 800.0 });
+        assert_eq!(app.settings_panel.section, Git);
+        let _ = app.update(Message::SettingsMeasured { tops: vec![], offset: 0.0, reach: 0.0 });
+        assert_eq!(app.settings_panel.section, Git, "nothing on the page: nothing moves");
+    }
+
+    #[test]
+    fn the_whole_model_list_is_given_only_while_open() {
+        use crate::settings_panel::SettingId;
+        let mut app = app_with_settings();
+        app.settings.agent_model = "vendor/model-7".into();
+        app.agent_models = (0..400).map(|n| format!("vendor/model-{n}")).collect();
+        assert_eq!(app.model_options(), ["vendor/model-7"]);
+        let _ = app.update(Message::SettingsMenuOpened(SettingId::KiloModel));
+        assert_eq!(app.model_options().len(), 400);
+        let _ = app.update(Message::SettingsMenuOpened(SettingId::PullMode));
+        assert_eq!(app.model_options().len(), 1);
     }
 
     fn app_with_folders() -> GitApp {

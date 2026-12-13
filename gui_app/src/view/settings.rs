@@ -1,10 +1,37 @@
+use std::borrow::Borrow;
+
+use core_domain::{AppSettings, GitBehaviour, PullMode, WorktreeTabRetention};
+use iced::widget::{
+    button, checkbox, column, container, mouse_area, opaque, pick_list, row, scrollable, slider, text,
+    text_input, Column, PickList, Space,
+};
+use iced::{font, mouse, Alignment, Background, Border, Color, Element, Font, Length, Padding, Shadow, Theme};
+
+use super::chrome::{
+    command_button, field_style, hairline, icon_button, pick_menu_style, pick_style, reading, scroll_style, slider_style,
+    tick_style, Reading,
+};
+use super::gate::gate;
 use crate::app::{GitApp, Message};
 use crate::appearance::UI_FONTS;
+use crate::icons::Icon;
+use crate::settings_panel::{found, Setting, SettingId, SettingsSection, PAGE_ID, PANEL_ID};
 use crate::theme::DesignTokens;
-use core_domain::{AppSettings, GitBehaviour, PullMode, WorktreeTabRetention};
 
-/// The Appearance row for the Diff window's text size.
-const DIFF_WINDOW_TEXT_SIZE: &str = "Diff window text size";
+const TITLE_BAR_HEIGHT: f32 = 34.0;
+const CLOSE_TIP: &str = "Close (Esc)";
+const SEARCH: &str = "Search settings";
+const LIST_WIDTH: f32 = 150.0;
+/// Between settings, so a description never reads as belonging to the next one.
+const SETTING_GAP: f32 = 22.0;
+/// Over a section's heading, inside what is scrolled to: the page shows it clear of its edge.
+const HEADING_GAP: f32 = 14.0;
+/// A slider's value, at the width of two digits.
+const VALUE_WIDTH: f32 = 24.0;
+/// The page's scroll bar, slim and clear of the panel's edge.
+const SCROLL_BAR: f32 = 6.0;
+const SCROLL_BAR_INSET: f32 = 4.0;
+const READY_MADE_WIDTH: f32 = 130.0;
 
 /// Wraps [`WorktreeTabRetention`] so the Settings pick list can show friendly labels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,9 +115,6 @@ fn fetch_choices(current: u16) -> Vec<FetchEvery> {
     choices
 }
 
-/// The Git row for what Jump to Source runs.
-const EDITOR_COMMAND: &str = "Editor command";
-
 /// A ready-made editor command, which fills the box when picked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct EditorChoice {
@@ -110,40 +134,17 @@ impl std::fmt::Display for EditorChoice {
     }
 }
 
-use iced::widget::{
-    button, checkbox, column, container, horizontal_space, mouse_area, opaque, pick_list, row, scrollable, slider, text,
-    text_input, Space,
-};
-use iced::{mouse, Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Theme};
-
-use super::chrome::{command_button, field_style, hairline, icon_button, reading, Reading};
-use crate::icons::Icon;
-use crate::settings_panel::PANEL_ID;
-use crate::app::SettingsTab;
-
-const TITLE_BAR_HEIGHT: f32 = 34.0;
-const CLOSE_TIP: &str = "Close (Esc)";
-/// Form fields stop at a comfortable reading width inside the wider panel.
-const FIELD_WIDTH: f32 = 460.0;
-
 /// Settings: a panel that floats over the app, dragged by its title bar. The app around it stays
 /// in use and shows each change as it is made. Escape or ✕ closes it.
 pub(super) fn settings_panel<'a>(app: &'a GitApp, tokens: DesignTokens) -> Element<'a, Message> {
     let reading = reading(&app.settings);
-    let body = match app.settings_tab {
-        SettingsTab::Appearance => appearance_tab(app, tokens, reading),
-        SettingsTab::Git => git_tab(app.settings.git, &app.settings.editor_command, tokens, reading),
-        SettingsTab::Changes => changes_tab(app, tokens, reading),
-        SettingsTab::WorktreeTabs => worktree_tabs_tab(app, tokens, reading),
-        SettingsTab::Agents => agents_tab(app, tokens, reading),
-    };
     let place = app.settings_rect();
     let panel = column![
         title_bar(app, tokens, reading),
         hairline(tokens),
-        tab_bar(app.settings_tab, tokens, reading),
+        container(search_box(&app.settings_panel.query, tokens, reading)).padding([tokens.space.cluster_gap, tokens.space.bar_inset]),
         hairline(tokens),
-        scrollable(container(body).padding([16.0, tokens.space.dialog_inset]).width(Length::Fill)).height(Length::Fill),
+        row![section_list(app, tokens, reading), rule(tokens), page(app, tokens, reading)].height(Length::Fill),
     ];
     let card = container(panel)
         .id(container::Id::new(PANEL_ID))
@@ -210,257 +211,318 @@ fn grip<'a>(tokens: DesignTokens) -> Element<'a, Message> {
     row![dots(), dots()].spacing(2).into()
 }
 
-/// The tabs, left to right; the one in front is underlined in the accent colour.
-fn tab_bar<'a>(current: SettingsTab, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    let tabs = SettingsTab::ALL.into_iter().map(|tab| {
-        let on = tab == current;
-        let ink = if on { tokens.text_primary } else { tokens.text_secondary };
-        let underline = if on { tokens.accent_primary } else { Color::TRANSPARENT };
-        let name = text(tab.label()).font(reading.font).size(reading.size).style(move |_| text::Style { color: Some(ink) });
-        let marked = column![
-            container(name).padding([6.0, 12.0]),
-            container(horizontal_space().height(Length::Fixed(2.0))).width(Length::Fill).style(move |_theme: &Theme| {
-                container::Style { background: Some(Background::Color(underline)), ..container::Style::default() }
-            }),
-        ]
-        .width(Length::Shrink);
-        button(marked)
+/// The line between the section list and the page.
+fn rule<'a>(tokens: DesignTokens) -> Element<'a, Message> {
+    container(Space::new(Length::Fixed(1.0), Length::Fill))
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(Background::Color(tokens.border)),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn search_box<'a>(query: &str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    text_input(SEARCH, query)
+        .on_input(Message::SettingsSearchChanged)
+        .icon(text_input::Icon {
+            font: crate::icons::FONT,
+            code_point: Icon::Search.codepoint(),
+            size: Some(reading.size.into()),
+            spacing: 8.0,
+            side: text_input::Side::Left,
+        })
+        .font(reading.font)
+        .size(reading.size)
+        .padding([6.0, 8.0])
+        .style(field_style(tokens))
+        .into()
+}
+
+/// The sections, top to bottom: the one in front is marked, and one a search left nothing in is
+/// dimmed.
+fn section_list<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let panel = &app.settings_panel;
+    let items = SettingsSection::ALL.into_iter().map(|section| {
+        let held = found(&panel.query).any(|setting| setting.section == section);
+        let front = held && section == panel.section;
+        let ink = if front {
+            tokens.text_primary
+        } else if held {
+            tokens.text_secondary
+        } else {
+            tokens.text_muted
+        };
+        let mark = if front { tokens.accent_primary } else { Color::TRANSPARENT };
+        let bar = container(Space::new(Length::Fixed(2.0), Length::Fixed(reading.size + 12.0))).style(move |_theme: &Theme| {
+            container::Style { background: Some(Background::Color(mark)), ..container::Style::default() }
+        });
+        let name = text(section.label()).font(reading.font).size(reading.size);
+        button(row![bar, container(name).padding([4.0, 10.0])].align_y(Alignment::Center))
             .padding(0)
-            .on_press(Message::SettingsTabChosen(tab))
+            .width(Length::Fill)
+            .on_press(Message::SettingsSectionChosen(section))
             .style(move |_theme, status| button::Style {
-                background: matches!(status, button::Status::Hovered).then_some(Background::Color(tokens.bg_raised)),
+                background: (front || matches!(status, button::Status::Hovered)).then_some(Background::Color(tokens.bg_raised)),
                 text_color: ink,
-                border: Border { radius: tokens.radius.control.into(), ..Border::default() },
+                border: Border::default(),
                 shadow: Shadow::default(),
             })
             .into()
     });
-    row(tabs).spacing(4).padding([0.0, 14.0]).into()
+    container(Column::with_children(items)).width(Length::Fixed(LIST_WIDTH)).padding([tokens.space.cluster_gap, 0.0]).into()
 }
 
-fn heading<'a>(value: &'static str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    text(value).font(reading.font).size(reading.size).style(move |_| text::Style { color: Some(tokens.text_secondary) }).into()
+/// Every setting a search leaves, under its section's heading.
+fn page<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let query = &app.settings_panel.query;
+    let mut entries: Vec<Element<'a, Message>> = Vec::new();
+    let mut section = None;
+    for setting in found(query) {
+        if section != Some(setting.section) {
+            section = Some(setting.section);
+            entries.push(section_heading(setting.section, tokens, reading));
+        }
+        entries.push(entry(app, setting, tokens, reading));
+    }
+    if entries.is_empty() {
+        let nothing = format!("No settings match “{}”.", query.trim());
+        entries.push(container(words(nothing, tokens.text_muted, reading)).padding([HEADING_GAP, 0.0]).into());
+    }
+    let content = Column::with_children(entries).spacing(SETTING_GAP).width(Length::Fill).padding(Padding {
+        top: 0.0,
+        right: tokens.space.dialog_inset,
+        bottom: SETTING_GAP,
+        left: tokens.space.dialog_inset,
+    });
+    let bar = scrollable::Scrollbar::new().width(SCROLL_BAR).scroller_width(SCROLL_BAR).margin(SCROLL_BAR_INSET);
+    let page = scrollable(content)
+        .direction(scrollable::Direction::Vertical(bar))
+        .style(scroll_style(tokens))
+        .id(scrollable::Id::new(PAGE_ID))
+        .on_scroll(|view| Message::SettingsScrolled {
+            offset: view.absolute_offset().y,
+            reach: (view.content_bounds().height - view.bounds().height).max(0.0),
+        })
+        .width(Length::Fill)
+        .height(Length::Fill);
+    // Ends above the card's round corner.
+    container(page).padding(Padding { bottom: tokens.radius.dialog, ..Padding::ZERO }).into()
 }
 
-fn note<'a>(value: &'static str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    text(value)
-        .font(reading.font)
-        .size((reading.size - 2.0).max(11.0))
-        .style(move |_| text::Style { color: Some(tokens.text_muted) })
+fn section_heading<'a>(section: SettingsSection, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let name = text(section.label())
+        .font(strong(reading.font))
+        .size(reading.size + 4.0)
+        .style(move |_| text::Style { color: Some(tokens.text_primary) });
+    container(name)
+        .id(container::Id::new(section.anchor()))
+        .padding(Padding { top: HEADING_GAP, ..Padding::ZERO })
         .into()
 }
 
-fn form(items: Vec<Element<'_, Message>>) -> Element<'_, Message> {
-    iced::widget::Column::with_children(items).spacing(10).width(Length::Fixed(FIELD_WIDTH)).into()
+fn strong(font: Font) -> Font {
+    Font { weight: font::Weight::Semibold, ..font }
 }
 
-fn appearance_tab<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    let settings = &app.settings;
-    let selected = UI_FONTS.iter().copied().find(|font| *font == settings.ui_font);
-    let size = settings.ui_size.clamp(AppSettings::MIN_UI_SIZE, AppSettings::MAX_UI_SIZE);
-    let diff_size = settings
-        .diff_window_font_size
-        .clamp(AppSettings::MIN_DIFF_WINDOW_FONT_SIZE, AppSettings::MAX_DIFF_WINDOW_FONT_SIZE);
-    form(vec![
-        heading("Font", tokens, reading),
-        pick_list(UI_FONTS, selected, |font| Message::UiFontChosen(font.to_string())).text_size(reading.size).width(Length::Fill).into(),
-        row![
-            heading("Size", tokens, reading),
-            slider(AppSettings::MIN_UI_SIZE..=AppSettings::MAX_UI_SIZE, size, Message::UiSizeChosen),
-            text(size.to_string()).font(reading.mono).size(reading.size).style(move |_| text::Style { color: Some(tokens.text_primary) }),
-        ]
-        .spacing(12)
-        .align_y(Alignment::Center)
-        .into(),
-        row![
-            heading(DIFF_WINDOW_TEXT_SIZE, tokens, reading),
-            slider(
-                AppSettings::MIN_DIFF_WINDOW_FONT_SIZE..=AppSettings::MAX_DIFF_WINDOW_FONT_SIZE,
-                diff_size,
-                Message::DiffWindowFontSizeChosen
-            ),
-            text(diff_size.to_string()).font(reading.mono).size(reading.size).style(move |_| text::Style { color: Some(tokens.text_primary) }),
-        ]
-        .spacing(12)
-        .align_y(Alignment::Center)
-        .into(),
-        heading("Header mark", tokens, reading),
-        pick_list(MARK_CHOICES, Some(MarkChoice(settings.header_mark)), |choice| Message::HeaderMarkChosen(choice.0))
-            .text_size(reading.size)
-            .width(Length::Fill)
-            .into(),
-    ])
+fn words<'a>(value: impl text::IntoFragment<'a>, color: Color, reading: Reading) -> Element<'a, Message> {
+    text(value).font(reading.font).size(reading.size).style(move |_| text::Style { color: Some(color) }).into()
 }
 
-/// Pull, merge, fetch and push, whose controls each send the whole group with their one change;
-/// then the editor command.
-fn git_tab<'a>(git: GitBehaviour, editor_command: &'a str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    let toggle = |label: &'static str, on: bool, set: fn(&mut GitBehaviour, bool)| {
-        checkbox(label, on)
-            .on_toggle(move |value| {
-                let mut changed = git;
-                set(&mut changed, value);
-                Message::GitBehaviourChanged(changed)
-            })
-            .text_size(reading.size)
-            .font(reading.font)
+/// A description, a step smaller than the title it sits under.
+fn note<'a>(value: &'static str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    words(value, tokens.text_muted, Reading { size: (reading.size - 1.0).max(11.0), ..reading })
+}
+
+/// One setting: its title, what it does, and its control. A tick box has what it does beside it.
+fn entry<'a>(app: &'a GitApp, setting: &'static Setting, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let name = text(setting.name)
+        .font(strong(reading.font))
+        .size(reading.size)
+        .style(move |_| text::Style { color: Some(tokens.text_primary) });
+    let title = match setting.group {
+        Some(group) => row![words(format!("{group}: "), tokens.text_secondary, reading), name],
+        None => row![name],
     };
-    form(vec![
-        heading("Pull", tokens, reading),
-        pick_list(PULL_CHOICES, Some(PullChoice(git.pull_mode)), move |choice| {
-            Message::GitBehaviourChanged(GitBehaviour { pull_mode: choice.0, ..git })
-        })
-        .text_size(reading.size)
-        .width(Length::Fill)
-        .into(),
-        note(
-            "Fast-forward only never starts a merge or a rebase: a diverged branch is refused. \
-             Merge records a merge commit when the branch has diverged. Rebase replays your \
-             commits onto the upstream. A conflict stops either one for you to resolve.",
-            tokens,
-            reading,
-        ),
-        heading("Merge", tokens, reading),
-        toggle("Always create a merge commit (--no-ff) by default", git.merge_no_ff, |git, on| git.merge_no_ff = on).into(),
-        note("How the box in the Merge dialog starts. Each merge can still change it.", tokens, reading),
-        heading("Fetch", tokens, reading),
-        toggle("Prune remote branches deleted on the remote (--prune)", git.fetch_prune, |git, on| git.fetch_prune = on)
-            .into(),
-        row![
-            text("Fetch automatically")
-                .font(reading.font)
-                .size(reading.size)
-                .style(move |_| text::Style { color: Some(tokens.text_primary) }),
-            pick_list(fetch_choices(git.auto_fetch_minutes), Some(FetchEvery(git.auto_fetch_minutes)), move |choice| {
-                Message::GitBehaviourChanged(GitBehaviour { auto_fetch_minutes: choice.0, ..git })
-            })
-            .text_size(reading.size),
-        ]
-        .spacing(12)
-        .align_y(Alignment::Center)
-        .into(),
-        note(
-            "Fetches the tab in front while nothing else is running and no dialog is open. It never \
-             covers the window, and Activity lists it only when it brought something or failed.",
-            tokens,
-            reading,
-        ),
-        heading("Push", tokens, reading),
-        toggle(
-            "After an amend or rebase, force push with lease without asking",
-            git.push_rewritten_without_asking,
-            |git, on| git.push_rewritten_without_asking = on,
-        )
-        .into(),
-        note(
-            "Only when Push already offers Force push: the branch diverged because you rewrote it \
-             here. The lease still refuses if the remote moved since your last fetch. A branch that \
-             is behind someone else's commits still has to pull first.",
-            tokens,
-            reading,
-        ),
-        heading(EDITOR_COMMAND, tokens, reading),
-        row![
-            text_input("The default program for the file", editor_command)
-                .on_input(Message::EditorCommandChanged)
-                .padding(6)
-                .width(Length::Fill)
-                .style(field_style(tokens)),
-            pick_list(
-                EDITOR_CHOICES,
-                EDITOR_CHOICES.into_iter().find(|choice| choice.command == editor_command),
-                |choice| Message::EditorCommandChosen(choice.command.to_string()),
-            )
-            .placeholder("Ready-made")
-            .text_size(reading.size),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center)
-        .into(),
-        note(
-            "What the Diff window's Jump to Source (F4) runs: {file} is the file's full path, \
-             {line} its line. Put a program's path in double quotes when it has spaces. Empty opens \
-             plain text and source in their default program, without the line; other files need a command here.",
-            tokens,
-            reading,
-        ),
-    ])
+    let rest = match control(app, setting.id, tokens, reading) {
+        Control::Below(control) => column![note(setting.about, tokens, reading), control].spacing(8),
+        Control::Tick(on, flip) => column![tick(on, flip, setting.about, tokens, reading)],
+    };
+    column![title, rest].spacing(4).width(Length::Fill).into()
 }
 
-fn changes_tab<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    form(vec![
-        checkbox("Show unversioned files", app.settings.show_untracked)
-            .on_toggle(Message::ShowUntrackedChanged)
-            .text_size(reading.size)
-            .font(reading.font)
-            .into(),
-        note(
-            "When off, the changes list leaves Unversioned Files out and says how many it hid. \
-             Select all, Shift-click and the arrow keys skip them. The Hide and Show links in the \
-             list switch the same setting.",
-            tokens,
-            reading,
-        ),
-    ])
+/// How a setting is changed.
+enum Control<'a> {
+    /// A control on its own line, under the description.
+    Below(Element<'a, Message>),
+    /// A tick box: whether it is on, and what flips it.
+    Tick(bool, Message),
 }
 
-fn worktree_tabs_tab<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    form(vec![
-        heading("Keep when leaving a tab", tokens, reading),
-        pick_list(RETENTION_CHOICES, Some(RetentionChoice(app.settings.worktree_tab_retention)), |choice| {
-            Message::WorktreeRetentionChosen(choice.0)
-        })
-        .text_size(reading.size)
-        .width(Length::Fill)
-        .into(),
-    ])
-}
-
-fn agents_tab<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+/// The control of each setting. A new [`SettingId`] does not compile until it has one here.
+fn control<'a>(app: &'a GitApp, id: SettingId, tokens: DesignTokens, reading: Reading) -> Control<'a> {
     let settings = &app.settings;
-    let mut items = vec![
-        heading("Kilo API key", tokens, reading),
-        note("From kilo.ai → API keys. Used by Suggest commit message.", tokens, reading),
-        text_input("Paste your Kilo API key", &settings.agent_token)
-            .secure(true)
-            .on_input(Message::AgentTokenChanged)
-            .padding(6)
-            .width(Length::Fill)
-            .style(field_style(tokens))
-            .into(),
-        heading("Model", tokens, reading),
-        pick_list(
-            model_choices(app),
-            model_choices(app).into_iter().find(|model| model == &settings.agent_model),
-            Message::AgentModelChosen,
-        )
-        .text_size(reading.size)
-        .width(Length::Fill)
-        .into(),
-        command_button("Load models", Message::RefreshAgentModels, !app.agent_models_loading, tokens, reading),
-    ];
-    if let Some(error) = &app.agent_models_error {
-        items.push(
-            text(error.clone())
-                .font(reading.font)
-                .size(reading.size)
-                .style(move |_| text::Style { color: Some(tokens.accent_primary) })
+    let git = settings.git;
+    let git_tick = |on: bool, set: fn(&mut GitBehaviour)| {
+        let mut changed = git;
+        set(&mut changed);
+        Control::Tick(on, Message::GitBehaviourChanged(changed))
+    };
+    let pick = Pick { app, id, tokens, reading };
+    match id {
+        SettingId::Font => Control::Below(pick.list(
+            UI_FONTS,
+            UI_FONTS.iter().copied().find(|font| *font == settings.ui_font),
+            |font: &str| Message::UiFontChosen(font.to_string()),
+        )),
+        SettingId::TextSize => Control::Below(size_slider(
+            AppSettings::MIN_UI_SIZE..=AppSettings::MAX_UI_SIZE,
+            settings.ui_size,
+            Message::UiSizeChosen,
+            tokens,
+            reading,
+        )),
+        SettingId::HeaderMark => Control::Below(pick.list(
+            MARK_CHOICES,
+            Some(MarkChoice(settings.header_mark)),
+            |choice: MarkChoice| Message::HeaderMarkChosen(choice.0),
+        )),
+        SettingId::DiffTextSize => Control::Below(size_slider(
+            AppSettings::MIN_DIFF_WINDOW_FONT_SIZE..=AppSettings::MAX_DIFF_WINDOW_FONT_SIZE,
+            settings.diff_window_font_size,
+            Message::DiffWindowFontSizeChosen,
+            tokens,
+            reading,
+        )),
+        SettingId::PullMode => Control::Below(pick.list(
+            PULL_CHOICES,
+            Some(PullChoice(git.pull_mode)),
+            move |choice: PullChoice| Message::GitBehaviourChanged(GitBehaviour { pull_mode: choice.0, ..git }),
+        )),
+        SettingId::MergeNoFf => git_tick(git.merge_no_ff, |git| git.merge_no_ff = !git.merge_no_ff),
+        SettingId::FetchPrune => git_tick(git.fetch_prune, |git| git.fetch_prune = !git.fetch_prune),
+        SettingId::AutoFetch => Control::Below(pick.list(
+            fetch_choices(git.auto_fetch_minutes),
+            Some(FetchEvery(git.auto_fetch_minutes)),
+            move |choice: FetchEvery| Message::GitBehaviourChanged(GitBehaviour { auto_fetch_minutes: choice.0, ..git }),
+        )),
+        SettingId::ForcePush => git_tick(git.push_rewritten_without_asking, |git| {
+            git.push_rewritten_without_asking = !git.push_rewritten_without_asking;
+        }),
+        SettingId::EditorCommand => {
+            let ready_made = pick
+                .unplaced(
+                    EDITOR_CHOICES,
+                    EDITOR_CHOICES.into_iter().find(|choice| choice.command == settings.editor_command),
+                    |choice: EditorChoice| Message::EditorCommandChosen(choice.command.to_string()),
+                )
+                .placeholder("Ready-made")
+                .width(Length::Fixed(READY_MADE_WIDTH));
+            Control::Below(
+                row![
+                    field("The default program for the file", &settings.editor_command, tokens, reading)
+                        .on_input(Message::EditorCommandChanged),
+                    pick.gated(ready_made),
+                ]
+                .spacing(tokens.space.cluster_gap)
+                .align_y(Alignment::Center)
                 .into(),
-        );
+            )
+        }
+        SettingId::ShowUnversioned => Control::Tick(settings.show_untracked, Message::ShowUntrackedChanged(!settings.show_untracked)),
+        SettingId::KeepTab => Control::Below(pick.list(
+            RETENTION_CHOICES,
+            Some(RetentionChoice(settings.worktree_tab_retention)),
+            |choice: RetentionChoice| Message::WorktreeRetentionChosen(choice.0),
+        )),
+        SettingId::KiloKey => Control::Below(
+            field("Paste your Kilo API key", &settings.agent_token, tokens, reading)
+                .secure(true)
+                .on_input(Message::AgentTokenChanged)
+                .into(),
+        ),
+        SettingId::KiloModel => {
+            let models = row![
+                pick.list(app.model_options(), Some(&settings.agent_model), Message::AgentModelChosen),
+                command_button("Load models", Message::RefreshAgentModels, !app.agent_models_loading, tokens, reading),
+            ]
+            .spacing(tokens.space.cluster_gap)
+            .align_y(Alignment::Center);
+            let error = app.agent_models_error.as_ref().map(|error| words(error.as_str(), tokens.accent_primary, reading));
+            Control::Below(column![models].push_maybe(error).spacing(6).into())
+        }
     }
-    form(items)
 }
 
-fn model_choices(app: &GitApp) -> Vec<String> {
-    if !app.agent_models.is_empty() {
-        return app.agent_models.clone();
+/// The box and its words, level with the first line of them. A press on either flips it.
+fn tick<'a>(on: bool, flip: Message, about: &'static str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let flipped = flip.clone();
+    let mark = checkbox("", on).on_toggle(move |_| flipped.clone()).size(reading.size + 1.0).spacing(0).style(tick_style(tokens));
+    let words = mouse_area(note(about, tokens, reading)).on_press(flip).interaction(mouse::Interaction::Pointer);
+    row![mark, words].spacing(tokens.space.cluster_gap).into()
+}
+
+fn field<'a>(placeholder: &str, value: &str, tokens: DesignTokens, reading: Reading) -> iced::widget::TextInput<'a, Message> {
+    text_input(placeholder, value).font(reading.font).size(reading.size).padding([6.0, 8.0]).width(Length::Fill).style(field_style(tokens))
+}
+
+/// A size in points, and its number. iced's slider takes every key while merely hovered, so it is
+/// given none: the arrows are the list's.
+fn size_slider<'a>(
+    range: std::ops::RangeInclusive<u8>,
+    value: u8,
+    on_change: fn(u8) -> Message,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
+    let value = value.clamp(*range.start(), *range.end());
+    let number = text(value.to_string())
+        .font(reading.mono)
+        .size(reading.size)
+        .width(Length::Fixed(VALUE_WIDTH))
+        .style(move |_| text::Style { color: Some(tokens.text_primary) });
+    let bar = gate(slider(range, value, on_change).style(slider_style(tokens))).without_keys();
+    row![Element::from(bar), number].spacing(tokens.space.bar_inset).align_y(Alignment::Center).into()
+}
+
+/// Makes a setting's drop-down. Its list is an iced overlay, drawn over every layer, so the app
+/// is told while it is open and can shut it.
+#[derive(Clone, Copy)]
+struct Pick<'a> {
+    app: &'a GitApp,
+    id: SettingId,
+    tokens: DesignTokens,
+    reading: Reading,
+}
+
+impl<'a> Pick<'a> {
+    fn list<T, L, V>(self, options: L, selected: Option<V>, on_choose: impl Fn(T) -> Message + 'a) -> Element<'a, Message>
+    where
+        T: ToString + PartialEq + Clone + 'a,
+        L: Borrow<[T]> + 'a,
+        V: Borrow<T> + 'a,
+    {
+        self.gated(self.unplaced(options, selected, on_choose).width(Length::Fill))
     }
-    let saved = app.settings.agent_model.trim();
-    vec![if saved.is_empty() {
-        AppSettings::DEFAULT_AGENT_MODEL.to_string()
-    } else {
-        saved.to_string()
-    }]
+
+    fn unplaced<T, L, V>(self, options: L, selected: Option<V>, on_choose: impl Fn(T) -> Message + 'a) -> PickList<'a, T, L, V, Message>
+    where
+        T: ToString + PartialEq + Clone + 'a,
+        L: Borrow<[T]> + 'a,
+        V: Borrow<T> + 'a,
+    {
+        pick_list(options, selected, move |choice| Message::SettingsChosen(Box::new(on_choose(choice))))
+            .font(self.reading.font)
+            .text_size(self.reading.size)
+            .padding([6.0, 8.0])
+            .on_open(Message::SettingsMenuOpened(self.id))
+            .on_close(Message::SettingsMenuClosed)
+            .style(pick_style(self.tokens))
+            .menu_style(pick_menu_style(self.tokens))
+    }
+
+    fn gated(self, list: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+        gate(list).epoch(self.app.settings_panel.menu_epoch).into()
+    }
 }
 
 #[cfg(test)]
