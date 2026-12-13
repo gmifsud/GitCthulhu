@@ -177,7 +177,7 @@ pub(super) fn hairline(tokens: DesignTokens) -> Element<'static, Message> {
 
 pub(super) fn compact(reading: Reading) -> Reading {
     Reading {
-        size: crate::appearance::step_down(reading.size, 2.0, 11.0),
+        size: crate::appearance::eased_down(reading.size, 2.0),
         ..reading
     }
 }

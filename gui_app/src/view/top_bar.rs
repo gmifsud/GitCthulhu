@@ -238,10 +238,7 @@ fn separator<'a>(tokens: DesignTokens) -> Element<'a, Message> {
 fn repository_name<'a>(path: &str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     super::chrome::full_text(
         crate::session::basename(path).to_string(),
-        iced::Font {
-            weight: iced::font::Weight::Semibold,
-            ..reading.font
-        },
+        crate::appearance::weighted(reading.font, iced::font::Weight::Semibold),
         reading.size,
         tokens.text_primary,
     )

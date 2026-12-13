@@ -75,6 +75,11 @@ pub enum LinkAction {
     Open,
 }
 
+/// A cell's side in whole pixels: the nearest, and never none, since positions are divided by it.
+fn cell_pixels(measured: f32) -> u16 {
+    measured.round().max(1.0) as u16
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct TerminalSize {
     pub cell_width: u16,
@@ -430,8 +435,8 @@ impl Backend {
         };
 
         if let Some(size) = font_measure {
-            self.size.cell_height = size.height as u16;
-            self.size.cell_width = size.width as u16;
+            self.size.cell_height = cell_pixels(size.height);
+            self.size.cell_width = cell_pixels(size.width);
         }
 
         let lines = (self.size.layout_height / self.size.cell_height as f32)

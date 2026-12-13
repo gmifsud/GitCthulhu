@@ -80,10 +80,7 @@ fn entry_row<'a>(entry: &'a Entry, now: i64, small: f32, tokens: DesignTokens, r
         )
         .width(Length::Fixed(TIME_WIDTH)),
         text(record.title.clone())
-            .font(iced::Font {
-                weight: iced::font::Weight::Semibold,
-                ..reading.font
-            })
+            .font(crate::appearance::weighted(reading.font, iced::font::Weight::Semibold))
             .size(reading.size)
             .style(move |_| text::Style { color: Some(tokens.text_primary) }),
         container(

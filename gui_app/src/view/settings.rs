@@ -321,7 +321,7 @@ fn section_heading<'a>(section: SettingsSection, tokens: DesignTokens, reading: 
 }
 
 fn strong(font: Font) -> Font {
-    Font { weight: font::Weight::Semibold, ..font }
+    appearance::weighted(font, font::Weight::Semibold)
 }
 
 fn words<'a>(value: impl text::IntoFragment<'a>, color: Color, reading: Reading) -> Element<'a, Message> {

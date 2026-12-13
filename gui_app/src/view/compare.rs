@@ -31,10 +31,7 @@ pub(super) fn compare_window<'a>(
     let mut title = row![
         glyph(Icon::Compare, reading.size + 2.0, tokens.accent_primary, &reading),
         text(if conflicted { "Resolve conflict" } else { "Compare" })
-            .font(iced::Font {
-                weight: iced::font::Weight::Semibold,
-                ..reading.font
-            })
+            .font(crate::appearance::weighted(reading.font, iced::font::Weight::Semibold))
             .size(reading.size + 3.0)
             .style(move |_| text::Style { color: Some(tokens.text_primary) }),
     ]

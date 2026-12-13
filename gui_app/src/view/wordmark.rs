@@ -6,7 +6,7 @@ use crate::theme::DesignTokens;
 use core_domain::HeaderMark;
 use iced::font::Weight;
 use iced::widget::{container, row, text};
-use iced::{Alignment, Background, Border, Color, Element, Font, Length, Theme};
+use iced::{Alignment, Background, Border, Color, Element, Length, Theme};
 
 use super::chrome::{glyph, Reading};
 
@@ -27,10 +27,7 @@ pub(crate) fn mark_label(mark: HeaderMark) -> &'static str {
 
 pub(super) fn wordmark<'a>(mark: HeaderMark, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let size = reading.size + 1.0;
-    let bold = Font {
-        weight: Weight::Bold,
-        ..reading.font
-    };
+    let bold = crate::appearance::weighted(reading.font, Weight::Bold);
     let ink = |colour: Color| move |_: &Theme| text::Style { color: Some(colour) };
     match mark {
         HeaderMark::TwoTone => row![
@@ -47,10 +44,7 @@ pub(super) fn wordmark<'a>(mark: HeaderMark, tokens: DesignTokens, reading: Read
         .align_y(Alignment::Center)
         .into(),
         HeaderMark::SmallCaps => text(spaced("GITCTHULHU"))
-            .font(Font {
-                weight: Weight::Semibold,
-                ..reading.font
-            })
+            .font(crate::appearance::weighted(reading.font, Weight::Semibold))
             .size(crate::appearance::step_down(reading.size, 1.0, 10.0))
             .style(ink(tokens.text_muted))
             .into(),
@@ -69,10 +63,7 @@ pub(super) fn wordmark<'a>(mark: HeaderMark, tokens: DesignTokens, reading: Read
 fn badge<'a>(tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     container(
         text("G")
-            .font(Font {
-                weight: Weight::Black,
-                ..reading.font
-            })
+            .font(crate::appearance::weighted(reading.font, Weight::Black))
             .size(reading.size + 1.0)
             .style(|_| text::Style {
                 color: Some(Color::BLACK),

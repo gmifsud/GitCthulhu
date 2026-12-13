@@ -72,7 +72,11 @@ pub(crate) struct DiffOverlay {
     /// Whether each line is a row of text (not a file, hunk or note row).
     pub text_rows: Vec<bool>,
     pub columns: Columns,
+    /// One character's width; with a font whose characters differ, the widest's.
     pub char_width: f32,
+    /// With such a font, how wide each character of each line is: the old or only side's text,
+    /// then the new side's.
+    pub widths: Option<Vec<[Vec<f32>; 2]>>,
     pub selection: Option<DiffSelection>,
     /// The pane has the caret: keys go to it.
     pub focused: bool,
@@ -108,6 +112,37 @@ pub(crate) struct Pointer {
 }
 
 impl DiffOverlay {
+    /// The widths of the characters drawn of one line: those not scrolled off sideways.
+    fn drawn(&self, pane: Pane, line: usize) -> Option<&[f32]> {
+        let widths = &self.widths.as_ref()?.get(line)?[usize::from(pane == Pane::Right)];
+        Some(widths.get(self.first_col..).unwrap_or_default())
+    }
+
+    /// The character boundary of `line` nearest `x`.
+    fn col_at(&self, pane: Pane, line: usize, x: f32, width: f32) -> usize {
+        let Some(widths) = self.drawn(pane, line) else {
+            return self.first_col + self.columns.col_at(pane, x, width, self.char_width);
+        };
+        let mut left = self.columns.span(pane, width).0;
+        for (passed, wide) in widths.iter().enumerate() {
+            if x < left + wide / 2.0 {
+                return self.first_col + passed;
+            }
+            left += wide;
+        }
+        self.first_col + widths.len()
+    }
+
+    /// Where the boundary before character `col` of `line` is drawn, within the text's span.
+    fn x_at(&self, pane: Pane, line: usize, col: usize, width: f32) -> f32 {
+        let (from, to) = self.columns.span(pane, width);
+        let along = match self.drawn(pane, line) {
+            Some(widths) => widths.iter().take(col.saturating_sub(self.first_col)).sum(),
+            None => (col as f32 - self.first_col as f32) * self.char_width,
+        };
+        (from + along).clamp(from, to)
+    }
+
     /// The text position under a point of the overlay, when that point is on a text row.
     fn hit(&self, at: Point, width: f32) -> Option<(Pane, Pos)> {
         let line = line_at(&self.tops, at.y)?;
@@ -115,14 +150,14 @@ impl DiffOverlay {
             return None;
         }
         let pane = self.columns.pane_at(at.x, width);
-        Some((pane, Pos { line, col: self.first_col + self.columns.col_at(pane, at.x, width, self.char_width) }))
+        Some((pane, Pos { line, col: self.col_at(pane, line, at.x, width) }))
     }
 
     /// While dragging, the pointer may leave the text: the nearest line still counts.
     fn drag_target(&self, at: Point, width: f32, pane: Pane) -> Pos {
         let last = self.tops.len().saturating_sub(2);
         let line = if at.y < 0.0 { 0 } else { line_at(&self.tops, at.y).unwrap_or(last) };
-        Pos { line, col: self.first_col + self.columns.col_at(pane, at.x, width, self.char_width) }
+        Pos { line, col: self.col_at(pane, line, at.x, width) }
     }
 
     /// How many characters fit across one column of text.
@@ -229,8 +264,7 @@ impl canvas::Program<Message> for DiffOverlay {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         if let Some(held) = self.selection {
             let (from, to) = self.columns.span(held.pane, bounds.width);
-            let first = self.first_col as f32;
-            let x_of = |col: usize| (from + (col as f32 - first) * self.char_width).clamp(from, to);
+            let x_of = |at: Pos| self.x_at(held.pane, at.line, at.col, bounds.width);
             let (start, end) = held.range();
             let wash = Color { a: 0.32, ..self.tokens.accent_primary };
             if !held.is_caret() {
@@ -239,8 +273,8 @@ impl canvas::Program<Message> for DiffOverlay {
                         continue;
                     }
                     let Some(top) = self.tops.get(line) else { break };
-                    let left = if line == start.line { x_of(start.col) } else { from };
-                    let right = if line == end.line { x_of(end.col) } else { to };
+                    let left = if line == start.line { x_of(start) } else { from };
+                    let right = if line == end.line { x_of(end) } else { to };
                     if right > left {
                         frame.fill_rectangle(Point::new(left, *top), Size::new(right - left, ROW_HEIGHT), wash);
                     }
@@ -250,7 +284,7 @@ impl canvas::Program<Message> for DiffOverlay {
             if self.focused && held.caret.col >= self.first_col {
                 if let Some(top) = self.tops.get(held.caret.line) {
                     frame.fill_rectangle(
-                        Point::new(x_of(held.caret.col), *top + 2.0),
+                        Point::new(x_of(held.caret), *top + 2.0),
                         Size::new(CARET_WIDTH, ROW_HEIGHT - 4.0),
                         self.tokens.text_primary,
                     );
@@ -311,12 +345,36 @@ mod tests {
             text_rows: vec![false, false, true, true],
             columns: SPLIT,
             char_width: 8.0,
+            widths: None,
             selection: None,
             focused: true,
             page: 20,
             first_col: 0,
             tokens: DesignTokens::deep_focus(),
         }
+    }
+
+    /// "iiMM": narrow letters 4 px wide, then wide ones of 12.
+    fn uneven() -> DiffOverlay {
+        let advance = |c: char| if c == 'i' { 4.0 } else { 12.0 };
+        let line = |text: &str| text.chars().map(advance).collect::<Vec<f32>>();
+        let rows = vec![[vec![], vec![]], [vec![], vec![]], [line("iiMM"), line("MM")], [line("M"), vec![]]];
+        DiffOverlay { widths: Some(rows), ..overlay() }
+    }
+
+    #[test]
+    fn letters_of_different_widths_are_hit_where_they_are_drawn() {
+        let overlay = uneven();
+        // The left text starts at 44: boundaries at 44, 48, 52, 64, 76.
+        let col = |x| overlay.hit(Point::new(x, 55.0), 801.0).expect("a text row").1.col;
+        assert_eq!([col(44.0), col(47.0), col(53.0), col(57.0), col(59.0), col(75.0)], [0, 1, 2, 2, 3, 4]);
+        assert!(col(300.0) >= 4, "past the end of the line");
+        assert_eq!(overlay.x_at(Pane::Left, 2, 3, 801.0), 64.0);
+        assert_eq!(overlay.x_at(Pane::Right, 2, 1, 801.0), 445.0 + 12.0);
+
+        let scrolled = DiffOverlay { first_col: 2, ..uneven() };
+        assert_eq!(scrolled.x_at(Pane::Left, 2, 3, 801.0), 44.0 + 12.0, "counted from the first letter drawn");
+        assert_eq!(scrolled.hit(Point::new(55.0, 55.0), 801.0).expect("text").1.col, 3);
     }
 
     #[test]

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use core_domain::AppSettings;
-use iced::font::Family;
+use iced::font::{Family, Stretch, Style, Weight};
 use iced::Font;
 
 /// What a font setting is for.
@@ -55,12 +55,81 @@ impl FontRole {
     }
 }
 
+/// One face of a family: how heavy, how slanted and how wide it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FontFace {
+    pub weight: Weight,
+    pub style: Style,
+    pub stretch: Stretch,
+}
+
+/// The weights iced can ask for, lightest first, a hundred apart from 100.
+const WEIGHTS: [Weight; 9] = [
+    Weight::Thin,
+    Weight::ExtraLight,
+    Weight::Light,
+    Weight::Normal,
+    Weight::Medium,
+    Weight::Semibold,
+    Weight::Bold,
+    Weight::ExtraBold,
+    Weight::Black,
+];
+
+/// The widths, narrowest first.
+const STRETCHES: [Stretch; 9] = [
+    Stretch::UltraCondensed,
+    Stretch::ExtraCondensed,
+    Stretch::Condensed,
+    Stretch::SemiCondensed,
+    Stretch::Normal,
+    Stretch::SemiExpanded,
+    Stretch::Expanded,
+    Stretch::ExtraExpanded,
+    Stretch::UltraExpanded,
+];
+
+/// How many steps apart two of `scale` are.
+fn steps<T: PartialEq>(scale: &[T], a: &T, b: &T) -> usize {
+    let at = |wanted: &T| scale.iter().position(|one| one == wanted).unwrap_or(0);
+    at(a).abs_diff(at(b))
+}
+
 /// One installed font family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct InstalledFont {
     pub name: &'static str,
     /// Every character is as wide as the next, so columns line up.
     pub monospaced: bool,
+    /// Never empty.
+    faces: &'static [FontFace],
+}
+
+impl InstalledFont {
+    /// The family in the face it has nearest to these. The text engine takes only a face that is
+    /// exactly what is asked for, and draws another family when there is none.
+    fn nearest(&self, weight: Weight, style: Style, stretch: Stretch) -> Font {
+        let face = self.faces.iter().min_by_key(|face| {
+            (
+                steps(&STRETCHES, &face.stretch, &stretch),
+                face.style != style,
+                // Slanted is nearer to italic than upright is, and the other way round.
+                (face.style == Style::Normal) != (style == Style::Normal),
+                steps(&WEIGHTS, &face.weight, &weight),
+            )
+        });
+        let family = Family::Name(self.name);
+        face.map_or(Font { family, ..Font::DEFAULT }, |face| Font {
+            family,
+            weight: face.weight,
+            style: face.style,
+            stretch: face.stretch,
+        })
+    }
+
+    pub(crate) fn regular(&self) -> Font {
+        self.nearest(Weight::Normal, Style::Normal, Stretch::Normal)
+    }
 }
 
 /// The font families of this machine, by name.
@@ -72,21 +141,27 @@ pub(crate) struct Catalogue {
 impl Catalogue {
     /// From every face's family name and whether the face is monospaced: one entry a family, in
     /// alphabetical order whatever the letter case.
-    fn new(faces: impl IntoIterator<Item = (String, bool)>) -> Self {
+    fn new(faces: impl IntoIterator<Item = (String, bool, FontFace)>) -> Self {
         // Icon fonts the app and iced bring, and Windows' sideways "@" twins, are not for reading.
         let for_reading =
             |name: &str| !name.is_empty() && !name.starts_with('@') && !matches!(name, "codicon" | "Iced-Icons");
-        let mut families: BTreeMap<String, (String, bool)> = BTreeMap::new();
-        for (name, monospaced) in faces {
+        let mut families: BTreeMap<String, (String, bool, Vec<FontFace>)> = BTreeMap::new();
+        for (name, monospaced, face) in faces {
             if for_reading(&name) {
-                families.entry(name.to_lowercase()).or_insert((name, false)).1 |= monospaced;
+                let family = families.entry(name.to_lowercase()).or_insert((name, false, Vec::new()));
+                family.1 |= monospaced;
+                family.2.push(face);
             }
         }
         // iced names a font by a `&'static str`. The list is made once, so this is not a leak
         // that grows.
         let fonts = families
             .into_values()
-            .map(|(name, monospaced)| InstalledFont { name: Box::leak(name.into_boxed_str()), monospaced })
+            .map(|(name, monospaced, faces)| InstalledFont {
+                name: Box::leak(name.into_boxed_str()),
+                monospaced,
+                faces: Vec::leak(faces),
+            })
             .collect();
         Self { fonts }
     }
@@ -105,7 +180,7 @@ impl Catalogue {
     /// The font to draw `role` in. One that is not installed is never asked for: iced would
     /// draw some other face without a word.
     pub(crate) fn font(&self, settings: &AppSettings, role: FontRole) -> Font {
-        let named = |name: &str| self.find(name).map(|font| Font { family: Family::Name(font.name), ..Font::DEFAULT });
+        let named = |name: &str| self.find(name).map(|font| font.regular());
         named(role.chosen(settings)).unwrap_or_else(|| match role {
             FontRole::Ui => named(AppSettings::DEFAULT_UI_FONT).unwrap_or(Font::DEFAULT),
             FontRole::Text => Font::MONOSPACE,
@@ -113,10 +188,22 @@ impl Catalogue {
         })
     }
 
+    /// `font` in another weight and style, in the nearest face its family has. Regular stays
+    /// regular where there is no bold: better that than another font.
+    pub(crate) fn styled(&self, font: Font, weight: Weight, style: Style) -> Font {
+        match font.family {
+            Family::Name(name) => {
+                self.find(name).map_or(font, |found| found.nearest(weight, style, font.stretch))
+            }
+            // The system's own sans and monospace are asked for by what they are.
+            _ => Font { weight, style, ..font },
+        }
+    }
+
     /// The user chose a font for `role` that this machine does not have.
     pub(crate) fn missing(&self, settings: &AppSettings, role: FontRole) -> bool {
         let name = role.chosen(settings);
-        !name.trim().is_empty() && self.find(name).is_none()
+        !name.trim().is_empty() && name != role.default_name() && self.find(name).is_none()
     }
 }
 
@@ -125,16 +212,54 @@ pub(crate) fn installed() -> &'static Catalogue {
     static INSTALLED: OnceLock<Catalogue> = OnceLock::new();
     INSTALLED.get_or_init(|| {
         // iced's text engine reads the system's fonts when it starts; its list is what it can draw.
+        use iced::advanced::graphics::text::cosmic_text;
         let Ok(mut system) = iced::advanced::graphics::text::font_system().write() else {
             return Catalogue::default();
         };
         let faces = system.raw().db().faces();
-        Catalogue::new(faces.filter_map(|face| Some((face.families.first()?.0.clone(), face.monospaced))))
+        Catalogue::new(faces.filter_map(|face| {
+            // A weight between the hundreds (a "350" demi-light) cannot be asked for.
+            let weight = usize::from(face.weight.0);
+            let weight = (weight % 100 == 0).then(|| WEIGHTS.get((weight / 100).checked_sub(1)?)).flatten()?;
+            let stretch = STRETCHES.get(usize::from(face.stretch.to_number()).checked_sub(1)?)?;
+            let style = match face.style {
+                cosmic_text::Style::Normal => Style::Normal,
+                cosmic_text::Style::Italic => Style::Italic,
+                cosmic_text::Style::Oblique => Style::Oblique,
+            };
+            let face_of = FontFace { weight: *weight, style, stretch: *stretch };
+            Some((face.families.first()?.0.clone(), face.monospaced, face_of))
+        }))
     })
 }
 
 pub(crate) fn font(settings: &AppSettings, role: FontRole) -> Font {
     installed().font(settings, role)
+}
+
+/// `font` heavier (or lighter), still in its own family.
+pub(crate) fn weighted(font: Font, weight: Weight) -> Font {
+    installed().styled(font, weight, font.style)
+}
+
+/// Whether every character of `font` is as wide as the next.
+pub(crate) fn is_monospaced(font: Font) -> bool {
+    match font.family {
+        Family::Name(name) => installed().find(name).is_some_and(|font| font.monospaced),
+        family => family == Family::Monospace,
+    }
+}
+
+/// A part of the window drawn `by` smaller than the chosen size. At the standard size and above
+/// it is that much smaller; below, less and less so, and at the smallest not at all, so that
+/// every size looks different and none is too small to draw.
+pub(crate) fn eased_down(size: f32, by: f32) -> f32 {
+    let (least, standard) = (f32::from(AppSettings::MIN_UI_SIZE), f32::from(AppSettings::DEFAULT_UI_SIZE));
+    if size >= standard {
+        size - by
+    } else {
+        least + (size - least) * (standard - by - least) / (standard - least)
+    }
 }
 
 pub(crate) fn font_size(size: u8) -> u8 {
@@ -152,21 +277,32 @@ pub(crate) fn step_down(size: f32, by: f32, floor: f32) -> f32 {
 mod tests {
     use super::*;
 
+    const REGULAR: FontFace = FontFace { weight: Weight::Normal, style: Style::Normal, stretch: Stretch::Normal };
+
     fn machine() -> Catalogue {
+        let of = |weight, style| FontFace { weight, style, ..REGULAR };
+        let bold = of(Weight::Bold, Style::Normal);
         Catalogue::new(
             [
-                ("Zed Mono", true),
-                ("cascadia code", true),
-                ("Segoe UI", false),
-                ("Cascadia Code", true),
-                ("Arial", false),
-                ("Segoe UI", false),
-                ("@SimSun", false),
-                ("codicon", false),
-                ("Iced-Icons", false),
-                ("", false),
+                ("Zed Mono", true, of(Weight::Bold, Style::Italic)),
+                ("Zed Mono", true, bold),
+                ("Zed Mono", true, of(Weight::Normal, Style::Italic)),
+                ("Zed Mono", true, REGULAR),
+                ("cascadia code", true, REGULAR),
+                ("Segoe UI", false, REGULAR),
+                ("Cascadia Code", true, REGULAR),
+                ("Arial", false, bold),
+                ("Arial", false, REGULAR),
+                ("Segoe UI", false, bold),
+                ("Impact", false, FontFace { stretch: Stretch::Condensed, ..REGULAR }),
+                ("Agency", false, of(Weight::Black, Style::Normal)),
+                ("Agency", false, of(Weight::Light, Style::Normal)),
+                ("@SimSun", false, REGULAR),
+                ("codicon", false, REGULAR),
+                ("Iced-Icons", false, REGULAR),
+                ("", false, REGULAR),
             ]
-            .map(|(name, mono)| (name.to_string(), mono)),
+            .map(|(name, mono, face)| (name.to_string(), mono, face)),
         )
     }
 
@@ -181,9 +317,9 @@ mod tests {
     #[test]
     fn every_family_is_listed_once_by_name() {
         let names: Vec<&str> = machine().fonts().iter().map(|font| font.name).collect();
-        assert_eq!(names, ["Arial", "cascadia code", "Segoe UI", "Zed Mono"], "no sideways, icon or nameless fonts");
+        assert_eq!(names, ["Agency", "Arial", "cascadia code", "Impact", "Segoe UI", "Zed Mono"], "no sideways, icon or nameless fonts");
         let mono: Vec<bool> = machine().fonts().iter().map(|font| font.monospaced).collect();
-        assert_eq!(mono, [false, true, false, true]);
+        assert_eq!(mono, [false, false, true, false, false, true]);
     }
 
     #[test]
@@ -193,6 +329,62 @@ mod tests {
         assert_eq!(machine().font(&chosen, FontRole::Text), named("Zed Mono"));
         assert_eq!(machine().font(&chosen, FontRole::Terminal), named("cascadia code"), "by its own spelling");
         assert!(![FontRole::Ui, FontRole::Text, FontRole::Terminal].into_iter().any(|role| machine().missing(&chosen, role)));
+    }
+
+    /// The text engine draws a family only in a weight, style and width it has, and Segoe UI for
+    /// any other, without a word.
+    #[test]
+    fn a_family_is_asked_for_in_a_face_it_has() {
+        let ui = |name: &str| machine().font(&settings(name, "", ""), FontRole::Ui);
+        assert_eq!(ui("Impact"), Font { stretch: Stretch::Condensed, ..named("Impact") });
+        assert_eq!(ui("Agency"), Font { weight: Weight::Light, ..named("Agency") }, "the nearest to regular");
+        assert_eq!(ui("Zed Mono"), named("Zed Mono"));
+    }
+
+    #[test]
+    fn heavier_and_slanted_text_keeps_the_family() {
+        let machine = machine();
+        let bold = |name| machine.styled(named(name), Weight::Bold, Style::Normal);
+        assert_eq!(bold("Zed Mono"), Font { weight: Weight::Bold, ..named("Zed Mono") });
+        assert_eq!(bold("cascadia code"), named("cascadia code"), "it has no bold: regular, not another font");
+        let semibold = machine.styled(named("Arial"), Weight::Semibold, Style::Normal);
+        assert_eq!(semibold.weight, Weight::Bold, "the nearest it has");
+        assert_eq!(machine.styled(named("Arial"), Weight::Normal, Style::Italic), named("Arial"), "no italic");
+        let both = machine.styled(named("Zed Mono"), Weight::Bold, Style::Italic);
+        assert_eq!((both.weight, both.style), (Weight::Bold, Style::Italic));
+        let system = machine.styled(Font::MONOSPACE, Weight::Bold, Style::Italic);
+        assert_eq!((system.family, system.weight), (Family::Monospace, Weight::Bold), "the system's own is asked as it is");
+    }
+
+    #[test]
+    fn every_font_this_machine_lists_is_drawn_in_itself() {
+        use iced::advanced::graphics::text::{cosmic_text, font_system, to_attributes};
+        let fonts = installed().fonts().to_vec();
+        let mut system = font_system().write().expect("fonts");
+        let mut strays = Vec::new();
+        for font in fonts {
+            let wanted = font.regular();
+            let mut buffer = cosmic_text::Buffer::new(system.raw(), cosmic_text::Metrics::new(14.0, 18.0));
+            buffer.set_text(system.raw(), "a", to_attributes(wanted), cosmic_text::Shaping::Basic);
+            buffer.shape_until_scroll(system.raw(), false);
+            let drawn = buffer.layout_runs().flat_map(|run| run.glyphs.iter().map(|glyph| glyph.font_id)).next();
+            let family = drawn.and_then(|id| system.raw().db().face(id)).map(|face| face.families.clone());
+            if !family.is_some_and(|names| names.iter().any(|(name, _)| name.eq_ignore_ascii_case(font.name))) {
+                strays.push(font.name);
+            }
+        }
+        // A symbol font may have no "a" to draw.
+        assert!(strays.len() * 20 <= installed().fonts().len(), "{} drawn in another font: {strays:?}", strays.len());
+    }
+
+    #[test]
+    fn sizes_shrink_evenly_down_to_the_smallest() {
+        let eased = |size| eased_down(size, 2.0);
+        assert_eq!((eased(18.0), eased(14.0), eased(6.0)), (16.0, 12.0, 6.0));
+        for size in 6..18u8 {
+            let (here, next) = (eased(f32::from(size)), eased(f32::from(size + 1)));
+            assert!(next > here, "{size} and {} look different: {here} {next}", size + 1);
+        }
     }
 
     #[test]
@@ -217,6 +409,7 @@ mod tests {
         assert_eq!(machine().font(&settings("Segoe UI", "Zed Mono", "Gone Term"), FontRole::Terminal), named("Zed Mono"));
         assert!([FontRole::Ui, FontRole::Text, FontRole::Terminal].into_iter().all(|role| machine().missing(&gone, role)));
         let bare = Catalogue::new([]);
+        assert!(!bare.missing(&AppSettings::default(), FontRole::Ui), "the default was not a choice");
         assert_eq!(bare.font(&gone, FontRole::Ui), Font::DEFAULT, "a machine without Segoe UI");
     }
 

@@ -96,12 +96,14 @@ const TERMINAL_MAX_HEIGHT: f32 = 900.0;
 const ROOM_ABOVE_TERMINAL: f32 = 360.0;
 
 /// The open Ctrl+P palette: its query and the highlighted row among the ranked results.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct PaletteState {
     pub query: String,
     pub selected: usize,
     /// Quick-open, or picking a side or file for the Compare window.
     pub purpose: crate::palette::PalettePurpose,
+    /// How far the list is scrolled, which decides the rows that are built.
+    pub scroll: f32,
 }
 
 /// The list the arrow keys walk: the one the user last picked a row in. A fresh window starts
@@ -950,6 +952,7 @@ pub(crate) enum Message {
     PaletteQueryChanged(String),
     /// Arrow keys: move the highlighted palette row by this many rows.
     PaletteMove(i32),
+    PaletteScrolled(f32),
     /// An arrow key nothing else claimed: walk the graph or the changes list.
     ListKey { key: ListKeyName, shift: bool },
     /// Enter in the palette field: activate the highlighted row.
@@ -2303,7 +2306,6 @@ impl GitApp {
     /// A press at `at`, with Settings open. The side it was not on may never hear of it, so the
     /// keyboard is taken from that side here: two fields must not both be typed in.
     fn press_at(&mut self, at: iced::Point) -> Task<Message> {
-        let sized = self.finish_typed_size();
         let chosen = std::mem::take(&mut self.settings_panel.choice_press);
         // An open list is the panel's wherever it hangs.
         let list = chosen || self.settings_panel.menu.is_some();
@@ -2312,9 +2314,11 @@ impl GitApp {
         if on_panel {
             // The diff's caret is the app's own, not a widget's.
             self.diff_focus = None;
-            Task::batch([sized, iced::advanced::widget::operate(crate::settings_panel::Unfocus::app())])
+            iced::advanced::widget::operate(crate::settings_panel::Unfocus::app())
         } else {
-            Task::batch([sized, iced::advanced::widget::operate(crate::settings_panel::Unfocus::panel())])
+            // A size half typed was not chosen; one that is allowed is in use already.
+            self.settings_panel.size_draft = None;
+            iced::advanced::widget::operate(crate::settings_panel::Unfocus::panel())
         }
     }
 
@@ -2415,10 +2419,16 @@ impl GitApp {
 
     /// How the terminal is drawn: in its own font, a step smaller than the rest.
     fn terminal_font(&self) -> terminal_widget::settings::FontSettings {
-        use crate::appearance::{font, step_down, FontRole};
+        use crate::appearance::{eased_down, font, installed, FontRole};
+        use iced::font::{Style, Weight};
+        let regular = font(&self.settings, FontRole::Terminal);
+        let styled = |weight, style| installed().styled(regular, weight, style);
         terminal_widget::settings::FontSettings {
-            size: step_down(f32::from(font_size(self.settings.ui_size)), 1.0, 11.0),
-            font_type: font(&self.settings, FontRole::Terminal),
+            size: eased_down(f32::from(font_size(self.settings.ui_size)), 1.0),
+            font_type: regular,
+            bold: styled(Weight::Bold, Style::Normal),
+            italic: styled(regular.weight, Style::Italic),
+            bold_italic: styled(Weight::Bold, Style::Italic),
             ..Default::default()
         }
     }
@@ -2432,7 +2442,7 @@ impl GitApp {
         }
     }
 
-    /// Done typing a size: take the nearest one allowed. An emptied box changes nothing.
+    /// Enter in a size's box: take the nearest one allowed. An emptied box changes nothing.
     fn finish_typed_size(&mut self) -> Task<Message> {
         let Some((id, text)) = self.settings_panel.size_draft.take() else {
             return Task::none();
@@ -3013,6 +3023,13 @@ impl GitApp {
                     palette.query = query;
                     palette.selected = 0;
                 }
+                // The best match is first: it must show, wherever the list was.
+                self.show_palette_row(0, 0)
+            }
+            Message::PaletteScrolled(scroll) => {
+                if let Some(palette) = &mut self.palette {
+                    palette.scroll = scroll;
+                }
                 Task::none()
             }
             Message::PaletteMove(step) => {
@@ -3020,7 +3037,7 @@ impl GitApp {
                 if let Some(palette) = &mut self.palette {
                     palette.selected = step_selection(palette.selected, step, count);
                     // A press on the palette moves by nothing, and must not scroll it.
-                    return if step == 0 { Task::none() } else { scroll_palette_to(palette.selected) };
+                    return if step == 0 { Task::none() } else { let selected = palette.selected; self.show_palette_row(selected, count) };
                 }
                 // No palette: ask what has focus. The terminal's line recalls commands, another
                 // field keeps its arrows, and with nothing focused the list walks
@@ -4375,7 +4392,7 @@ impl GitApp {
                 )
             }
             Message::CloseSettings => {
-                let sized = self.finish_typed_size();
+                self.settings_panel.size_draft = None;
                 self.settings_panel.open = false;
                 self.settings_panel.query.clear();
                 self.settings_panel.has_keys = false;
@@ -4388,7 +4405,7 @@ impl GitApp {
                 if self.settings_panel.drag.take().is_some() {
                     self.settings.window_layout.settings_panel = self.settings_panel.place;
                 }
-                Task::batch([sized, self.persist_settings(self.settings.clone())])
+                self.persist_settings(self.settings.clone())
             }
             Message::SettingsSectionChosen(section) => {
                 let panel = &mut self.settings_panel;
@@ -4440,14 +4457,7 @@ impl GitApp {
                 self.appearance_changed()
             }
             Message::OpenFontPicker(role) => {
-                let purpose = crate::palette::PalettePurpose::Font(role);
-                let opened = self.open_palette(String::new(), purpose);
-                let (items, ranked) = self.palette_results();
-                let current = ranked.iter().position(|&index| !items[index].detail.is_empty()).unwrap_or(0);
-                if let Some(palette) = &mut self.palette {
-                    palette.selected = current;
-                }
-                Task::batch([opened, scroll_palette_to(current)])
+                self.open_palette(String::new(), crate::palette::PalettePurpose::Font(role))
             }
             Message::SettingsSizeTyped(id, text) => {
                 let digits: String = text.chars().filter(char::is_ascii_digit).take(3).collect();
@@ -8048,6 +8058,9 @@ impl GitApp {
             self.settings_panel.shut_menu();
             return Some(Task::none());
         }
+        if self.settings_panel.size_draft.take().is_some() {
+            return Some(Task::none());
+        }
         if !self.settings_panel.query.trim().is_empty() {
             return Some(self.update(Message::SettingsSearchChanged(String::new())));
         }
@@ -8150,13 +8163,6 @@ fn size_range(id: crate::settings_panel::SettingId) -> std::ops::RangeInclusive<
         }
         _ => AppSettings::MIN_UI_SIZE..=AppSettings::MAX_UI_SIZE,
     }
-}
-
-/// Scroll the palette's list so that the row at `selected` shows.
-fn scroll_palette_to(selected: usize) -> Task<Message> {
-    use iced::widget::scrollable;
-    let y = crate::view::palette_scroll(selected);
-    scrollable::scroll_to(scrollable::Id::new(PALETTE_LIST_ID), scrollable::AbsoluteOffset { x: 0.0, y })
 }
 
 /// Scroll Settings' page to `top` pixels from its start, or as near as it goes.
@@ -8491,13 +8497,36 @@ impl GitApp {
         }
     }
 
+    /// Scroll the palette's list of `count` rows so that the one at `selected` shows.
+    fn show_palette_row(&mut self, selected: usize, count: usize) -> Task<Message> {
+        use iced::widget::scrollable;
+        let y = crate::view::palette_scroll(selected, count);
+        if let Some(palette) = &mut self.palette {
+            palette.scroll = y;
+        }
+        scrollable::scroll_to(scrollable::Id::new(PALETTE_LIST_ID), scrollable::AbsoluteOffset { x: 0.0, y })
+    }
+
     /// Open the palette for `purpose` with `query` typed, its field focused.
     fn open_palette(&mut self, query: String, purpose: crate::palette::PalettePurpose) -> Task<Message> {
         self.context_menu = None;
-        self.palette = Some(PaletteState { query, selected: 0, purpose });
+        self.palette = Some(PaletteState { query, selected: 0, purpose, scroll: 0.0 });
+        // The lookup for a font opens on the one in use; any other list on its first row. One
+        // scroll, not two: a batch runs its tasks in no set order.
+        let (current, count) = if matches!(purpose, crate::palette::PalettePurpose::Font(_)) {
+            let (items, ranked) = self.palette_results();
+            (ranked.iter().position(|&index| !items[index].detail.is_empty()).unwrap_or(0), ranked.len())
+        } else {
+            (0, 0)
+        };
+        if let Some(palette) = &mut self.palette {
+            palette.selected = current;
+        }
         Task::batch([
             iced::widget::text_input::focus(PALETTE_INPUT_ID),
             iced::widget::text_input::move_cursor_to_end(PALETTE_INPUT_ID),
+            // One picker can open straight from another, whose list was scrolled.
+            self.show_palette_row(current, count),
         ])
     }
 
@@ -9848,11 +9877,37 @@ mod tests {
         assert_eq!(app.settings_panel.size_shown(TextSize, 18), "18");
 
         typed(&mut app, DiffTextSize, "3");
+        let _ = app.press_at(app.settings_rect().center());
+        assert_eq!(app.settings_panel.size_shown(DiffTextSize, 12), "3", "a press may be to move the caret");
         let _ = app.press_at(iced::Point::new(100.0, 400.0));
-        assert_eq!(app.settings.diff_window_font_size, 6, "so does a press elsewhere");
-        typed(&mut app, DiffTextSize, "");
+        assert_eq!(app.settings.diff_window_font_size, 12, "half typed is not chosen");
+        assert_eq!(app.settings_panel.size_shown(DiffTextSize, 12), "12");
+    }
+
+    #[test]
+    fn escape_drops_a_half_typed_size() {
+        use crate::settings_panel::SettingId::TextSize;
+        let mut app = app_with_settings();
+        let _ = app.update(Message::SettingsSizeTyped(TextSize, "1".into()));
+        let _ = app.update(Message::EscapeWhileTyping);
+        assert_eq!((app.settings.ui_size, app.settings_panel.open), (14, true));
+        assert_eq!(app.settings_panel.size_shown(TextSize, 14), "14");
+        let _ = app.update(Message::SettingsSizeTyped(TextSize, "1".into()));
         let _ = app.update(Message::CloseSettings);
-        assert_eq!(app.settings.diff_window_font_size, 6, "an emptied box changes nothing");
+        assert_eq!(app.settings.ui_size, 14, "nor does closing choose it");
+    }
+
+    #[test]
+    fn typing_in_the_lookup_shows_its_best_match() {
+        use crate::appearance::FontRole;
+        let mut app = app_with_settings();
+        let _ = app.update(Message::OpenFontPicker(FontRole::Ui));
+        for _ in 0..40 {
+            let _ = app.update(Message::PaletteMove(1));
+        }
+        assert!(app.palette.as_ref().is_some_and(|palette| palette.scroll > 0.0));
+        let _ = app.update(Message::PaletteQueryChanged("c".into()));
+        assert!(app.palette.as_ref().is_some_and(|palette| palette.selected == 0 && palette.scroll == 0.0));
     }
 
     #[test]

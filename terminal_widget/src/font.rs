@@ -11,6 +11,9 @@ use iced_graphics::text::paragraph;
 pub struct TermFont {
     pub(crate) size: f32,
     pub(crate) font_type: Font,
+    bold: Font,
+    italic: Font,
+    bold_italic: Font,
     pub(crate) scale_factor: f32,
     pub(crate) measure: Size<f32>,
 }
@@ -20,12 +23,25 @@ impl TermFont {
         Self {
             size: settings.size,
             font_type: settings.font_type,
+            bold: settings.bold,
+            italic: settings.italic,
+            bold_italic: settings.bold_italic,
             scale_factor: settings.scale_factor,
             measure: font_measure(
                 settings.size,
                 settings.scale_factor,
                 settings.font_type,
             ),
+        }
+    }
+
+    /// The font for text that is bold, italic, both or neither.
+    pub(crate) fn face(&self, bold: bool, italic: bool) -> Font {
+        match (bold, italic) {
+            (false, false) => self.font_type,
+            (true, false) => self.bold,
+            (false, true) => self.italic,
+            (true, true) => self.bold_italic,
         }
     }
 

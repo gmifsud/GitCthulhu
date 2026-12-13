@@ -290,3 +290,29 @@ mod no_wrap_tests {
         assert!(height(Wrapping::WordOrGlyph, 8.0) > one_line * 5.0, "wrapping text still wraps");
     }
 }
+
+#[cfg(test)]
+mod missing_character_tests {
+    use iced::advanced::text::{LineHeight, Paragraph as _, Shaping, Text, Wrapping};
+    use iced::{alignment, Font, Pixels, Size};
+
+    /// iced 0.13 looks no further than the font asked for unless told to, so "→" in a font
+    /// without one was an empty box. vendor/iced_graphics looks further for text that is not
+    /// plain ASCII, as iced 0.14 does.
+    #[test]
+    fn a_character_the_font_lacks_is_drawn_from_another() {
+        let paragraph = iced::advanced::graphics::text::Paragraph::with_text(Text {
+            content: "HEAD → main…",
+            bounds: Size::INFINITY,
+            size: Pixels(14.0),
+            line_height: LineHeight::default(),
+            font: Font::MONOSPACE,
+            horizontal_alignment: alignment::Horizontal::Left,
+            vertical_alignment: alignment::Vertical::Top,
+            shaping: Shaping::Basic,
+            wrapping: Wrapping::None,
+        });
+        let missing = |glyph: &iced::advanced::graphics::text::cosmic_text::LayoutGlyph| glyph.glyph_id == 0;
+        assert!(!paragraph.buffer().layout_runs().any(|run| run.glyphs.iter().any(missing)));
+    }
+}

@@ -155,6 +155,7 @@ pub(super) fn selectable<'a>(
         text_rows: layout.lines.iter().map(|line| matches!(line, Line::Split { .. } | Line::Unified { .. })).collect(),
         columns,
         char_width: crate::text_measure::width(CHAR_SAMPLE, reading.mono, reading.size) / CHAR_SAMPLE.len() as f32,
+        widths: (!crate::appearance::is_monospaced(reading.mono)).then(|| line_widths(layout, reading)),
         // A selection made in the other mode names columns this one does not have.
         selection: selection.filter(|held| mode(held.pane)),
         focused: app.diff_focus == Some(surface),
@@ -163,6 +164,30 @@ pub(super) fn selectable<'a>(
         tokens,
     };
     stack![rows, canvas(overlay).width(Length::Fill).height(Length::Fill)].into()
+}
+
+/// How wide each character of a diff's lines is, for a font whose characters differ. Text is
+/// drawn a character after another, with no kerning, so a line's places are sums of these.
+fn line_widths(layout: &diff_view::Layout, reading: Reading) -> Vec<[Vec<f32>; 2]> {
+    let mut known = std::collections::HashMap::new();
+    let mut widths = |line: &Line, pane: Pane| -> Vec<f32> {
+        let text = crate::diff_select::line_text(line, pane).unwrap_or_default();
+        text.chars()
+            .map(|c| {
+                *known
+                    .entry(c)
+                    .or_insert_with(|| crate::text_measure::width(c.encode_utf8(&mut [0; 4]), reading.mono, reading.size))
+            })
+            .collect()
+    };
+    layout
+        .lines
+        .iter()
+        .map(|line| {
+            let first = if matches!(line, Line::Split { .. }) { Pane::Left } else { Pane::Unified };
+            [widths(line, first), widths(line, Pane::Right)]
+        })
+        .collect()
 }
 
 /// The rows of a laid-out diff. `hunk_place` adds Stage / Discard (or Unstage) hunk buttons for a

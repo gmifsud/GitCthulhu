@@ -77,10 +77,7 @@ fn panel<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element
     let small = crate::appearance::step_down(reading.size, 2.0, 10.0);
     let header = row![
         text("REPOSITORIES")
-            .font(iced::Font {
-                weight: iced::font::Weight::Semibold,
-                ..reading.font
-            })
+            .font(crate::appearance::weighted(reading.font, iced::font::Weight::Semibold))
             .size(small)
             .style(move |_| text::Style { color: Some(tokens.text_muted) }),
         text(app.settings.recent_repositories.len().to_string())
@@ -202,10 +199,7 @@ fn repository_row<'a>(
         one_line(
             text(name.clone())
                 .font(if is_current {
-                    iced::Font {
-                        weight: iced::font::Weight::Semibold,
-                        ..reading.font
-                    }
+                    crate::appearance::weighted(reading.font, iced::font::Weight::Semibold)
                 } else {
                     reading.font
                 })
@@ -364,10 +358,7 @@ fn tile<'a>(name: &str, is_current: bool, tokens: DesignTokens, reading: Reading
     let initial = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_default();
     container(
         text(initial)
-            .font(iced::Font {
-                weight: iced::font::Weight::Bold,
-                ..reading.font
-            })
+            .font(crate::appearance::weighted(reading.font, iced::font::Weight::Bold))
             .size(reading.size)
             .style(move |_| text::Style {
                 color: Some(if is_current { Color::BLACK } else { tokens.text_primary }),

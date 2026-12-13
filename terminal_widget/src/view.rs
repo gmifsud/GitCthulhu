@@ -9,7 +9,6 @@ use alacritty_terminal::selection::SelectionType;
 use alacritty_terminal::term::{cell, TermMode};
 use alacritty_terminal::vte::ansi::{self as ansi, NamedColor};
 use iced::alignment::{Horizontal, Vertical};
-use iced::font::{Style as FontStyle, Weight as FontWeight};
 use iced::mouse::{Cursor, ScrollDelta};
 use iced::widget::canvas::{Path, Text};
 use iced::widget::container;
@@ -537,17 +536,11 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
                         fg = bg;
                     }
                     // Resolve font style (bold/italic) from cell flags
-                    let mut font = self.term.font.font_type;
-                    if indexed
-                        .cell
-                        .flags
-                        .intersects(cell::Flags::BOLD | cell::Flags::DIM_BOLD)
-                    {
-                        font.weight = FontWeight::Bold;
-                    }
-                    if indexed.cell.flags.contains(cell::Flags::ITALIC) {
-                        font.style = FontStyle::Italic;
-                    }
+                    let flags = indexed.cell.flags;
+                    let font = self.term.font.face(
+                        flags.intersects(cell::Flags::BOLD | cell::Flags::DIM_BOLD),
+                        flags.contains(cell::Flags::ITALIC),
+                    );
                     let text = Text {
                         content: indexed.c.to_string(),
                         position: Point::new(cell_center_x, cell_center_y),

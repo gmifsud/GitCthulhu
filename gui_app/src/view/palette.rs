@@ -6,7 +6,7 @@ use crate::actions::availability;
 use crate::palette::{PalettePurpose, PaletteTarget, COMMAND_SCOPE};
 use crate::theme::DesignTokens;
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, mouse_area, row, scrollable, text, text_input};
+use iced::widget::{button, column, container, mouse_area, row, scrollable, text, text_input, Space};
 use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Theme};
 
 use super::chrome::{field_style, Reading};
@@ -20,12 +20,24 @@ const BADGE_WIDTH: f32 = 64.0;
 /// iced 0.13 can wrap `Wrapping::None` text in a narrow cell; rows clamp to one line.
 const ROW_HEIGHT: f32 = 22.0;
 
-/// Where to scroll the list so that the row at `selected` is in the middle of it, or as near as
-/// the list's ends allow.
-pub(crate) fn scroll_to_row(selected: usize) -> f32 {
-    /// A row, its padding, and the gap to the next.
-    const PITCH: f32 = ROW_HEIGHT + 2.0 * 4.0 + 1.0;
-    (selected as f32 * PITCH - (LIST_HEIGHT - PITCH) / 2.0).max(0.0)
+/// A row, its padding, and the gap to the next.
+const ROW_PITCH: f32 = ROW_HEIGHT + 2.0 * 4.0 + 1.0;
+/// Rows built above and below the view, so a fast scroll shows no gap.
+const OVERSCAN_ROWS: usize = 5;
+
+/// Where to scroll a list of `count` rows so that the one at `selected` is in the middle, or as
+/// near as the list's ends allow.
+pub(crate) fn scroll_to_row(selected: usize, count: usize) -> f32 {
+    let reach = (count as f32 * ROW_PITCH - LIST_HEIGHT).max(0.0);
+    (selected as f32 * ROW_PITCH - (LIST_HEIGHT - ROW_PITCH) / 2.0).clamp(0.0, reach)
+}
+
+/// The rows to build of a list of `count` scrolled to `scroll`: those in view and a few more.
+/// Every installed font can be listed, and the window is built again after every message.
+fn rows_in_view(count: usize, scroll: f32) -> std::ops::Range<usize> {
+    let room = (LIST_HEIGHT / ROW_PITCH).ceil() as usize + 1 + OVERSCAN_ROWS;
+    let first = ((scroll / ROW_PITCH) as usize).min(count.saturating_sub(room - OVERSCAN_ROWS));
+    first.saturating_sub(OVERSCAN_ROWS)..(first + room).min(count)
 }
 
 pub(super) fn palette_overlay<'a>(
@@ -54,7 +66,10 @@ pub(super) fn palette_overlay<'a>(
 
     // Clear of the scroll bar, which iced draws over the rows' ends.
     let mut list = column![].spacing(1).padding(iced::Padding { right: 12.0, ..iced::Padding::ZERO });
-    for (position, &index) in ranked.iter().enumerate() {
+    let built = rows_in_view(ranked.len(), palette.scroll);
+    let gap = |rows: usize| Space::with_height(Length::Fixed(rows as f32 * ROW_PITCH));
+    list = list.push(gap(built.start));
+    for (position, &index) in ranked.iter().enumerate().take(built.end).skip(built.start) {
         let item = &items[index];
         let selected = position == palette.selected;
         let label_colour = match (&item.target, &command_context) {
@@ -135,6 +150,7 @@ pub(super) fn palette_overlay<'a>(
                 }),
         );
     }
+    list = list.push(gap(ranked.len() - built.end));
     if ranked.is_empty() {
         list = list.push(
             container(
@@ -182,7 +198,10 @@ pub(super) fn palette_overlay<'a>(
     let panel = container(
         column![
             field,
-            container(scrollable(list).id(scrollable::Id::new(PALETTE_LIST_ID)).height(Length::Shrink)).max_height(LIST_HEIGHT),
+            container(scrollable(list)
+                .id(scrollable::Id::new(PALETTE_LIST_ID))
+                .on_scroll(|view| Message::PaletteScrolled(view.absolute_offset().y))
+                .height(Length::Shrink)).max_height(LIST_HEIGHT),
         ]
         .push_maybe(sample)
         .push(container(footer).clip(true))
@@ -221,4 +240,22 @@ pub(super) fn palette_overlay<'a>(
     )
     .on_press(Message::Escape);
     Some(backdrop.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_rows_near_the_view_are_built() {
+        assert_eq!(rows_in_view(5, 0.0), 0..5);
+        let top = rows_in_view(420, 0.0);
+        assert!(top.start == 0 && top.len() < 25, "{top:?}");
+        let middle = rows_in_view(420, scroll_to_row(200, 420));
+        assert!(middle.contains(&195) && middle.contains(&205) && middle.len() < 30, "{middle:?}");
+        let end = rows_in_view(420, scroll_to_row(419, 420));
+        assert!(end.end == 420 && end.len() < 25, "{end:?}");
+        assert!(rows_in_view(0, 900.0).is_empty());
+        assert_eq!(rows_in_view(3, 900.0), 0..3, "a list that became short");
+    }
 }

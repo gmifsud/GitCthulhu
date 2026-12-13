@@ -88,7 +88,14 @@ impl core::text::Paragraph for Paragraph {
             font_system.raw(),
             text.content,
             text::to_attributes(text.font),
-            text::to_shaping(text.shaping),
+            // GitCthulhu patch: basic shaping looks for a character in the one font only and
+            // draws an empty box for one it lacks, such as "→". iced 0.14 looks further for text
+            // that is not plain ASCII (`Shaping::Auto`); drop this copy then.
+            if text.content.is_ascii() {
+                text::to_shaping(text.shaping)
+            } else {
+                cosmic_text::Shaping::Advanced
+            },
         );
 
         let min_bounds = text::measure(&buffer);
