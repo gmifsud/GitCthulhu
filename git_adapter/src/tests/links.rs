@@ -317,3 +317,88 @@ fn a_gitignore_that_is_a_link_is_neither_read_nor_written() {
     assert!(repo.adapter().append_gitignore(&["*.log".to_string()]).is_err());
     assert_eq!(std::fs::read_to_string(repo.folder.path().join("secret.txt")).expect("there"), SECRET);
 }
+
+/// What status says of the working tree against the index: each change, then the untracked files.
+fn unstaged(repo: &Linked) -> (Vec<(String, core_domain::ChangeKind)>, Vec<String>) {
+    let status = repo.adapter().status().expect("status");
+    assert_eq!(status.unstaged_files, status.kinds.unstaged.keys().cloned().collect::<Vec<_>>());
+    (status.kinds.unstaged.into_iter().collect(), status.untracked_files)
+}
+
+fn deleted(path: &str) -> (String, core_domain::ChangeKind) {
+    (path.to_string(), core_domain::ChangeKind::Deleted)
+}
+
+/// As git has it, wherever the link leads: a tracked file is never behind a symbolic link.
+#[test]
+fn status_shows_a_file_behind_a_folder_symlink_as_deleted() {
+    let mut targets = vec!["..", "../same", "other", "nowhere"];
+    if cfg!(windows) {
+        targets.extend([r"\\localhost\no-such-share", r"Q:\"]);
+    }
+    for born in [true, false] {
+        for target in &targets {
+            let repo = Linked::new();
+            if !born {
+                git_in(&repo.root(), &["update-ref", "-d", "HEAD"]);
+            }
+            // The committed text, so only the link tells the file from an unchanged one.
+            for folder in [repo.folder.path().join("same"), repo.at("other")] {
+                std::fs::create_dir(&folder).expect("a folder");
+                std::fs::write(folder.join("b.txt"), "b\n").expect("a file");
+            }
+            std::fs::remove_dir_all(repo.at("dir")).expect("removed");
+            if !symlink(&repo.at("dir"), target, true) {
+                return;
+            }
+            let untracked = vec!["dir".to_string(), "other/b.txt".to_string()];
+            assert_eq!(unstaged(&repo), (vec![deleted("dir/b.txt")], untracked), "{target}, born: {born}");
+            let counts = repo.adapter().line_counts(&[]).expect("counts");
+            assert_eq!(counts.unstaged.get("dir/b.txt"), Some(&Some((0, 1))), "{target}, born: {born}");
+        }
+    }
+}
+
+#[test]
+fn status_tells_files_behind_a_deeper_symlink_from_their_neighbours() {
+    let repo = Linked::new();
+    let files = ["dir/sub-x/e.txt", "dir/sub.txt", "dir/sub/c.txt", "dir/sub/low/d.txt", "dir/subs/f.txt"];
+    for name in files {
+        std::fs::create_dir_all(repo.at(name).parent().expect("a folder")).expect("folders");
+        std::fs::write(repo.at(name), "x\n").expect("a file");
+    }
+    git_in(&repo.root(), &["add", "-A"]);
+    repo.commit();
+    std::fs::rename(repo.at("dir/sub"), repo.folder.path().join("moved")).expect("moved");
+    if !symlink(&repo.at("dir/sub"), "../../moved", true) {
+        return;
+    }
+    std::fs::write(repo.at("dir/subs/f.txt"), "longer\n").expect("a file");
+    let wanted = vec![
+        deleted("dir/sub/c.txt"),
+        deleted("dir/sub/low/d.txt"),
+        ("dir/subs/f.txt".to_string(), core_domain::ChangeKind::Modified),
+    ];
+    assert_eq!(unstaged(&repo), (wanted, vec!["dir/sub".to_string()]));
+
+    // Told to leave a file alone, git says nothing of it here either.
+    git_in(&repo.root(), &["update-index", "--assume-unchanged", "dir/sub/c.txt"]);
+    git_in(&repo.root(), &["update-index", "--skip-worktree", "dir/sub/low/d.txt"]);
+    assert_eq!(unstaged(&repo).0, [("dir/subs/f.txt".to_string(), core_domain::ChangeKind::Modified)]);
+}
+
+/// git takes a junction for an ordinary folder, and would stage what is behind it. It can lead
+/// only to this computer's own disks, and no clone brings one.
+#[cfg(windows)]
+#[test]
+fn status_reads_through_a_junction_as_git_does() {
+    for (text, wanted) in [("b\n", vec![]), (SECRET, vec![("dir/b.txt".to_string(), core_domain::ChangeKind::Modified)])] {
+        let repo = Linked::new();
+        std::fs::write(repo.folder.path().join("b.txt"), text).expect("a file");
+        std::fs::remove_dir_all(repo.at("dir")).expect("removed");
+        junction(&repo.at("dir"), repo.folder.path());
+        assert_eq!(unstaged(&repo).0, wanted, "{text:?}");
+        let counts = repo.adapter().line_counts(&[]).expect("counts");
+        assert_eq!(counts.unstaged.contains_key("dir/b.txt"), !wanted.is_empty(), "{text:?}");
+    }
+}

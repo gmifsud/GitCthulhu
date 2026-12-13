@@ -124,8 +124,8 @@ impl<'index> VisitEntry<'index> for CollectChanges {
 /// Same comparison as `Repository::status()`, minus the submodule lookup that fails there.
 pub(crate) fn unborn_worktree_changes(
     repo: &gix::Repository,
+    index: &gix::index::State,
 ) -> Result<Vec<(Summary, String)>, DomainError> {
-    let index = repo.index_or_empty().map_err(unknown)?;
     let options = gix::status::index_worktree::Options {
         dirwalk_options: Some(
             repo.dirwalk_options()
@@ -136,7 +136,7 @@ pub(crate) fn unborn_worktree_changes(
     };
     let mut changes = CollectChanges(Vec::new());
     repo.index_worktree_status(
-        &index,
+        index,
         Vec::<BString>::new(),
         &mut changes,
         FastEq,

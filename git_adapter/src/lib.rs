@@ -5,6 +5,7 @@ mod command;
 mod diff;
 mod diff_window;
 mod disk;
+mod folder_links;
 mod stash;
 mod status;
 mod worktree;
@@ -21,8 +22,10 @@ use core_domain::{
 };
 use diff::{parse_patches, patch_from_worktree, render_hunk, single_patch, FileChange};
 use disk::{Found, OnDisk, WorkingTree};
+use folder_links::index_without_linked;
 use gix::bstr::BString;
 use gix::refs::TargetRef;
+use gix::status::index_worktree::iter::Summary;
 use status::{record_change, staged_changes, tracking_status, unborn_worktree_changes};
 use worktree::{parse_worktree_porcelain, require_worktree_path};
 
@@ -467,14 +470,19 @@ impl GitoxideAdapter {
         };
 
         // Index ↔ worktree: modified/removed tracked files and untracked files, one path each.
+        let (index, behind_links) = index_without_linked(&repo)?;
+        for path in behind_links {
+            record_change(&mut status, Summary::Removed, path);
+        }
         if head_is_unborn {
-            for (summary, path) in unborn_worktree_changes(&repo)? {
+            for (summary, path) in unborn_worktree_changes(&repo, &index)? {
                 record_change(&mut status, summary, path);
             }
         } else {
             let changes = repo
                 .status(gix::progress::Discard)
                 .map_err(unknown_with_causes)?
+                .index(index)
                 .untracked_files(gix::status::UntrackedFiles::Files)
                 .into_index_worktree_iter(Vec::<BString>::new())
                 .map_err(unknown_with_causes)?;
