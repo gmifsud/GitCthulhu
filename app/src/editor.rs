@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 
 use core_domain::{editor_invocation, DomainError, EditorLauncher};
 
-/// What to do about a file the default program cannot be trusted with.
+/// What to do about a file that is not opened in its default program.
 const SET_AN_EDITOR: &str = "set Editor command under Settings → Git";
 
 /// What the default program may be given when no editor is set: plain text and source that
@@ -63,15 +63,29 @@ fn find(program: &str) -> Result<PathBuf, DomainError> {
     if !path.is_absolute() && !bare {
         return Err(unknown(format!("{program} is neither a full path nor a name on PATH")));
     }
+    let variable = |name: &str| std::env::var_os(name).unwrap_or_default();
+    let folders: Vec<PathBuf> = std::env::split_paths(&variable("PATH")).collect();
     #[cfg(windows)]
-    {
-        let variable = |name: &str| std::env::var_os(name).unwrap_or_default();
-        let folders: Vec<PathBuf> = std::env::split_paths(&variable("PATH")).collect();
-        windows::find(path, &folders, &variable("PATHEXT").to_string_lossy())
-            .ok_or_else(|| unknown(format!("{program} was not found")))
-    }
+    let found = windows::find(path, &folders, &variable("PATHEXT").to_string_lossy());
     #[cfg(not(windows))]
-    Ok(path.to_path_buf())
+    let found = unix::find(path, &folders);
+    found.ok_or_else(|| unknown(format!("{program} was not found")))
+}
+
+#[cfg(not(windows))]
+mod unix {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+
+    /// `program` as a shell would find it, but never from the current folder: PATH entries that
+    /// are not full paths (`.`, or an empty one) are skipped.
+    pub(super) fn find(program: &Path, folders: &[PathBuf]) -> Option<PathBuf> {
+        let runs = |path: &PathBuf| std::fs::metadata(path).is_ok_and(|found| found.is_file() && found.permissions().mode() & 0o111 != 0);
+        if program.is_absolute() {
+            return Some(program.to_path_buf()).filter(runs);
+        }
+        folders.iter().filter(|folder| folder.is_absolute()).map(|folder| folder.join(program)).find(runs)
+    }
 }
 
 /// Refuses a file that its default program might run instead of showing: opening the source of a
@@ -90,10 +104,10 @@ fn refuse_name(file: &Path) -> Result<(), DomainError> {
     let name = file.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
     // `.gitignore` is all extension, as Windows reads it.
     let Some((_, extension)) = name.rsplit_once('.') else {
-        return Err(unknown(format!("a file with no extension has no default program: {SET_AN_EDITOR}")));
+        return Err(unknown(format!("a file with no extension is not opened in its default program: {SET_AN_EDITOR}")));
     };
     if name.contains(':') || !SHOWN_BY_DEFAULT.contains(&extension.to_ascii_lowercase().as_str()) {
-        return Err(unknown(format!("the default program for .{extension} files may run them: {SET_AN_EDITOR}")));
+        return Err(unknown(format!("a .{extension} file is not opened in its default program: {SET_AN_EDITOR}")));
     }
     Ok(())
 }
@@ -143,7 +157,7 @@ fn open_by_default(file: &Path) -> Result<(), DomainError> {
 
 #[cfg(windows)]
 mod windows {
-    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::path::{Path, PathBuf};
     use std::ptr::{null, null_mut};
 
@@ -151,6 +165,7 @@ mod windows {
     use windows_sys::Win32::System::Com::{
         CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
     };
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -195,15 +210,28 @@ mod windows {
         text.as_ref().encode_wide().chain(std::iter::once(0)).collect()
     }
 
+    /// Windows' own folder (`C:\Windows\System32`): no repository's files are in it.
+    pub(super) fn system_folder() -> std::io::Result<PathBuf> {
+        let mut folder = [0_u16; 260];
+        // SAFETY: the buffer is as long as it is said to be, and outlives the call.
+        let length = unsafe { GetSystemDirectoryW(folder.as_mut_ptr(), folder.len() as u32) } as usize;
+        match folder.get(..length) {
+            Some(folder) if length > 0 => Ok(PathBuf::from(std::ffi::OsString::from_wide(folder))),
+            _ => Err(std::io::Error::last_os_error()),
+        }
+    }
+
     /// The file's default program. `ShellExecuteW` takes the file as a value of its own, where
-    /// `explorer.exe` would read commas and switches out of a command line.
+    /// `explorer.exe` would read commas and switches out of a command line. The program starts in
+    /// the system folder: ours may be the repository, whose files it could load as its own.
     pub(super) fn open_by_default(file: &Path) -> Result<(), DomainError> {
         let path = wide(file);
+        let folder = wide(system_folder().map_err(|error| DomainError::Unknown(error.to_string()))?);
         // SAFETY: zero-terminated strings that outlive the call, and null where it is allowed.
         // COM is left as it was found: uninitialised only if this call initialised it.
         let result = unsafe {
             let com = CoInitializeEx(null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32);
-            let result = ShellExecuteW(null_mut(), null(), path.as_ptr(), null(), null(), SW_SHOWNORMAL);
+            let result = ShellExecuteW(null_mut(), null(), path.as_ptr(), null(), folder.as_ptr(), SW_SHOWNORMAL);
             let error = std::io::Error::last_os_error();
             if com >= 0 {
                 CoUninitialize();
@@ -278,7 +306,7 @@ mod tests {
         for name in names {
             assert!(!allowed(folder.path(), name), "{name}");
             let refused = reason(ProcessEditor.open("", &folder.path().join(name), 1));
-            assert!(refused.contains("Settings → Git"), "{name}: {refused}");
+            assert!(refused.ends_with("opened in its default program: set Editor command under Settings → Git"), "{name}: {refused}");
         }
         assert!(refuse_to_run(&folder.path().join("gone.txt")).is_err(), "no such file");
     }
@@ -360,7 +388,7 @@ mod tests {
     /// Not a test: what the batch file below runs, as `code.cmd` runs `Code.exe`. It writes down
     /// its arguments after `--`, one per line.
     #[test]
-    #[ignore = "started by a_hostile_name_reaches_a_batch_file_whole_or_not_at_all"]
+    #[ignore = "started by opens_hostile_names"]
     fn the_editor_started() {
         let Some(record) = std::env::var_os(RECORD) else { return };
         let given: Vec<String> =
@@ -372,22 +400,43 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn a_hostile_name_reaches_a_batch_file_whole_or_not_at_all() {
+    fn the_default_program_starts_in_the_system_folder() {
+        let folder = windows::system_folder().expect("a folder");
+        assert!(folder.is_absolute() && folder.join("cmd.exe").is_file(), "{folder:?}");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_name_is_never_found_from_the_current_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().expect("a folder");
+        let program = folder.path().join("ed");
+        std::fs::write(&program, "").expect("a file");
+        let here = std::env::current_dir().expect("a folder");
+        let up: PathBuf = here.components().skip(1).map(|_| "..").collect();
+        let relative = up.join(folder.path().strip_prefix("/").expect("a full path"));
+        let full = [folder.path().to_path_buf()];
+        assert_eq!(unix::find(Path::new("ed"), &full), None, "it cannot be run");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("set");
+        assert_eq!(unix::find(Path::new("ed"), &full), Some(program.clone()));
+        assert!(relative.join("ed").is_file(), "the relative folder is the same one");
+        assert_eq!(unix::find(Path::new("ed"), &[relative, PathBuf::new(), PathBuf::from(".")]), None);
+        assert_eq!(unix::find(&program, &[]), Some(program.clone()));
+    }
+
+    /// Opens hostile names with `batch` (its text, given the line that runs this program as
+    /// [`the_editor_started`] with `%*`): each must arrive whole as one argument, or be refused,
+    /// and none may run the command in it.
+    #[cfg(windows)]
+    fn opens_hostile_names(name_of_batch: &str, command: &str, batch: impl Fn(&str) -> String) {
         let folder = tempfile::tempdir().expect("a folder");
         let tools = folder.path().join("my tools");
         std::fs::create_dir(&tools).expect("a folder");
         let record = folder.path().join("record.txt");
-        let batch = tools.join("code.cmd");
         let this = std::env::current_exe().expect("this test");
-        std::fs::write(
-            &batch,
-            format!(
-                "@echo off\r\nsetlocal\r\nset {RECORD}={}\r\n\"{}\" --ignored --exact editor::tests::the_editor_started -- %*\r\n",
-                record.display(),
-                this.display()
-            ),
-        )
-        .expect("a batch file");
+        let run = format!("\"{}\" --ignored --exact editor::tests::the_editor_started -- %*", this.display());
+        let text = format!("@echo off\r\nset {RECORD}={}\r\n{}", record.display(), batch(&run));
+        std::fs::write(tools.join(format!("{name_of_batch}.cmd")), text).expect("a batch file");
         // What a name would run if it got out: it leaves this behind, wherever it runs.
         let canary = folder.path().join("canary");
         let out = canary.display();
@@ -398,19 +447,22 @@ mod tests {
             "-x.cs".to_string(),
             "a&b.cs".to_string(),
             format!("a&echo x>{out}&b.cs"),
+            format!("a b&echo x>{out}&c d.cs"),
             format!("a\"&echo x>{out}&\".cs"),
             format!("a\" & echo x>{out} & \"b c.cs"),
             format!("a|echo x>{out}.cs"),
             "%PATH%.cs".to_string(),
             "%CMDCMDLINE:~-1%&b.cs".to_string(),
             "a^b!c!.cs".to_string(),
+            "!PATH!^&a.cs".to_string(),
+            "--wait.cs".to_string(),
             "a;b,c=d.cs".to_string(),
             "a(b)'c`.cs".to_string(),
             "caf\u{e9} \u{65e5}\u{672c}.cs".to_string(),
             format!("a\r\necho x>{out}\r\n.cs"),
             "ends in\\".to_string(),
         ];
-        let command = format!("\"{}\" -g \"{{file}}:{{line}}\"", tools.join("code").display());
+        let command = command.replace("PROGRAM", &format!("\"{}\"", tools.join(name_of_batch).display()));
         let mut whole = 0;
         for name in &names {
             let _ = std::fs::remove_file(&record);
@@ -421,7 +473,9 @@ mod tests {
                         std::thread::sleep(std::time::Duration::from_millis(5));
                     }
                     let given = std::fs::read_to_string(&record).expect("the batch file ran its program");
-                    assert_eq!(given, format!("{:?}\n{:?}", "-g", format!("{name}:7")), "{name:?}");
+                    let (_, wanted) = editor_invocation(&command, Path::new(name), 7).expect("a command");
+                    let wanted: Vec<String> = wanted.iter().map(|argument| format!("{argument:?}")).collect();
+                    assert_eq!(given, wanted.join("\n"), "{name:?}");
                     whole += 1;
                 }
                 // Refused before anything started: the standard library could not escape it.
@@ -432,6 +486,33 @@ mod tests {
             }
             assert!(!canary.exists(), "{name:?} ran a command");
         }
-        assert!(whole >= 12, "{whole}");
+        assert!(whole >= 15, "{whole}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_hostile_name_reaches_a_batch_file_whole_or_not_at_all() {
+        opens_hostile_names("code", r#"PROGRAM -g "{file}:{line}""#, |run| format!("setlocal\r\n{run}\r\n"));
+    }
+
+    /// The same through JetBrains Toolbox's `Rider.cmd`, line for line: it reads its arguments
+    /// three times over, once with delayed expansion. Only `/b` is added, so that the recorder,
+    /// a console program where Rider is not, opens no console.
+    #[cfg(windows)]
+    #[test]
+    fn a_hostile_name_reaches_rider_whole_or_not_at_all() {
+        opens_hostile_names("rider", r#"PROGRAM --line {line} "{file}""#, |run| {
+            [
+                "setlocal DisableDelayedExpansion",
+                "set toolbox_args=%* ",
+                "set \"toolbox_wait=\"",
+                "setlocal EnableDelayedExpansion",
+                "for %%a in (!toolbox_args!) do if \"%%~a\"==\"--wait\" set \"toolbox_wait=/wait\"",
+                "endlocal & set \"toolbox_wait=%toolbox_wait%\"",
+                &format!("set \"toolbox_args=\" & set \"toolbox_wait=\" & start \"\" /b %toolbox_wait% {run} & exit /b"),
+                "",
+            ]
+            .join("\r\n")
+        });
     }
 }

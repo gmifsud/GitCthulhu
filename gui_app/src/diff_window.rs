@@ -365,18 +365,28 @@ pub(crate) fn read_diff(repo: &dyn GitRepository, source: &DiffSource, root: &st
 
 /// The absolute path of `path`'s file in the working tree at `root`, or `None` when there is no
 /// such file there. `path` comes from the repository, which the user may not control: only plain
-/// names below `root` are taken, and a link in them may not lead out of it. Blocking.
+/// names below `root` are taken, and a link in them may not lead out of it. Links are read before
+/// anything follows one: this runs for every diff shown, and must not contact a server a link
+/// names. Blocking, but short: a look at each name on the way, then one at the file.
 pub(crate) fn working_file(root: &str, path: &str) -> Option<PathBuf> {
+    working_file_by(root, path, &|file| file.canonicalize())
+}
+
+fn working_file_by(root: &str, path: &str, canonicalise: &dyn Fn(&Path) -> std::io::Result<PathBuf>) -> Option<PathBuf> {
     let relative = Path::new(path);
-    let plain = relative.components().all(|part| matches!(part, Component::Normal(_)))
-        // On Windows `a.txt:b` names a stream hidden in a file, not a file.
-        && !(cfg!(windows) && path.contains(':'));
-    if path.is_empty() || !plain {
+    let plain =
+        |part: Component<'_>| matches!(part, Component::Normal(name) if crate::links::plain(&name.to_string_lossy()));
+    if path.is_empty() || !relative.components().all(plain) {
         return None;
     }
-    let file = std::path::absolute(Path::new(root).join(relative)).ok()?;
-    let real = file.canonicalize().ok()?;
-    (real.starts_with(Path::new(root).canonicalize().ok()?) && real.is_file()).then_some(file)
+    let root = std::path::absolute(root).ok()?;
+    let real_root = root.canonicalize().ok()?;
+    if !crate::links::stay_inside(&root, &real_root, relative) {
+        return None;
+    }
+    let file = std::path::absolute(root.join(relative)).ok()?;
+    let real = canonicalise(&file).ok()?;
+    (real.starts_with(real_root) && real.is_file()).then_some(file)
 }
 
 /// Opens the working copy of `path` in the user's editor, at `line`. The error is ready to show.
@@ -785,6 +795,152 @@ mod tests {
         link_folder(&folder.path().join("alias"), root_path);
         let alias = folder.path().join("alias").to_string_lossy().into_owned();
         assert!(working_file(&alias, "a.txt").is_some());
+    }
+
+    /// Makes a file link, or a folder link, at `link` with `target` as its text; `false`, said in
+    /// the output, where this user may not. Nothing looks at the target. Windows follows only
+    /// `\` in a link, as git writes it there.
+    fn symlink(link: &Path, target: &str, folder: bool) -> bool {
+        let target = if cfg!(windows) && !target.starts_with("//") { target.replace('/', "\\") } else { target.to_string() };
+        #[cfg(windows)]
+        let made = if folder {
+            std::os::windows::fs::symlink_dir(target, link)
+        } else {
+            std::os::windows::fs::symlink_file(target, link)
+        };
+        #[cfg(unix)]
+        let made = {
+            let _ = folder;
+            std::os::unix::fs::symlink(target, link)
+        };
+        if let Err(error) = &made {
+            eprintln!("SKIPPED: this user cannot make links ({error})");
+        }
+        made.is_ok()
+    }
+
+    /// Whether `path` can be opened, and whether the check got as far as `canonicalize`, which
+    /// opens what a link leads to (and so contacts the server in a UNC target).
+    fn look(root: &str, path: &str) -> (bool, bool) {
+        let followed = std::cell::Cell::new(false);
+        let found = working_file_by(root, path, &|file| {
+            followed.set(true);
+            file.canonicalize()
+        });
+        (found.is_some(), followed.get())
+    }
+
+    const REFUSED_UNFOLLOWED: (bool, bool) = (false, false);
+    const OPENS: (bool, bool) = (true, true);
+
+    #[test]
+    fn a_link_to_another_place_is_refused_without_being_followed() {
+        let (folder, root) = tree();
+        let at = |name: &str| Path::new(&root).join(name);
+        if !symlink(&at("up.txt"), "../secret.txt", false) {
+            return;
+        }
+        assert_eq!(look(&root, "up.txt"), REFUSED_UNFOLLOWED);
+        assert!(symlink(&at("src").join("up.txt"), "../../secret.txt", false));
+        assert_eq!(look(&root, "src/up.txt"), REFUSED_UNFOLLOWED);
+        let secret = folder.path().join("secret.txt");
+        assert!(symlink(&at("full.txt"), &secret.to_string_lossy(), false));
+        assert_eq!(look(&root, "full.txt"), REFUSED_UNFOLLOWED);
+        // Back in by the front door: `repo/../repo/a.txt` climbs out on the way.
+        assert!(symlink(&at("round.txt"), "../repo/a.txt", false));
+        assert_eq!(look(&root, "round.txt"), REFUSED_UNFOLLOWED);
+        assert!(symlink(&at("gone.txt"), "nowhere.txt", false));
+        assert_eq!(look(&root, "gone.txt"), REFUSED_UNFOLLOWED);
+
+        #[cfg(windows)]
+        for (index, target) in [
+            r"\\localhost\no-such-share\x.txt",
+            "//localhost/no-such-share/x.txt",
+            r"\\?\UNC\localhost\no-such-share\x.txt",
+            r"\\.\pipe\no-such-pipe",
+            r"\\?\GLOBALROOT\Device\Mup\localhost\no-such-share\x.txt",
+            r"\Windows\win.ini",
+            r"Q:\x.txt",
+            r"C:\Windows\win.ini",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let name = format!("away{index}.txt");
+            assert!(symlink(&at(&name), target, false), "{target}");
+            assert_eq!(look(&root, &name), REFUSED_UNFOLLOWED, "{target}");
+            let name = format!("away{index}");
+            assert!(symlink(&at(&name), target, true), "{target}");
+            assert_eq!(look(&root, &format!("{name}/x.txt")), REFUSED_UNFOLLOWED, "a folder link to {target}");
+        }
+    }
+
+    #[test]
+    fn a_junction_out_is_refused_without_being_followed() {
+        let (folder, root) = tree();
+        link_folder(&Path::new(&root).join("out"), folder.path());
+        assert_eq!(look(&root, "out/secret.txt"), REFUSED_UNFOLLOWED);
+        link_folder(&Path::new(&root).join("in"), &Path::new(&root).join("src"));
+        assert_eq!(look(&root, "in/b.txt"), OPENS);
+    }
+
+    #[test]
+    fn a_chain_of_links_is_judged_by_its_end() {
+        let (_folder, root) = tree();
+        let at = |name: &str| Path::new(&root).join(name);
+        let away = if cfg!(windows) { r"\\localhost\no-such-share\x.txt" } else { "/no-such-folder/x.txt" };
+        if !symlink(&at("c.txt"), away, false) {
+            return;
+        }
+        assert!(symlink(&at("src").join("b.lnk.txt"), "../c.txt", false));
+        assert!(symlink(&at("a1.txt"), "src/b.lnk.txt", false));
+        assert_eq!(look(&root, "a1.txt"), REFUSED_UNFOLLOWED);
+        // The bad link may sit behind a folder link too.
+        assert!(symlink(&at("folder"), "src", true));
+        assert_eq!(look(&root, "folder/b.lnk.txt"), REFUSED_UNFOLLOWED);
+        // A ring never ends.
+        assert!(symlink(&at("ring1.txt"), "ring2.txt", false));
+        assert!(symlink(&at("ring2.txt"), "ring1.txt", false));
+        assert_eq!(look(&root, "ring1.txt"), REFUSED_UNFOLLOWED);
+    }
+
+    #[test]
+    fn links_inside_the_tree_still_open() {
+        let (folder, root) = tree();
+        let at = |name: &str| Path::new(&root).join(name);
+        if !symlink(&at("same.txt"), "a.txt", false) {
+            return;
+        }
+        assert_eq!(look(&root, "same.txt"), OPENS);
+        assert!(symlink(&at("src").join("up.txt"), "../a.txt", false));
+        assert_eq!(look(&root, "src/up.txt"), OPENS);
+        assert!(symlink(&at("folder"), "src", true));
+        assert_eq!(look(&root, "folder/b.txt"), OPENS);
+        // Whose parent is `..` behind a folder link? In doubt, no.
+        assert_eq!(look(&root, "folder/up.txt"), REFUSED_UNFOLLOWED);
+        assert!(symlink(&at("chain.txt"), "same.txt", false));
+        assert_eq!(look(&root, "chain.txt"), OPENS);
+        assert!(symlink(&at("full.txt"), &at("a.txt").to_string_lossy(), false));
+        assert_eq!(look(&root, "full.txt"), OPENS);
+        // A tree opened by another name for it: full targets may use either.
+        link_folder(&folder.path().join("alias"), Path::new(&root));
+        let alias = folder.path().join("alias").to_string_lossy().into_owned();
+        assert_eq!(look(&alias, "full.txt"), OPENS);
+        // Windows does not tell case apart.
+        #[cfg(windows)]
+        {
+            assert!(symlink(&at("shout.txt"), &at("a.txt").to_string_lossy().to_uppercase(), false));
+            assert_eq!(look(&root, "shout.txt"), OPENS);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_name_windows_would_rewrite_is_no_working_file() {
+        let (_folder, root) = tree();
+        for path in ["a.txt.", "a.txt ", "a.txt. .", "src./b.txt", "src /b.txt"] {
+            assert_eq!(look(&root, path), REFUSED_UNFOLLOWED, "{path:?}");
+        }
     }
 
     // ---- The branch each side is on ----
