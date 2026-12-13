@@ -1126,7 +1126,7 @@ impl GitRepository for GitoxideAdapter {
         run_git_stdin(
             &self.repo_path,
             &["apply", "--cached", "--recount", "--whitespace=nowarn"],
-            patch.as_bytes(),
+            &patch,
         )
     }
 
@@ -1151,7 +1151,7 @@ impl GitRepository for GitoxideAdapter {
         } else {
             &["apply", "--reverse", "--recount", "--whitespace=nowarn"]
         };
-        run_git_stdin(&self.repo_path, args, patch.as_bytes())
+        run_git_stdin(&self.repo_path, args, &patch)
     }
 
     fn stashes(&self) -> Result<Vec<Stash>, DomainError> {
@@ -1334,8 +1334,7 @@ impl GitRepository for GitoxideAdapter {
                 String::from_utf8_lossy(&output.stderr).trim().to_string(),
             ));
         }
-        let text = String::from_utf8_lossy(&output.stdout);
-        let mut patch = parse_patches(&text).into_iter().next().unwrap_or(Patch {
+        let mut patch = parse_patches(&output.stdout).into_iter().next().unwrap_or(Patch {
             path: path.to_string(),
             hunks: Vec::new(),
             binary: false,
@@ -1656,7 +1655,7 @@ impl GitoxideAdapter {
         if output.status.code() != Some(1) {
             return Err(DomainError::Unknown(command::git_failure_text(&output)));
         }
-        let patch = parse_patches(&String::from_utf8_lossy(&output.stdout)).into_iter().next();
+        let patch = parse_patches(&output.stdout).into_iter().next();
         let (hunks, binary) = patch.map(|patch| (patch.hunks, patch.binary)).unwrap_or_default();
         Ok(Patch {
             path: path.to_string(),

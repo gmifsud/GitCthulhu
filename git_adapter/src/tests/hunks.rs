@@ -32,8 +32,8 @@ fn git_text(repo: &TestRepo, args: &[&str]) -> String {
     run_git_stdout(repo.workdir().to_str().expect("utf-8 path"), args).expect("git")
 }
 
-fn entry(mode: &str, text: &str) -> Option<String> {
-    let id = gix::objs::compute_hash(gix::hash::Kind::Sha1, gix::objs::Kind::Blob, text.as_bytes());
+fn entry(mode: &str, text: impl AsRef<[u8]>) -> Option<String> {
+    let id = gix::objs::compute_hash(gix::hash::Kind::Sha1, gix::objs::Kind::Blob, text.as_ref());
     Some(format!("{mode} {}", id))
 }
 
@@ -265,23 +265,36 @@ fn a_whole_file_hunk_that_is_out_of_date_is_refused() {
 /// (`None`: no such file). Each must leave exactly the bytes of one side or the other. With
 /// `autocrlf` the disk has CRLF where the index has LF.
 fn every_way(autocrlf: bool, before: Option<&str>, after: Option<&str>) {
+    every_way_in_bytes(autocrlf, before.map(str::as_bytes), after.map(str::as_bytes));
+}
+
+fn every_way_in_bytes(autocrlf: bool, before: Option<&[u8]>, after: Option<&[u8]>) {
     let repo = repo();
+    let on_disk = repo.workdir().join("ends.txt");
+    let write = |text: &[u8]| std::fs::write(&on_disk, text).expect("written");
+    let read = || std::fs::read(&on_disk).ok();
     git_in(repo.workdir(), &["config", "core.autocrlf", if autocrlf { "true" } else { "false" }]);
     let path = "ends.txt";
     if let Some(text) = before {
-        repo.write_file(path, text);
+        write(text);
         git_in(repo.workdir(), &["add", path]);
         git_in(repo.workdir(), &["commit", "-qm", "before"]);
     }
     match after {
-        Some(text) => repo.write_file(path, text),
+        Some(text) => write(text),
         None => remove(&repo, path),
     }
-    let stored = |text: Option<&str>| {
-        text.and_then(|text| entry("100644", &if autocrlf { text.replace("\r\n", "\n") } else { text.to_string() }))
+    let stored = |text: Option<&[u8]>| {
+        let mut bytes = text?.to_vec();
+        if autocrlf {
+            // Every CR in these texts is part of a CRLF.
+            bytes.retain(|byte| *byte != b'\r');
+        }
+        entry("100644", bytes)
     };
+    let shown = |text: Option<&[u8]>| text.map(|text| text.escape_ascii().to_string());
     let place = if before.is_some() { FileDisposition::Unstaged } else { FileDisposition::Untracked };
-    let case = format!("{before:?} to {after:?}, autocrlf {autocrlf}");
+    let case = format!("{:?} to {:?}, autocrlf {autocrlf}", shown(before), shown(after));
 
     let hunk = only_hunk(&repo, path, place);
     for line in &hunk.lines {
@@ -295,12 +308,12 @@ fn every_way(autocrlf: bool, before: Option<&str>, after: Option<&str>) {
         .discard_hunk(path, &staged, FileDisposition::Staged)
         .unwrap_or_else(|error| panic!("unstage {case}: {error:?}"));
     assert_eq!(index_entry(&repo, path), stored(before), "unstaged {case}");
-    assert_eq!(repo.read_file(path).as_deref(), after, "unstaging leaves the disk: {case}");
+    assert_eq!(read().as_deref(), after, "unstaging leaves the disk: {case}");
 
     repo.adapter()
         .discard_hunk(path, &hunk, place)
         .unwrap_or_else(|error| panic!("discard {case}: {error:?}"));
-    assert_eq!(repo.read_file(path).as_deref(), before, "discarded {case}");
+    assert_eq!(read().as_deref(), before, "discarded {case}");
 }
 
 /// No last newline, CRLF, and both.
@@ -357,6 +370,23 @@ fn with_autocrlf_the_index_gets_lf_and_the_disk_keeps_crlf() {
         every_way(true, Some(text), Some(&text.replace("one", "1")));
         every_way(true, Some(text), Some(&text.replace("two", "2")));
     }
+}
+
+/// Latin-1 text: `\xe9` alone is no UTF-8, so what is shown for it is not what the file holds.
+#[test]
+fn text_that_is_not_utf_8_keeps_its_bytes() {
+    let changes: [(Option<&[u8]>, Option<&[u8]>); 5] = [
+        (None, Some(b"caf\xe9\ntwo\n")),
+        (Some(b"caf\xe9\ntwo\n"), None),
+        (Some(b"caf\xe9\ntwo\n"), Some(b"caf\xe8\ntwo\n")),
+        (Some(b"caf\xe9\ntwo\n"), Some(b"caf\xe9\n2\n")),
+        (Some(b"one\n"), Some(b"one\ncaf\xe9")),
+    ];
+    for (before, after) in changes {
+        every_way_in_bytes(false, before, after);
+    }
+    every_way_in_bytes(true, None, Some(b"caf\xe9\r\ntwo\r\n"));
+    every_way_in_bytes(true, Some(b"caf\xe9\r\ntwo\r\n"), Some(b"caf\xe9\r\n2\r\n"));
 }
 
 /// git converts no line ends in a file whose index text has CRLF already.

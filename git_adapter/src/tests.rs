@@ -3343,8 +3343,8 @@ fn a_hunk_can_be_staged_in_a_file_whose_name_git_always_quotes() {
         let hunk = Hunk {
             header: "@@ -1 +1,2 @@".to_string(),
             lines: vec![
-                core_domain::DiffLine { kind: core_domain::DiffLineKind::Context, text: "one".to_string(), end: core_domain::LineEnd::Lf },
-                core_domain::DiffLine { kind: core_domain::DiffLineKind::Added, text: "two".to_string(), end: core_domain::LineEnd::Lf },
+                core_domain::DiffLine::new(core_domain::DiffLineKind::Context, "one"),
+                core_domain::DiffLine::new(core_domain::DiffLineKind::Added, "two"),
             ],
         };
 

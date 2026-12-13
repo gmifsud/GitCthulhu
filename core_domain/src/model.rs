@@ -126,12 +126,27 @@ pub enum FileDisposition {
 }
 
 /// One line of a unified diff, without the leading `+`, `-`, or space. `text` is what to show;
-/// `end` is kept apart from it, so that a patch made from the line has the file's own bytes.
+/// `end` and `raw` are kept apart from it, so that a patch made from the line has the file's own
+/// bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffLine {
     pub kind: DiffLineKind,
     pub text: String,
     pub end: LineEnd,
+    /// The line's bytes where they are not UTF-8; `text` then has U+FFFD for what it cannot show.
+    pub raw: Option<Vec<u8>>,
+}
+
+impl DiffLine {
+    /// A line that LF ends.
+    pub fn new(kind: DiffLineKind, text: impl Into<String>) -> Self {
+        Self { kind, text: text.into(), end: LineEnd::Lf, raw: None }
+    }
+
+    /// The line as it is in its file, without its end.
+    pub fn bytes(&self) -> &[u8] {
+        self.raw.as_deref().unwrap_or(self.text.as_bytes())
+    }
 }
 
 /// What ends a line in its file.

@@ -6,12 +6,13 @@ use core_domain::{ChangeKind, DiffLine, DiffLineKind, DomainError, Hunk, LineEnd
 const NO_NEWLINE: &str = "\\ No newline at end of file";
 
 /// Parse `git diff` / `git show` output into one [`Patch`] per file.
-pub(crate) fn parse_patches(text: &str) -> Vec<Patch> {
+pub(crate) fn parse_patches(text: &[u8]) -> Vec<Patch> {
     let mut patches = Vec::new();
     let mut current: Option<Draft> = None;
 
-    for raw in text.split('\n') {
-        let line = raw.trim_end_matches('\r');
+    for raw in text.split(|byte| *byte == b'\n') {
+        let decoded = String::from_utf8_lossy(raw);
+        let line = decoded.trim_end_matches('\r');
         if let Some(spec) = line.strip_prefix("diff --git ") {
             push_draft(&mut patches, current.take());
             current = Some(Draft {
@@ -89,15 +90,18 @@ pub(crate) fn parse_patches(text: &str) -> Vec<Patch> {
                 // The newline was the patch's, so a CR before it ends no line: it is text.
                 if last.end == LineEnd::CrLf {
                     last.text.push('\r');
+                    if let Some(raw) = last.raw.as_mut() {
+                        raw.push(b'\r');
+                    }
                 }
                 last.end = LineEnd::Missing;
             }
             continue;
         }
-        let kind = match raw.chars().next() {
-            Some('+') => DiffLineKind::Added,
-            Some('-') => DiffLineKind::Removed,
-            Some(' ') => DiffLineKind::Context,
+        let kind = match raw.first() {
+            Some(b'+') => DiffLineKind::Added,
+            Some(b'-') => DiffLineKind::Removed,
+            Some(b' ') => DiffLineKind::Context,
             _ => continue,
         };
         hunk.lines.push(ended_line(kind, &raw[1..]));
@@ -106,13 +110,21 @@ pub(crate) fn parse_patches(text: &str) -> Vec<Patch> {
     patches
 }
 
-/// A line of `text` that a newline followed, its CR taken off.
-fn ended_line(kind: DiffLineKind, text: &str) -> DiffLine {
-    let (text, end) = match text.strip_suffix('\r') {
-        Some(text) => (text, LineEnd::CrLf),
-        None => (text, LineEnd::Lf),
+/// A line of a file that a newline followed, its CR taken off.
+fn ended_line(kind: DiffLineKind, bytes: &[u8]) -> DiffLine {
+    match bytes.strip_suffix(b"\r") {
+        Some(bytes) => line_of(kind, bytes, LineEnd::CrLf),
+        None => line_of(kind, bytes, LineEnd::Lf),
+    }
+}
+
+/// A line holding `bytes`, which are kept beside its text only where the text cannot say them.
+fn line_of(kind: DiffLineKind, bytes: &[u8], end: LineEnd) -> DiffLine {
+    let (text, raw) = match std::str::from_utf8(bytes) {
+        Ok(text) => (text.to_string(), None),
+        Err(_) => (String::from_utf8_lossy(bytes).into_owned(), Some(bytes.to_vec())),
     };
-    DiffLine { kind, text: text.to_string(), end }
+    DiffLine { kind, text, end, raw }
 }
 
 /// The one change in `git diff`'s answer about one file. A file that became a link, or the other
@@ -155,7 +167,7 @@ pub(crate) enum FileChange {
 
 /// A one-hunk unified diff, with the headers that make git create or delete the file. A hunk that
 /// leaves lines on the missing side was made before that side went, and stays an ordinary change.
-pub(crate) fn render_hunk(path: &str, hunk: &Hunk, change: &FileChange) -> Result<String, DomainError> {
+pub(crate) fn render_hunk(path: &str, hunk: &Hunk, change: &FileChange) -> Result<Vec<u8>, DomainError> {
     if path.is_empty() || path.contains('\0') {
         return Err(DomainError::Unknown(
             "a path is empty or cannot be written into a patch".to_string(),
@@ -173,21 +185,22 @@ pub(crate) fn render_hunk(path: &str, hunk: &Hunk, change: &FileChange) -> Resul
     });
     patch.push_str(&hunk.header);
     patch.push('\n');
+    let mut patch = patch.into_bytes();
     for line in &hunk.lines {
         let mark = match line.kind {
-            DiffLineKind::Context => ' ',
-            DiffLineKind::Added => '+',
-            DiffLineKind::Removed => '-',
+            DiffLineKind::Context => b' ',
+            DiffLineKind::Added => b'+',
+            DiffLineKind::Removed => b'-',
         };
         patch.push(mark);
-        patch.push_str(&line.text);
+        patch.extend_from_slice(line.bytes());
         match line.end {
-            LineEnd::Lf => patch.push('\n'),
-            LineEnd::CrLf => patch.push_str("\r\n"),
+            LineEnd::Lf => patch.push(b'\n'),
+            LineEnd::CrLf => patch.extend_from_slice(b"\r\n"),
             LineEnd::Missing => {
-                patch.push('\n');
-                patch.push_str(NO_NEWLINE);
-                patch.push('\n');
+                patch.push(b'\n');
+                patch.extend_from_slice(NO_NEWLINE.as_bytes());
+                patch.push(b'\n');
             }
         }
     }
@@ -215,12 +228,11 @@ pub(crate) fn patch_from_worktree(path: &str, bytes: &[u8]) -> Patch {
             old_path: None,
         };
     }
-    let text = String::from_utf8_lossy(bytes);
-    let lines: Vec<DiffLine> = text
-        .split_inclusive('\n')
-        .map(|line| match line.strip_suffix('\n') {
+    let lines: Vec<DiffLine> = bytes
+        .split_inclusive(|byte| *byte == b'\n')
+        .map(|line| match line.strip_suffix(b"\n") {
             Some(line) => ended_line(DiffLineKind::Added, line),
-            None => DiffLine { kind: DiffLineKind::Added, text: line.to_string(), end: LineEnd::Missing },
+            None => line_of(DiffLineKind::Added, line, LineEnd::Missing),
         })
         .collect();
     let count = lines.len();
@@ -407,7 +419,7 @@ index 111..222 100644
  context
 -drop
 ";
-        let patches = parse_patches(text);
+        let patches = parse_patches(text.as_bytes());
         assert_eq!(patches.len(), 1);
         assert_eq!(patches[0].path, "src/a.rs");
         assert!(!patches[0].binary);
@@ -416,26 +428,10 @@ index 111..222 100644
         assert_eq!(
             patches[0].hunks[0].lines,
             vec![
-                DiffLine {
-                    kind: DiffLineKind::Context,
-                    text: "keep".into(),
-                    end: LineEnd::Lf,
-                },
-                DiffLine {
-                    kind: DiffLineKind::Removed,
-                    text: "old".into(),
-                    end: LineEnd::Lf,
-                },
-                DiffLine {
-                    kind: DiffLineKind::Added,
-                    text: "new".into(),
-                    end: LineEnd::Lf,
-                },
-                DiffLine {
-                    kind: DiffLineKind::Added,
-                    text: "extra".into(),
-                    end: LineEnd::Lf,
-                },
+                DiffLine::new(DiffLineKind::Context, "keep"),
+                DiffLine::new(DiffLineKind::Removed, "old"),
+                DiffLine::new(DiffLineKind::Added, "new"),
+                DiffLine::new(DiffLineKind::Added, "extra"),
             ]
         );
         assert_eq!(patches[0].hunks[1].lines.len(), 2);
@@ -450,7 +446,7 @@ diff --git a/gone.txt b/gone.txt
 @@ -1 +0,0 @@
 -gone
 ";
-        let patches = parse_patches(text);
+        let patches = parse_patches(text.as_bytes());
         assert_eq!(patches[0].path, "gone.txt");
         assert_eq!(patches[0].hunks[0].lines[0].kind, DiffLineKind::Removed);
     }
@@ -484,7 +480,7 @@ index 111..222 100644
 -new file mode 100644
 +deleted file mode 100644
 ";
-        let kinds: Vec<_> = parse_patches(text)
+        let kinds: Vec<_> = parse_patches(text.as_bytes())
             .into_iter()
             .map(|patch| (patch.path, patch.kind, patch.old_path))
             .collect();
@@ -514,7 +510,7 @@ index 111..222 100644
 -before
 +after
 ";
-        let patches = parse_patches(text);
+        let patches = parse_patches(text.as_bytes());
         assert_eq!(patches.len(), 1);
         let patch = &patches[0];
         assert_eq!(patch.path, "new.txt");
@@ -535,7 +531,7 @@ index 111..222 100644
 diff --git a/pic.bin b/pic.bin
 Binary files a/pic.bin and b/pic.bin differ
 ";
-        let patches = parse_patches(text);
+        let patches = parse_patches(text.as_bytes());
         assert_eq!(patches.len(), 1);
         assert!(patches[0].binary);
         assert!(patches[0].hunks.is_empty());
@@ -546,16 +542,8 @@ Binary files a/pic.bin and b/pic.bin differ
         let hunk = Hunk {
             header: "@@ -1 +1,2 @@".into(),
             lines: vec![
-                DiffLine {
-                    kind: DiffLineKind::Removed,
-                    text: "old".into(),
-                    end: LineEnd::Lf,
-                },
-                DiffLine {
-                    kind: DiffLineKind::Added,
-                    text: "new".into(),
-                    end: LineEnd::Lf,
-                },
+                DiffLine::new(DiffLineKind::Removed, "old"),
+                DiffLine::new(DiffLineKind::Added, "new"),
             ],
         };
         let rendered = render_hunk("a.txt", &hunk, &FileChange::Modified).expect("render");
@@ -568,7 +556,7 @@ Binary files a/pic.bin and b/pic.bin differ
     fn every_line_end_round_trips_and_none_is_text() {
         let body = "@@ -1,3 +1,2 @@\n lf\n-crlf\r\n-none\n\\ No newline at end of file\n+lone\r\n\\ No newline at end of file\n";
         let text = format!("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n{body}");
-        let hunk = parse_patches(&text).remove(0).hunks.remove(0);
+        let hunk = parse_patches(text.as_bytes()).remove(0).hunks.remove(0);
         let ends: Vec<_> = hunk.lines.iter().map(|line| (line.text.as_str(), line.end)).collect();
         assert_eq!(
             ends,
@@ -580,6 +568,15 @@ Binary files a/pic.bin and b/pic.bin differ
                 ("lone\r", LineEnd::Missing),
             ]
         );
+        assert_eq!(render_hunk("a.txt", &hunk, &FileChange::Modified).expect("render"), text.as_bytes());
+    }
+
+    #[test]
+    fn bytes_that_are_not_utf_8_round_trip_beside_the_text_shown_for_them() {
+        let text = b"diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-caf\xe9\r\n+\xe8\r\n\\ No newline at end of file\n";
+        let hunk = parse_patches(text).remove(0).hunks.remove(0);
+        let shown: Vec<_> = hunk.lines.iter().map(|line| (line.text.as_str(), line.end)).collect();
+        assert_eq!(shown, vec![("caf\u{fffd}", LineEnd::CrLf), ("\u{fffd}\r", LineEnd::Missing)]);
         assert_eq!(render_hunk("a.txt", &hunk, &FileChange::Modified).expect("render"), text);
     }
 

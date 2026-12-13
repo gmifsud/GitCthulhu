@@ -210,7 +210,7 @@ mod tests {
     use super::*;
 
     fn line(kind: DiffLineKind, text: &str) -> DiffLine {
-        DiffLine { kind, text: text.into(), end: core_domain::LineEnd::Lf }
+        DiffLine::new(kind, text)
     }
 
     #[test]
