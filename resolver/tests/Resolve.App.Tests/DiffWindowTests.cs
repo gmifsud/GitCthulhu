@@ -1168,6 +1168,7 @@ public sealed class DiffWindowTests : IDisposable
             ("e810867^", "e810867", committed, committed),
             ("HEAD", "Index", committed, staged),
             ("Index", "Working tree", staged, files),
+            ("(none)", "Working tree", "Read-only: there is no version on this side", files),
         })
         {
             using var output = new StringWriter();
@@ -1235,6 +1236,36 @@ public sealed class DiffWindowTests : IDisposable
     }
 
     [AvaloniaFact]
+    public void AHeaderShowsItsWholeTextOnHover()
+    {
+        using var output = new StringWriter();
+        var path = string.Join('/', Enumerable.Repeat("a-very-long-folder-name", 20)) + "/Deep.cs";
+        var (window, input) = Showing(output, null, ShowLine(path: path, leftBranch: "main", rightBranch: "main"));
+        using (input)
+        {
+            foreach (var header in new[] { window.LeftHeader, window.RightHeader })
+            {
+                Assert.Equal(AutomationProperties.GetName(header), ToolTip.GetTip(header));
+                // The gap before the path answers too, not only the letters; the lock keeps its own tip.
+                var before = header.Children[^1].Bounds.X + 1;
+                window.MouseMove(header.TranslatePoint(new Point(before, 1), window)!.Value);
+                Assert.True(header.IsPointerOver);
+                Assert.False(header.Lock.IsPointerOver);
+                Assert.NotEqual(ToolTip.GetTip(header), ToolTip.GetTip(header.Lock));
+            }
+            Assert.Equal($"main · Index  {path}", ToolTip.GetTip(window.LeftHeader));
+
+            // It follows the header: another file, then one column.
+            input.Feed(ShowLine(seq: 8, leftBranch: "main", rightBranch: "main"));
+            Pump(() => window.RightHeader.Text == "main · Working tree  src/file.txt");
+            Assert.Equal("main · Working tree  src/file.txt", ToolTip.GetTip(window.RightHeader));
+            window.UnifiedButton.IsChecked = true;
+            Assert.Equal("main · Index → Working tree  src/file.txt", ToolTip.GetTip(window.LeftHeader));
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
     public void AHeaderIsOneTextToAScreenReader()
     {
         using var output = new StringWriter();
@@ -1246,6 +1277,7 @@ public sealed class DiffWindowTests : IDisposable
             Assert.Equal($"main · Index  {path}", peer.GetName());     // whole, though the header draws it cut
             Assert.Equal(AutomationControlType.Text, peer.GetAutomationControlType());
             Assert.True(peer.IsContentElement());
+            Assert.Equal("Read-only: the staged version", peer.GetHelpText());     // not the name again, from the tool tip
             // Its parts are not read again one by one.
             Assert.All(window.LeftHeader.Children, part => Assert.False(ControlAutomationPeer.CreatePeerForElement(part).IsControlElement()));
             window.Close();

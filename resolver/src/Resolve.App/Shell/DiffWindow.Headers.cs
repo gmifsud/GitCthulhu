@@ -60,7 +60,7 @@ public sealed partial class DiffWindow
     /// <summary>
     /// A lock, then each side's branch and revision, then the file's path dimmed. When they do not all fit, the path
     /// loses its folders from the front, then the branches are cut, then the file's name; the lock and the revisions
-    /// are never cut. A screen reader gets it as one text, whole.
+    /// are never cut. Its tool tip gives it whole, and a screen reader gets it as one text, whole.
     /// </summary>
     internal sealed class PaneHeader : Panel
     {
@@ -78,6 +78,8 @@ public sealed partial class DiffWindow
         public PaneHeader()
         {
             Margin = new Thickness(8, 4);
+            // Transparent, not empty: the tool tip answers between the texts too.
+            Background = Brushes.Transparent;
             // With less room than the lock and the revisions need, they end at the pane's edge, not over the other header.
             ClipToBounds = true;
             TextElement.SetForeground(this, DiffPalette.Text);
@@ -108,7 +110,10 @@ public sealed partial class DiffWindow
             Children.Clear();
             Children.Add(Lock);
             // Under one lock, the newer side speaks: it is the one that could be the file itself.
-            ToolTip.SetTip(Lock, LockTip(sides[^1].Revision));
+            var readOnly = LockTip(sides[^1].Revision);
+            ToolTip.SetTip(Lock, readOnly);
+            // A screen reader would take the header's own tool tip as its help, and read the name twice.
+            AutomationProperties.SetHelpText(this, readOnly);
             for (var at = 0; at < sides.Count; at++)
             {
                 if (at > 0)
@@ -130,6 +135,7 @@ public sealed partial class DiffWindow
             _path.TextTrimming = TextTrimming.LeadingCharacterEllipsis;
             Text = $"{named}  {path}";
             AutomationProperties.SetName(this, Text);
+            ToolTip.SetTip(this, Text);
         }
 
         protected override Size MeasureOverride(Size availableSize)
@@ -215,6 +221,7 @@ public sealed partial class DiffWindow
         {
             WorkingTreeRevision => "Read-only: the diff window does not edit files",
             IndexRevision => "Read-only: the staged version",
+            NoRevision => "Read-only: there is no version on this side",
             _ => "Read-only: a committed version",
         };
     }
