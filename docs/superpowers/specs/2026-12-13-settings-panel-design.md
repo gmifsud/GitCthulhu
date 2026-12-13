@@ -2,7 +2,7 @@
 
 Requested by grego on 2026-12-13: "Can we make settings a bit more presentable pls and allow for the modal move a bit not having is statically hide the application completely."
 
-His calls, 2026-12-13: it should feel like **VS Code's** settings; it **floats and is dragged**. He was shown a mockup and the list of calls below and said "Yes, write it up". This document is awaiting his approval.
+His calls, 2026-12-13: it should feel like **VS Code's** settings; it **floats and is dragged**. He was shown a mockup and the list of calls below and said "Yes, write it up". He approved this document on 2026-12-13, including the calls listed near the end.
 
 ## Why
 
@@ -143,7 +143,7 @@ Settings stops being a dialog.
 - How "a Settings text field has the keyboard" is known (`FindFocus` in `app.rs` already asks iced what has focus).
 - Names, file split, and exact spacing within the tokens.
 
-## Calls made while writing, not yet seen by grego
+## Calls made while writing, approved with the document
 
 - "Editor command" goes in Git, as the approved diff-window design says. The list he was shown gave it a section of its own.
 - Escape clears a search before it closes Settings.
