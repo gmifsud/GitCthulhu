@@ -3372,3 +3372,54 @@ fn a_merge_preview_names_accented_files_as_they_are() {
     assert_eq!(preview.files, vec!["café.txt"]);
     assert_eq!(preview.conflicts, vec!["café.txt"]);
 }
+
+// ── Changed lines that look like a patch's file headers ───────────────────
+
+const SQL_BEFORE: &str = "select 1;\n-- old note\nselect 2;\n";
+const SQL_AFTER: &str = "select 1;\n++ b/other.sql\nselect 2;\n";
+
+/// The change from [`SQL_BEFORE`] to [`SQL_AFTER`]: git prints it as `--- old note` and
+/// `+++ b/other.sql`.
+fn assert_sql_change(patch: &Patch) {
+    use core_domain::DiffLineKind::{Added, Context, Removed};
+    assert_eq!(patch.path, "q.sql");
+    let lines: Vec<_> = patch.hunks[0].lines.iter().map(|line| (line.kind, line.text.as_str())).collect();
+    assert_eq!(
+        lines,
+        vec![
+            (Context, "select 1;"),
+            (Removed, "-- old note"),
+            (Added, "++ b/other.sql"),
+            (Context, "select 2;"),
+        ]
+    );
+}
+
+#[test]
+fn changed_lines_that_look_like_file_headers_stay_in_their_hunk() {
+    let repo = TestRepo::new();
+    let dir = repo.workdir().to_path_buf();
+    commit_file(&dir, "q.sql", SQL_BEFORE, "first");
+    commit_file(&dir, "q.sql", SQL_AFTER, "second");
+
+    let patches = repo.adapter().commit_patch(&head_id_text(&dir)).expect("patch");
+
+    assert_eq!(patches.len(), 1);
+    assert_sql_change(&patches[0]);
+}
+
+#[test]
+fn a_hunk_with_lines_that_look_like_file_headers_stages_whole() {
+    let fixture = TestRepo::new();
+    fixture.commit("first", &[("q.sql", SQL_BEFORE)], 0);
+    fixture.stage_and_write(&[("q.sql", SQL_BEFORE)]);
+    fixture.write_file("q.sql", SQL_AFTER);
+    let adapter = fixture.adapter();
+
+    let patch = adapter.file_patch("q.sql", FileDisposition::Unstaged).expect("diff");
+    adapter.stage_hunk("q.sql", &patch.hunks[0]).expect("stage hunk");
+
+    let workdir = fixture.workdir().to_str().expect("utf-8 path");
+    let staged = run_git_stdout(workdir, &["write-tree"]).expect("write-tree");
+    assert_eq!(staged, fixture.write_tree(&[("q.sql", SQL_AFTER)]).to_string());
+}

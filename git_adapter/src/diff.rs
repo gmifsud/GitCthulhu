@@ -44,13 +44,16 @@ pub(crate) fn parse_patches(text: &str) -> Vec<Patch> {
                 continue;
             }
         }
-        if let Some(path) = line.strip_prefix("--- ") {
+        // Only before the first hunk: inside one, `--- x` is the removed line `-- x`, and
+        // `+++ x` the added line `++ x`. The next file starts with its own `diff --git`.
+        let in_hunk = current.as_ref().is_some_and(|draft| draft.hunk.is_some());
+        if let Some(path) = line.strip_prefix("--- ").filter(|_| !in_hunk) {
             if let Some(draft) = current.as_mut() {
                 draft.old_path = Some(diff_path(path));
             }
             continue;
         }
-        if let Some(path) = line.strip_prefix("+++ ") {
+        if let Some(path) = line.strip_prefix("+++ ").filter(|_| !in_hunk) {
             if let Some(draft) = current.as_mut() {
                 let new_path = diff_path(path);
                 draft.path = if new_path == "/dev/null" {
