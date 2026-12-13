@@ -6,6 +6,62 @@
 // The page takes these up in the next steps of its plan.
 #![cfg_attr(not(test), allow(dead_code))]
 
+use iced::advanced::widget::operation::{Focusable, Operation, Outcome};
+use iced::advanced::widget::Id;
+use iced::Rectangle;
+
+/// The panel's card.
+pub(crate) const PANEL_ID: &str = "settings-panel";
+/// The scrollable that holds the settings.
+pub(crate) const PAGE_ID: &str = "settings-page";
+
+/// Takes the keyboard from every field outside the panel. A press on the panel never reaches the
+/// app's layer, so a field there would keep its focus and go on taking what is typed.
+pub(crate) struct UnfocusApp;
+
+impl<T> Operation<T> for UnfocusApp {
+    fn focusable(&mut self, state: &mut dyn Focusable, _id: Option<&Id>) {
+        if state.is_focused() {
+            state.unfocus();
+        }
+    }
+
+    fn container(&mut self, id: Option<&Id>, _bounds: Rectangle, children: &mut dyn FnMut(&mut dyn Operation<T>)) {
+        if id != Some(&Id::new(PANEL_ID)) {
+            children(self);
+        }
+    }
+}
+
+/// Reads where each section's heading is in the page, from the page's top. iced lays a
+/// scrollable's content out as if it were not scrolled, so the offset does not matter.
+#[derive(Default)]
+pub(crate) struct MeasureHeadings {
+    page_top: f32,
+    tops: Vec<(SettingsSection, f32)>,
+}
+
+impl Operation<Vec<(SettingsSection, f32)>> for MeasureHeadings {
+    fn container(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        children: &mut dyn FnMut(&mut dyn Operation<Vec<(SettingsSection, f32)>>),
+    ) {
+        if id == Some(&Id::new(PAGE_ID)) {
+            self.page_top = bounds.y;
+        }
+        if let Some(section) = SettingsSection::ALL.into_iter().find(|section| id == Some(&Id::new(section.anchor()))) {
+            self.tops.push((section, bounds.y - self.page_top));
+        }
+        children(self);
+    }
+
+    fn finish(&self) -> Outcome<Vec<(SettingsSection, f32)>> {
+        Outcome::Some(self.tops.clone())
+    }
+}
+
 /// The sections of the page, top to bottom.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum SettingsSection {
@@ -266,5 +322,100 @@ mod tests {
         assert_eq!(front(600.0, Some(Changes)), Some(Git), "scrolled away by hand");
         assert_eq!(section_in_front(&tops, 0.0, 0.0, None), Some(Appearance), "a page that fits");
         assert_eq!(section_in_front(&[], 0.0, 0.0, None), None);
+    }
+}
+
+/// The operations over real widgets. iced's null renderer, `()`, is only built with debug
+/// assertions.
+#[cfg(all(test, debug_assertions))]
+mod operation_tests {
+    use iced::advanced::widget::operation::scrollable as scrolling;
+    use iced::advanced::widget::Tree;
+    use iced::advanced::{layout, Layout};
+    use iced::widget::{column, container, scrollable, text_input, Space};
+    use iced::{Element, Length, Size, Theme};
+
+    use super::*;
+
+    type Null<'a> = Element<'a, (), Theme, ()>;
+
+    /// Run `operations` over `view` in turn, on one widget tree.
+    fn operate(view: Null<'_>, operations: &mut [&mut dyn Operation]) {
+        let mut tree = Tree::new(&view);
+        let node = view.as_widget().layout(&mut tree, &(), &layout::Limits::new(Size::ZERO, Size::new(400.0, 300.0)));
+        for operation in operations {
+            view.as_widget().operate(&mut tree, Layout::new(&node), &(), *operation);
+        }
+    }
+
+    /// Focuses every field it meets, as two layers of fields can come to be.
+    struct FocusAll;
+
+    impl Operation for FocusAll {
+        fn focusable(&mut self, state: &mut dyn Focusable, _id: Option<&Id>) {
+            state.focus();
+        }
+
+        fn container(&mut self, _id: Option<&Id>, _bounds: Rectangle, children: &mut dyn FnMut(&mut dyn Operation)) {
+            children(self);
+        }
+    }
+
+    #[derive(Default)]
+    struct Focused(Vec<bool>);
+
+    impl Operation for Focused {
+        fn focusable(&mut self, state: &mut dyn Focusable, _id: Option<&Id>) {
+            self.0.push(state.is_focused());
+        }
+
+        fn container(&mut self, _id: Option<&Id>, _bounds: Rectangle, children: &mut dyn FnMut(&mut dyn Operation)) {
+            children(self);
+        }
+    }
+
+    #[test]
+    fn unfocus_spares_the_panel() {
+        let view: Null<'_> = column![
+            text_input("Summary", ""),
+            container(text_input("Search settings", "")).id(container::Id::new(PANEL_ID)),
+            container(text_input("Filter", "")),
+        ]
+        .into();
+        let mut focused = Focused::default();
+        operate(view, &mut [&mut FocusAll, &mut UnfocusApp, &mut focused]);
+        assert_eq!(focused.0, [false, true, false]);
+    }
+
+    /// Hands a measuring operation the widgets that an untyped walk meets.
+    struct Through<'a>(&'a mut MeasureHeadings);
+
+    impl Operation for Through<'_> {
+        fn container(&mut self, id: Option<&Id>, bounds: Rectangle, children: &mut dyn FnMut(&mut dyn Operation)) {
+            let Through(inner) = self;
+            inner.container(id, bounds, &mut |_| {});
+            children(self);
+        }
+    }
+
+    #[test]
+    fn headings_are_measured_unscrolled() {
+        let heading = |section: SettingsSection| {
+            container(Space::new(Length::Fill, Length::Fixed(20.0))).id(container::Id::new(section.anchor()))
+        };
+        for offset in [0.0, 250.0] {
+            let page = scrollable(column![
+                heading(SettingsSection::Appearance),
+                Space::new(Length::Fill, Length::Fixed(480.0)),
+                heading(SettingsSection::Git),
+                Space::new(Length::Fill, Length::Fixed(900.0)),
+            ])
+            .id(scrollable::Id::new(PAGE_ID));
+            let view: Null<'_> = column![Space::new(Length::Fill, Length::Fixed(40.0)), page].into();
+            let mut scroll = scrolling::scroll_to::<()>(Id::new(PAGE_ID), scrolling::AbsoluteOffset { x: 0.0, y: offset });
+            let mut headings = MeasureHeadings::default();
+            operate(view, &mut [&mut scroll, &mut Through(&mut headings)]);
+            assert_eq!(headings.tops, [(SettingsSection::Appearance, 0.0), (SettingsSection::Git, 500.0)]);
+        }
     }
 }
