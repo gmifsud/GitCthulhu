@@ -5,15 +5,16 @@ using Avalonia.Media;
 
 namespace Resolve.App.Shell;
 
-/// <summary>The diff window's icons: shapes it draws itself, on a 16 by 16 grid, with no icon font.</summary>
+/// <summary>The diff window's icons: shapes it draws itself as lines, on a 16 by 16 grid unless one says otherwise, with no icon font.</summary>
 internal static class Icons
 {
     private const double GridSize = 16;
 
-    /// <summary>A closed padlock: a body with a shackle over it.</summary>
-    public static Geometry Lock => Geometry.Parse("M3,7 H4 V5 A4,4 0 0 1 12,5 V7 H13 V15 H3 Z M6,7 H10 V5 A2,2 0 0 0 6,5 Z");
+    // Straight lines run through the middle of a pixel, so they are sharp at the default scale.
 
-    // The toolbar's, drawn as lines. Straight ones run through the middle of a pixel, so they are sharp at the default scale.
+    /// <summary>A closed padlock, a body with a shackle over it, on a 12 by 12 grid: it stands beside text.</summary>
+    public static Geometry Lock => Geometry.Parse("M1.5,5.5 H9.5 V10.5 H1.5 Z M3.5,5.5 V3.5 A2,2 0 0 1 7.5,3.5 V5.5");
+
     public static Geometry ArrowUp => Geometry.Parse("M7.5,13 V3 M3.5,7 L7.5,3 L11.5,7");
 
     public static Geometry ArrowDown => Geometry.Parse("M7.5,3 V13 M3.5,9 L7.5,13 L11.5,9");
@@ -41,27 +42,19 @@ internal static class Icons
         + "L3.5,9.8 L3,8.6 L1.6,8.4 L1.6,6.6 L3,6.4 L3.5,5.2 L2.7,3.9 L3.9,2.7 L5.2,3.5 Z "
         + "M5.5,7.5 A2,2 0 1 1 9.5,7.5 A2,2 0 1 1 5.5,7.5 Z");
 
-    /// <summary><paramref name="shape"/> drawn as lines at its own size on the grid, in the text colour around it.</summary>
-    public static Control Line(Geometry shape)
+    /// <summary><paramref name="shape"/> drawn as lines at its own size on a grid of <paramref name="gridSize"/>, in the text colour around it.</summary>
+    public static Control Line(Geometry shape, double gridSize = GridSize)
     {
         var icon = new Avalonia.Controls.Shapes.Path
         {
             Data = shape,
-            Width = GridSize,
-            Height = GridSize,
+            Width = gridSize,
+            Height = gridSize,
             StrokeThickness = 1.1,
             StrokeLineCap = PenLineCap.Round,
             StrokeJoin = PenLineJoin.Round,
         };
         icon[!Shape.StrokeProperty] = icon[!TextElement.ForegroundProperty];
-        return icon;
-    }
-
-    /// <summary><paramref name="shape"/> fitted in a square of <paramref name="size"/>, filled with the text colour around it.</summary>
-    public static Control Of(Geometry shape, double size)
-    {
-        var icon = new Avalonia.Controls.Shapes.Path { Data = shape, Width = size, Height = size, Stretch = Stretch.Uniform };
-        icon[!Shape.FillProperty] = icon[!TextElement.ForegroundProperty];
         return icon;
     }
 }

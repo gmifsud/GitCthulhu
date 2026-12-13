@@ -1594,7 +1594,9 @@ public sealed class DiffWindowTests : IDisposable
                 Assert.Equal(
                     [("main", DiffPalette.Text), (" · ", DiffPalette.Text), (revision, DiffPalette.AccentText), ("src/file.txt", DiffPalette.DimText)],
                     Drawn(header));
-                Assert.Equal(DiffPalette.Text, Assert.Single(header.Lock.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Path>()).Fill);
+                // Drawn in lines like the toolbar's icons, not filled: it must not outweigh the branch beside it.
+                var padlock = Assert.Single(header.Lock.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Path>());
+                Assert.Equal((DiffPalette.Text, null), (padlock.Stroke, padlock.Fill));
             }
 
             input.Feed(ShowLine(seq: 8, path: "src/other.txt", leftLabel: "HEAD", rightLabel: "Index", leftBranch: "detached e810867", rightBranch: "detached e810867"));

@@ -92,7 +92,7 @@ public sealed partial class DiffWindow
                 Background = Brushes.Transparent,
                 Margin = new Thickness(0, 0, PartGap, 0),
                 VerticalAlignment = VerticalAlignment.Center,
-                Child = Icons.Of(Icons.Lock, LockSize),
+                Child = Icons.Line(Icons.Lock, LockSize),
             };
             AutomationProperties.SetAccessibilityView(Lock, AccessibilityView.Raw);
         }
