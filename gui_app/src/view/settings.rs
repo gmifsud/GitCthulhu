@@ -517,13 +517,13 @@ impl<'a> Pick<'a> {
             .text_size(self.reading.size)
             .padding([6.0, 8.0])
             .on_open(Message::SettingsMenuOpened(self.id))
-            .on_close(Message::SettingsMenuClosed)
+            .on_close(Message::SettingsMenuClosed(self.id))
             .style(pick_style(self.tokens))
             .menu_style(pick_menu_style(self.tokens))
     }
 
     fn gated(self, list: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-        gate(list).epoch(self.app.settings_panel.menu_epoch).into()
+        gate(list).without_wheel().epoch(self.app.settings_panel.menu_epoch).into()
     }
 }
 

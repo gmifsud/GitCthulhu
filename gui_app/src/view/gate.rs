@@ -17,6 +17,7 @@ pub(super) struct Gate<'a, Message, Theme = iced::Theme, Renderer = iced::Render
     content: Element<'a, Message, Theme, Renderer>,
     covered: Option<Rectangle>,
     keys: bool,
+    wheel: bool,
     epoch: u64,
 }
 
@@ -24,7 +25,7 @@ pub(super) struct Gate<'a, Message, Theme = iced::Theme, Renderer = iced::Render
 pub(super) fn gate<'a, Message, Theme, Renderer>(
     content: impl Into<Element<'a, Message, Theme, Renderer>>,
 ) -> Gate<'a, Message, Theme, Renderer> {
-    Gate { content: content.into(), covered: None, keys: true, epoch: 0 }
+    Gate { content: content.into(), covered: None, keys: true, wheel: true, epoch: 0 }
 }
 
 #[derive(Debug, Default)]
@@ -53,6 +54,13 @@ impl<Message, Theme, Renderer> Gate<'_, Message, Theme, Renderer> {
     /// The content is given no key events.
     pub(super) fn without_keys(mut self) -> Self {
         self.keys = false;
+        self
+    }
+
+    /// The content is given no turn of the wheel: iced's drop-down chooses the next option on
+    /// Ctrl+wheel without being opened. What is around it still scrolls.
+    pub(super) fn without_wheel(mut self) -> Self {
+        self.wheel = false;
         self
     }
 
@@ -116,6 +124,9 @@ impl<Message, Theme, Renderer: renderer::Renderer> Widget<Message, Theme, Render
         use iced::keyboard::Event::{KeyPressed, KeyReleased};
 
         if !self.keys && matches!(event, Event::Keyboard(KeyPressed { .. } | KeyReleased { .. })) {
+            return event::Status::Ignored;
+        }
+        if !self.wheel && matches!(event, Event::Mouse(mouse::Event::WheelScrolled { .. })) {
             return event::Status::Ignored;
         }
         let state = tree.state.downcast_mut::<State>();
@@ -315,6 +326,17 @@ mod tests {
         assert_eq!(window.send(gate(bar()).without_keys(), IN_THE_OPEN, arrow_down()), (vec![], event::Status::Ignored));
         let (said, _) = window.send(gate(bar()).without_keys(), IN_THE_OPEN, press());
         assert!(!said.is_empty(), "the mouse still works it");
+    }
+
+    #[test]
+    fn the_wheel_is_withheld() {
+        let list = || pick_list(["a", "b"], Some("a"), |_| Said::Picked).width(Length::Fill);
+        let wheel = || Event::Mouse(mouse::Event::WheelScrolled { delta: mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 } });
+        let ctrl = || Event::Keyboard(keyboard::Event::ModifiersChanged(keyboard::Modifiers::COMMAND));
+        let mut window = Window::new(&gate(list()).into());
+        window.send(gate(list()), IN_THE_OPEN, ctrl());
+        assert_eq!(window.send(gate(list()), IN_THE_OPEN, wheel()).0, [Said::Picked], "iced picks the next one");
+        assert_eq!(window.send(gate(list()).without_wheel(), IN_THE_OPEN, wheel()), (vec![], event::Status::Ignored));
     }
 
     #[test]

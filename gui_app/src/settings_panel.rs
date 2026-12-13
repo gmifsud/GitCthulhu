@@ -74,21 +74,40 @@ pub(crate) const PANEL_ID: &str = "settings-panel";
 /// The scrollable that holds the settings.
 pub(crate) const PAGE_ID: &str = "settings-page";
 
-/// Takes the keyboard from every field outside the panel. A press on the panel never reaches the
-/// app's layer, so a field there would keep its focus and go on taking what is typed.
-pub(crate) struct UnfocusApp;
+/// Takes the keyboard from every field on one side of the panel's edge. A press on one layer
+/// never reaches the layers under it, so a field there would keep its focus and go on taking what
+/// is typed: only one side may have the keyboard.
+pub(crate) struct Unfocus {
+    /// The fields to empty: the panel's own, or all the others.
+    panel: bool,
+    /// The walk is inside the panel.
+    inside: bool,
+}
 
-impl<T> Operation<T> for UnfocusApp {
+impl Unfocus {
+    /// For a press on the panel.
+    pub(crate) fn app() -> Self {
+        Self { panel: false, inside: false }
+    }
+
+    /// For a press anywhere else.
+    pub(crate) fn panel() -> Self {
+        Self { panel: true, inside: false }
+    }
+}
+
+impl<T> Operation<T> for Unfocus {
     fn focusable(&mut self, state: &mut dyn Focusable, _id: Option<&Id>) {
-        if state.is_focused() {
+        if self.inside == self.panel && state.is_focused() {
             state.unfocus();
         }
     }
 
     fn container(&mut self, id: Option<&Id>, _bounds: Rectangle, children: &mut dyn FnMut(&mut dyn Operation<T>)) {
-        if id != Some(&Id::new(PANEL_ID)) {
-            children(self);
-        }
+        let outside = self.inside;
+        self.inside |= id == Some(&Id::new(PANEL_ID));
+        children(self);
+        self.inside = outside;
     }
 }
 
@@ -319,7 +338,9 @@ pub(crate) const SETTINGS: &[Setting] = &[
 pub(crate) fn found(query: &str) -> impl Iterator<Item = &'static Setting> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     SETTINGS.iter().filter(move |setting| {
-        let texts = [setting.section.label(), setting.group.unwrap_or_default(), setting.name, setting.about].map(str::to_lowercase);
+        // The title as the page shows it, so that typing what is read finds it.
+        let title = setting.group.map_or_else(|| setting.name.to_string(), |group| format!("{group}: {}", setting.name));
+        let texts = [setting.section.label(), &title, setting.about].map(str::to_lowercase);
         words.iter().all(|word| texts.iter().any(|text| text.contains(word.as_str())))
     })
 }
@@ -402,6 +423,12 @@ mod tests {
     }
 
     #[test]
+    fn a_title_is_found_as_it_reads() {
+        assert_eq!(ids("pull: mode"), [SettingId::PullMode]);
+        assert_eq!(ids("Diff window: text"), [SettingId::DiffTextSize]);
+    }
+
+    #[test]
     fn the_highlight_follows_the_page() {
         use SettingsSection::*;
         let tops = [(Appearance, 0.0), (Git, 300.0), (Changes, 900.0), (WorktreeTabs, 1000.0), (Agents, 1100.0)];
@@ -476,8 +503,18 @@ mod operation_tests {
         ]
         .into();
         let mut focused = Focused::default();
-        operate(view, &mut [&mut FocusAll, &mut UnfocusApp, &mut focused]);
+        operate(view, &mut [&mut FocusAll, &mut Unfocus::app(), &mut focused]);
         assert_eq!(focused.0, [false, true, false]);
+    }
+
+    #[test]
+    fn unfocus_empties_the_panel_alone() {
+        let panel = container(column![container(text_input("Search settings", "")), text_input("Key", "")]);
+        let view: Null<'_> =
+            column![text_input("Summary", ""), panel.id(container::Id::new(PANEL_ID)), text_input("Filter", "")].into();
+        let mut focused = Focused::default();
+        operate(view, &mut [&mut FocusAll, &mut Unfocus::panel(), &mut focused]);
+        assert_eq!(focused.0, [true, false, false, true]);
     }
 
     /// Hands a measuring operation the widgets that an untyped walk meets.

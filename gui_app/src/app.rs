@@ -547,7 +547,7 @@ pub(crate) enum Message {
     PointerPressed,
     /// A drop-down in Settings opened, or closed with nothing chosen.
     SettingsMenuOpened(crate::settings_panel::SettingId),
-    SettingsMenuClosed,
+    SettingsMenuClosed(crate::settings_panel::SettingId),
     /// Something was chosen from a drop-down in Settings.
     SettingsChosen(Box<Message>),
     RefreshAgentModels,
@@ -2291,16 +2291,20 @@ impl GitApp {
         self.settings_panel.drag = Some(at - self.settings_rect().position());
     }
 
-    /// A press at `at`, with Settings open. One on the panel never reaches the app's widgets, so
-    /// the keyboard is taken from them here: two fields must not both be typed in.
+    /// A press at `at`, with Settings open. The side it was not on may never hear of it, so the
+    /// keyboard is taken from that side here: two fields must not both be typed in.
     fn press_at(&mut self, at: iced::Point) -> Task<Message> {
         let chosen = std::mem::take(&mut self.settings_panel.choice_press);
-        let on_panel = chosen || (self.settings_rect().contains(at) && !self.drawn_over_settings());
+        // An open list is the panel's wherever it hangs.
+        let list = chosen || self.settings_panel.menu.is_some();
+        let on_panel = list || (self.settings_rect().contains(at) && !self.drawn_over_settings());
         self.settings_panel.has_keys = on_panel;
         if on_panel {
-            iced::advanced::widget::operate(crate::settings_panel::UnfocusApp)
+            // The diff's caret is the app's own, not a widget's.
+            self.diff_focus = None;
+            iced::advanced::widget::operate(crate::settings_panel::Unfocus::app())
         } else {
-            Task::none()
+            iced::advanced::widget::operate(crate::settings_panel::Unfocus::panel())
         }
     }
 
@@ -3684,15 +3688,23 @@ impl GitApp {
             }
             Message::SettingsMenuOpened(id) => {
                 self.settings_panel.menu = Some(id);
+                if id == crate::settings_panel::SettingId::KiloModel {
+                    // iced marks the row that was the model's when the list held it alone: the first.
+                    if let Some(at) = self.agent_models.iter().position(|model| *model == self.settings.agent_model) {
+                        self.agent_models[..=at].rotate_right(1);
+                    }
+                }
                 Task::none()
             }
-            Message::SettingsMenuClosed => {
-                self.settings_panel.menu = None;
+            Message::SettingsMenuClosed(id) => {
+                // One press can open another list before it closes this one.
+                if self.settings_panel.menu == Some(id) {
+                    self.settings_panel.menu = None;
+                }
                 Task::none()
             }
             Message::SettingsChosen(choice) => {
-                self.settings_panel.menu = None;
-                self.settings_panel.choice_press = true;
+                self.settings_panel.choice_press = self.settings_panel.menu.take().is_some();
                 self.update(*choice)
             }
             Message::SettingsDragStarted => {
@@ -4315,6 +4327,9 @@ impl GitApp {
                 self.settings_panel.has_keys = false;
                 self.settings_panel.choice_press = false;
                 self.settings_panel.shut_menu();
+                // The cross goes from under the pointer, so it never says it was left.
+                self.tip_hover = None;
+                self.tip_ready_key = None;
                 self.settings_unsaved = false;
                 if self.settings_panel.drag.take().is_some() {
                     self.settings.window_layout.settings_panel = self.settings_panel.place;
@@ -7942,7 +7957,11 @@ impl GitApp {
             self.branch_list_open = false;
             return Some(Task::none());
         }
-        // Everything above is drawn over Settings; everything below is the app under it.
+        // Everything above is drawn over Settings; everything below is the app under it. A
+        // running clone and the loading cover are over both, and Escape closes neither.
+        if self.settings_panel.open && (self.clone_dialog.is_some() || self.loading_card().is_some()) {
+            return Some(Task::none());
+        }
         if self.diff_find.is_some() {
             return Some(self.update(Message::DiffFindClose));
         }
@@ -8044,7 +8063,6 @@ pub(crate) enum KeyFocus {
     Field,
 }
 
-/// Ask which widget has focus and answer with `to_message`.
 /// Scroll Settings' page to `top` pixels from its start, or as near as it goes.
 fn scroll_settings_to(top: f32) -> Task<Message> {
     use iced::widget::scrollable;
@@ -8054,6 +8072,7 @@ fn scroll_settings_to(top: f32) -> Task<Message> {
     )
 }
 
+/// Ask which widget has focus and answer with `to_message`.
 fn when_key_focus(to_message: impl Fn(KeyFocus) -> Message + Send + 'static) -> Task<Message> {
     iced::advanced::widget::operate(FindFocus::new()).map(to_message)
 }
@@ -9670,6 +9689,85 @@ mod tests {
         assert!(app.settings_panel.has_keys, "the press that chose hung below the panel");
         let _ = app.press_at(below);
         assert!(!app.settings_panel.has_keys);
+    }
+
+    #[test]
+    fn closing_one_drop_down_does_not_forget_the_one_that_opened() {
+        use crate::settings_panel::SettingId;
+        let mut app = app_with_settings();
+        let _ = app.update(Message::SettingsMenuOpened(SettingId::HeaderMark));
+        // One press on Font, above it: iced tells the upper one first.
+        let _ = app.update(Message::SettingsMenuOpened(SettingId::Font));
+        let _ = app.update(Message::SettingsMenuClosed(SettingId::HeaderMark));
+        assert_eq!(app.settings_panel.menu, Some(SettingId::Font));
+        let _ = app.update(Message::SettingsMenuClosed(SettingId::Font));
+        assert_eq!(app.settings_panel.menu, None);
+    }
+
+    #[test]
+    fn a_choice_made_without_a_list_claims_no_press() {
+        let mut app = app_with_settings();
+        let _ = app.update(Message::SettingsChosen(Box::new(Message::UiFontChosen("Fragment Mono".into()))));
+        let _ = app.press_at(iced::Point::new(100.0, 400.0));
+        assert!(!app.settings_panel.has_keys, "that press was on the app");
+    }
+
+    #[test]
+    fn a_press_on_an_open_lists_scroll_bar_is_still_settings() {
+        use crate::settings_panel::SettingId;
+        let mut app = app_with_settings();
+        let rect = app.settings_rect();
+        let _ = app.update(Message::SettingsMenuOpened(SettingId::KiloModel));
+        let _ = app.press_at(iced::Point::new(rect.center_x(), rect.y + rect.height + 20.0));
+        assert!(app.settings_panel.has_keys);
+    }
+
+    #[test]
+    fn a_press_on_the_panel_takes_the_diffs_caret_too() {
+        let mut app = app_with_settings();
+        app.diff_focus = Some(crate::diff_select::Surface::Pane);
+        let _ = app.press_at(iced::Point::new(100.0, 400.0));
+        assert!(app.diff_focus.is_some());
+        let _ = app.press_at(app.settings_rect().center());
+        assert!(app.diff_focus.is_none(), "Up and Down in a field must not move it");
+    }
+
+    #[test]
+    fn closing_settings_leaves_no_tip_behind() {
+        let mut app = app_with_settings();
+        let _ = app.update(Message::IconTipEnter { key: "Close (Esc)".into(), title: "Close (Esc)".into() });
+        let _ = app.update(Message::CloseSettings);
+        assert!(app.tip_hover.is_none(), "the button under the pointer is gone, and cannot say it was left");
+    }
+
+    #[test]
+    fn the_model_list_opens_on_the_one_in_use() {
+        use crate::settings_panel::SettingId;
+        let mut app = app_with_settings();
+        app.agent_models = ["a", "b", "c", "d"].map(String::from).to_vec();
+        app.settings.agent_model = "c".into();
+        let _ = app.update(Message::SettingsMenuOpened(SettingId::KiloModel));
+        assert_eq!(app.model_options(), ["c", "a", "b", "d"], "iced marks the place it had when the list was one long");
+    }
+
+    #[test]
+    fn escape_under_the_loading_cover_leaves_settings() {
+        let mut app = app_with_settings();
+        app.session_mut().state.loading = true;
+        app.held_since = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(5));
+        assert!(app.loading_card().is_some());
+        let _ = app.update(Message::Escape);
+        assert!(app.settings_panel.open, "the cover is in front and stays");
+    }
+
+    #[test]
+    fn escape_during_a_clone_leaves_settings() {
+        let mut app = app_with_settings();
+        let _ = app.update(Message::OpenClone);
+        app.clone_dialog.as_mut().expect("open").running =
+            Some(CloneRun { started: std::time::Instant::now(), stage: "Receiving".into(), percent: None });
+        let _ = app.update(Message::Escape);
+        assert!(app.settings_panel.open && app.clone_dialog.is_some(), "a clone is stopped with its own button");
     }
 
     #[test]
