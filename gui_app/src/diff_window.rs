@@ -253,6 +253,8 @@ pub(crate) struct CommitBranches {
     head: Option<String>,
     /// The loaded commits that branch reaches.
     on_head: HashSet<String>,
+    /// The branch filter last asked about, and the loaded commits it reaches.
+    on_filter: Option<(String, HashSet<String>)>,
 }
 
 impl CommitBranches {
@@ -273,14 +275,28 @@ impl CommitBranches {
             labels,
             head: head.map(|branch| branch.name.clone()),
             on_head: head.map(|branch| reachable_commit_ids(&branch.tip, &state.commits)).unwrap_or_default(),
+            on_filter: None,
         }
+    }
+
+    /// Whether the branch `filter` reaches `id` in the loaded history: never when its tip is not
+    /// loaded. Walks the history the first time it is asked about `filter`.
+    fn filter_reaches(&mut self, session: &WorktreeSession, filter: &str, id: &str) -> bool {
+        if self.on_filter.as_ref().is_none_or(|(name, _)| name != filter) {
+            let branch = session.local_branch(filter).or_else(|| session.remote_branch(filter));
+            let reached =
+                branch.map(|branch| reachable_commit_ids(&branch.tip, &session.state.commits)).unwrap_or_default();
+            self.on_filter = Some((filter.to_string(), reached));
+        }
+        self.on_filter.as_ref().is_some_and(|(_, reached)| reached.contains(id))
     }
 }
 
 /// The branch `source` is seen on, for both sides of its diff; `None` when none is known, which
 /// is better than a wrong one. The working tree, the index and HEAD are on the checked-out
 /// branch. A commit (a stash's or a tag's too) takes a label sitting on it, else the branch the
-/// history is filtered to, else the checked-out branch if that reaches it.
+/// history is filtered to, else the checked-out branch, each only if it reaches the commit: a
+/// search, a stash or a filter changed since can have a commit on show that is not on the filter.
 pub(crate) fn branch_for(session: &WorktreeSession, source: &DiffSource) -> Option<String> {
     let id = match source {
         DiffSource::File { .. } => {
@@ -298,12 +314,15 @@ pub(crate) fn branch_for(session: &WorktreeSession, source: &DiffSource) -> Opti
         *known = None;
     }
     let known = known.get_or_insert_with(|| CommitBranches::of(session));
-    known
-        .labels
-        .get(id)
-        .or(session.branch_filter.as_ref())
-        .or_else(|| known.head.as_ref().filter(|_| known.on_head.contains(id)))
-        .cloned()
+    if let Some(label) = known.labels.get(id) {
+        return Some(label.clone());
+    }
+    if let Some(filter) = &session.branch_filter {
+        if known.filter_reaches(session, filter, id) {
+            return Some(filter.clone());
+        }
+    }
+    known.head.clone().filter(|_| known.on_head.contains(id))
 }
 
 /// The message for `session`'s selection, read as `texts`, and the status line that goes with
@@ -633,15 +652,26 @@ mod tests {
         Branch { name: name.into(), is_remote, is_head, tip: tip.into(), ahead: 0, behind: 0 }
     }
 
-    /// `main`, checked out at `TIP`, whose parent is `BASE`; `ELSEWHERE` is beside it.
-    fn session() -> WorktreeSession {
-        let commit = |id: &str, parents: &[&str]| Commit {
+    fn commit(id: &str, parents: &[&str]) -> Commit {
+        Commit {
             id: id.into(),
             parent_ids: parents.iter().map(|parent| (*parent).to_string()).collect(),
             author: "a".into(),
             message: id.into(),
             timestamp: 0,
-        };
+        }
+    }
+
+    /// [`session`] with `filter` added and the history filtered to it.
+    fn filtered_to(filter: Branch) -> WorktreeSession {
+        let mut session = session();
+        session.branch_filter = Some(filter.name.clone());
+        session.state.branches.push(filter);
+        session
+    }
+
+    /// `main`, checked out at `TIP`, whose parent is `BASE`; `ELSEWHERE` is beside it.
+    fn session() -> WorktreeSession {
         let mut session =
             WorktreeSession::new("repo".into(), Arc::new(FakeGitRepository::ok()), AppSettings::default());
         session.state.commits = vec![commit(ELSEWHERE, &[BASE]), commit(TIP, &[BASE]), commit(BASE, &[])];
@@ -726,8 +756,9 @@ mod tests {
     #[test]
     fn a_commit_with_a_branch_label_names_it() {
         let mut session = session();
-        // The label wins over the filter and over the checked-out branch.
+        // The label wins over the filter and over the checked-out branch, which both reach it.
         session.branch_filter = Some("filtered".into());
+        session.state.branches.push(branch("filtered", ELSEWHERE, false, false));
         let tag = |name: &str| Tag { name: name.into(), commit_id: BASE.into() };
         let named = |session: &mut WorktreeSession| {
             session.history_generation += 1;
@@ -749,9 +780,54 @@ mod tests {
 
     #[test]
     fn a_commit_under_a_branch_filter_names_the_filter() {
-        let mut session = session();
-        session.branch_filter = Some("origin/feature".into());
+        // `BASE` is on `main` too: the branch it is being viewed from wins.
+        let session = filtered_to(branch("origin/feature", ELSEWHERE, true, false));
         assert_eq!(branch_for(&session, &commit_source(BASE)).as_deref(), Some("origin/feature"));
+    }
+
+    #[test]
+    fn a_commit_off_the_filtered_branch_does_not_take_its_name() {
+        let mut session = filtered_to(branch("feature", BASE, false, false));
+        assert_eq!(branch_for(&session, &commit_source(ELSEWHERE)), None);
+        // `main` moves on, so `TIP` has no label: it is still on `main`, not on `feature`.
+        session.state.commits.insert(0, commit("ddddddd4444", &[TIP]));
+        session.state.branches[0].tip = "ddddddd4444".into();
+        session.history_generation += 1;
+        assert_eq!(branch_for(&session, &commit_source(TIP)).as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn a_stash_off_the_filtered_branch_names_nothing() {
+        let mut session = filtered_to(branch("feature", TIP, false, false));
+        session.state.stashes =
+            vec![core_domain::Stash { index: 0, message: "wip".into(), commit_id: "5555555aaaa".into() }];
+        let (left, right, _, revision) = sides(session, Selection::Stash { index: 0, message: "wip".into() });
+        assert_eq!((left, right, revision.as_str()), (None, None, "5555555"));
+    }
+
+    #[test]
+    fn a_filter_whose_tip_is_not_loaded_names_nothing() {
+        let session = filtered_to(branch("origin/feature", "not-loaded", true, false));
+        assert_eq!(branch_for(&session, &commit_source(ELSEWHERE)), None);
+        // The checked-out branch is still known.
+        assert_eq!(branch_for(&session, &commit_source(BASE)).as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn the_filtered_branch_is_walked_once_per_change_and_filter() {
+        let mut session = filtered_to(branch("feature", TIP, false, false));
+        session.state.commits.insert(0, commit("ddddddd4444", &[ELSEWHERE]));
+        assert_eq!(branch_for(&session, &commit_source(ELSEWHERE)), None);
+        // No change was announced, so the answer stands.
+        session.state.branches[1].tip = "ddddddd4444".into();
+        assert_eq!(branch_for(&session, &commit_source(ELSEWHERE)), None);
+        // Another filter is worked out without a change to the history.
+        session.state.branches.push(branch("other", "ddddddd4444", false, false));
+        session.branch_filter = Some("other".into());
+        assert_eq!(branch_for(&session, &commit_source(ELSEWHERE)).as_deref(), Some("other"));
+        session.history_generation += 1;
+        session.branch_filter = Some("feature".into());
+        assert_eq!(branch_for(&session, &commit_source(ELSEWHERE)).as_deref(), Some("feature"));
     }
 
     #[test]
