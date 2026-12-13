@@ -575,6 +575,14 @@ pub(crate) enum Message {
     SettingsDragStarted,
     /// Settings is held and the pointer moved. Sent only during the drag.
     SettingsDragMoved(iced::Point),
+    /// A mouse button went down anywhere. Sent only while Settings is open, to tell whether the
+    /// panel or the app is in use.
+    PointerPressed,
+    /// A drop-down in Settings opened, or closed with nothing chosen.
+    SettingsMenuOpened(crate::settings_panel::SettingId),
+    SettingsMenuClosed,
+    /// Something was chosen from a drop-down in Settings.
+    SettingsChosen(Box<Message>),
     RefreshAgentModels,
     AgentTokenChanged(String),
     AgentModelChosen(String),
@@ -2288,6 +2296,28 @@ impl GitApp {
         self.settings_panel.drag = Some(at - self.settings_rect().position());
     }
 
+    /// A press at `at`, with Settings open. One on the panel never reaches the app's widgets, so
+    /// the keyboard is taken from them here: two fields must not both be typed in.
+    fn press_at(&mut self, at: iced::Point) -> Task<Message> {
+        let chosen = std::mem::take(&mut self.settings_panel.choice_press);
+        let on_panel = chosen || (self.settings_rect().contains(at) && !self.drawn_over_settings());
+        self.settings_panel.has_keys = on_panel;
+        if on_panel {
+            iced::advanced::widget::operate(crate::settings_panel::UnfocusApp)
+        } else {
+            Task::none()
+        }
+    }
+
+    /// A dialog, menu, popup, the palette or the loading card is up: each is drawn over Settings.
+    fn drawn_over_settings(&self) -> bool {
+        self.modal_open()
+            || self.palette.is_some()
+            || self.repositories_flyout
+            || self.branch_list_open
+            || self.loading_card().is_some()
+    }
+
     /// Whether closing has something to save: the window is somewhere new, or a Settings text box
     /// was typed in. A system that cannot say where the window is gives `None`.
     fn must_save_on_close(&self, placement: Option<core_domain::WindowPlacement>) -> bool {
@@ -2480,6 +2510,10 @@ impl GitApp {
         } else {
             Task::none()
         };
+        // An open drop-down's list is drawn over everything, so it cannot stay under a layer.
+        if self.settings_panel.menu.is_some() && self.drawn_over_settings() {
+            self.settings_panel.shut_menu();
+        }
         let remembered = self.remember_open_tabs();
         let previewed = self.sync_merge_preview();
         // Before the hold is judged, so a tab brought forward unloaded is covered at once.
@@ -2823,6 +2857,8 @@ impl GitApp {
             // A dialog is what the user is acting on: a git chord behind it does nothing, and
             // says nothing either.
             Message::RunAction(id) if self.modal_open() && crate::actions::touches_git(id) => Task::none(),
+            // Nor does one pressed in Settings: Ctrl+Enter in its search box is not a commit.
+            Message::RunAction(id) if self.settings_panel.has_keys && crate::actions::touches_git(id) => Task::none(),
             Message::RunAction(id) => match crate::actions::availability(id, &self.action_context()) {
                 Ok(()) => {
                     let message = self.message_for(id);
@@ -2967,7 +3003,11 @@ impl GitApp {
                 }
                 let next = palette_message(item.target.clone());
                 self.palette = None;
-                self.update(next)
+                // Picked by name, so it is meant, though the panel has the keys.
+                let has_keys = std::mem::take(&mut self.settings_panel.has_keys);
+                let picked = self.update(next);
+                self.settings_panel.has_keys = has_keys && self.settings_panel.open;
+                picked
             }
             // Ctrl+S would act on the active tab while the Inspector shows another worktree.
             Message::StageMarked | Message::UnstageMarked if self.inspected_path().is_some() => {
@@ -3645,6 +3685,23 @@ impl GitApp {
                 }
                 self.start_patch()
             }
+            Message::PointerPressed => {
+                let (x, y) = crate::pointer::position();
+                self.press_at(iced::Point::new(x, y))
+            }
+            Message::SettingsMenuOpened(id) => {
+                self.settings_panel.menu = Some(id);
+                Task::none()
+            }
+            Message::SettingsMenuClosed => {
+                self.settings_panel.menu = None;
+                Task::none()
+            }
+            Message::SettingsChosen(choice) => {
+                self.settings_panel.menu = None;
+                self.settings_panel.choice_press = true;
+                self.update(*choice)
+            }
             Message::SettingsDragStarted => {
                 let (x, y) = crate::pointer::position();
                 self.grab_settings(iced::Point::new(x, y));
@@ -4260,6 +4317,9 @@ impl GitApp {
             }
             Message::CloseSettings => {
                 self.settings_panel.open = false;
+                self.settings_panel.has_keys = false;
+                self.settings_panel.choice_press = false;
+                self.settings_panel.shut_menu();
                 self.settings_unsaved = false;
                 if self.settings_panel.drag.take().is_some() {
                     self.settings.window_layout.settings_panel = self.settings_panel.place;
@@ -7738,7 +7798,13 @@ impl GitApp {
                 _ => None,
             }));
         }
-        // So does Settings while it is held by its title bar.
+        if self.settings_panel.open {
+            subscriptions.push(iced::event::listen_with(|event, _status, _id| match event {
+                iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_)) => Some(Message::PointerPressed),
+                _ => None,
+            }));
+        }
+        // Settings follows the pointer too, while it is held by its title bar.
         if self.settings_panel.drag.is_some() {
             subscriptions.push(iced::event::listen_with(|event, _status, _id| match event {
                 iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
@@ -7861,6 +7927,10 @@ impl GitApp {
         // Everything above is drawn over Settings; everything below is the app under it.
         if self.diff_find.is_some() {
             return Some(self.update(Message::DiffFindClose));
+        }
+        if self.settings_panel.menu.is_some() {
+            self.settings_panel.shut_menu();
+            return Some(Task::none());
         }
         if self.settings_panel.open {
             return Some(self.update(Message::CloseSettings));
@@ -9511,6 +9581,100 @@ mod tests {
         assert!(app.focus_restore.is_some(), "before focus mode");
         escape(&mut app);
         assert!(app.focus_restore.is_none());
+    }
+
+    /// Ready to commit, with Settings open and last pressed inside.
+    fn ready_to_commit_from_settings() -> GitApp {
+        let mut app = app_ready_to_commit();
+        app.error = None;
+        let _ = app.update(Message::WindowResized(iced::Size::new(1_282.0, 832.0)));
+        let _ = app.update(Message::OpenSettings);
+        let _ = app.press_at(app.settings_rect().center());
+        app
+    }
+
+    #[test]
+    fn ctrl_enter_never_commits_from_settings() {
+        use crate::actions::ActionId;
+        let mut app = ready_to_commit_from_settings();
+        let _ = app.update(Message::RunAction(ActionId::Commit));
+        assert!(!app.session().state.loading, "the last press was on the panel");
+        assert_eq!(app.error, None, "and nothing is said about it");
+
+        let _ = app.press_at(iced::Point::new(100.0, 400.0));
+        let _ = app.update(Message::RunAction(ActionId::Commit));
+        assert!(app.session().state.loading, "back in the app, it commits");
+    }
+
+    #[test]
+    fn git_keys_work_again_once_settings_closes() {
+        let mut app = ready_to_commit_from_settings();
+        let _ = app.update(Message::CloseSettings);
+        let _ = app.update(Message::RunAction(crate::actions::ActionId::Commit));
+        assert!(app.session().state.loading);
+    }
+
+    #[test]
+    fn a_command_picked_in_the_palette_still_runs() {
+        let mut app = ready_to_commit_from_settings();
+        let _ = app.update(Message::TogglePalette("> commit".into()));
+        let (items, ranked) = app.palette_results();
+        let commit = crate::palette::PaletteTarget::Command(crate::actions::ActionId::Commit);
+        let at = ranked.iter().position(|&index| items[index].target == commit).expect("Commit is listed");
+        let _ = app.update(Message::PaletteActivate(at));
+        assert!(app.session().state.loading, "it was chosen by name");
+        assert!(app.settings_panel.has_keys, "the keys are still the panel's");
+    }
+
+    #[test]
+    fn a_choice_outside_the_panel_is_still_settings() {
+        use crate::settings_panel::SettingId;
+        let mut app = app_with_settings();
+        let rect = app.settings_rect();
+        let below = iced::Point::new(rect.center_x(), rect.y + rect.height + 20.0);
+        let _ = app.update(Message::SettingsMenuOpened(SettingId::Font));
+        let _ = app.update(Message::SettingsChosen(Box::new(Message::UiFontChosen("Fragment Mono".into()))));
+        assert_eq!(app.settings.ui_font, "Fragment Mono");
+        assert_eq!(app.settings_panel.menu, None);
+        let _ = app.press_at(below);
+        assert!(app.settings_panel.has_keys, "the press that chose hung below the panel");
+        let _ = app.press_at(below);
+        assert!(!app.settings_panel.has_keys);
+    }
+
+    #[test]
+    fn a_press_on_a_dialog_over_settings_is_not_settings() {
+        let mut app = app_with_settings();
+        app.branch_prompt = Some(a_branch_prompt());
+        let _ = app.press_at(app.settings_rect().center());
+        assert!(!app.settings_panel.has_keys);
+    }
+
+    #[test]
+    fn escape_closes_an_open_drop_down_first() {
+        use crate::settings_panel::SettingId;
+        let mut app = app_with_settings();
+        let _ = app.update(Message::SettingsMenuOpened(SettingId::PullMode));
+        let epoch = app.settings_panel.menu_epoch;
+        let _ = app.update(Message::Escape);
+        assert_eq!(app.settings_panel.menu, None);
+        assert_ne!(app.settings_panel.menu_epoch, epoch, "the widget starts afresh, closed");
+        assert!(app.settings_panel.open);
+        let _ = app.update(Message::Escape);
+        assert!(!app.settings_panel.open);
+    }
+
+    #[test]
+    fn anything_above_settings_closes_its_drop_down() {
+        use crate::settings_panel::SettingId;
+        for above in [Message::TogglePalette(String::new()), Message::ToggleBranchList, Message::ToggleShortcuts, Message::CloseSettings] {
+            let mut app = app_with_settings();
+            let _ = app.update(Message::SettingsMenuOpened(SettingId::PullMode));
+            let epoch = app.settings_panel.menu_epoch;
+            let _ = app.update(above);
+            assert_eq!(app.settings_panel.menu, None);
+            assert_ne!(app.settings_panel.menu_epoch, epoch);
+        }
     }
 
     #[test]

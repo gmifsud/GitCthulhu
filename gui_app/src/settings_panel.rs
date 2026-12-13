@@ -29,6 +29,24 @@ pub(crate) struct SettingsPanel {
     pub place: Option<PanelPlace>,
     /// Held by its title bar: how far from the panel's corner it was taken.
     pub drag: Option<Vector>,
+    /// The last press was on the panel: shortcuts that touch git wait until the app is pressed.
+    pub has_keys: bool,
+    /// The drop-down that is open.
+    pub menu: Option<SettingId>,
+    /// Moves on to shut the open drop-down: iced keeps whether one is open to itself, so it
+    /// closes only when its widget starts afresh.
+    pub menu_epoch: u64,
+    /// A drop-down's list was just chosen from. Its press is still to be reported, and counts as
+    /// on the panel wherever it was: the list may hang below.
+    pub choice_press: bool,
+}
+
+impl SettingsPanel {
+    pub fn shut_menu(&mut self) {
+        if self.menu.take().is_some() {
+            self.menu_epoch += 1;
+        }
+    }
 }
 
 /// Where the panel is drawn: where the user put it, or at the top right under the header, and
@@ -154,6 +172,7 @@ pub(crate) enum SettingId {
     FetchPrune,
     AutoFetch,
     ForcePush,
+    EditorCommand,
     ShowUnversioned,
     KeepTab,
     KiloKey,
@@ -250,6 +269,15 @@ pub(crate) const SETTINGS: &[Setting] = &[
          branch diverged because you rewrote it here. The lease still refuses if the remote moved \
          since your last fetch. A branch that is behind someone else's commits still has to pull \
          first.",
+    ),
+    setting(
+        SettingId::EditorCommand,
+        SettingsSection::Git,
+        None,
+        "Editor command",
+        "What the Diff window's Jump to Source (F4) runs: {file} is the file's full path, \
+         {line} its line. Put a program's path in double quotes when it has spaces. Empty opens \
+         plain text and source in their default program, without the line; other files need a command here.",
     ),
     setting(
         SettingId::ShowUnversioned,
@@ -361,6 +389,7 @@ mod tests {
         assert_eq!(ids("PRUNE"), [SettingId::FetchPrune]);
         assert_eq!(ids("agents"), [SettingId::KiloKey, SettingId::KiloModel], "by section");
         assert_eq!(ids("lease"), [SettingId::ForcePush], "by description");
+        assert_eq!(ids("editor"), [SettingId::EditorCommand]);
         assert_eq!(ids("font prune"), []);
     }
 
