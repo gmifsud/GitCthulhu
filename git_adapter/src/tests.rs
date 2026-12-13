@@ -1,6 +1,8 @@
 use super::command::{BLANK_COMMIT_MESSAGE, INVALID_PATH, NO_PATHS};
 use super::*;
 
+mod links;
+
 #[test]
 fn test_open_local_repo_and_get_head() {
     let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
@@ -3224,4 +3226,149 @@ fn diff_texts_errors_instead_of_reading_an_unreadable_side_as_empty() {
     // A file that is simply not there is an empty side, not an error.
     let missing = adapter.diff_texts(&file_source("nope.txt", FileDisposition::Untracked)).unwrap();
     assert_eq!(text_of(missing), (String::new(), String::new()));
+}
+
+// ── File names git writes quoted ──────────────────────────────────────────
+
+#[test]
+fn a_commit_lists_an_accented_name_as_it_is_and_its_texts_are_found() {
+    let repo = TestRepo::new();
+    let dir = repo.workdir().to_path_buf();
+    commit_file(&dir, "café.txt", "one\n", "first");
+    commit_file(&dir, "café.txt", "two\n", "second");
+    let id = head_id_text(&dir);
+    let adapter = repo.adapter();
+
+    let patches = adapter.commit_patch(&id).expect("patch");
+
+    let paths: Vec<_> = patches.iter().map(|patch| patch.path.as_str()).collect();
+    assert_eq!(paths, vec!["café.txt"]);
+    let texts = adapter.diff_texts(&commit_source(&id, &patches[0].path)).expect("texts");
+    assert_eq!(text_of(texts), ("one\n".to_string(), "two\n".to_string()));
+}
+
+#[test]
+fn a_rename_between_accented_names_keeps_both() {
+    let repo = TestRepo::new();
+    let dir = repo.workdir().to_path_buf();
+    commit_file(&dir, "café.txt", "one\ntwo\nthree\nfour\nfive\n", "first");
+    git_in(&dir, &["mv", "café.txt", "日本 thé.txt"]);
+    git_in(&dir, &["-c", "commit.gpgsign=false", "commit", "-m", "pure rename"]);
+    let pure = head_id_text(&dir);
+    git_in(&dir, &["mv", "日本 thé.txt", "plain.txt"]);
+    std::fs::write(dir.join("plain.txt"), "one\ntwo\nTHREE\nfour\nfive\n").unwrap();
+    git_in(&dir, &["add", "plain.txt"]);
+    git_in(&dir, &["-c", "commit.gpgsign=false", "commit", "-m", "rename with a change"]);
+    let changed = head_id_text(&dir);
+    let adapter = repo.adapter();
+    let names = |id: &str| -> Vec<_> {
+        let patches = adapter.commit_patch(id).expect("patch");
+        patches.into_iter().map(|patch| (patch.old_path, patch.path, patch.kind)).collect()
+    };
+
+    assert_eq!(
+        names(&pure),
+        vec![(Some("café.txt".to_string()), "日本 thé.txt".to_string(), core_domain::ChangeKind::Renamed)]
+    );
+    assert_eq!(
+        names(&changed),
+        vec![(Some("日本 thé.txt".to_string()), "plain.txt".to_string(), core_domain::ChangeKind::Renamed)]
+    );
+}
+
+#[test]
+fn a_commit_lists_quoted_names_that_have_no_hunks() {
+    let fixture = TestRepo::new();
+    fixture.commit("first", &[("gone é.txt", "")], 0);
+    let id = fixture.commit("second", &[("pic é.bin", "a\0b"), ("vide é.txt", "")], 1).to_string();
+    // Without rename detection: an empty file would pair with the empty one that went.
+    git_in(fixture.workdir(), &["config", "diff.renames", "false"]);
+
+    let patches = fixture.adapter().commit_patch(&id).expect("patch");
+
+    let listed: Vec<_> = patches.iter().map(|patch| (patch.path.as_str(), patch.kind, patch.binary)).collect();
+    assert_eq!(
+        listed,
+        vec![
+            ("gone é.txt", core_domain::ChangeKind::Deleted, false),
+            ("pic é.bin", core_domain::ChangeKind::Added, true),
+            ("vide é.txt", core_domain::ChangeKind::Added, false),
+        ]
+    );
+}
+
+#[test]
+fn a_commit_lists_names_with_a_quote_a_tab_or_a_backslash() {
+    let fixture = TestRepo::new();
+    let files = [("a\ttab.txt", "x\n"), ("back\\slash.txt", "x\n"), ("quo\"te.txt", "x\n")];
+    let id = fixture.commit("odd names", &files, 0).to_string();
+
+    let patches = fixture.adapter().commit_patch(&id).expect("patch");
+
+    let paths: Vec<_> = patches.iter().map(|patch| patch.path.as_str()).collect();
+    assert_eq!(paths, files.map(|(name, _)| name));
+}
+
+#[test]
+fn a_hunk_in_an_accented_file_can_be_staged_and_discarded() {
+    let fixture = TestRepo::new();
+    fixture.commit("first", &[("café.txt", "one\n")], 0);
+    fixture.stage_and_write(&[("café.txt", "one\n")]);
+    fixture.write_file("café.txt", "one\ntwo\n");
+    let adapter = fixture.adapter();
+
+    let patch = adapter.file_patch("café.txt", FileDisposition::Unstaged).expect("diff");
+    assert_eq!(patch.path, "café.txt");
+    let hunk = patch.hunks.first().expect("hunk").clone();
+    adapter.stage_hunk(&patch.path, &hunk).expect("stage hunk");
+    assert_eq!(adapter.status().expect("status").staged_files, vec!["café.txt"]);
+
+    adapter.discard_hunk(&patch.path, &hunk, FileDisposition::Staged).expect("unstage hunk");
+    assert!(adapter.status().expect("status").staged_files.is_empty());
+    adapter.discard_hunk(&patch.path, &hunk, FileDisposition::Unstaged).expect("discard hunk");
+    assert_eq!(std::fs::read_to_string(fixture.workdir().join("café.txt")).unwrap(), "one\n");
+}
+
+#[test]
+fn a_hunk_can_be_staged_in_a_file_whose_name_git_always_quotes() {
+    // In the index only, so the names need not be ones this platform's disk allows.
+    // (gix writes no tree with a newline in a name; the parser's own tests cover that one.)
+    for name in ["quo\"te.txt", "a\ttab.txt", "back\\slash.txt"] {
+        let fixture = TestRepo::new();
+        fixture.commit("first", &[(name, "one\n")], 0);
+        // Windows refuses such names in an index unless this is off.
+        git_in(fixture.workdir(), &["config", "core.protectNTFS", "false"]);
+        git_in(fixture.workdir(), &["read-tree", "HEAD"]);
+        let hunk = Hunk {
+            header: "@@ -1 +1,2 @@".to_string(),
+            lines: vec![
+                core_domain::DiffLine { kind: core_domain::DiffLineKind::Context, text: "one".to_string() },
+                core_domain::DiffLine { kind: core_domain::DiffLineKind::Added, text: "two".to_string() },
+            ],
+        };
+
+        fixture.adapter().stage_hunk(name, &hunk).unwrap_or_else(|error| panic!("{name:?}: {error:?}"));
+
+        let workdir = fixture.workdir().to_str().expect("utf-8 path");
+        let staged = run_git_stdout(workdir, &["write-tree"]).expect("write-tree");
+        let expected = fixture.write_tree(&[(name, "one\ntwo\n")]).to_string();
+        assert_eq!(staged, expected, "{name:?} holds the hunk, and nothing else is in the index");
+    }
+}
+
+#[test]
+fn a_merge_preview_names_accented_files_as_they_are() {
+    let fixture = TestRepo::new();
+    let dir = fixture.workdir();
+    commit_file(dir, "café.txt", "base\n", "base");
+    let main = fixture.head_branch();
+    git_in(dir, &["checkout", "-q", "-b", "feature"]);
+    commit_file(dir, "café.txt", "theirs\n", "theirs");
+    git_in(dir, &["checkout", "-q", &main]);
+    commit_file(dir, "café.txt", "ours\n", "ours");
+
+    let preview = fixture.adapter().merge_preview("feature").expect("preview");
+
+    assert_eq!(preview.files, vec!["café.txt"]);
+    assert_eq!(preview.conflicts, vec!["café.txt"]);
 }

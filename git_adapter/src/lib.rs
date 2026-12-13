@@ -1222,8 +1222,13 @@ impl GitRepository for GitoxideAdapter {
     fn merge_preview(&self, name: &str) -> Result<MergePreview, DomainError> {
         self.open_repo()?;
         require_branch_name(name)?;
-        let lines = |text: &str| -> Vec<String> {
-            text.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_string).collect()
+        // `-z`: names as they are. Without it git quotes one with an accent in it.
+        let names = |listing: &[u8]| -> Vec<String> {
+            listing
+                .split(|byte| *byte == 0)
+                .filter(|name| !name.is_empty())
+                .map(|name| String::from_utf8_lossy(name).into_owned())
+                .collect()
         };
         let count = command::run_git_stdout(&self.repo_path, &["rev-list", "--count", &format!("HEAD..{name}")])?;
         let commits = count.trim().parse::<usize>().map_err(unknown)?;
@@ -1233,20 +1238,22 @@ impl GitRepository for GitoxideAdapter {
         // Exit 1 is "not an ancestor": an answer, not a failure.
         let ancestor = command::git_output(&self.repo_path, &["merge-base", "--is-ancestor", "HEAD", name])?;
         let fast_forward = ancestor.status.code() == Some(0);
-        let files = lines(&command::run_git_stdout(
+        let changed = command::git_output(
             &self.repo_path,
-            &["diff", "--name-only", &format!("HEAD...{name}")],
-        )?);
+            &["diff", "-z", "--name-only", &format!("HEAD...{name}")],
+        )?;
+        require_listing(&changed, "diff")?;
+        let files = names(&changed.stdout);
         // `merge-tree --write-tree` merges in memory: it writes objects, never the index, the
         // working tree or a ref. Exit 0 is a clean merge, 1 a merge with conflicts.
         let merged = command::git_output(
             &self.repo_path,
-            &["merge-tree", "--write-tree", "--name-only", "--no-messages", "HEAD", name],
+            &["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", "HEAD", name],
         )?;
         let conflicts = match merged.status.code() {
             Some(0) => Vec::new(),
-            // The first line is the merged tree; the conflicted paths follow.
-            Some(1) => lines(&String::from_utf8_lossy(&merged.stdout)).into_iter().skip(1).collect(),
+            // The first field is the merged tree; the conflicted paths follow.
+            Some(1) => names(&merged.stdout).into_iter().skip(1).collect(),
             _ => return Err(unknown(String::from_utf8_lossy(&merged.stderr).trim())),
         };
         Ok(MergePreview { commits, fast_forward, files, conflicts })

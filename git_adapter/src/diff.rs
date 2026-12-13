@@ -11,11 +11,10 @@ pub(crate) fn parse_patches(text: &str) -> Vec<Patch> {
         let line = raw.trim_end_matches('\r');
         if let Some(spec) = line.strip_prefix("diff --git ") {
             push_draft(&mut patches, current.take());
-            let mut draft = Draft::default();
-            if let Some((_, new_path)) = spec.rsplit_once(" b/") {
-                draft.path = new_path.trim_matches('"').to_string();
-            }
-            current = Some(draft);
+            current = Some(Draft {
+                path: new_path_in(spec).unwrap_or_default(),
+                ..Draft::default()
+            });
             continue;
         }
         if line.starts_with("Binary files ") {
@@ -37,7 +36,11 @@ pub(crate) fn parse_patches(text: &str) -> Vec<Patch> {
             }
             if let Some(path) = line.strip_prefix("rename from ") {
                 draft.kind = ChangeKind::Renamed;
-                draft.renamed_from = Some(path.trim_matches('"').to_string());
+                draft.renamed_from = Some(header_path(path));
+                continue;
+            }
+            if let Some(path) = line.strip_prefix("rename to ") {
+                draft.path = header_path(path);
                 continue;
             }
         }
@@ -94,18 +97,19 @@ pub(crate) fn parse_patches(text: &str) -> Vec<Patch> {
 
 /// A one-hunk unified diff. A hunk that adds a new file uses `/dev/null` as the old side.
 pub(crate) fn render_hunk(path: &str, hunk: &Hunk) -> Result<String, DomainError> {
-    if path.is_empty() || path.contains(['\0', '\n', '"']) {
+    if path.is_empty() || path.contains('\0') {
         return Err(DomainError::Unknown(
             "a path is empty or cannot be written into a patch".to_string(),
         ));
     }
     let new_file = hunk.header.split_whitespace().nth(1) == Some("-0,0");
+    let (old, new) = (quoted(&format!("a/{path}")), quoted(&format!("b/{path}")));
     let mut patch = String::new();
-    patch.push_str(&format!("diff --git a/{path} b/{path}\n"));
+    patch.push_str(&format!("diff --git {old} {new}\n"));
     if new_file {
-        patch.push_str(&format!("--- /dev/null\n+++ b/{path}\n"));
+        patch.push_str(&format!("--- /dev/null\n+++ {new}\n"));
     } else {
-        patch.push_str(&format!("--- a/{path}\n+++ b/{path}\n"));
+        patch.push_str(&format!("--- {old}\n+++ {new}\n"));
     }
     patch.push_str(&hunk.header);
     patch.push('\n');
@@ -229,20 +233,96 @@ fn push_draft(patches: &mut Vec<Patch>, draft: Option<Draft>) {
     });
 }
 
+/// The path on a `---` or `+++` line, without its `a/` or `b/`.
 fn diff_path(raw: &str) -> String {
-    let raw = raw.split('\t').next().unwrap_or(raw).trim();
-    let raw = if let Some(quoted) = raw
-        .strip_prefix('"')
-        .and_then(|value| value.strip_suffix('"'))
-    {
-        quoted
-    } else {
-        raw
-    };
-    raw.strip_prefix("b/")
-        .or_else(|| raw.strip_prefix("a/"))
-        .unwrap_or(raw)
-        .to_string()
+    let path = header_path(raw);
+    path.strip_prefix("b/")
+        .or_else(|| path.strip_prefix("a/"))
+        .map(str::to_string)
+        .unwrap_or(path)
+}
+
+/// The new path in a `diff --git <old> <new>` line. Git quotes each side on its own, so either,
+/// both or neither may be quoted.
+fn new_path_in(spec: &str) -> Option<String> {
+    if let Some((_, rest)) = unquoted(spec) {
+        return Some(diff_path(rest.strip_prefix(' ')?));
+    }
+    // An unquoted name holds no `"`, so the first one opens the new side.
+    if let Some(start) = spec.find('"') {
+        return Some(diff_path(&spec[start..]));
+    }
+    spec.rsplit_once(" b/").map(|(_, path)| path.to_string())
+}
+
+/// A header line's path as it is in the repository. Git ends an unquoted name that has a space
+/// in it with a tab; a tab in the name itself is always quoted.
+fn header_path(raw: &str) -> String {
+    match unquoted(raw) {
+        Some((path, _)) => path,
+        None => raw.split('\t').next().unwrap_or(raw).to_string(),
+    }
+}
+
+/// Git's short escapes in a quoted name; any other byte is `\` and three octal digits.
+const ESCAPES: [(u8, u8); 9] = [
+    (b'a', 0x07),
+    (b'b', 0x08),
+    (b't', b'\t'),
+    (b'n', b'\n'),
+    (b'v', 0x0b),
+    (b'f', 0x0c),
+    (b'r', b'\r'),
+    (b'"', b'"'),
+    (b'\\', b'\\'),
+];
+
+/// Decode the C-quoted name `text` starts with, and give what follows its closing quote.
+/// `None` when `text` does not start with a whole quoted name.
+fn unquoted(text: &str) -> Option<(String, &str)> {
+    let body = text.strip_prefix('"')?;
+    let bytes = body.as_bytes();
+    // Octal escapes are single bytes of the name's UTF-8, so it is decoded as a whole.
+    let mut name = Vec::new();
+    let mut at = 0;
+    loop {
+        match *bytes.get(at)? {
+            b'"' => return Some((String::from_utf8_lossy(&name).into_owned(), &body[at + 1..])),
+            b'\\' => {
+                let escape = *bytes.get(at + 1)?;
+                if let Some((_, byte)) = ESCAPES.iter().find(|(letter, _)| *letter == escape) {
+                    name.push(*byte);
+                    at += 2;
+                } else {
+                    let octal = std::str::from_utf8(bytes.get(at + 1..at + 4)?).ok()?;
+                    name.push(u8::from_str_radix(octal, 8).ok()?);
+                    at += 4;
+                }
+            }
+            byte => {
+                name.push(byte);
+                at += 1;
+            }
+        }
+    }
+}
+
+/// `path` as git writes it in a patch: quoted only when it holds a character that would end or
+/// change the name. Other characters, accented ones included, are read back as they are.
+fn quoted(path: &str) -> String {
+    if !path.contains(|ch: char| ch.is_ascii_control() || ch == '"' || ch == '\\') {
+        return path.to_string();
+    }
+    let mut out = String::from('"');
+    for ch in path.chars() {
+        match ESCAPES.iter().find(|(_, byte)| char::from(*byte) == ch) {
+            Some((letter, _)) => out.extend(['\\', char::from(*letter)]),
+            None if ch.is_ascii_control() => out.push_str(&format!("\\{:03o}", u32::from(ch))),
+            None => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
 }
 
 #[cfg(test)]
@@ -414,6 +494,29 @@ Binary files a/pic.bin and b/pic.bin differ
         let patches = parse_patches(&rendered);
         assert_eq!(patches[0].path, "a.txt");
         assert_eq!(patches[0].hunks[0], hunk);
+    }
+
+    #[test]
+    fn each_side_of_a_diff_header_may_be_quoted_on_its_own() {
+        let new_path = |spec: &str| new_path_in(spec);
+        assert_eq!(new_path(r#"a/plain.txt "b/caf\303\251.txt""#).as_deref(), Some("caf\u{e9}.txt"));
+        assert_eq!(new_path(r#""a/caf\303\251.txt" b/plain name.txt"#).as_deref(), Some("plain name.txt"));
+        assert_eq!(new_path(r#""a/x\" b/y" "b/x\" b/y""#).as_deref(), Some("x\" b/y"));
+    }
+
+    #[test]
+    fn a_quoted_name_reads_back_as_it_was() {
+        for name in ["a\u{7}\u{8}\t\n\u{b}\u{c}\r\"\\z", "\u{1}\u{7f}", "\t caf\u{e9}", "plain name"] {
+            assert_eq!(header_path(&quoted(name)), name);
+        }
+        assert_eq!(quoted("caf\u{e9} \u{1}"), "\"caf\u{e9} \\001\"");
+    }
+
+    #[test]
+    fn a_name_that_is_not_wholly_quoted_is_taken_as_it_is() {
+        for raw in [r#""open"#, r#""bad\q""#, r#""cut\30""#, r#""over\777""#] {
+            assert_eq!(header_path(raw), raw);
+        }
     }
 
     #[test]
