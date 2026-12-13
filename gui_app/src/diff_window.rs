@@ -6,7 +6,7 @@
 //! says comes back as a stream. The writer owns the sender, so the sender (whose drop waits for
 //! the process) is dropped there too.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
@@ -17,7 +17,9 @@ use core_domain::{
 use iced::futures::channel::{mpsc, oneshot};
 
 use crate::jobs::PatchQuery;
+use crate::reachability::reachable_commit_ids;
 use crate::session::{SessionId, WorktreeSession};
+use crate::tracking::{detached, on_branch};
 
 /// The toggle, when Cthulhu Resolve is not there to start.
 pub(crate) const NOT_BUILT: &str = "Cthulhu Resolve is not built: dotnet build resolver/src/Resolve.App -c Release";
@@ -236,6 +238,74 @@ pub(crate) fn diff_source(session: &WorktreeSession) -> Option<DiffSource> {
     }
 }
 
+/// The branch of the working tree, the index and HEAD while no branch is checked out.
+const DETACHED: &str = "detached";
+
+/// What [`branch_for`] needs to know of every commit, worked out once per change to the tab's
+/// history rather than on each selection (ADR 0007).
+pub(crate) struct CommitBranches {
+    /// The session's `history_generation` this was built at.
+    generation: u64,
+    /// The first branch or tag label on each labelled commit: the checked-out branch, then
+    /// local branches, remote ones and tags, as the graph orders its pills.
+    labels: HashMap<String, String>,
+    /// The checked-out branch, when one is.
+    head: Option<String>,
+    /// The loaded commits that branch reaches.
+    on_head: HashSet<String>,
+}
+
+impl CommitBranches {
+    fn of(session: &WorktreeSession) -> Self {
+        let state = &session.state;
+        let mut branches: Vec<_> = state.branches.iter().collect();
+        branches.sort_by_key(|branch| (!branch.is_head, branch.is_remote));
+        let mut labels = HashMap::new();
+        for branch in branches {
+            labels.entry(branch.tip.clone()).or_insert_with(|| branch.name.clone());
+        }
+        for tag in &state.tags {
+            labels.entry(tag.commit_id.clone()).or_insert_with(|| tag.name.clone());
+        }
+        let head = state.branches.iter().find(|branch| branch.is_head && !branch.is_remote);
+        Self {
+            generation: session.history_generation,
+            labels,
+            head: head.map(|branch| branch.name.clone()),
+            on_head: head.map(|branch| reachable_commit_ids(&branch.tip, &state.commits)).unwrap_or_default(),
+        }
+    }
+}
+
+/// The branch `source` is seen on, for both sides of its diff; `None` when none is known, which
+/// is better than a wrong one. The working tree, the index and HEAD are on the checked-out
+/// branch. A commit (a stash's or a tag's too) takes a label sitting on it, else the branch the
+/// history is filtered to, else the checked-out branch if that reaches it.
+pub(crate) fn branch_for(session: &WorktreeSession, source: &DiffSource) -> Option<String> {
+    let id = match source {
+        DiffSource::File { .. } => {
+            let state = &session.state;
+            if let Some(head) = state.branches.iter().find(|branch| branch.is_head && !branch.is_remote) {
+                return Some(head.name.clone());
+            }
+            let status = state.current_status.as_ref()?;
+            return detached(status, on_branch(&state.branches)).then(|| DETACHED.to_string());
+        }
+        DiffSource::Commit { id, .. } => id,
+    };
+    let mut known = session.commit_branches.borrow_mut();
+    if known.as_ref().is_some_and(|known| known.generation != session.history_generation) {
+        *known = None;
+    }
+    let known = known.get_or_insert_with(|| CommitBranches::of(session));
+    known
+        .labels
+        .get(id)
+        .or(session.branch_filter.as_ref())
+        .or_else(|| known.head.as_ref().filter(|_| known.on_head.contains(id)))
+        .cloned()
+}
+
 /// The message for `session`'s selection, read as `texts`, and the status line that goes with
 /// it. A binary or too-large file is a placeholder saying so; inside a commit of several files
 /// it is a `Show` with no text instead, so the window keeps the list, and the status says it.
@@ -248,6 +318,7 @@ pub(crate) fn show_for(
     let Some(source) = diff_source(session) else {
         return (ToWindow::Placeholder { seq, text: PLACEHOLDER.to_string() }, None);
     };
+    let branch = branch_for(session, &source);
     let (path, place, left_label, right_label) = match &source {
         DiffSource::File { path, place } => {
             let (left, right) = match place {
@@ -277,6 +348,12 @@ pub(crate) fn show_for(
         old_path: shown.old_path.clone(),
         left_label: left_label.clone(),
         right_label: right_label.clone(),
+        left_branch: branch.clone(),
+        right_branch: branch.clone(),
+        left_revision: left_label.clone(),
+        right_revision: right_label.clone(),
+        can_open: false,
+        cannot_open_reason: None,
         left_absent: left_text.is_none(),
         right_absent: right_text.is_none(),
         left_text: left_text.unwrap_or_default(),
@@ -516,8 +593,10 @@ pub(crate) fn receiver_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_domain::DiffWindowLauncher;
-    use test_support::FakeDiffWindow;
+    use core_domain::{AppSettings, Branch, Commit, DiffWindowLauncher, RepoStatus, Tag};
+    use test_support::{FakeDiffWindow, FakeGitRepository};
+
+    use crate::selection::Selection;
 
     fn show(seq: u64) -> ToWindow {
         ToWindow::Show {
@@ -526,6 +605,12 @@ mod tests {
             path: "a.txt".into(),
             left_label: "HEAD".into(),
             right_label: "Index".into(),
+            left_branch: None,
+            right_branch: None,
+            left_revision: "HEAD".into(),
+            right_revision: "Index".into(),
+            can_open: false,
+            cannot_open_reason: None,
             status: FileStatus::Modified,
             old_path: None,
             left_text: String::new(),
@@ -536,6 +621,188 @@ mod tests {
             files: vec![WindowFile { path: "a.txt".into(), status: FileStatus::Modified, old_path: None }],
         }
     }
+
+    // ---- The branch each side is on ----
+
+    const TIP: &str = "ccccccc3333";
+    const BASE: &str = "aaaaaaa1111";
+    /// A loaded commit `main` does not reach, with no label on it.
+    const ELSEWHERE: &str = "eeeeeee5555";
+
+    fn branch(name: &str, tip: &str, is_remote: bool, is_head: bool) -> Branch {
+        Branch { name: name.into(), is_remote, is_head, tip: tip.into(), ahead: 0, behind: 0 }
+    }
+
+    /// `main`, checked out at `TIP`, whose parent is `BASE`; `ELSEWHERE` is beside it.
+    fn session() -> WorktreeSession {
+        let commit = |id: &str, parents: &[&str]| Commit {
+            id: id.into(),
+            parent_ids: parents.iter().map(|parent| (*parent).to_string()).collect(),
+            author: "a".into(),
+            message: id.into(),
+            timestamp: 0,
+        };
+        let mut session =
+            WorktreeSession::new("repo".into(), Arc::new(FakeGitRepository::ok()), AppSettings::default());
+        session.state.commits = vec![commit(ELSEWHERE, &[BASE]), commit(TIP, &[BASE]), commit(BASE, &[])];
+        session.state.branches = vec![branch("main", TIP, false, true)];
+        session.state.current_status = Some(RepoStatus {
+            staged_files: Vec::new(),
+            unstaged_files: Vec::new(),
+            untracked_files: Vec::new(),
+            tracking: None,
+            head_commit_id: Some(TIP.into()),
+            kinds: Default::default(),
+            operation: None,
+            conflicted_files: Vec::new(),
+        });
+        session
+    }
+
+    fn file(place: FileDisposition) -> DiffSource {
+        DiffSource::File { path: "a.txt".into(), place }
+    }
+
+    fn commit_source(id: &str) -> DiffSource {
+        DiffSource::Commit { id: id.into(), path: "a.txt".into() }
+    }
+
+    const PLACES: [FileDisposition; 3] =
+        [FileDisposition::Staged, FileDisposition::Unstaged, FileDisposition::Untracked];
+
+    /// The branches and revisions of the show for `selection`: left branch, right branch, left
+    /// revision, right revision.
+    fn sides(mut session: WorktreeSession, selection: Selection) -> (Option<String>, Option<String>, String, String) {
+        session.selection = Some(selection);
+        session.patches =
+            vec![Patch { path: "a.txt".into(), hunks: Vec::new(), binary: false, kind: ChangeKind::Modified, old_path: None }];
+        let texts = DiffTexts::Text { left: Some("a\n".into()), right: Some("b\n".into()) };
+        match show_for(&session, texts, 1, "repo").0 {
+            ToWindow::Show {
+                left_branch, right_branch, left_label, right_label, left_revision, right_revision, can_open, cannot_open_reason, ..
+            } => {
+                assert_eq!((&left_label, &right_label), (&left_revision, &right_revision), "the labels stay");
+                assert_eq!((can_open, cannot_open_reason), (false, None));
+                (left_branch, right_branch, left_revision, right_revision)
+            }
+            other => panic!("a show, not {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_working_tree_names_the_checked_out_branch() {
+        let mut session = session();
+        // Neither a filter nor another branch at HEAD's commit changes what is checked out.
+        session.branch_filter = Some("feature".into());
+        session.state.branches.insert(0, branch("beside", TIP, false, false));
+        for place in PLACES {
+            assert_eq!(branch_for(&session, &file(place)).as_deref(), Some("main"), "{place:?}");
+        }
+    }
+
+    #[test]
+    fn a_detached_head_says_detached() {
+        let mut session = session();
+        session.state.branches[0].is_head = false;
+        for place in PLACES {
+            assert_eq!(branch_for(&session, &file(place)).as_deref(), Some("detached"), "{place:?}");
+        }
+        // A commit is not on "detached": there is no checked-out branch to name.
+        assert_eq!(branch_for(&session, &commit_source(BASE)), None);
+    }
+
+    #[test]
+    fn a_head_not_known_to_be_detached_names_nothing() {
+        // The status landed before the branches.
+        let mut session = session();
+        session.state.branches.clear();
+        assert_eq!(branch_for(&session, &file(FileDisposition::Unstaged)), None);
+        // No commits yet: the branch exists in name only, and is not listed.
+        session.state.branches = vec![branch("origin/main", TIP, true, false)];
+        session.state.current_status.as_mut().expect("read").head_commit_id = None;
+        assert_eq!(branch_for(&session, &file(FileDisposition::Untracked)), None);
+    }
+
+    #[test]
+    fn a_commit_with_a_branch_label_names_it() {
+        let mut session = session();
+        // The label wins over the filter and over the checked-out branch.
+        session.branch_filter = Some("filtered".into());
+        let tag = |name: &str| Tag { name: name.into(), commit_id: BASE.into() };
+        let named = |session: &mut WorktreeSession| {
+            session.history_generation += 1;
+            branch_for(session, &commit_source(BASE))
+        };
+        session.state.tags = vec![tag("v1"), tag("v2")];
+        assert_eq!(named(&mut session).as_deref(), Some("v1"));
+        session.state.branches.push(branch("origin/old", BASE, true, false));
+        assert_eq!(named(&mut session).as_deref(), Some("origin/old"));
+        session.state.branches.push(branch("old", BASE, false, false));
+        session.state.branches.push(branch("older", BASE, false, false));
+        assert_eq!(named(&mut session).as_deref(), Some("old"), "the first local one");
+        // The graph puts the checked-out branch first.
+        assert_eq!(branch_for(&session, &commit_source(TIP)).as_deref(), Some("main"));
+        session.state.branches.insert(0, branch("beside", TIP, false, false));
+        session.history_generation += 1;
+        assert_eq!(branch_for(&session, &commit_source(TIP)).as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn a_commit_under_a_branch_filter_names_the_filter() {
+        let mut session = session();
+        session.branch_filter = Some("origin/feature".into());
+        assert_eq!(branch_for(&session, &commit_source(BASE)).as_deref(), Some("origin/feature"));
+    }
+
+    #[test]
+    fn a_commit_on_the_checked_out_branch_names_it() {
+        assert_eq!(branch_for(&session(), &commit_source(BASE)).as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn the_loaded_history_is_walked_once_per_change() {
+        let mut session = session();
+        assert_eq!(branch_for(&session, &commit_source(ELSEWHERE)), None);
+        // No change was announced, so the answer worked out for this history stands.
+        session.state.branches[0].tip = ELSEWHERE.into();
+        assert_eq!(branch_for(&session, &commit_source(ELSEWHERE)), None);
+        session.history_generation += 1;
+        assert_eq!(branch_for(&session, &commit_source(ELSEWHERE)).as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn no_branch_when_none_applies() {
+        assert_eq!(branch_for(&session(), &commit_source(ELSEWHERE)), None);
+        assert_eq!(branch_for(&session(), &commit_source("not-loaded")), None);
+        let (left, right, ..) = sides(session(), Selection::Commit { id: ELSEWHERE.into() });
+        assert_eq!((left, right), (None, None));
+    }
+
+    #[test]
+    fn both_sides_take_the_same_branch() {
+        let main = Some("main".to_string());
+        let (left, right, ..) = sides(session(), Selection::Commit { id: BASE.into() });
+        assert_eq!((left, right), (main.clone(), main.clone()));
+        let (left, right, ..) =
+            sides(session(), Selection::File { path: "a.txt".into(), place: FileDisposition::Staged });
+        assert_eq!((left, right), (main.clone(), main));
+    }
+
+    #[test]
+    fn revisions_are_sent_beside_the_labels() {
+        let revisions = |selection: Selection| {
+            let (.., left, right) = sides(session(), selection);
+            (left, right)
+        };
+        let pair = |left: &str, right: &str| (left.to_string(), right.to_string());
+        let file = |place| Selection::File { path: "a.txt".into(), place };
+        assert_eq!(revisions(Selection::Commit { id: BASE.into() }), pair("aaaaaaa^", "aaaaaaa"));
+        assert_eq!(revisions(file(FileDisposition::Staged)), pair("HEAD", "Index"));
+        assert_eq!(revisions(file(FileDisposition::Unstaged)), pair("Index", "Working tree"));
+        assert_eq!(revisions(file(FileDisposition::Untracked)), pair("(none)", "Working tree"));
+    }
+
+    // ---- The outbox ----
 
     #[test]
     fn the_outbox_keeps_only_the_latest_show() {

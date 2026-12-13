@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::{ChangeKind, DomainError};
 
 /// The protocol version both sides say in `hello`.
-pub const DIFF_WINDOW_PROTOCOL: u32 = 2;
+pub const DIFF_WINDOW_PROTOCOL: u32 = 3;
 
 /// How a file in the window differs: git's status for a working-tree file, the patch's
 /// headers for a file in a commit.
@@ -64,7 +64,11 @@ pub struct WindowHunk {
 }
 
 /// GitCthulhu to the window. In a `Show`, an absent side (`left_absent`, `right_absent`) is a
-/// version that does not exist, such as the left of an added file; its text is empty.
+/// version that does not exist, such as the left of an added file; its text is empty. A side's
+/// branch is `None` when no branch is known to hold it; its revision is the version's short
+/// name (`e810867^`, `Index`). `cannot_open_reason` says why `can_open` is false.
+// A handful exist at a time, so `Show` being the large one costs nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ToWindow {
@@ -76,6 +80,15 @@ pub enum ToWindow {
         old_path: Option<String>,
         left_label: String,
         right_label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        left_branch: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        right_branch: Option<String>,
+        left_revision: String,
+        right_revision: String,
+        can_open: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cannot_open_reason: Option<String>,
         left_text: String,
         right_text: String,
         left_absent: bool,
@@ -137,6 +150,12 @@ mod tests {
             old_path: None,
             left_label: "HEAD".into(),
             right_label: "Index".into(),
+            left_branch: None,
+            right_branch: None,
+            left_revision: "HEAD".into(),
+            right_revision: "Index".into(),
+            can_open: false,
+            cannot_open_reason: None,
             left_text: "one\ntwo\n".into(),
             right_text: "one\n".into(),
             left_absent: false,
@@ -180,6 +199,28 @@ mod tests {
         assert!(line.starts_with("{\"type\":\"show\",\"seq\":1,"), "{line}");
         assert!(!line.contains('\n'), "{line}");
         assert!(line.contains("\"actions\":[\"unstage\"]"), "{line}");
+    }
+
+    #[test]
+    fn a_show_omits_branches_that_are_none() {
+        let line = serde_json::to_string(&show()).expect("serialises");
+        assert!(!line.contains("_branch"), "{line}");
+        assert!(!line.contains("cannot_open_reason"), "{line}");
+        assert!(line.contains("\"left_revision\":\"HEAD\",\"right_revision\":\"Index\",\"can_open\":false,"), "{line}");
+        assert_eq!(serde_json::from_str::<ToWindow>(&line).expect("parses"), show());
+    }
+
+    #[test]
+    fn show_round_trips_with_branches() {
+        let mut named = show();
+        let ToWindow::Show { left_branch, right_branch, cannot_open_reason, .. } = &mut named else { panic!("a show") };
+        *left_branch = Some("main".into());
+        *right_branch = Some("feature/orders".into());
+        *cannot_open_reason = Some("gone".into());
+        let line = serde_json::to_string(&named).expect("serialises");
+        assert!(line.contains("\"left_branch\":\"main\",\"right_branch\":\"feature/orders\","), "{line}");
+        assert!(line.contains("\"cannot_open_reason\":\"gone\""), "{line}");
+        assert_eq!(serde_json::from_str::<ToWindow>(&line).expect("parses"), named);
     }
 
     #[test]

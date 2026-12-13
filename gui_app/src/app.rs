@@ -15183,6 +15183,12 @@ mod diff_window_tests {
             old_path: None,
             left_label: "Index".into(),
             right_label: "Working tree".into(),
+            left_branch: None,
+            right_branch: None,
+            left_revision: "Index".into(),
+            right_revision: "Working tree".into(),
+            can_open: false,
+            cannot_open_reason: None,
             left_text: "one\n".into(),
             right_text: "one\ntwo\n".into(),
             left_absent: false,
@@ -15388,6 +15394,53 @@ mod diff_window_tests {
         // A request made on that show is still current.
         let _ = app.update(request(2, 0, HunkAction::Stage));
         assert!(app.session().state.loading);
+    }
+
+    #[test]
+    fn a_refresh_that_changes_the_branch_sends_the_diff_again() {
+        let mut repo = FakeGitRepository::ok();
+        repo.diff_texts_result = Ok(text("a\n", "b\n"));
+        let (mut app, _window) = on_with(repo);
+        let patches = vec![patch("a.txt", &["@@ -1 +1 @@"])];
+        // Reads the branches again, then the diff, as a refresh does.
+        let refresh = |app: &mut GitApp, branches: &[(&str, &str)]| {
+            let branches = branches
+                .iter()
+                .map(|(name, tip)| core_domain::Branch {
+                    name: (*name).into(),
+                    is_remote: false,
+                    is_head: false,
+                    tip: (*tip).into(),
+                    ahead: 0,
+                    behind: 0,
+                })
+                .collect();
+            let key = app.session().key();
+            let _ = app.update(Message::RepositoryLoaded(key, vec![ViewEvent::BranchesUpdated(branches)]));
+            land_patches(app, patches.clone());
+            finish_texts(app);
+        };
+        let branch = |app: &GitApp| match shown(app) {
+            (seq, Some(ToWindow::Show { left_branch, right_branch, .. })) => {
+                assert_eq!(left_branch, right_branch);
+                (seq, right_branch)
+            }
+            other => panic!("a show, not {other:?}"),
+        };
+        let id = "abcdef0123456789";
+        app.session_mut().state.commits = vec![core_domain::Commit {
+            id: id.into(),
+            parent_ids: Vec::new(),
+            author: "a".into(),
+            message: "m".into(),
+            timestamp: 0,
+        }];
+        select(&mut app, Selection::Commit { id: id.into() }, patches.clone());
+        assert_eq!(branch(&app), (2, None));
+        refresh(&mut app, &[("feature", id)]);
+        assert_eq!(branch(&app), (3, Some("feature".into())), "the branch is part of what is shown");
+        refresh(&mut app, &[("feature", id), ("other", "fedcba")]);
+        assert_eq!(branch(&app), (3, Some("feature".into())), "a label elsewhere is not");
     }
 
     #[test]

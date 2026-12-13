@@ -212,6 +212,8 @@ pub(crate) struct WorktreeSession {
     pub(crate) history_generation: u64,
     /// The history list's row index, built from the state above. See `history_index`.
     pub(crate) history_index: std::cell::RefCell<Option<crate::history_index::HistoryIndex>>,
+    /// Which branch a commit is on, for the Diff window. See [`crate::diff_window::CommitBranches`].
+    pub(crate) commit_branches: std::cell::RefCell<Option<crate::diff_window::CommitBranches>>,
     /// Where the history list was scrolled to, in px, and the commit at the top of the view
     /// then. The commit is the anchor: when newer commits arrive above it, returning scrolls
     /// to it rather than to a pixel offset that now shows something else.
@@ -289,6 +291,7 @@ impl WorktreeSession {
             history_urgent: false,
             history_generation: 0,
             history_index: std::cell::RefCell::new(None),
+            commit_branches: std::cell::RefCell::new(None),
             history_offset: 0.0,
             history_anchor: None,
             history_anchor_within: 0.0,
