@@ -476,10 +476,11 @@ public sealed partial class DiffWindow : Window
         UpdateStatus();
     }
 
+    /// <summary>The status while there is one, as it answers what the user just did; otherwise the note, which stays true.</summary>
     private void UpdateStatus()
     {
         var note = View is { IsVisible: true } ? _note : null;
-        StatusLine.Text = note ?? _status;
+        StatusLine.Text = _status.Length > 0 ? _status : note ?? string.Empty;
     }
 
     /// <summary>Selects the file on show without asking for it; the list shows only with two files or more.</summary>

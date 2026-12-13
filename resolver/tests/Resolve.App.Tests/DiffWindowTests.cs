@@ -1623,6 +1623,27 @@ public sealed class DiffWindowTests : IDisposable
     }
 
     [AvaloniaFact]
+    public void AStatusShowsOverTheNoteUntilItExpires()
+    {
+        using var output = new StringWriter();
+        var clock = new FakeTimeProvider();
+        // The hunk runs past the end of both texts, so the note shows.
+        var (window, input) = Showing(output, null, clock, ShowLine(hunks: [Hunk(10, 2, 10, 2, StageOnly)]));
+        using (input)
+        {
+            Assert.Equal(DiffDocument.MismatchNote, window.StatusLine.Text);
+
+            input.Feed(StatusMessage(7, "The editor did not start"));
+            Pump(() => window.StatusLine.Text == "The editor did not start");
+            clock.Advance(DiffWindow.StatusLifetime);
+            Dispatcher.UIThread.RunJobs();
+
+            Assert.Equal(DiffDocument.MismatchNote, window.StatusLine.Text);
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
     public void AStatusClearsWhenTheUserActsAgain()
     {
         using var output = new StringWriter();
