@@ -18,13 +18,12 @@ using Resolve.Core.DiffWindow;
 namespace Resolve.App.Shell;
 
 /// <summary>
-/// The diff window GitCthulhu drives over stdin and stdout: a toolbar (step through the changes and the files, and
-/// their counts; unified or side by side; collapse unchanged lines; wrap long lines), a file list (with two files or more), the diff
+/// The diff window GitCthulhu drives over stdin and stdout: a toolbar, a file list (with two files or more), the diff
 /// view (a find bar while open; a header over each side, or one over a single column; the rows; the change marks) or a
 /// placeholder, and a status line. It draws what it is told and sends back what the user asks for; it never runs git,
-/// and it never takes focus or comes to the front when a message arrives. Find is in <c>DiffWindow.Find.cs</c>, the
-/// headers in <c>DiffWindow.Headers.cs</c>, the remembered state in <c>DiffWindow.State.cs</c>, the palette over the
-/// system accent in <c>DiffWindow.Theme.cs</c>.
+/// and it never takes focus or comes to the front when a message arrives. The toolbar is in
+/// <c>DiffWindow.Toolbar.cs</c>, find in <c>DiffWindow.Find.cs</c>, the headers in <c>DiffWindow.Headers.cs</c>, the
+/// remembered state in <c>DiffWindow.State.cs</c>, the palette over the system accent in <c>DiffWindow.Theme.cs</c>.
 /// </summary>
 public sealed partial class DiffWindow : Window
 {
@@ -167,7 +166,7 @@ public sealed partial class DiffWindow : Window
                 new ColumnDefinition(1, GridUnitType.Star),
             },
             RowDefinitions = new RowDefinitions("*,Auto"),
-            Margin = new Thickness(Gap),
+            Margin = new Thickness(Gap, Gap / 2, Gap, Gap),
         };
         Place(FileList, 0, 0);
         Place(FileListSplitter, 1, 0);
@@ -180,39 +179,43 @@ public sealed partial class DiffWindow : Window
         FindBar.CloseRequested += CloseFind;
         ShowFileList(false);
 
-        PreviousChangeButton = ToolbarButton("↑", "Previous change (Shift+F7)", () => StepHunk(forward: false));
-        NextChangeButton = ToolbarButton("↓", "Next change (F7)", () => StepHunk(forward: true));
-        PreviousFileButton = ToolbarButton("←", "Previous file (Shift+F8)", () => StepFile(forward: false));
-        NextFileButton = ToolbarButton("→", "Next file (F8)", () => StepFile(forward: true));
-        FilesText = ToolbarText();
-        DifferencesText = ToolbarText();
-        UnifiedButton = ToolbarToggle("Unified", "One column, old lines above new; off, side by side", _state.Mode == DiffMode.Unified);
-        CollapseButton = ToolbarToggle("Collapse unchanged", "Fold unchanged lines away from the changes", _state.CollapseUnchanged);
-        WrapButton = ToolbarToggle("Wrap", "Wrap long lines to the width of their column", _state.Wrap);
-        var toolbar = new StackPanel
+        PreviousChangeButton = ToolbarButton(Icons.ArrowUp, "Previous change", "Previous change (Shift+F7)", () => StepHunk(forward: false));
+        NextChangeButton = ToolbarButton(Icons.ArrowDown, "Next change", "Next change (F7)", () => StepHunk(forward: true));
+        // Waits for the request that opens the file.
+        JumpToSourceButton = ToolbarButton(Icons.Pencil, "Jump to Source", "Open the working copy in your editor (F4)", () => { });
+        JumpToSourceButton.IsEnabled = false;
+        PreviousFileButton = ToolbarButton(Icons.ArrowLeft, "Previous file", "Previous file (Shift+F8)", () => StepFile(forward: false));
+        NextFileButton = ToolbarButton(Icons.ArrowRight, "Next file", "Next file (F8)", () => StepFile(forward: true));
+        FilesText = ToolbarText(DiffPalette.AccentText);
+        DifferencesText = ToolbarText(DiffPalette.Text);
+        DifferencesText.Margin = new Thickness(Gap, 0);
+        CollapseButton = ToolbarControl(new ToggleButton { IsChecked = _state.CollapseUnchanged }, Icons.Collapse, "Collapse unchanged");
+        CollapseButton.IsCheckedChanged += (_, _) => OnViewChoiceChanged();
+        SideBySideButton = ToolbarControl(new SwitchButton { IsChecked = _state.Mode == DiffMode.SideBySide }, Icons.SideBySide, "Side by side");
+        UnifiedSwitchButton = ToolbarControl(new SwitchButton { IsChecked = _state.Mode == DiffMode.Unified }, Icons.Unified, "Unified");
+        // One side's change is the other's too: listening to both would apply each choice twice.
+        UnifiedSwitchButton.IsCheckedChanged += (_, _) => OnViewChoiceChanged();
+        // Pressing the side already on changes nothing, and still took the focus.
+        SideBySideButton.Click += (_, _) => KeepKeysWorking();
+        UnifiedSwitchButton.Click += (_, _) => KeepKeysWorking();
+        WrapItem = new MenuItem { Header = "Wrap", ToggleType = MenuItemToggleType.CheckBox, IsChecked = _state.Wrap };
+        WrapItem.PropertyChanged += (_, e) =>
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 4,
-            Margin = new Thickness(Gap, Gap, Gap, 0),
-            Children =
+            if (e.Property == MenuItem.IsCheckedProperty)
             {
-                PreviousChangeButton,
-                NextChangeButton,
-                new Border { Width = Gap * 2 },
-                PreviousFileButton,
-                FilesText,
-                NextFileButton,
-                new Border { Width = Gap * 2 },
-                DifferencesText,
-                new Border { Width = Gap * 2 },
-                UnifiedButton,
-                CollapseButton,
-                WrapButton,
-            },
+                OnViewChoiceChanged();
+            }
         };
+        SmallerTextItem = TextSizeItem("Smaller text", '-', () => ChangeFontSize(-1));
+        LargerTextItem = TextSizeItem("Larger text", '=', () => ChangeFontSize(1));
+        ResetTextSizeItem = TextSizeItem("Reset text size", null, () => RequestFontSize(DiffView.DefaultFontSize));
+        SettingsMenu = CreateSettingsMenu();
+        SettingsButton = ToolbarControl(new Button { Flyout = SettingsMenu }, Icons.Gear, "Settings");
+        LayPaletteOverMenu(SettingsButton.Resources);
+        Toolbar = LayOutToolbar();
         var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
         Grid.SetRow(_body, 1);
-        root.Children.Add(toolbar);
+        root.Children.Add(Toolbar);
         root.Children.Add(_body);
         Background = DiffPalette.EditorBackground;
         UpdateToolbar();
@@ -253,29 +256,6 @@ public sealed partial class DiffWindow : Window
 
     internal TextBlock StatusLine { get; }
 
-    internal Button PreviousChangeButton { get; }
-
-    internal Button NextChangeButton { get; }
-
-    internal Button PreviousFileButton { get; }
-
-    internal Button NextFileButton { get; }
-
-    /// <summary>Which file of how many is on show: "2/5 files".</summary>
-    internal TextBlock FilesText { get; }
-
-    /// <summary>How many differences the file on show has: "1 difference", "3 differences".</summary>
-    internal TextBlock DifferencesText { get; }
-
-    /// <summary>Checked, one column with each change's old lines above its new ones; unchecked, side by side.</summary>
-    internal ToggleButton UnifiedButton { get; }
-
-    /// <summary>Checked, unchanged lines away from the changes fold into rows that open when clicked.</summary>
-    internal ToggleButton CollapseButton { get; }
-
-    /// <summary>Checked, long lines wrap to the width of their column.</summary>
-    internal ToggleButton WrapButton { get; }
-
     /// <summary>Above the view, while open (Ctrl+F): the needle, the case box, "n of m", previous, next, close.</summary>
     internal FindBar FindBar { get; }
 
@@ -284,54 +264,6 @@ public sealed partial class DiffWindow : Window
         Grid.SetColumn(control, column);
         Grid.SetRow(control, row);
         _body.Children.Add(control);
-    }
-
-    /// <summary>A toolbar button that does what its key does, then gives focus back to the view so the keys keep working.</summary>
-    private Button ToolbarButton(string glyph, string tip, Action act)
-    {
-        var button = new Button { Content = glyph, Padding = new Thickness(8, 2), MinWidth = 0 };
-        ToolTip.SetTip(button, tip);
-        button.Click += (_, _) =>
-        {
-            act();
-            KeepKeysWorking();
-        };
-        return button;
-    }
-
-    /// <summary>A toolbar toggle for a view choice: a change rebuilds the rows on show and is saved.</summary>
-    private ToggleButton ToolbarToggle(string label, string tip, bool isChecked)
-    {
-        var toggle = new ToggleButton { Content = label, Padding = new Thickness(8, 2), MinWidth = 0, IsChecked = isChecked };
-        ToolTip.SetTip(toggle, tip);
-        toggle.IsCheckedChanged += (_, _) => OnViewChoiceChanged();
-        return toggle;
-    }
-
-    private static TextBlock ToolbarText() => new()
-    {
-        Foreground = DiffPalette.Text,
-        VerticalAlignment = VerticalAlignment.Center,
-        Margin = new Thickness(4, 0),
-    };
-
-    /// <summary>The toolbar's counts and which arrows can act, for the diff on show (none for a placeholder).</summary>
-    private void UpdateToolbar()
-    {
-        var view = _show is not null && View is { IsVisible: true } shown ? shown : null;
-        var differences = view?.Rows.DifferenceCount ?? 0;
-        // Under a note the sides are not aligned, so there is no count to give: the status line says why.
-        DifferencesText.Text = view is null || _note is not null ? string.Empty : differences == 1 ? "1 difference" : $"{differences} differences";
-        PreviousChangeButton.IsEnabled = NextChangeButton.IsEnabled = differences > 0;
-
-        var files = _show?.Files ?? [];
-        var index = _show is { } show ? files.Select(file => file.Path).ToList().IndexOf(show.Path) : -1;
-        FilesText.Text = _show is null ? string.Empty : index < 0 ? $"{files.Count} files" : $"{index + 1}/{files.Count} files";
-        PreviousFileButton.IsEnabled = NextFileButton.IsEnabled = files.Count >= 2;
-
-        // A file with one side is one column either way: the toggle keeps the choice it would apply.
-        CollapseButton.IsEnabled = WrapButton.IsEnabled = view is not null;
-        UnifiedButton.IsEnabled = view is not null && Document is { LeftAbsent: false, RightAbsent: false };
     }
 
     // ---- GitCthulhu to the window ----
@@ -410,29 +342,6 @@ public sealed partial class DiffWindow : Window
         ChangeMarks!.Set(rows);
         SetHeaders(show, document, rows.Layout);
         ShowFindMarks();
-    }
-
-    /// <summary>A toggle changed: the choice is the window's, applied to the diff on show (if any) and saved.</summary>
-    private void OnViewChoiceChanged()
-    {
-        if (_closed)
-        {
-            return;
-        }
-        _state = _state with
-        {
-            Mode = UnifiedButton.IsChecked == true ? DiffMode.Unified : DiffMode.SideBySide,
-            CollapseUnchanged = CollapseButton.IsChecked == true,
-            Wrap = WrapButton.IsChecked == true,
-        };
-        if (View is not null)
-        {
-            View.Wrap = _state.Wrap;
-        }
-        ShowRows();
-        UpdateToolbar();
-        SaveState();
-        KeepKeysWorking();
     }
 
     /// <summary>A fold was clicked (or Entered): its lines show, and stay shown across reloads of this file.</summary>
@@ -664,11 +573,14 @@ public sealed partial class DiffWindow : Window
         KeepKeysWorking();
     }
 
-    /// <summary>One point larger (+1) or smaller (-1), at once, within the limits; GitCthulhu is told only of a change.</summary>
-    private void ChangeFontSize(int delta)
+    /// <summary>One point larger (+1) or smaller (-1).</summary>
+    private void ChangeFontSize(int delta) => RequestFontSize(_fontSize + delta);
+
+    /// <summary>The size asked for, at once, within the limits; GitCthulhu is told only of a change.</summary>
+    private void RequestFontSize(double size)
     {
         var before = _fontSize;
-        SetFontSize(_fontSize + delta);
+        SetFontSize(size);
         if (_fontSize != before && !_closed)
         {
             _link.Send(Protocol.SetFontSize((int)_fontSize));

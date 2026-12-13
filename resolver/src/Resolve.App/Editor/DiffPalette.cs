@@ -43,8 +43,15 @@ internal static class DiffPalette
     internal static readonly IBrush AccentPressed = Brush("#1A356B");
     internal static readonly IBrush FocusBorder = Brush("#3574F0");
     internal static readonly IBrush AccentText = Brush("#589DF6");
-    // A quiet surface under the pointer: the file list's splitter.
+    // An icon on the accent, at rest, under the pointer or pressed.
+    internal static readonly IBrush OnAccent = Brush("#FFFFFF");
+    // A quiet surface under the pointer (the file list's splitter, a toolbar button, a menu item), and pressed.
     internal static readonly IBrush Hover = Brush("#393B40");
+    internal static readonly IBrush Pressed = Brush("#45484F");
+    // A thin line between things: the toolbar's groups, the switch's and the menu's border.
+    internal static readonly IBrush Separator = Brush("#45484F");
+    // An icon that cannot be pressed now: dimmer than the text, and still above 3:1 on every surface it lies on.
+    internal static readonly IBrush DisabledIcon = Brush("#868A91");
 
     private static readonly Color Keyword = Color.Parse("#CF8E6D");
     private static readonly Color StringLiteral = Color.Parse("#6AAB73");

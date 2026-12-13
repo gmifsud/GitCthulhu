@@ -77,6 +77,9 @@ public static class Keymap
     public static string ExitKeyName(char letter, KeyStyle style) =>
         style == KeyStyle.Mac ? $"Cmd+Option+{char.ToUpperInvariant(letter)}" : $"Alt+{char.ToUpperInvariant(letter)}";
 
+    /// <summary>The command chord on <paramref name="key"/>, named as the platform writes it: "Ctrl+=", "Cmd+=".</summary>
+    public static string CommandKeyName(char key, KeyStyle style) => style == KeyStyle.Mac ? $"Cmd+{key}" : $"Ctrl+{key}";
+
     /// <summary>The command for a key in the window's own conventions (<see cref="Current"/>).</summary>
     public static WindowCommand? For(Key key, KeyModifiers modifiers) => For(key, modifiers, Current);
 

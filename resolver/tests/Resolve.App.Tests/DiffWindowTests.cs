@@ -4,6 +4,7 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Automation.Peers;
 using Avalonia.Controls;
+using Avalonia.Controls.Documents;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
@@ -398,6 +399,321 @@ public sealed class DiffWindowTests : IDisposable
         }
     }
 
+    private static readonly string[] ToolbarNames =
+    [
+        "Previous change",
+        "Next change",
+        "Jump to Source",
+        "Previous file",
+        "Next file",
+        "Collapse unchanged",
+        "Side by side",
+        "Unified",
+        "Settings",
+    ];
+
+    private static double LeftOf(Control control, DiffWindow window) => control.TranslatePoint(default, window)!.Value.X;
+
+    /// <summary>The toolbar's buttons, left to right as drawn.</summary>
+    private static List<Button> ToolbarButtons(DiffWindow window) =>
+        [.. window.Toolbar.GetVisualDescendants().OfType<Button>().OrderBy(button => LeftOf(button, window))];
+
+    /// <summary>Presses and releases the left button at the middle of <paramref name="control"/>, which may be in a pop-up.</summary>
+    private static void MouseClick(Control control)
+    {
+        var root = TopLevel.GetTopLevel(control)!;
+        var at = control.TranslatePoint(new Point(control.Bounds.Width / 2, control.Bounds.Height / 2), root)!.Value;
+        root.MouseMove(at);
+        root.MouseDown(at, MouseButton.Left);
+        root.MouseUp(at, MouseButton.Left);
+        Dispatcher.UIThread.RunJobs();
+    }
+
+    /// <summary>Opens the gear's menu with the mouse and clicks <paramref name="item"/> in it.</summary>
+    private static void Choose(DiffWindow window, MenuItem item)
+    {
+        MouseClick(window.SettingsButton);
+        Assert.True(window.SettingsMenu.IsOpen);
+        TopLevel.GetTopLevel(item)!.UpdateLayout();
+        MouseClick(item);
+        Assert.False(window.SettingsMenu.IsOpen);
+    }
+
+    [AvaloniaFact]
+    public void TheToolbarHasEveryButtonInOrder()
+    {
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, TwoHunksInTheSecondOfTwoFiles());
+        using (input)
+        {
+            Assert.Equal(ToolbarNames, ToolbarButtons(window).Select(AutomationProperties.GetName));
+            // The counts sit among them: the files between their arrows, the differences before the switch.
+            Assert.InRange(LeftOf(window.FilesText, window), LeftOf(window.PreviousFileButton, window), LeftOf(window.NextFileButton, window));
+            Assert.InRange(LeftOf(window.DifferencesText, window), LeftOf(window.CollapseButton, window), LeftOf(window.SideBySideButton, window));
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void EveryToolbarButtonHasANameAndATip()
+    {
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, TwoHunksInTheSecondOfTwoFiles());
+        using (input)
+        {
+            var buttons = ToolbarButtons(window);
+            Assert.All(buttons, button => Assert.False(string.IsNullOrEmpty(AutomationProperties.GetName(button))));
+            Assert.Equal(
+                [
+                    "Previous change (Shift+F7)",
+                    "Next change (F7)",
+                    "Open the working copy in your editor (F4)",
+                    "Previous file (Shift+F8)",
+                    "Next file (F8)",
+                    "Collapse unchanged",
+                    "Side by side",
+                    "Unified",
+                    "Settings",
+                ],
+                buttons.Select(button => ToolTip.GetTip(button) as string));
+            // A disabled button still says what it is.
+            Assert.False(window.JumpToSourceButton.IsEnabled);
+            Assert.All(buttons, button => Assert.True(ToolTip.GetShowOnDisabled(button)));
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void TheViewSwitchHasExactlyOneSideOn()
+    {
+        using var output = new StringWriter();
+        using var temp = new TempState();
+        var (window, input) = ShowingWithState(output, temp.Path, OneChangeIn(20, 10));
+        using (input)
+        {
+            void IsOn(bool unified)
+            {
+                Assert.Equal((!unified, unified), (window.SideBySideButton.IsChecked, window.UnifiedSwitchButton.IsChecked));
+                Assert.Equal(unified ? RowLayout.OneColumn : RowLayout.TwoColumns, window.View!.Rows.Layout);
+                Assert.Equal(unified ? DiffMode.Unified : DiffMode.SideBySide, DiffWindowState.Load(temp.Path).Mode);
+                Assert.True(window.View.IsFocused);
+            }
+
+            MouseClick(window.UnifiedSwitchButton);
+            IsOn(unified: true);
+            MouseClick(window.UnifiedSwitchButton);                // the one already on: nothing
+            IsOn(unified: true);
+            MouseClick(window.SideBySideButton);
+            IsOn(unified: false);
+            MouseClick(window.SideBySideButton);
+            IsOn(unified: false);
+
+            // A file with one side: neither can be pressed, and the choice still shows.
+            MouseClick(window.UnifiedSwitchButton);
+            input.Feed(ShowLine(seq: 8, left: string.Empty, right: "x\ny\n", hunks: [Hunk(0, 0, 1, 2, StageOnly)], leftAbsent: true));
+            Pump(() => window.Document!.LeftAbsent);
+            Assert.False(window.SideBySideButton.IsEnabled);
+            Assert.False(window.UnifiedSwitchButton.IsEnabled);
+            IsOn(unified: true);
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void TheGearMenuTogglesWrapAndChangesTheTextSize()
+    {
+        using var output = new StringWriter();
+        using var temp = new TempState();
+        var (window, input) = ShowingWithState(output, temp.Path, OneChangeIn(20, 10));
+        using (input)
+        {
+            var view = window.View!;
+            Choose(window, window.WrapItem);
+            Assert.True(window.WrapItem.IsChecked);
+            Assert.True(view.Wrap);
+            Assert.True(DiffWindowState.Load(temp.Path).Wrap);
+            Assert.True(view.IsFocused);
+            Choose(window, window.WrapItem);
+            Assert.False(window.WrapItem.IsChecked);
+            Assert.False(view.Wrap);
+
+            Choose(window, window.ResetTextSizeItem);              // already 12: nothing to tell
+            Assert.Equal(string.Empty, output.ToString());
+            Choose(window, window.LargerTextItem);
+            Assert.Equal(13, view.FontSize);
+            Choose(window, window.LargerTextItem);
+            Choose(window, window.SmallerTextItem);
+            Assert.Equal(13, view.FontSize);
+            Choose(window, window.ResetTextSizeItem);
+            Assert.Equal(12, view.FontSize);
+            Assert.True(view.IsFocused);
+            int[] sent = [13, 14, 13, 12];
+            Assert.Equal(
+                string.Concat(sent.Select(size => $"{{\"type\":\"set_font_size\",\"size\":{size}}}\n")),
+                output.ToString());
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void TheGearMenuShowsItsItemsAndKeys()
+    {
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, ShowLine());
+        using (input)
+        {
+            Press(window, PhysicalKey.F, Keys.Command);            // the find bar is open too
+            MouseClick(window.SettingsButton);
+            TopLevel.GetTopLevel(window.WrapItem)!.UpdateLayout();
+            Assert.Equal(
+                ["Wrap", "-", "Smaller text", "Larger text", "Reset text size"],
+                window.SettingsMenu.Items.Select(item => item is MenuItem { Header: string header } ? header : "-"));
+            string Key(MenuItem item) => Part<TextBlock>(item, "PART_InputGestureText") is { IsVisible: true, Text: { } text } ? text : string.Empty;
+            Assert.Equal(
+                (Keymap.CommandKeyName('-', Keymap.Current), Keymap.CommandKeyName('=', Keymap.Current), string.Empty),
+                (Key(window.SmallerTextItem), Key(window.LargerTextItem), Key(window.ResetTextSizeItem)));
+
+            // Esc is the menu's while it is open: the find bar stays, and the keys go back to the view.
+            TopLevel.GetTopLevel(window.WrapItem)!.KeyPressQwerty(PhysicalKey.Escape, RawInputModifiers.None);
+            Dispatcher.UIThread.RunJobs();
+            Assert.False(window.SettingsMenu.IsOpen);
+            Assert.True(window.FindBar.IsVisible);
+            Assert.True(window.View!.IsFocused);
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void TheGearWorksWithNoDiffOnShow()
+    {
+        using var output = new StringWriter();
+        using var input = new OpenReader([]);
+        var window = Open(input, output);
+        Choose(window, window.WrapItem);
+        Choose(window, window.LargerTextItem);
+        Assert.Equal("{\"type\":\"set_font_size\",\"size\":13}\n", output.ToString());
+
+        input.Feed(ShowLine());
+        Pump(() => window.View is not null);
+        Assert.True(window.View!.Wrap);
+        Assert.Equal(13, window.View.FontSize);
+        window.Close();
+    }
+
+    [AvaloniaFact]
+    public void CollapseIsAToggleAndIsSaved()
+    {
+        using var output = new StringWriter();
+        using var temp = new TempState();
+        var (window, input) = ShowingWithState(output, temp.Path, OneChangeIn(20, 10));
+        using (input)
+        {
+            Assert.True(window.CollapseButton.IsChecked);
+            MouseClick(window.CollapseButton);
+            Assert.False(window.CollapseButton.IsChecked);
+            Assert.Equal(20, window.View!.Rows.Rows.Count);
+            Assert.False(DiffWindowState.Load(temp.Path).CollapseUnchanged);
+            Assert.True(window.View.IsFocused);
+            MouseClick(window.CollapseButton);
+            Assert.True(window.CollapseButton.IsChecked);
+            Assert.True(window.View.Rows.Rows.Count < 20);
+            Assert.True(DiffWindowState.Load(temp.Path).CollapseUnchanged);
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void TheFileCountIsInTheAccentColour()
+    {
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, TwoHunksInTheSecondOfTwoFiles());
+        using (input)
+        {
+            Assert.Same(DiffPalette.AccentText, window.FilesText.Foreground);
+            Assert.Same(DiffPalette.Text, window.DifferencesText.Foreground);
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void TheIconsReadInEveryState()
+    {
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, TwoHunksInTheSecondOfTwoFiles());
+        using (input)
+        {
+            foreach (var button in ToolbarButtons(window))
+            {
+                var icon = button.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Path>().Single();
+                Assert.Equal(new Size(16, 16), icon.Bounds.Size);
+                var presenter = Part<ContentPresenter>(button, "PART_ContentPresenter");
+                void Reads(string state)
+                {
+                    var fill = ColourOf(presenter.Background);
+                    var behind = fill.A == 0 ? ColourOf(DiffPalette.EditorBackground) : fill;
+                    var ratio = Contrast(ColourOf(icon.Stroke), behind);
+                    Assert.True(ratio >= 3, $"{AutomationProperties.GetName(button)} {state}: contrast {ratio:F2} of {icon.Stroke} on {behind}");
+                }
+
+                button.IsEnabled = true;
+                foreach (var isOn in button is ToggleButton ? new[] { false, true } : [false])
+                {
+                    SetState(button, ":checked", isOn);
+                    Reads($"on {isOn}");
+                    Assert.Equal(isOn, ColourOf(presenter.Background).A != 0);   // no fill at rest
+                    foreach (var state in new[] { ":pointerover", ":pressed" })
+                    {
+                        SetState(button, state, true);
+                        Reads($"on {isOn} {state}");
+                        Assert.NotEqual(0, ColourOf(presenter.Background).A);
+                        SetState(button, state, false);
+                    }
+                    button.IsEnabled = false;
+                    button.UpdateLayout();
+                    Reads($"on {isOn} disabled");
+                    Assert.Equal(isOn, ColourOf(presenter.Background).A != 0);   // a disabled choice still shows
+                    button.IsEnabled = true;
+                }
+            }
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void ANarrowToolbarDropsTheDifferenceCountFirst()
+    {
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, TwoHunksInTheSecondOfTwoFiles());
+        using (input)
+        {
+            bool CountShows()
+            {
+                var room = window.DifferencesText.GetVisualParent<Control>()!;
+                return new Rect(room.Bounds.Size).Contains(window.DifferencesText.Bounds);
+            }
+            double RightMargin() => window.ClientSize.Width - LeftOf(window.SettingsButton, window) - window.SettingsButton.Bounds.Width;
+
+            Assert.True(CountShows());
+            var margin = RightMargin();
+
+            window.Width = window.MinWidth;
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            Assert.Equal(400, window.ClientSize.Width);
+            Assert.False(CountShows());                            // gone whole: part of a number would be a wrong one
+            Assert.Equal(margin, RightMargin(), 3);
+            var buttons = ToolbarButtons(window);
+            Assert.Equal(ToolbarNames, buttons.Select(AutomationProperties.GetName));
+            foreach (var (one, next) in buttons.Zip(buttons.Skip(1)))
+            {
+                Assert.True(LeftOf(one, window) + one.Bounds.Width <= LeftOf(next, window), AutomationProperties.GetName(next));
+            }
+            window.Close();
+        }
+    }
+
     [AvaloniaFact]
     public void NoDifferenceCountWhileANoteShows()
     {
@@ -445,6 +761,13 @@ public sealed class DiffWindowTests : IDisposable
             Assert.Equal("{\"type\":\"pick_file\",\"seq\":3,\"path\":\"a.txt\"}\n", output.ToString());
             window.Close();
         }
+    }
+
+    [Fact]
+    public void CommandKeysAreNamedAsThePlatformWritesThem()
+    {
+        Assert.Equal("Ctrl+=", Keymap.CommandKeyName('=', KeyStyle.Standard));
+        Assert.Equal("Cmd+-", Keymap.CommandKeyName('-', KeyStyle.Mac));
     }
 
     [Fact]
@@ -672,7 +995,7 @@ public sealed class DiffWindowTests : IDisposable
             PassSearchDelay(clock);
 
             // Unified shows the equal line once: its match counts once. The current match, the old line's, stays current.
-            window.UnifiedButton.IsChecked = true;
+            window.UnifiedSwitchButton.IsChecked = true;
             Assert.Equal("2 of 4", window.FindBar.CountText.Text);
             Press(window, PhysicalKey.F3, RawInputModifiers.Shift);
             Assert.Equal("1 of 4", window.FindBar.CountText.Text);
@@ -1125,14 +1448,14 @@ public sealed class DiffWindowTests : IDisposable
             // One column, two long branches: both give way, neither revision does.
             input.Feed(ShowLine(seq: 8, path: folder + "/Deep.cs", leftBranch: branch, rightBranch: "other/" + branch));
             Pump(() => window.RightHeader.Text.StartsWith("other/", StringComparison.Ordinal));
-            window.UnifiedButton.IsChecked = true;
+            window.UnifiedSwitchButton.IsChecked = true;
             window.UpdateLayout();
             var one = Drawn(window.LeftHeader).ConvertAll(part => part.Text);
             Assert.Equal(8, one.Count);
             Assert.StartsWith("feature/", one[0], StringComparison.Ordinal);
             Assert.StartsWith("other/", one[4], StringComparison.Ordinal);
             Assert.Equal((" · ", "Index", " → ", " · ", "Working tree", "…/Deep.cs"), (one[1], one[2], one[3], one[5], one[6], one[7]));
-            window.UnifiedButton.IsChecked = false;
+            window.SideBySideButton.IsChecked = true;
 
             // A branch that is short stays whole while the folder can give way.
             input.Feed(ShowLine(seq: 9, path: folder + "/Deep.cs", leftBranch: "main", rightBranch: "main"));
@@ -1182,7 +1505,7 @@ public sealed class DiffWindowTests : IDisposable
                 Assert.True(window.LeftHeader.Lock.IsPointerOver);
 
                 // One header for both sides: the newer side is the one a reader might expect to edit.
-                window.UnifiedButton.IsChecked = true;
+                window.UnifiedSwitchButton.IsChecked = true;
                 Assert.Equal(rightTip, ToolTip.GetTip(window.LeftHeader.Lock));
                 window.Close();
             }
@@ -1203,7 +1526,7 @@ public sealed class DiffWindowTests : IDisposable
             var (window, input) = Showing(output, null, ShowLine(leftLabel: "e810867^", rightLabel: "e810867", leftBranch: leftBranch, rightBranch: rightBranch));
             using (input)
             {
-                window.UnifiedButton.IsChecked = true;
+                window.UnifiedSwitchButton.IsChecked = true;
                 window.UpdateLayout();
                 Assert.Equal(text, window.LeftHeader.Text);
                 Assert.Equal(
@@ -1259,7 +1582,7 @@ public sealed class DiffWindowTests : IDisposable
             input.Feed(ShowLine(seq: 8, leftBranch: "main", rightBranch: "main"));
             Pump(() => window.RightHeader.Text == "main · Working tree  src/file.txt");
             Assert.Equal("main · Working tree  src/file.txt", ToolTip.GetTip(window.RightHeader));
-            window.UnifiedButton.IsChecked = true;
+            window.UnifiedSwitchButton.IsChecked = true;
             Assert.Equal("main · Index → Working tree  src/file.txt", ToolTip.GetTip(window.LeftHeader));
             window.Close();
         }
@@ -1310,7 +1633,7 @@ public sealed class DiffWindowTests : IDisposable
             Assert.Equal("src/new.txt", Drawn(window.RightHeader)[^1].Text);
 
             // Unified: one header with both names.
-            window.UnifiedButton.IsChecked = true;
+            window.UnifiedSwitchButton.IsChecked = true;
             Assert.Equal("main · Index → Working tree  lib/old.txt → src/new.txt", window.LeftHeader.Text);
             Assert.Equal("lib/old.txt → src/new.txt", Drawn(window.LeftHeader)[^1].Text);
             Assert.False(window.RightHeader.IsVisible);
@@ -1524,13 +1847,13 @@ public sealed class DiffWindowTests : IDisposable
         using (input)
         {
             var view = window.View!;
-            Assert.False(window.UnifiedButton.IsChecked);
+            Assert.False(window.UnifiedSwitchButton.IsChecked);
             Assert.True(window.CollapseButton.IsChecked);
-            Assert.True(window.UnifiedButton.IsEnabled);
+            Assert.True(window.UnifiedSwitchButton.IsEnabled);
             view.GoToRow(view.Rows.RowOfNewLine(11));
             Assert.Equal(6, view.CurrentRow);
 
-            window.UnifiedButton.IsChecked = true;
+            window.UnifiedSwitchButton.IsChecked = true;
 
             Assert.Equal(RowLayout.OneColumn, view.Rows.Layout);
             Assert.Equal(7, view.CurrentRow);                                  // one row lower: the change takes two
@@ -1542,7 +1865,7 @@ public sealed class DiffWindowTests : IDisposable
             // The changed line: its new side in unified, the paired row side by side.
             view.GoToRow(view.Rows.RowOfNewLine(9));
             Assert.Equal(RowKind.Added, ((DiffRow.Line)view.Rows.Rows[view.CurrentRow]).Kind);
-            window.UnifiedButton.IsChecked = false;
+            window.SideBySideButton.IsChecked = true;
 
             Assert.Equal(RowLayout.TwoColumns, view.Rows.Layout);
             Assert.Equal(4, view.CurrentRow);
@@ -1560,7 +1883,7 @@ public sealed class DiffWindowTests : IDisposable
     }
 
     [AvaloniaFact]
-    public void TheWrapToggleAppliesAndIsSaved()
+    public void TheWrapItemAppliesAndIsSaved()
     {
         using var output = new StringWriter();
         using var temp = new TempState();
@@ -1568,18 +1891,18 @@ public sealed class DiffWindowTests : IDisposable
         using (input)
         {
             var view = window.View!;
-            Assert.False(window.WrapButton.IsChecked);                    // off by default
+            Assert.False(window.WrapItem.IsChecked);                    // off by default
             Assert.False(view.Wrap);
             view.GoToRow(view.Rows.RowOfNewLine(11));
             var current = view.CurrentRow;
 
-            window.WrapButton.IsChecked = true;
+            window.WrapItem.IsChecked = true;
 
             Assert.True(view.Wrap);
             Assert.Equal(current, view.CurrentRow);
             Assert.True(DiffWindowState.Load(temp.Path).Wrap);
 
-            window.WrapButton.IsChecked = false;
+            window.WrapItem.IsChecked = false;
             Assert.False(view.Wrap);
             Assert.False(DiffWindowState.Load(temp.Path).Wrap);
             window.Close();
@@ -1602,8 +1925,8 @@ public sealed class DiffWindowTests : IDisposable
                 Assert.Equal(RowLayout.OneColumn, window.View!.Rows.Layout);
                 Assert.Equal(header, window.LeftHeader.Text);
                 Assert.False(window.RightHeader.IsVisible);
-                Assert.False(window.UnifiedButton.IsEnabled);
-                Assert.False(window.UnifiedButton.IsChecked);             // shown as it would be for a file with two sides
+                Assert.False(window.UnifiedSwitchButton.IsEnabled);
+                Assert.False(window.UnifiedSwitchButton.IsChecked);             // shown as it would be for a file with two sides
                 Assert.True(window.CollapseButton.IsEnabled);
 
                 // The header spans the view.
@@ -1622,9 +1945,9 @@ public sealed class DiffWindowTests : IDisposable
         using (var nothing = new OpenReader([]))
         {
             var window = Open(nothing, output);
-            Assert.False(window.UnifiedButton.IsEnabled);
+            Assert.False(window.UnifiedSwitchButton.IsEnabled);
             Assert.False(window.CollapseButton.IsEnabled);
-            Assert.False(window.WrapButton.IsEnabled);
+            Assert.True(window.WrapItem.IsEnabled);                   // the window's own choice, diff or not
             window.Close();
         }
 
@@ -1632,9 +1955,9 @@ public sealed class DiffWindowTests : IDisposable
         using (input)
         {
             Pump(() => shown.PlaceholderText.IsVisible);
-            Assert.False(shown.UnifiedButton.IsEnabled);
+            Assert.False(shown.UnifiedSwitchButton.IsEnabled);
             Assert.False(shown.CollapseButton.IsEnabled);
-            Assert.False(shown.WrapButton.IsEnabled);
+            Assert.True(shown.WrapItem.IsEnabled);
             shown.Close();
         }
     }
@@ -1741,7 +2064,8 @@ public sealed class DiffWindowTests : IDisposable
         var (window, input) = Showing(output, null, new FakeTimeProvider(), ShowLine(path: "a.txt", files: ["a.txt", "b.txt"]));
         using (input)
         {
-            window.UnifiedButton.IsChecked = window.CollapseButton.IsChecked = window.WrapButton.IsChecked = true;
+            window.UnifiedSwitchButton.IsChecked = window.CollapseButton.IsChecked = true;
+            window.WrapItem.IsChecked = true;
             Press(window, PhysicalKey.F, Keys.Command);
             Assert.True(window.FindBar.Box.IsFocused);
             window.FindBar.MatchCaseBox.IsChecked = true;
@@ -1755,7 +2079,7 @@ public sealed class DiffWindowTests : IDisposable
             Assert.Empty(red);
 
             // The checked toggles, in each state the pointer gives them, take the palette's blues, readable under their text.
-            foreach (var toggle in new[] { window.UnifiedButton, window.CollapseButton, window.WrapButton })
+            foreach (var toggle in new[] { window.UnifiedSwitchButton, window.CollapseButton })
             {
                 var presenter = Part<ContentPresenter>(toggle, "PART_ContentPresenter");
                 foreach (var (state, colour) in new[] { ((string?)null, DiffPalette.Accent), (":pointerover", DiffPalette.AccentHover), (":pressed", DiffPalette.AccentPressed) })
@@ -1766,13 +2090,34 @@ public sealed class DiffWindowTests : IDisposable
                     }
                     Assert.Equal(ColourOf(colour), ColourOf(presenter.Background));
                     var ratio = Contrast(ColourOf(presenter.Foreground), ColourOf(presenter.Background));
-                    Assert.True(ratio >= 4.5, $"{toggle.Content} {state ?? "checked"}: contrast {ratio:F2}");
+                    Assert.True(ratio >= 4.5, $"{AutomationProperties.GetName(toggle)} {state ?? "checked"}: contrast {ratio:F2}");
                     if (state is not null)
                     {
                         SetState(toggle, state, false);
                     }
                 }
             }
+
+            // The gear's menu opens in a pop-up of its own, its wrap item ticked: still not the accent.
+            MouseClick(window.SettingsButton);
+            var popup = TopLevel.GetTopLevel(window.WrapItem)!;
+            popup.UpdateLayout();
+            Assert.True(window.WrapItem.IsChecked);
+            Assert.DoesNotContain(AppAccent.ThemeKeys(), key => window.WrapItem.TryFindResource(key, window.ActualThemeVariant, out var value) && IsRed(value));
+            var menu = window.WrapItem.FindAncestorOfType<MenuFlyoutPresenter>()!;
+            foreach (var state in new[] { ":selected", ":pointerover", ":pressed" })
+            {
+                SetState(window.WrapItem, state, true);
+                foreach (var part in menu.GetVisualDescendants())
+                {
+                    Assert.False(IsRed(part.GetValue(TextElement.ForegroundProperty)), $"{state} {part}");
+                    Assert.False(part is Border { Background: var fill } && IsRed(fill), $"{state} {part}");
+                    Assert.False(part is ContentPresenter { Background: var back } && IsRed(back), $"{state} {part}");
+                }
+                SetState(window.WrapItem, state, false);
+            }
+            window.SettingsMenu.Hide();
+            Press(window, PhysicalKey.F, Keys.Command);
 
             // The find box's focus border and the case box's checked fill.
             Assert.Equal(ColourOf(DiffPalette.FocusBorder), ColourOf(Part<Border>(window.FindBar.Box, "PART_BorderElement").BorderBrush));
@@ -1931,11 +2276,11 @@ public sealed class DiffWindowTests : IDisposable
             // The saved choices apply on open; a toggle saves at once.
             var view = window.View!;
             Assert.Equal(RowLayout.OneColumn, view.Rows.Layout);
-            Assert.True(window.UnifiedButton.IsChecked);
+            Assert.True(window.UnifiedSwitchButton.IsChecked);
             Assert.False(window.CollapseButton.IsChecked);
-            Assert.True(window.WrapButton.IsChecked);
+            Assert.True(window.WrapItem.IsChecked);
             Assert.True(view.Wrap);
-            window.UnifiedButton.IsChecked = false;
+            window.SideBySideButton.IsChecked = true;
             Assert.Equal(DiffMode.SideBySide, DiffWindowState.Load(statePath).Mode);
             window.Width = 1100;
             window.Height = 750;

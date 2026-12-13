@@ -1,3 +1,4 @@
+using Avalonia.Controls;
 using Avalonia.Media;
 using Resolve.App.Editor;
 
@@ -127,6 +128,23 @@ public sealed partial class DiffWindow
         ("SystemAccentColorLight2", DiffPalette.FocusBorder),
         ("SystemAccentColorLight3", DiffPalette.AccentText),
     ];
+
+    /// <summary>
+    /// The gear's menu in the palette: its surface and border, and its items at rest, under the pointer and pressed. The
+    /// menu opens in a pop-up of its own, which still finds the resources of the button it opens from.
+    /// </summary>
+    private static void LayPaletteOverMenu(IResourceDictionary resources)
+    {
+        resources["MenuFlyoutPresenterBackground"] = DiffPalette.Gutter;
+        resources["MenuFlyoutPresenterBorderBrush"] = DiffPalette.Separator;
+        foreach (var state in new[] { string.Empty, "PointerOver", "Pressed" })
+        {
+            resources["MenuFlyoutItemForeground" + state] = DiffPalette.Text;
+            resources["MenuFlyoutItemKeyboardAcceleratorTextForeground" + state] = DiffPalette.DimText;
+        }
+        resources["MenuFlyoutItemBackgroundPointerOver"] = DiffPalette.Hover;
+        resources["MenuFlyoutItemBackgroundPressed"] = DiffPalette.Pressed;
+    }
 
     /// <summary>Lays the palette over the theme's accent in this window's resources.</summary>
     private void LayPaletteOverAccent()
