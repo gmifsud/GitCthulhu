@@ -222,24 +222,37 @@ pub(super) fn field_style(
 /// A tick box: the accent with a dark tick when on, a quiet field when off.
 pub(super) fn tick_style(tokens: DesignTokens) -> impl Fn(&Theme, checkbox::Status) -> checkbox::Style {
     move |_theme, status| {
-        let (on, hovered) = match status {
-            checkbox::Status::Active { is_checked } | checkbox::Status::Disabled { is_checked } => (is_checked, false),
-            checkbox::Status::Hovered { is_checked } => (is_checked, true),
-        };
-        let edge = if on {
-            tokens.accent_primary
-        } else if hovered {
-            tokens.text_muted
-        } else {
-            tokens.chip_border
+        // Its fill, its edge, and its words' ink when not the ink of where they are.
+        let (fill, edge, ink) = match status {
+            checkbox::Status::Active { is_checked: true } | checkbox::Status::Hovered { is_checked: true } => {
+                (tokens.accent_primary, tokens.accent_primary, None)
+            }
+            checkbox::Status::Active { is_checked: false } => (tokens.bg_app, tokens.chip_border, None),
+            checkbox::Status::Hovered { is_checked: false } => (tokens.bg_app, tokens.text_muted, None),
+            checkbox::Status::Disabled { is_checked: true } => (tokens.chip_border, tokens.chip_border, Some(tokens.text_muted)),
+            checkbox::Status::Disabled { is_checked: false } => (tokens.bg_app, tokens.chip_border, Some(tokens.text_muted)),
         };
         checkbox::Style {
-            background: Background::Color(if on { tokens.accent_primary } else { tokens.bg_app }),
+            background: Background::Color(fill),
             icon_color: Color::BLACK,
             border: Border { color: edge, width: 1.0, radius: tokens.radius.row.into() },
-            text_color: Some(tokens.text_secondary),
+            text_color: ink,
         }
     }
+}
+
+/// A tick box with its words beside it.
+pub(super) fn tick_box<'a>(
+    label: impl Into<String>,
+    on: bool,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> checkbox::Checkbox<'a, Message> {
+    checkbox(label, on)
+        .size(reading.size + 1.0)
+        .text_size(reading.size)
+        .font(reading.font)
+        .style(tick_style(tokens))
 }
 
 /// A slider: an accent rail up to a round accent handle, and a quiet one after it.
@@ -645,5 +658,22 @@ mod tests {
         assert_eq!(hovered.background, Some(Background::Color(tokens.bg_raised)));
         let resting = section_header_style(tokens, Status::Active);
         assert_eq!(resting.background, None, "at rest the band shows through");
+    }
+}
+
+#[cfg(test)]
+mod tick_tests {
+    use super::*;
+
+    #[test]
+    fn a_tick_box_is_the_accent_only_while_it_is_on_and_can_be_used() {
+        let tokens = DesignTokens::deep_focus();
+        let style = |status| tick_style(tokens)(&Theme::Dark, status);
+        let fill = |status| style(status).background;
+        assert_eq!(fill(checkbox::Status::Active { is_checked: true }), Background::Color(tokens.accent_primary));
+        assert_eq!(fill(checkbox::Status::Active { is_checked: false }), Background::Color(tokens.bg_app));
+        assert_ne!(fill(checkbox::Status::Disabled { is_checked: true }), Background::Color(tokens.accent_primary));
+        assert_eq!(style(checkbox::Status::Disabled { is_checked: false }).text_color, Some(tokens.text_muted));
+        assert_eq!(style(checkbox::Status::Active { is_checked: true }).text_color, None, "the words keep their place's ink");
     }
 }

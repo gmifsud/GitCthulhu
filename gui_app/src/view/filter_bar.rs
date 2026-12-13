@@ -7,7 +7,7 @@ use crate::theme::DesignTokens;
 use iced::widget::{container, pick_list, row, text, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Theme};
 
-use super::chrome::{embedded_field_style, glyph, hairline, icon_button, one_line, Reading};
+use super::chrome::{embedded_field_style, glyph, hairline, icon_button, one_line, pick_menu_style, pick_style, Reading};
 use crate::icons::Icon;
 
 const SEARCH_PLACEHOLDER: &str = "Text or hash";
@@ -76,12 +76,11 @@ fn picker<'a>(
                 .text_size(reading.size)
                 .width(Length::Fixed(PICK_WIDTH))
                 .padding([2, 6])
-                .style(move |_theme: &Theme, _status| pick_list::Style {
+                .menu_style(pick_menu_style(tokens))
+                .style(move |theme: &Theme, status| pick_list::Style {
                     text_color: if active { tokens.accent_primary } else { tokens.text_primary },
-                    placeholder_color: tokens.text_muted,
-                    handle_color: tokens.text_secondary,
                     background: Background::Color(Color::TRANSPARENT),
-                    border: Border { color: tokens.chip_border, width: 1.0, radius: tokens.radius.control.into() },
+                    ..pick_style(tokens)(theme, status)
                 }),
         )
         .clip(true),

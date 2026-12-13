@@ -1,9 +1,9 @@
 use crate::app::{BranchPrompt, Message};
 use crate::theme::DesignTokens;
-use iced::widget::{checkbox, column, container, row, text, text_input};
+use iced::widget::{column, container, row, text, text_input};
 use iced::{Alignment, Background, Border, Element, Length, Shadow, Theme};
 
-use super::chrome::{accent_button, command_button, field_style, Reading};
+use super::chrome::{accent_button, command_button, field_style, tick_box, Reading};
 
 pub(super) fn branch_prompt<'a>(
     prompt: &'a BranchPrompt,
@@ -83,20 +83,13 @@ pub(super) fn branch_prompt<'a>(
     }
     if let BranchPrompt::Create { checkout, publish, .. } = prompt {
         card = card.push(
-            checkbox("Checkout branch", *checkout)
-                .on_toggle(Message::BranchCheckoutToggled)
-                .size(reading.size)
-                .text_size(reading.size)
-                .font(reading.font),
+            tick_box("Checkout branch", *checkout, tokens, reading).on_toggle(Message::BranchCheckoutToggled),
         );
         // Publishing pushes HEAD, which is the new branch only once it is checked out.
         if let (Some(remote), true) = (publish_remote, *checkout) {
             card = card.push(
-                checkbox(format!("Publish to {remote}"), *publish)
-                    .on_toggle(Message::BranchPublishToggled)
-                    .size(reading.size)
-                    .text_size(reading.size)
-                    .font(reading.font),
+                tick_box(format!("Publish to {remote}"), *publish, tokens, reading)
+                    .on_toggle(Message::BranchPublishToggled),
             );
         }
     }

@@ -11,12 +11,12 @@ use iced::widget::button::Status;
 use iced::widget::text::Wrapping;
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::{
-    button, checkbox, column, container, horizontal_space, row, scrollable, text, text_input,
+    button, column, container, horizontal_space, row, scrollable, text, text_input,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Theme};
 
 use super::chrome::{
-    accent_button, command_button, field_style, glyph, hairline, icon_button, pane_title, Reading,
+    accent_button, command_button, field_style, glyph, hairline, icon_button, pane_title, tick_box, Reading,
 };
 
 #[allow(dead_code)]
@@ -373,10 +373,7 @@ fn create_card<'a>(
         None => "Create this branch at HEAD".to_string(),
     };
     card = card.push(
-        checkbox(create_label, create_branch)
-            .on_toggle(Message::WorktreeCreateBranchToggled)
-            .text_size(reading.size)
-            .font(reading.font),
+        tick_box(create_label, create_branch, tokens, reading).on_toggle(Message::WorktreeCreateBranchToggled),
     );
     if let Some(tip) = start_point {
         card = card.push(body_text(
@@ -424,10 +421,8 @@ fn remove_card<'a>(
             tokens,
             reading,
         ),
-        checkbox("Force remove (discards uncommitted changes)", force)
-            .on_toggle(Message::WorktreeForceToggled)
-            .text_size(reading.size)
-            .font(reading.font),
+        tick_box("Force remove (discards uncommitted changes)", force, tokens, reading)
+            .on_toggle(Message::WorktreeForceToggled),
         row![
             accent_button(
                 "Remove",

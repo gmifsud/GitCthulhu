@@ -1,10 +1,10 @@
 use crate::app::{HistoryPrompt, Message, StashPrompt, STASH_MESSAGE_ID};
 use crate::theme::DesignTokens;
 use core_domain::ResetMode;
-use iced::widget::{checkbox, column, container, pick_list, row, text, text_input};
+use iced::widget::{column, container, pick_list, row, text, text_input};
 use iced::{Alignment, Background, Border, Element, Length, Shadow, Theme};
 
-use super::chrome::{accent_button, command_button, field_style, Reading};
+use super::chrome::{accent_button, command_button, field_style, pick_menu_style, pick_style, tick_box, Reading};
 
 pub(super) fn confirm_discard<'a>(
     paths: &[String],
@@ -432,17 +432,9 @@ fn merge_dialog<'a>(
             .text_size(reading.size)
             .padding([6, 8])
             .width(Length::Fill)
-            .style(move |_theme: &Theme, _status| pick_list::Style {
-                text_color: tokens.text_primary,
-                placeholder_color: tokens.text_muted,
-                handle_color: tokens.text_secondary,
-                background: Background::Color(tokens.bg_app),
-                border: Border { color: tokens.chip_border, width: 1.0, radius: tokens.radius.control.into() },
-            }),
-        checkbox("Always create a merge commit (--no-ff)", no_ff)
-            .on_toggle(Message::MergeNoFfToggled)
-            .font(reading.font)
-            .text_size(reading.size),
+            .style(pick_style(tokens))
+            .menu_style(pick_menu_style(tokens)),
+        tick_box("Always create a merge commit (--no-ff)", no_ff, tokens, reading).on_toggle(Message::MergeNoFfToggled),
         previewed,
         note(
             "This preview changes nothing. If files conflict, the merge stays open: use Resolve next conflict, then Commit merge or Abort, from the bar at the top.",
@@ -493,10 +485,8 @@ pub(super) fn stash_dialog<'a>(prompt: &StashPrompt, tokens: DesignTokens, readi
     ];
     if prompt.paths.is_empty() {
         card = card.push(
-            checkbox("Include untracked files", prompt.include_untracked)
-                .on_toggle(Message::StashUntrackedToggled)
-                .font(reading.font)
-                .text_size(reading.size),
+            tick_box("Include untracked files", prompt.include_untracked, tokens, reading)
+                .on_toggle(Message::StashUntrackedToggled),
         );
     }
     card = card.push(

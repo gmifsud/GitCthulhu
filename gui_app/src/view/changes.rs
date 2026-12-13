@@ -14,11 +14,11 @@ use crate::selection::Selection;
 use crate::theme::DesignTokens;
 use core_domain::FileDisposition;
 use iced::widget::button::Status;
-use iced::widget::{button, checkbox, column, container, horizontal_space, mouse_area, row, scrollable, text, text_editor, text_input, Space};
+use iced::widget::{button, column, container, horizontal_space, mouse_area, row, scrollable, text, text_editor, text_input, Space};
 use iced::{Alignment, Background, Border, Color, Element, Length, Shadow};
 
 use super::chrome::{
-    editor_style, field_style, glyph, hairline, icon_button, kind_badge, labelled_button, one_line, one_line_height, Reading,
+    editor_style, field_style, glyph, hairline, icon_button, kind_badge, labelled_button, one_line, one_line_height, tick_box, Reading,
 };
 use super::history::hover_tip_at;
 use super::commands::can_commit;
@@ -201,12 +201,9 @@ fn commit_box<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> El
             reading,
         ),
         // Nothing to amend before the first commit.
-        checkbox("Amend", session.amending.is_some())
-            .on_toggle_maybe(
-                (session.seen_head().is_some() && !session.state.loading).then_some(|_| Message::ToggleAmend),
-            )
-            .font(reading.font)
-            .text_size(reading.size),
+        tick_box("Amend", session.amending.is_some(), tokens, reading).on_toggle_maybe(
+            (session.seen_head().is_some() && !session.state.loading).then_some(|_| Message::ToggleAmend),
+        ),
         labelled_button(
             Icon::Check,
             if session.amending.is_some() { "Amend" } else { "Commit" }.to_string(),
