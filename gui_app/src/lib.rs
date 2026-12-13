@@ -21,7 +21,6 @@ mod diff_window;
 mod diff_view;
 mod jobs;
 mod layout;
-mod links;
 mod log_filter;
 mod opening;
 mod palette;

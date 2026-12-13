@@ -1,0 +1,319 @@
+//! A repository's links are shown as git stores them, their target's text, and never followed
+//! out of the working tree: not by the diff window, the Diff pane, Compare or the line counts.
+
+use super::*;
+use std::path::Path;
+
+const SECRET: &str = "secret\n";
+
+/// A repository in a folder of its own, with `secret.txt` beside it, outside the working tree.
+struct Linked {
+    folder: tempfile::TempDir,
+}
+
+impl Linked {
+    /// `a.txt` (two lines), `same.txt` and `dir/b.txt`, all committed.
+    fn new() -> Self {
+        let folder = tempfile::tempdir().expect("a folder");
+        std::fs::write(folder.path().join("secret.txt"), SECRET).expect("a file");
+        std::fs::write(folder.path().join("b.txt"), SECRET).expect("a file");
+        let linked = Self { folder };
+        let root = linked.root();
+        gix::init(&root).expect("init repository");
+        for (key, value) in
+            [("core.autocrlf", "false"), ("core.symlinks", "true"), ("user.name", "a"), ("user.email", "a@example.com")]
+        {
+            git_in(&root, &["config", key, value]);
+        }
+        std::fs::create_dir(root.join("dir")).expect("a folder");
+        for (name, text) in [("a.txt", "one\ntwo\n"), ("same.txt", "same\n"), ("dir/b.txt", "b\n")] {
+            std::fs::write(root.join(name), text).expect("a file");
+        }
+        git_in(&root, &["add", "-A"]);
+        linked.commit();
+        linked
+    }
+
+    fn root(&self) -> std::path::PathBuf {
+        self.folder.path().join("repo")
+    }
+
+    fn at(&self, name: &str) -> std::path::PathBuf {
+        self.root().join(name)
+    }
+
+    fn commit(&self) {
+        git_in(&self.root(), &["-c", "commit.gpgsign=false", "commit", "-qm", "c"]);
+    }
+
+    fn adapter(&self) -> GitoxideAdapter {
+        GitoxideAdapter::new(self.root().to_str().expect("utf-8 temp path"))
+    }
+
+    /// `name` replaced by a file link to `target`; `false` where this user may not make one.
+    fn link(&self, name: &str, target: &str) -> bool {
+        let _ = std::fs::remove_file(self.at(name));
+        symlink(&self.at(name), target, false)
+    }
+
+    fn texts(&self, path: &str, place: FileDisposition) -> (Option<String>, Option<String>) {
+        sides_of(self.adapter().diff_texts(&file_source(path, place)).expect("texts"))
+    }
+}
+
+/// A link at `link` with `target` as its text; `false`, said in the output, where this user may
+/// not make one. Nothing looks at the target.
+pub(crate) fn symlink(link: &Path, target: &str, folder: bool) -> bool {
+    #[cfg(windows)]
+    let made = {
+        let target = if target.starts_with("//") { target.to_string() } else { target.replace('/', "\\") };
+        if folder {
+            std::os::windows::fs::symlink_dir(target, link)
+        } else {
+            std::os::windows::fs::symlink_file(target, link)
+        }
+    };
+    #[cfg(unix)]
+    let made = {
+        let _ = folder;
+        std::os::unix::fs::symlink(target, link)
+    };
+    if let Err(error) = &made {
+        eprintln!("SKIPPED: this user cannot make links ({error})");
+    }
+    made.is_ok()
+}
+
+/// A folder link at `link` to `target`: a junction on Windows, which needs no rights.
+pub(crate) fn junction(link: &Path, target: &Path) {
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .expect("mklink runs");
+        assert!(made.success());
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).expect("a link");
+}
+
+/// The lines a patch adds.
+fn added(patch: &Patch) -> Vec<&str> {
+    let lines = patch.hunks.iter().flat_map(|hunk| &hunk.lines);
+    lines.filter(|line| line.kind == core_domain::DiffLineKind::Added).map(|line| line.text.as_str()).collect()
+}
+
+fn says_secret(patch: &Patch) -> bool {
+    patch.hunks.iter().flat_map(|hunk| &hunk.lines).any(|line| line.text.contains("secret") && !line.text.contains("secret.txt"))
+}
+
+#[test]
+fn a_file_replaced_by_a_link_out_shows_the_links_text() {
+    let repo = Linked::new();
+    if !repo.link("a.txt", "../secret.txt") {
+        return;
+    }
+    assert_eq!(std::fs::read_to_string(repo.at("a.txt")).expect("the link works"), SECRET);
+
+    let wanted = (Some("one\ntwo\n".to_string()), Some("../secret.txt".to_string()));
+    assert_eq!(repo.texts("a.txt", FileDisposition::Unstaged), wanted);
+
+    // The Diff pane's hunks, git's own, turn the same left text into the same right one.
+    let patch = repo.adapter().file_patch("a.txt", FileDisposition::Unstaged).expect("patch");
+    let texts = repo.adapter().diff_texts(&file_source("a.txt", FileDisposition::Unstaged)).expect("texts");
+    assert_texts_fit_patch(texts, &patch);
+}
+
+#[test]
+fn an_untracked_link_out_shows_its_text_everywhere() {
+    let repo = Linked::new();
+    if !repo.link("new.txt", "../secret.txt") {
+        return;
+    }
+    assert_eq!(repo.texts("new.txt", FileDisposition::Untracked), (None, Some("../secret.txt".to_string())));
+    let patch = repo.adapter().file_patch("new.txt", FileDisposition::Untracked).expect("patch");
+    assert_eq!(added(&patch), ["../secret.txt"]);
+}
+
+#[test]
+fn compare_shows_a_links_text() {
+    let repo = Linked::new();
+    if !repo.link("a.txt", "../secret.txt") {
+        return;
+    }
+    let patch = repo.adapter().compare_file("a.txt", "HEAD", None).expect("compare");
+    assert_eq!(added(&patch), ["../secret.txt"]);
+}
+
+#[test]
+fn an_empty_or_binary_file_replaced_by_a_link_still_has_one_patch() {
+    let repo = Linked::new();
+    std::fs::write(repo.at("empty.txt"), "").expect("a file");
+    std::fs::write(repo.at("bin.dat"), b"ab\0cd").expect("a file");
+    git_in(&repo.root(), &["add", "-A"]);
+    repo.commit();
+    if !repo.link("empty.txt", "a.txt") {
+        return;
+    }
+    assert!(repo.link("bin.dat", "a.txt"));
+    let adapter = repo.adapter();
+    let patch = adapter.file_patch("empty.txt", FileDisposition::Unstaged).expect("patch");
+    assert_texts_fit_patch(adapter.diff_texts(&file_source("empty.txt", FileDisposition::Unstaged)).unwrap(), &patch);
+    assert_eq!(added(&patch), ["a.txt"]);
+    let patch = adapter.file_patch("bin.dat", FileDisposition::Unstaged).expect("patch");
+    assert!(patch.binary && patch.hunks.is_empty(), "{patch:?}");
+    assert_eq!(adapter.diff_texts(&file_source("bin.dat", FileDisposition::Unstaged)), Ok(core_domain::DiffTexts::Binary));
+}
+
+/// git's text for each link, whatever form its target takes, so its hunks fit ours.
+#[test]
+fn a_links_text_is_the_one_git_stores() {
+    let repo = Linked::new();
+    let secret = repo.folder.path().join("secret.txt").to_string_lossy().into_owned();
+    let mut targets = vec!["same.txt", "dir/b.txt", "nowhere.txt", secret.as_str()];
+    if cfg!(windows) {
+        targets.extend([
+            r"\\localhost\no-such-share\x.txt",
+            r"\\?\UNC\localhost\no-such-share\x.txt",
+            r"\Windows\win.ini",
+            r"Q:\x.txt",
+        ]);
+    } else {
+        targets.extend(["/no-such-folder/x.txt", r"back\slash"]);
+    }
+    for target in targets {
+        if !repo.link("a.txt", target) {
+            return;
+        }
+        let adapter = repo.adapter();
+        let texts = adapter.diff_texts(&file_source("a.txt", FileDisposition::Unstaged)).expect("texts");
+        let patch = adapter.file_patch("a.txt", FileDisposition::Unstaged).expect("patch");
+        assert_eq!(added(&patch).len(), 1, "{target}: {patch:?}");
+        assert_texts_fit_patch(texts, &patch);
+    }
+}
+
+#[test]
+fn a_link_changed_to_another_shows_both_texts() {
+    let repo = Linked::new();
+    if !repo.link("l.txt", "same.txt") {
+        return;
+    }
+    git_in(&repo.root(), &["add", "l.txt"]);
+    repo.commit();
+    assert!(repo.link("l.txt", "a.txt"));
+    let wanted = (Some("same.txt".to_string()), Some("a.txt".to_string()));
+    assert_eq!(repo.texts("l.txt", FileDisposition::Unstaged), wanted);
+}
+
+/// The route a clone alone opens: git checks out one of two names the disk cannot tell apart.
+#[cfg(windows)]
+#[test]
+fn a_link_under_another_case_of_the_name_is_not_followed() {
+    let repo = Linked::new();
+    std::fs::remove_file(repo.at("a.txt")).expect("removed");
+    if !symlink(&repo.at("A.TXT"), "../secret.txt", false) {
+        return;
+    }
+    let wanted = (Some("one\ntwo\n".to_string()), Some("../secret.txt".to_string()));
+    assert_eq!(repo.texts("a.txt", FileDisposition::Unstaged), wanted);
+}
+
+#[test]
+fn a_file_behind_a_folder_link_out_is_shown_as_deleted() {
+    for symbolic in [true, false] {
+        let repo = Linked::new();
+        std::fs::remove_dir_all(repo.at("dir")).expect("removed");
+        if !symbolic {
+            junction(&repo.at("dir"), repo.folder.path());
+        } else if !symlink(&repo.at("dir"), "..", true) {
+            continue;
+        }
+        assert_eq!(std::fs::read_to_string(repo.at("dir/b.txt")).expect("the link works"), SECRET);
+
+        let adapter = repo.adapter();
+        let texts = repo.texts("dir/b.txt", FileDisposition::Unstaged);
+        assert_eq!(texts, (Some("b\n".to_string()), None), "symbolic: {symbolic}");
+        let patch = adapter.file_patch("dir/b.txt", FileDisposition::Unstaged).expect("patch");
+        assert!(!says_secret(&patch), "symbolic: {symbolic}, {patch:?}");
+        assert_eq!((patch.path.as_str(), patch.kind), ("dir/b.txt", core_domain::ChangeKind::Deleted));
+        assert_texts_fit_patch(adapter.diff_texts(&file_source("dir/b.txt", FileDisposition::Unstaged)).unwrap(), &patch);
+
+        let patch = adapter.compare_file("dir/b.txt", "HEAD", None).expect("compare");
+        assert!(!says_secret(&patch), "symbolic: {symbolic}, {patch:?}");
+        // Not a file of this repository at all.
+        assert!(adapter.file_patch("dir/secret.txt", FileDisposition::Untracked).is_err());
+        assert!(adapter.diff_texts(&file_source("dir/secret.txt", FileDisposition::Untracked)).is_err());
+        let counts = adapter.line_counts(&["dir/secret.txt".to_string()]).expect("counts");
+        assert_eq!(counts.untracked["dir/secret.txt"], None, "symbolic: {symbolic}");
+    }
+}
+
+#[test]
+fn folders_linked_inside_the_tree_and_a_linked_repository_still_read() {
+    let repo = Linked::new();
+    junction(&repo.at("in"), &repo.at("dir"));
+    assert_eq!(repo.texts("in/b.txt", FileDisposition::Untracked).1.as_deref(), Some("b\n"));
+    let patch = repo.adapter().file_patch("in/b.txt", FileDisposition::Untracked).expect("patch");
+    assert_eq!(added(&patch), ["b"]);
+
+    let alias = repo.folder.path().join("alias");
+    junction(&alias, &repo.root());
+    std::fs::write(repo.at("a.txt"), "one\nTWO\n").expect("a file");
+    let adapter = GitoxideAdapter::new(alias.to_str().expect("utf-8 temp path"));
+    let texts = adapter.diff_texts(&file_source("a.txt", FileDisposition::Unstaged)).expect("texts");
+    assert_eq!(sides_of(texts).1.as_deref(), Some("one\nTWO\n"));
+    let patch = adapter.file_patch("a.txt", FileDisposition::Unstaged).expect("patch");
+    assert_eq!(added(&patch), ["TWO"]);
+}
+
+/// A link's one line has no newline and its own file mode, which a hunk cannot carry: applied, it
+/// would stage an ordinary file. The whole file stages as git does it.
+#[test]
+fn a_links_hunk_is_refused_and_the_whole_link_stages() {
+    let repo = Linked::new();
+    if !repo.link("a.txt", "../secret.txt") {
+        return;
+    }
+    let adapter = repo.adapter();
+    let index = || command::run_git_stdout(repo.root().to_str().unwrap(), &["ls-files", "-s", "a.txt"]).unwrap();
+    let before = index();
+    let patch = adapter.file_patch("a.txt", FileDisposition::Unstaged).expect("patch");
+    for hunk in &patch.hunks {
+        assert!(adapter.stage_hunk("a.txt", hunk).is_err());
+        assert!(adapter.discard_hunk("a.txt", hunk, FileDisposition::Unstaged).is_err());
+    }
+    assert_eq!(index(), before, "nothing was staged");
+
+    adapter.stage_paths(&["a.txt".to_string()]).expect("staged");
+    assert!(index().starts_with("120000 "), "{}", index());
+    let wanted = (Some("one\ntwo\n".to_string()), Some("../secret.txt".to_string()));
+    assert_eq!(repo.texts("a.txt", FileDisposition::Staged), wanted);
+    let patch = adapter.file_patch("a.txt", FileDisposition::Staged).expect("patch");
+    assert_eq!(added(&patch), ["../secret.txt"]);
+    let staged = index();
+    assert!(adapter.discard_hunk("a.txt", &patch.hunks[0], FileDisposition::Staged).is_err());
+    assert_eq!(index(), staged, "nothing was unstaged");
+
+    // And back: a link in the index, a file on the disk.
+    std::fs::remove_file(repo.at("a.txt")).expect("removed");
+    std::fs::write(repo.at("a.txt"), "file\n").expect("a file");
+    let patch = adapter.file_patch("a.txt", FileDisposition::Unstaged).expect("patch");
+    assert_eq!(added(&patch), ["file"]);
+    assert!(adapter.stage_hunk("a.txt", &patch.hunks[0]).is_err());
+    assert_eq!(index(), staged, "nothing was staged");
+}
+
+#[test]
+fn a_gitignore_that_is_a_link_is_neither_read_nor_written() {
+    let repo = Linked::new();
+    if !repo.link(".gitignore", "../secret.txt") {
+        return;
+    }
+    assert!(repo.adapter().append_gitignore(&["*.log".to_string()]).is_err());
+    assert_eq!(std::fs::read_to_string(repo.folder.path().join("secret.txt")).expect("there"), SECRET);
+}

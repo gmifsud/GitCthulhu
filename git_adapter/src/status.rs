@@ -8,6 +8,7 @@ use gix::status::index_worktree::iter::Summary;
 use gix::status::plumbing::index_as_worktree::traits::{FastEq, SubmoduleStatus};
 use gix::status::plumbing::index_as_worktree_with_renames::{Entry as StatusEntry, VisitEntry};
 
+use super::disk::{OnDisk, WorkingTree};
 use super::{unknown, unknown_with_causes};
 
 /// Stage-0 index entries keyed by path, for comparing two indices.
@@ -182,7 +183,7 @@ pub(crate) fn parse_numstat_z(text: &str) -> BTreeMap<String, Option<(u32, u32)>
 }
 
 /// The empty tree, which the index is compared with while `HEAD` is unborn.
-const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+pub(crate) const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 /// Added and removed lines for the staged changes: the index against `HEAD` (the empty tree
 /// while `HEAD` is unborn). Plumbing, so a background reload never refreshes `.git/index` or
@@ -209,13 +210,11 @@ fn numstat_or_empty(repo_path: &str, args: &[&str]) -> BTreeMap<String, Option<(
 }
 
 /// Line count of an untracked file: its lines (a last line without a newline counts), or `None`
-/// when it is binary, over [`UNTRACKED_COUNT_MAX_BYTES`] or cannot be read.
-fn untracked_line_count(path: &std::path::Path) -> Option<(u32, u32)> {
-    let metadata = std::fs::symlink_metadata(path).ok()?;
-    if !metadata.is_file() || metadata.len() > UNTRACKED_COUNT_MAX_BYTES {
+/// when it is a link, binary, over [`UNTRACKED_COUNT_MAX_BYTES`] or cannot be read.
+fn untracked_line_count(tree: &WorkingTree<'_>, path: &str) -> Option<(u32, u32)> {
+    let Ok(OnDisk::File(bytes)) = tree.read(path, UNTRACKED_COUNT_MAX_BYTES) else {
         return None;
-    }
-    let bytes = std::fs::read(path).ok()?;
+    };
     if bytes[..bytes.len().min(BINARY_SNIFF_BYTES)].contains(&0) {
         return None;
     }
@@ -230,12 +229,13 @@ pub(crate) fn untracked_line_counts(
     workdir: &std::path::Path,
     untracked: &[String],
 ) -> BTreeMap<String, Option<(u32, u32)>> {
+    let tree = WorkingTree::open(workdir).ok();
     untracked
         .iter()
         .enumerate()
         .map(|(position, path)| {
             let count = (position < UNTRACKED_COUNT_LIMIT)
-                .then(|| untracked_line_count(&workdir.join(path)))
+                .then(|| untracked_line_count(tree.as_ref()?, path))
                 .flatten();
             (path.clone(), count)
         })

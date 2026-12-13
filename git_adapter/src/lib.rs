@@ -4,6 +4,7 @@
 mod command;
 mod diff;
 mod diff_window;
+mod disk;
 mod stash;
 mod status;
 mod worktree;
@@ -18,7 +19,8 @@ use core_domain::{
     Branch, CloneRequest, Commit, ConflictSide, DiffSource, DiffTexts, DomainError, FileDisposition, ForceGuard, GitRepository, Hunk, LineCounts, LogCursor, LostStash, MergePreview,
     Patch, PullMode, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
 };
-use diff::{parse_patches, patch_from_worktree, render_hunk};
+use diff::{parse_patches, patch_from_worktree, render_hunk, single_patch};
+use disk::{Found, OnDisk, WorkingTree};
 use gix::bstr::BString;
 use gix::refs::TargetRef;
 use status::{record_change, staged_changes, tracking_status, unborn_worktree_changes};
@@ -978,19 +980,26 @@ impl GitRepository for GitoxideAdapter {
         self.open_repo()?;
         require_safe_path(path)?;
         if place == FileDisposition::Untracked {
-            let full = std::path::Path::new(&self.repo_path).join(path);
-            let bytes = std::fs::read(&full)
-                .map_err(|error| DomainError::Unknown(format!("could not read {path}: {error}")))?;
-            return Ok(patch_from_worktree(path, &bytes));
+            return match self.on_disk(path, u64::MAX)? {
+                OnDisk::File(bytes) | OnDisk::Link(bytes) => Ok(patch_from_worktree(path, &bytes)),
+                OnDisk::Outside => Err(leaves_the_tree(path)),
+                OnDisk::Missing | OnDisk::TooLarge => {
+                    Err(DomainError::Unknown(format!("could not read {path}: it is not there")))
+                }
+            };
         }
         let mut args = vec!["diff", "--unified=3"];
         if place == FileDisposition::Staged {
             args.push("--cached");
+        } else if self.find_on_disk(path)? == Found::Outside {
+            // git reads through a junction, wherever it leads. Behind a link out of the tree there
+            // is no file of this repository, so this is the index's one deleted, the disk not read.
+            args.extend(["--cached", "-R", "--src-prefix=b/", "--dst-prefix=a/", status::EMPTY_TREE]);
         }
         args.push("--");
         args.push(path);
         let text = run_git_stdout(&self.repo_path, &args)?;
-        Ok(parse_patches(&text).into_iter().next().unwrap_or(Patch {
+        Ok(single_patch(parse_patches(&text)).unwrap_or(Patch {
             path: path.to_string(),
             hunks: Vec::new(),
             binary: false,
@@ -1038,9 +1047,9 @@ impl GitRepository for GitoxideAdapter {
             DiffSource::File { path, place } => {
                 require_safe_path(path)?;
                 match place {
-                    FileDisposition::Untracked => (Side::Absent, self.disk_bytes(path)?),
+                    FileDisposition::Untracked => (Side::Absent, self.disk_side(path, *place)?),
                     FileDisposition::Unstaged => {
-                        (self.side(None, path)?, self.disk_bytes(path)?)
+                        (self.side(None, path)?, self.disk_side(path, *place)?)
                     }
                     FileDisposition::Staged => {
                         // `file_patch` limits `diff --cached` to `path`, which never pairs a
@@ -1103,6 +1112,7 @@ impl GitRepository for GitoxideAdapter {
     fn stage_hunk(&self, path: &str, hunk: &Hunk) -> Result<(), DomainError> {
         self.open_repo()?;
         require_safe_path(path)?;
+        self.require_hunks_apply(path, FileDisposition::Unstaged)?;
         let patch = render_hunk(path, hunk)?;
         run_git_stdin(
             &self.repo_path,
@@ -1119,6 +1129,7 @@ impl GitRepository for GitoxideAdapter {
     ) -> Result<(), DomainError> {
         self.open_repo()?;
         require_safe_path(path)?;
+        self.require_hunks_apply(path, place)?;
         let patch = render_hunk(path, hunk)?;
         let args: &[&str] = if place == FileDisposition::Staged {
             &[
@@ -1336,6 +1347,10 @@ impl GitRepository for GitoxideAdapter {
         for pattern in patterns {
             require_gitignore_pattern(pattern)?;
         }
+        // git does not read a `.gitignore` that is a link; following one would write elsewhere.
+        if matches!(self.find_on_disk(".gitignore")?, Found::Link(_) | Found::Outside) {
+            return Err(DomainError::Unknown(".gitignore is a link, which git does not read".to_string()));
+        }
         let path = std::path::Path::new(&self.repo_path).join(".gitignore");
         let mut body = if path.exists() {
             std::fs::read_to_string(&path).map_err(unknown)?
@@ -1479,12 +1494,10 @@ impl GitoxideAdapter {
     /// A revision that exists but lacks the file, or a missing file on disk, reads as empty.
     fn version_bytes(&self, path: &str, revision: Option<&str>) -> Result<Vec<u8>, DomainError> {
         let Some(revision) = revision else {
-            let full = std::path::Path::new(&self.repo_path).join(path);
-            return match std::fs::read(&full) {
-                Ok(bytes) => Ok(bytes),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-                Err(error) => Err(DomainError::Unknown(format!("could not read {path}: {error}"))),
-            };
+            return Ok(match self.on_disk(path, u64::MAX)? {
+                OnDisk::File(bytes) | OnDisk::Link(bytes) => bytes,
+                OnDisk::Missing | OnDisk::Outside | OnDisk::TooLarge => Vec::new(),
+            });
         };
         require_compare_revision(revision)?;
         // `HEAD:a.txt`, or `:2:a.txt` for an index stage.
@@ -1584,21 +1597,72 @@ impl GitoxideAdapter {
         Ok(Side::Read(output.stdout))
     }
 
-    /// The file on disk; a missing file is absent.
-    fn disk_bytes(&self, path: &str) -> Result<Side, DomainError> {
-        let full = std::path::Path::new(&self.repo_path).join(path);
-        match std::fs::metadata(&full) {
-            Ok(meta) if meta.len() > MAX_DIFF_SIDE as u64 => return Ok(Side::TooLarge),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Side::Absent);
-            }
-            _ => {}
-        }
-        match std::fs::read(&full) {
-            Ok(bytes) => Ok(Side::Read(bytes)),
-            Err(error) => Err(DomainError::Unknown(format!("could not read {path}: {error}"))),
+    /// The file on disk, a link as its text. A missing file is absent, and so is a tracked one
+    /// behind a link that leaves the working tree, as git has it behind any symbolic link.
+    fn disk_side(&self, path: &str, place: FileDisposition) -> Result<Side, DomainError> {
+        match self.on_disk(path, MAX_DIFF_SIDE as u64)? {
+            OnDisk::File(bytes) | OnDisk::Link(bytes) => Ok(Side::Read(bytes)),
+            OnDisk::TooLarge => Ok(Side::TooLarge),
+            OnDisk::Outside if place == FileDisposition::Untracked => Err(leaves_the_tree(path)),
+            OnDisk::Missing | OnDisk::Outside => Ok(Side::Absent),
         }
     }
+}
+
+impl GitoxideAdapter {
+    /// `path` in the working tree, following no link out of it.
+    fn find_on_disk(&self, path: &str) -> Result<Found, DomainError> {
+        WorkingTree::open(self.repo_path.as_ref())
+            .and_then(|tree| tree.find(path))
+            .map_err(|error| could_not_read(path, &error))
+    }
+
+    /// What `path` in the working tree holds, up to `limit` bytes of it.
+    fn on_disk(&self, path: &str, limit: u64) -> Result<OnDisk, DomainError> {
+        WorkingTree::open(self.repo_path.as_ref())
+            .and_then(|tree| tree.read(path, limit))
+            .map_err(|error| could_not_read(path, &error))
+    }
+
+    /// Refuse to apply a hunk of `path` when either side of its diff is a link. A hunk carries
+    /// neither a link's file mode nor its missing last newline, so git would refuse it or, where
+    /// a file and a link changed places, stage an ordinary file holding the wrong text.
+    fn require_hunks_apply(&self, path: &str, place: FileDisposition) -> Result<(), DomainError> {
+        let listed_link = |args: &[&str]| -> Result<bool, DomainError> {
+            let mut all = vec!["--literal-pathspecs"];
+            all.extend(args);
+            all.extend(["--", path]);
+            // A failure is an unborn `HEAD`, which holds no link.
+            let output = command::git_output(&self.repo_path, &all)?;
+            Ok(output.status.success() && output.stdout.starts_with(LINK_MODE))
+        };
+        let other_side = if place == FileDisposition::Staged {
+            listed_link(&["ls-tree", "-z", "HEAD"])?
+        } else {
+            match self.find_on_disk(path)? {
+                Found::Outside => return Err(leaves_the_tree(path)),
+                Found::Link(_) => true,
+                Found::Missing | Found::There(_) => false,
+            }
+        };
+        if other_side || listed_link(&["ls-files", "-s", "-z"])? {
+            return Err(DomainError::Unknown(format!(
+                "{path} is or was a link: stage, unstage or discard the whole file"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// A symbolic link's file mode, as `ls-files -s` and `ls-tree` print it.
+const LINK_MODE: &[u8] = b"120000 ";
+
+fn could_not_read(path: &str, error: &std::io::Error) -> DomainError {
+    DomainError::Unknown(format!("could not read {path}: {error}"))
+}
+
+fn leaves_the_tree(path: &str) -> DomainError {
+    DomainError::Unknown(format!("{path} is behind a link that leaves the repository"))
 }
 
 /// Where `path` was before a rename or copy, from `--name-status -z` output; `path` itself

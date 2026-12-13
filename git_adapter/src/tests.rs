@@ -1,7 +1,7 @@
 use super::command::{BLANK_COMMIT_MESSAGE, INVALID_PATH, NO_PATHS};
 use super::*;
 
-mod links;
+pub(crate) mod links;
 
 #[test]
 fn test_open_local_repo_and_get_head() {

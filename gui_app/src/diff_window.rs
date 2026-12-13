@@ -12,7 +12,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
 use core_domain::{
-    Branch, ChangeKind, DiffSource, DiffTexts, DiffWindowLauncher, DiffWindowReceiver, DiffWindowSender, DomainError,
+    links, Branch, ChangeKind, DiffSource, DiffTexts, DiffWindowLauncher, DiffWindowReceiver, DiffWindowSender, DomainError,
     EditorLauncher, FileDisposition, FileStatus, FromWindow, GitRepository, Hunk, HunkAction, Patch, ToWindow, WindowFile, WindowHunk,
     REVISION_HEAD, REVISION_INDEX, REVISION_NONE, REVISION_WORKING_TREE,
 };
@@ -376,13 +376,13 @@ pub(crate) fn working_file(root: &str, path: &str) -> Option<PathBuf> {
 fn working_file_by(root: &str, path: &str, canonicalise: &dyn Fn(&Path) -> std::io::Result<PathBuf>) -> Option<PathBuf> {
     let relative = Path::new(path);
     let plain =
-        |part: Component<'_>| matches!(part, Component::Normal(name) if crate::links::plain(&name.to_string_lossy()));
+        |part: Component<'_>| matches!(part, Component::Normal(name) if links::plain(&name.to_string_lossy()));
     if path.is_empty() || !relative.components().all(plain) {
         return None;
     }
     let root = std::path::absolute(root).ok()?;
     let real_root = root.canonicalize().ok()?;
-    if !crate::links::stay_inside(&root, &real_root, relative) {
+    if links::way(&root, &real_root, relative) != links::Way::Inside {
         return None;
     }
     let file = std::path::absolute(root.join(relative)).ok()?;

@@ -95,6 +95,34 @@ pub(crate) fn parse_patches(text: &str) -> Vec<Patch> {
     patches
 }
 
+/// The one change in `git diff`'s answer about one file. A file that became a link, or the other
+/// way about, comes as two patches, the old one deleted and the new one added: joined here, as
+/// one hunk from all of the old text to all of the new.
+pub(crate) fn single_patch(patches: Vec<Patch>) -> Option<Patch> {
+    let mut patches = patches.into_iter();
+    let (first, second) = (patches.next()?, patches.next());
+    let Some(second) = second.filter(|second| {
+        (first.kind, second.kind) == (ChangeKind::Deleted, ChangeKind::Added) && first.path == second.path
+    }) else {
+        return Some(first);
+    };
+    let lines: Vec<DiffLine> = first.hunks.into_iter().chain(second.hunks).flat_map(|hunk| hunk.lines).collect();
+    // git numbers an empty side from 0, and any other from 1.
+    let range = |kind| match lines.iter().filter(|line| line.kind == kind).count() {
+        0 => "0,0".to_string(),
+        count => format!("1,{count}"),
+    };
+    let header = format!("@@ -{} +{} @@", range(DiffLineKind::Removed), range(DiffLineKind::Added));
+    let binary = first.binary || second.binary;
+    Some(Patch {
+        path: second.path,
+        hunks: if binary || lines.is_empty() { Vec::new() } else { vec![Hunk { header, lines }] },
+        binary,
+        kind: ChangeKind::Modified,
+        old_path: None,
+    })
+}
+
 /// A one-hunk unified diff. A hunk that adds a new file uses `/dev/null` as the old side.
 pub(crate) fn render_hunk(path: &str, hunk: &Hunk) -> Result<String, DomainError> {
     if path.is_empty() || path.contains('\0') {

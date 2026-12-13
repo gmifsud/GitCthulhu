@@ -3,6 +3,7 @@
 mod diff_window;
 mod editor;
 mod graph_layout;
+pub mod links;
 mod model;
 mod ports;
 mod state;

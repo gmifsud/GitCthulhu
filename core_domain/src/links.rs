@@ -3,9 +3,12 @@
 //! A repository brings its own links. Opening one, even only to ask where it leads
 //! (`canonicalize`), makes Windows contact the server in `\\server\share`, and may offer it the
 //! user's credentials. Here only the links themselves are read, so nothing outside is touched.
+//!
+//! Standard library only: the window and the Git adapter both ask this before they open a file.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf, Prefix};
 
 /// Links followed before giving up: a ring of them never ends.
@@ -13,16 +16,27 @@ const MAX_LINKS: usize = 16;
 
 /// Whether `name` is one plain name that means itself. On Windows `a.txt:b` is a stream hidden
 /// in a file, and a dot or space at the end is dropped, which names the file beside it.
-pub(crate) fn plain(name: &str) -> bool {
+pub fn plain(name: &str) -> bool {
     !(cfg!(windows) && (name.contains(':') || name.ends_with(['.', ' '])))
 }
 
-/// Whether `relative` (plain names) exists below `root` and every link on the way to it, and in
-/// the links those lead to, stays below `root`. `real_root` is `root`'s canonical path: a link
-/// with a full target may name either. Anything in doubt is refused.
-pub(crate) fn stay_inside(root: &Path, real_root: &Path, relative: &Path) -> bool {
+/// Where a path below a folder leads once its links are followed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    /// It exists, and stays below the folder all the way.
+    Inside,
+    /// Nothing is there; every link read before that was found stays below the folder.
+    Missing,
+    /// It leaves the folder, or may: anything in doubt is refused.
+    Outside,
+}
+
+/// Where `relative` (plain names) leads below `root`, by every link on the way to it and in the
+/// links those lead to. `real_root` is `root`'s canonical path: a link with a full target may
+/// name either.
+pub fn way(root: &Path, real_root: &Path, relative: &Path) -> Way {
     let Some((0, names)) = names_of(relative) else {
-        return false;
+        return Way::Outside;
     };
     let mut ahead = VecDeque::from(names);
     // The way walked so far below `root`: real folders only, since a link is replaced by its target.
@@ -32,7 +46,8 @@ pub(crate) fn stay_inside(root: &Path, real_root: &Path, relative: &Path) -> boo
     while let Some(name) = ahead.pop_front() {
         let here = root.join(walked.iter().collect::<PathBuf>()).join(&name);
         match here.symlink_metadata() {
-            Err(_) => return false,
+            Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::InvalidFilename) => return Way::Missing,
+            Err(_) => return Way::Outside,
             Ok(found) if !found.is_symlink() => {
                 walked.push(name);
                 continue;
@@ -41,23 +56,23 @@ pub(crate) fn stay_inside(root: &Path, real_root: &Path, relative: &Path) -> boo
         }
         links += 1;
         let Ok(target) = here.read_link() else {
-            return false;
+            return Way::Outside;
         };
         if links > MAX_LINKS {
-            return false;
+            return Way::Outside;
         }
         let names = if let Some((up, names)) = names_of(&target) {
             // Past a folder link, `..` may mean the parent of the link or of its target (a
             // junction and a symbolic link differ), so the text alone does not say.
             if up > walked.len() || (up > 0 && through_a_folder) {
-                return false;
+                return Way::Outside;
             }
             walked.truncate(walked.len() - up);
             names
         } else {
             let below = below(root, &target).or_else(|| below(real_root, &target));
             let Some((0, names)) = below.as_deref().and_then(names_of) else {
-                return false;
+                return Way::Outside;
             };
             walked.clear();
             names
@@ -67,7 +82,7 @@ pub(crate) fn stay_inside(root: &Path, real_root: &Path, relative: &Path) -> boo
             ahead.push_front(name);
         }
     }
-    true
+    Way::Inside
 }
 
 /// A relative path as the `..` it starts with and the plain names after them; `None` for any
