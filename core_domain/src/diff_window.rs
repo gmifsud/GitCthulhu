@@ -78,8 +78,6 @@ pub enum ToWindow {
         path: String,
         status: FileStatus,
         old_path: Option<String>,
-        left_label: String,
-        right_label: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         left_branch: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -150,8 +148,6 @@ mod tests {
             path: "a.txt".into(),
             status: FileStatus::Modified,
             old_path: None,
-            left_label: "HEAD".into(),
-            right_label: "Index".into(),
             left_branch: None,
             right_branch: None,
             left_revision: "HEAD".into(),

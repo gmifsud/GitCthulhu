@@ -412,7 +412,7 @@ pub(crate) fn show_for(
     };
     let DiffRead { texts, can_open } = read;
     let branch = branch_for(session, &source);
-    let (path, place, left_label, right_label) = match &source {
+    let (path, place, left_revision, right_revision) = match &source {
         DiffSource::File { path, place } => {
             let (left, right) = match place {
                 FileDisposition::Staged => ("HEAD", "Index"),
@@ -439,12 +439,10 @@ pub(crate) fn show_for(
         path: path.clone(),
         status: shown.status,
         old_path: shown.old_path.clone(),
-        left_label: left_label.clone(),
-        right_label: right_label.clone(),
         left_branch: branch.clone(),
         right_branch: branch.clone(),
-        left_revision: left_label.clone(),
-        right_revision: right_label.clone(),
+        left_revision: left_revision.clone(),
+        right_revision: right_revision.clone(),
         can_open,
         cannot_open_reason: (!can_open).then(|| NOT_IN_TREE.to_string()),
         left_absent: left_text.is_none(),
@@ -705,8 +703,6 @@ mod tests {
             seq,
             repository: "repo".into(),
             path: "a.txt".into(),
-            left_label: "HEAD".into(),
-            right_label: "Index".into(),
             left_branch: None,
             right_branch: None,
             left_revision: "HEAD".into(),
@@ -1011,9 +1007,8 @@ mod tests {
         let texts = DiffTexts::Text { left: Some("a\n".into()), right: Some("b\n".into()) };
         match show_for(&session, DiffRead { texts, can_open: true }, 1, "repo").0 {
             ToWindow::Show {
-                left_branch, right_branch, left_label, right_label, left_revision, right_revision, can_open, cannot_open_reason, ..
+                left_branch, right_branch, left_revision, right_revision, can_open, cannot_open_reason, ..
             } => {
-                assert_eq!((&left_label, &right_label), (&left_revision, &right_revision), "the labels stay");
                 assert_eq!((can_open, cannot_open_reason), (true, None));
                 (left_branch, right_branch, left_revision, right_revision)
             }

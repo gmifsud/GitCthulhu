@@ -15878,8 +15878,6 @@ mod diff_window_tests {
             path: "a.txt".into(),
             status: FileStatus::Modified,
             old_path: None,
-            left_label: "Index".into(),
-            right_label: "Working tree".into(),
             left_branch: None,
             right_branch: None,
             left_revision: "Index".into(),
@@ -15904,8 +15902,8 @@ mod diff_window_tests {
 
         // Untracked: nothing on the left.
         select(&mut app, file("new.txt", FileDisposition::Untracked), vec![patch("new.txt", &["@@ -0,0 +1,2 @@"])]);
-        let Some(ToWindow::Show { left_label, right_label, hunks, .. }) = shown(&app).1 else { panic!("a show") };
-        assert_eq!((left_label.as_str(), right_label.as_str()), ("(none)", "Working tree"));
+        let Some(ToWindow::Show { left_revision, right_revision, hunks, .. }) = shown(&app).1 else { panic!("a show") };
+        assert_eq!((left_revision.as_str(), right_revision.as_str()), ("(none)", "Working tree"));
         assert_eq!(hunks[0].actions, vec![HunkAction::Stage, HunkAction::Discard]);
     }
 
@@ -15927,8 +15925,8 @@ mod diff_window_tests {
         repo.diff_texts_result = Ok(text("one\ntwo\n", "one\n"));
         let (mut app, _window) = on_with(repo);
         select(&mut app, file("a.txt", FileDisposition::Staged), vec![patch("a.txt", &["@@ -1,2 +1 @@"])]);
-        let Some(ToWindow::Show { seq, left_label, right_label, hunks, .. }) = shown(&app).1 else { panic!("a show") };
-        assert_eq!((left_label.as_str(), right_label.as_str()), ("HEAD", "Index"));
+        let Some(ToWindow::Show { seq, left_revision, right_revision, hunks, .. }) = shown(&app).1 else { panic!("a show") };
+        assert_eq!((left_revision.as_str(), right_revision.as_str()), ("HEAD", "Index"));
         assert_eq!(hunks[0].actions, vec![HunkAction::Unstage]);
 
         let _ = app.update(request(seq, 0, HunkAction::Unstage));
@@ -15947,12 +15945,12 @@ mod diff_window_tests {
             Selection::Commit { id: id.into() },
             vec![patch("a.txt", &["@@ -1 +1 @@"]), patch("b.txt", &["@@ -3 +3 @@"])],
         );
-        let Some(ToWindow::Show { seq, path, left_label, right_label, hunks, files, .. }) = shown(&app).1 else {
+        let Some(ToWindow::Show { seq, path, left_revision, right_revision, hunks, files, .. }) = shown(&app).1 else {
             panic!("a show")
         };
         assert_eq!(seq, 2);
         assert_eq!(path, "a.txt", "nothing focused: the first file");
-        assert_eq!((left_label.as_str(), right_label.as_str()), ("abcdef0^", "abcdef0"));
+        assert_eq!((left_revision.as_str(), right_revision.as_str()), ("abcdef0^", "abcdef0"));
         assert_eq!(hunks[0].actions, Vec::<HunkAction>::new(), "a commit's hunks have no actions");
         assert_eq!(files, vec![listed("a.txt", FileStatus::Modified), listed("b.txt", FileStatus::Modified)]);
 
