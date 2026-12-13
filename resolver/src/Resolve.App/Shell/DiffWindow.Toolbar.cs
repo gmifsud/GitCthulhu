@@ -27,6 +27,8 @@ public sealed partial class DiffWindow
     private const string NoChangesReason = "No changes in this file";
     private const string OneFileReason = "Only one file";
     private const string OneSideReason = "This file has only one side";
+    private const string NoUnchangedReason = "This file has no unchanged lines";
+    private const string NotAlignedReason = "The two sides could not be lined up";
     /// <summary>For a file GitCthulhu says cannot be opened, without saying why.</summary>
     private const string CannotOpenReason = "This file cannot be opened";
 
@@ -253,9 +255,12 @@ public sealed partial class DiffWindow
 
         EnableUnless(noDiff ?? (_show is { CanOpen: false } closed ? closed.CannotOpenReason ?? CannotOpenReason : null), JumpToSourceButton);
 
-        EnableUnless(noDiff, CollapseButton);
-        // A file with one side is one column either way: the switch keeps the choice it would apply.
-        EnableUnless(noDiff ?? (Document is { LeftAbsent: false, RightAbsent: false } ? null : OneSideReason), SideBySideButton, UnifiedSwitchButton);
+        // A file with one side is one column of changes, and one under a note is plain pairs, whatever is chosen: the
+        // buttons keep showing the choice, which applies to the next file.
+        var oneSided = Document is { LeftAbsent: true } or { RightAbsent: true };
+        var notAligned = _note is null ? null : NotAlignedReason;
+        EnableUnless(noDiff ?? (oneSided ? NoUnchangedReason : notAligned), CollapseButton);
+        EnableUnless(noDiff ?? (oneSided ? OneSideReason : notAligned), SideBySideButton, UnifiedSwitchButton);
     }
 
     /// <summary>A view choice changed: the choice is the window's, applied to the diff on show (if any) and saved.</summary>

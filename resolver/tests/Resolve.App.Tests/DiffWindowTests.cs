@@ -497,6 +497,8 @@ public sealed class DiffWindowTests : IDisposable
         const string noChanges = "No changes in this file";
         const string oneFile = "Only one file";
         const string oneSide = "This file has only one side";
+        const string noUnchanged = "This file has no unchanged lines";
+        const string notAligned = "The two sides could not be lined up";
         using var output = new StringWriter();
         var input = new OpenReader([]);
         using (input)
@@ -540,13 +542,21 @@ public sealed class DiffWindowTests : IDisposable
 
             // Changed while it was read: there may be changes, but none can be found.
             Show(ShowLine(hunks: [Hunk(10, 2, 10, 2, StageOnly)], files: ["src/file.txt", "b.txt"], canOpen: true));
-            Disabled((window.PreviousChangeButton, DiffDocument.MismatchNote), (window.NextChangeButton, DiffDocument.MismatchNote));
+            Disabled(
+                (window.PreviousChangeButton, DiffDocument.MismatchNote),
+                (window.NextChangeButton, DiffDocument.MismatchNote),
+                (window.CollapseButton, notAligned),
+                (window.SideBySideButton, notAligned),
+                (window.UnifiedSwitchButton, notAligned));
 
             Show(ShowLine(canOpen: true));
             Disabled((window.PreviousFileButton, oneFile), (window.NextFileButton, oneFile));
 
             Show(ShowLine(left: string.Empty, hunks: [Hunk(0, 0, 1, 3, StageOnly)], leftAbsent: true, files: ["src/file.txt", "b.txt"], canOpen: true));
-            Disabled((window.SideBySideButton, oneSide), (window.UnifiedSwitchButton, oneSide));
+            Disabled((window.CollapseButton, noUnchanged), (window.SideBySideButton, oneSide), (window.UnifiedSwitchButton, oneSide));
+
+            Show(ShowLine(right: string.Empty, hunks: [Hunk(1, 3, 0, 0, StageOnly)], rightAbsent: true, files: ["src/file.txt", "b.txt"], canOpen: true));
+            Disabled((window.CollapseButton, noUnchanged), (window.SideBySideButton, oneSide), (window.UnifiedSwitchButton, oneSide));
 
             // A reason is always given, even when GitCthulhu gives none.
             Show(ShowLine(files: ["src/file.txt", "b.txt"]));
@@ -2323,11 +2333,45 @@ public sealed class DiffWindowTests : IDisposable
                 Assert.False(window.RightHeader.IsVisible);
                 Assert.False(window.UnifiedSwitchButton.IsEnabled);
                 Assert.False(window.UnifiedSwitchButton.IsChecked);             // shown as it would be for a file with two sides
-                Assert.True(window.CollapseButton.IsEnabled);
+                Assert.False(window.CollapseButton.IsEnabled);                  // every line is a change: nothing to fold
+                Assert.True(window.CollapseButton.IsChecked);
 
                 // The header spans the view.
                 window.UpdateLayout();
                 Assert.True(window.LeftHeader.Bounds.Width > window.View!.Bounds.Width / 2);
+                window.Close();
+            }
+        }
+    }
+
+    [AvaloniaFact]
+    public void ADisabledChoiceStillShowsAndAppliesToTheNextFile()
+    {
+        foreach (var cannotChange in new[]
+        {
+            ShowLine(seq: 8, hunks: [Hunk(10, 2, 10, 2, StageOnly)]),
+            ShowLine(seq: 8, left: string.Empty, hunks: [Hunk(0, 0, 1, 3, StageOnly)], leftAbsent: true),
+        })
+        {
+            using var output = new StringWriter();
+            using var temp = new TempState();
+            var (window, input) = ShowingWithState(output, temp.Path, OneChangeIn(20, 10));
+            using (input)
+            {
+                MouseClick(window.UnifiedSwitchButton);
+                Assert.True(window.CollapseButton.IsChecked);
+
+                input.Feed(cannotChange);
+                Pump(() => !window.CollapseButton.IsEnabled);
+                MouseClick(window.CollapseButton);
+                MouseClick(window.SideBySideButton);
+                Assert.Equal((true, true, false), (window.CollapseButton.IsChecked, window.UnifiedSwitchButton.IsChecked, window.SideBySideButton.IsChecked));
+
+                input.Feed(OneChangeIn(20, 10, seq: 9));
+                Pump(() => window.CollapseButton.IsEnabled);
+                Assert.True(window.UnifiedSwitchButton.IsEnabled);
+                Assert.Equal(RowLayout.OneColumn, window.View!.Rows.Layout);
+                Assert.Contains(window.View.Rows.Rows, row => row is DiffRow.Fold);
                 window.Close();
             }
         }
