@@ -9,6 +9,18 @@ use crate::{ChangeKind, DomainError};
 /// The protocol version both sides say in `hello`.
 pub const DIFF_WINDOW_PROTOCOL: u32 = 3;
 
+// The revision words a `Show` carries for versions that are not commits. The window chooses
+// its lock tool tip from them (`resolver/src/Resolve.App/Shell/DiffWindow.Headers.cs`), so
+// the two sides change together.
+/// The last commit, the left of a staged file.
+pub const REVISION_HEAD: &str = "HEAD";
+/// The staging area.
+pub const REVISION_INDEX: &str = "Index";
+/// The file on disk.
+pub const REVISION_WORKING_TREE: &str = "Working tree";
+/// No version at all, the left of an untracked file.
+pub const REVISION_NONE: &str = "(none)";
+
 /// How a file in the window differs: git's status for a working-tree file, the patch's
 /// headers for a file in a commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,6 +179,14 @@ mod tests {
             }],
             files: vec![WindowFile { path: "a.txt".into(), status: FileStatus::Modified, old_path: None }],
         }
+    }
+
+    #[test]
+    fn the_revision_words_are_the_ones_the_window_reads() {
+        assert_eq!(
+            (REVISION_HEAD, REVISION_INDEX, REVISION_WORKING_TREE, REVISION_NONE),
+            ("HEAD", "Index", "Working tree", "(none)")
+        );
     }
 
     #[test]

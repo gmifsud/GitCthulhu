@@ -14,6 +14,7 @@ use std::thread;
 use core_domain::{
     Branch, ChangeKind, DiffSource, DiffTexts, DiffWindowLauncher, DiffWindowReceiver, DiffWindowSender, DomainError,
     EditorLauncher, FileDisposition, FileStatus, FromWindow, GitRepository, Hunk, HunkAction, Patch, ToWindow, WindowFile, WindowHunk,
+    REVISION_HEAD, REVISION_INDEX, REVISION_NONE, REVISION_WORKING_TREE,
 };
 use iced::futures::channel::{mpsc, oneshot};
 
@@ -415,9 +416,9 @@ pub(crate) fn show_for(
     let (path, place, left_revision, right_revision) = match &source {
         DiffSource::File { path, place } => {
             let (left, right) = match place {
-                FileDisposition::Staged => ("HEAD", "Index"),
-                FileDisposition::Unstaged => ("Index", "Working tree"),
-                FileDisposition::Untracked => ("(none)", "Working tree"),
+                FileDisposition::Staged => (REVISION_HEAD, REVISION_INDEX),
+                FileDisposition::Unstaged => (REVISION_INDEX, REVISION_WORKING_TREE),
+                FileDisposition::Untracked => (REVISION_NONE, REVISION_WORKING_TREE),
             };
             (path.clone(), Some(*place), left.to_string(), right.to_string())
         }
