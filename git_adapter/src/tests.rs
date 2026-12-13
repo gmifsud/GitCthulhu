@@ -1,6 +1,7 @@
 use super::command::{BLANK_COMMIT_MESSAGE, INVALID_PATH, NO_PATHS};
 use super::*;
 
+mod hunks;
 pub(crate) mod links;
 
 #[test]

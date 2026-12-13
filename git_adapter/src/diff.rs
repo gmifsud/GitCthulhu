@@ -126,22 +126,34 @@ pub(crate) fn single_patch(patches: Vec<Patch>) -> Option<Patch> {
     })
 }
 
-/// A one-hunk unified diff. A hunk that adds a new file uses `/dev/null` as the old side.
-pub(crate) fn render_hunk(path: &str, hunk: &Hunk) -> Result<String, DomainError> {
+/// What a hunk's patch does to its file, with the file's mode as git writes it (`100644`). The
+/// hunk alone cannot say: one that fills an empty file looks like a new file's, and one that
+/// empties a file like a deleted one's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FileChange {
+    Added(String),
+    Deleted(String),
+    Modified,
+}
+
+/// A one-hunk unified diff, with the headers that make git create or delete the file. A hunk that
+/// leaves lines on the missing side was made before that side went, and stays an ordinary change.
+pub(crate) fn render_hunk(path: &str, hunk: &Hunk, change: &FileChange) -> Result<String, DomainError> {
     if path.is_empty() || path.contains('\0') {
         return Err(DomainError::Unknown(
             "a path is empty or cannot be written into a patch".to_string(),
         ));
     }
-    let new_file = hunk.header.split_whitespace().nth(1) == Some("-0,0");
     let (old, new) = (quoted(&format!("a/{path}")), quoted(&format!("b/{path}")));
     let mut patch = String::new();
     patch.push_str(&format!("diff --git {old} {new}\n"));
-    if new_file {
-        patch.push_str(&format!("--- /dev/null\n+++ {new}\n"));
-    } else {
-        patch.push_str(&format!("--- {old}\n+++ {new}\n"));
-    }
+    let has_old = hunk.lines.iter().any(|line| line.kind != DiffLineKind::Added);
+    let has_new = hunk.lines.iter().any(|line| line.kind != DiffLineKind::Removed);
+    patch.push_str(&match change {
+        FileChange::Added(mode) if !has_old => format!("new file mode {mode}\n--- /dev/null\n+++ {new}\n"),
+        FileChange::Deleted(mode) if !has_new => format!("deleted file mode {mode}\n--- {old}\n+++ /dev/null\n"),
+        _ => format!("--- {old}\n+++ {new}\n"),
+    });
     patch.push_str(&hunk.header);
     patch.push('\n');
     for line in &hunk.lines {
@@ -521,7 +533,7 @@ Binary files a/pic.bin and b/pic.bin differ
                 },
             ],
         };
-        let rendered = render_hunk("a.txt", &hunk).expect("render");
+        let rendered = render_hunk("a.txt", &hunk, &FileChange::Modified).expect("render");
         let patches = parse_patches(&rendered);
         assert_eq!(patches[0].path, "a.txt");
         assert_eq!(patches[0].hunks[0], hunk);

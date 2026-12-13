@@ -19,7 +19,7 @@ use core_domain::{
     Branch, CloneRequest, Commit, ConflictSide, DiffSource, DiffTexts, DomainError, FileDisposition, ForceGuard, GitRepository, Hunk, LineCounts, LogCursor, LostStash, MergePreview,
     Patch, PullMode, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
 };
-use diff::{parse_patches, patch_from_worktree, render_hunk, single_patch};
+use diff::{parse_patches, patch_from_worktree, render_hunk, single_patch, FileChange};
 use disk::{Found, OnDisk, WorkingTree};
 use gix::bstr::BString;
 use gix::refs::TargetRef;
@@ -1112,8 +1112,8 @@ impl GitRepository for GitoxideAdapter {
     fn stage_hunk(&self, path: &str, hunk: &Hunk) -> Result<(), DomainError> {
         self.open_repo()?;
         require_safe_path(path)?;
-        self.require_hunks_apply(path, FileDisposition::Unstaged)?;
-        let patch = render_hunk(path, hunk)?;
+        let change = self.require_hunks_apply(path, FileDisposition::Unstaged)?;
+        let patch = render_hunk(path, hunk, &change)?;
         run_git_stdin(
             &self.repo_path,
             &["apply", "--cached", "--recount", "--whitespace=nowarn"],
@@ -1129,8 +1129,8 @@ impl GitRepository for GitoxideAdapter {
     ) -> Result<(), DomainError> {
         self.open_repo()?;
         require_safe_path(path)?;
-        self.require_hunks_apply(path, place)?;
-        let patch = render_hunk(path, hunk)?;
+        let change = self.require_hunks_apply(path, place)?;
+        let patch = render_hunk(path, hunk, &change)?;
         let args: &[&str] = if place == FileDisposition::Staged {
             &[
                 "apply",
@@ -1627,35 +1627,92 @@ impl GitoxideAdapter {
     /// Refuse to apply a hunk of `path` when either side of its diff is a link. A hunk carries
     /// neither a link's file mode nor its missing last newline, so git would refuse it or, where
     /// a file and a link changed places, stage an ordinary file holding the wrong text.
-    fn require_hunks_apply(&self, path: &str, place: FileDisposition) -> Result<(), DomainError> {
-        let listed_link = |args: &[&str]| -> Result<bool, DomainError> {
+    ///
+    /// Gives what the diff does to the file: whether each side has it, which its hunk cannot say.
+    fn require_hunks_apply(&self, path: &str, place: FileDisposition) -> Result<FileChange, DomainError> {
+        let listed_mode = |args: &[&str]| -> Result<Option<String>, DomainError> {
             let mut all = vec!["--literal-pathspecs"];
             all.extend(args);
             all.extend(["--", path]);
-            // A failure is an unborn `HEAD`, which holds no link.
+            // A failure is an unborn `HEAD`, which holds nothing.
             let output = command::git_output(&self.repo_path, &all)?;
-            Ok(output.status.success() && output.stdout.starts_with(LINK_MODE))
-        };
-        let other_side = if place == FileDisposition::Staged {
-            listed_link(&["ls-tree", "-z", "HEAD"])?
-        } else {
-            match self.find_on_disk(path)? {
-                Found::Outside => return Err(leaves_the_tree(path)),
-                Found::Link(_) => true,
-                Found::Missing | Found::There(_) => false,
+            if !output.status.success() {
+                return Ok(None);
             }
+            // `<mode> … <tab><name>`. Where a folder has the name, `ls-tree` lists that folder and
+            // `ls-files` the files in it: the file itself is not there.
+            let listing = String::from_utf8_lossy(&output.stdout);
+            let first = listing.split('\0').next().and_then(|entry| entry.split_once('\t'));
+            Ok(first
+                .filter(|(_, name)| *name == path)
+                .and_then(|(entry, _)| entry.split(' ').next())
+                .filter(|mode| *mode != FOLDER_MODE)
+                .map(str::to_string))
         };
-        if other_side || listed_link(&["ls-files", "-s", "-z"])? {
+        let index = listed_mode(&["ls-files", "-s", "-z"])?;
+        let (old, new) = if place == FileDisposition::Staged {
+            (listed_mode(&["ls-tree", "-z", "HEAD"])?, index)
+        } else {
+            let disk = match self.find_on_disk(path)? {
+                Found::Outside => return Err(leaves_the_tree(path)),
+                Found::Link(_) => Some(LINK_MODE.to_string()),
+                Found::Missing => None,
+                Found::There(full) => self.disk_mode(path, &full, index.as_deref())?,
+            };
+            (index, disk)
+        };
+        if [&old, &new].into_iter().flatten().any(|mode| mode == LINK_MODE) {
             return Err(DomainError::Unknown(format!(
                 "{path} is or was a link: stage, unstage or discard the whole file"
             )));
         }
-        Ok(())
+        Ok(match (old, new) {
+            (None, Some(mode)) => FileChange::Added(mode),
+            (Some(mode), None) => FileChange::Deleted(mode),
+            (Some(_), Some(_)) | (None, None) => FileChange::Modified,
+        })
+    }
+
+    /// The mode git would give what is at `full`, or nothing where a folder took the file's place.
+    /// A repository inside this one is a folder that the index does list.
+    fn disk_mode(
+        &self,
+        path: &str,
+        full: &std::path::Path,
+        index: Option<&str>,
+    ) -> Result<Option<String>, DomainError> {
+        let found = full.symlink_metadata().map_err(|error| could_not_read(path, &error))?;
+        if found.is_dir() {
+            return Ok(index.filter(|mode| *mode == REPOSITORY_MODE).map(str::to_string));
+        }
+        let mode = if is_executable(&found) && self.reads_executable_bits()? { EXECUTABLE_MODE } else { FILE_MODE };
+        Ok(Some(mode.to_string()))
+    }
+
+    /// Whether git takes the disk's executable bits, as `core.fileMode` says.
+    fn reads_executable_bits(&self) -> Result<bool, DomainError> {
+        Ok(self.open_repo()?.config_snapshot().boolean("core.fileMode").unwrap_or(true))
     }
 }
 
-/// A symbolic link's file mode, as `ls-files -s` and `ls-tree` print it.
-const LINK_MODE: &[u8] = b"120000 ";
+/// File modes as `ls-files -s`, `ls-tree` and a patch's headers write them.
+const FILE_MODE: &str = "100644";
+const EXECUTABLE_MODE: &str = "100755";
+const LINK_MODE: &str = "120000";
+const FOLDER_MODE: &str = "040000";
+const REPOSITORY_MODE: &str = "160000";
+
+#[cfg(unix)]
+fn is_executable(found: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    found.permissions().mode() & 0o100 != 0
+}
+
+/// Windows keeps no executable bit.
+#[cfg(not(unix))]
+fn is_executable(_found: &std::fs::Metadata) -> bool {
+    false
+}
 
 fn could_not_read(path: &str, error: &std::io::Error) -> DomainError {
     DomainError::Unknown(format!("could not read {path}: {error}"))
