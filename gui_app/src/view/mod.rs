@@ -13,6 +13,7 @@ mod context_overlay;
 mod diff_overlay;
 mod explorer;
 mod filter_bar;
+mod gate;
 mod history;
 mod history_scrollbar;
 mod inspect;
@@ -41,13 +42,14 @@ pub(crate) use patch::{patch_kind, patch_stats};
 use crate::app::{GitApp, Message};
 use crate::selection::visible_selection;
 use iced::widget::{column, container, opaque, row, stack, Space};
-use iced::{Background, Border, Element, Length, Shadow, Theme};
+use iced::{Background, Border, Element, Length, Rectangle, Shadow, Size, Theme};
 
 use branch::branch_prompt;
 use chrome::{compact, hairline, reading, Reading};
 use crate::theme::DesignTokens;
 use confirm::{confirm_detach, confirm_discard, confirm_drop_stash, history_prompt, stash_dialog};
 use context_overlay::context_menu_overlay;
+use gate::gate;
 use palette::palette_overlay;
 use settings::settings_dialog;
 use status_bar::status_bar;
@@ -70,6 +72,12 @@ pub(crate) fn repositories_width(pinned: bool) -> f32 {
 /// The checked-out branch's name, or "Detached HEAD".
 pub(crate) fn current_branch(branches: &[core_domain::Branch]) -> String {
     refs::current_branch_name(branches)
+}
+
+/// A layer over the whole window: it takes every press, and `covered` records that it is up.
+fn covering<'a>(layer: Element<'a, Message>, covered: &mut bool) -> Element<'a, Message> {
+    *covered = true;
+    opaque(layer)
 }
 
 impl GitApp {
@@ -124,21 +132,24 @@ impl GitApp {
         // The root is always `stack![main, layer]`. iced keeps widget state (scroll offsets,
         // text cursors) by position in the tree, so swapping the root for a dialog or wrapping
         // it in a stack only while a menu is open reset every scrollable to the top.
+        //
+        // `opaque` keeps presses from the screen underneath, but not the pointer's moves: the gate
+        // round `main` does that while one of these layers covers the window.
+        let mut covered = false;
         let layer: Element<'_, Message> = if let Some(dialog) = self.dialog(tokens, reading) {
-            // `opaque` keeps clicks and hovers from reaching the screen underneath.
             if self.compare.is_some() && self.clone_dialog.is_none() {
                 // Compare's pickers open the palette over it. Always a stack of two while
                 // Compare is up, so opening the palette never resets Compare's scroll.
                 let picker: Element<'_, Message> = palette_overlay(self, tokens, reading)
                     .unwrap_or_else(|| Space::new(Length::Shrink, Length::Shrink).into());
-                stack![opaque(dialog), picker].into()
+                stack![covering(dialog, &mut covered), picker].into()
             } else {
-                opaque(dialog)
+                covering(dialog, &mut covered)
             }
         } else if let Some(overlay) = shortcuts::shortcuts_overlay(self, tokens, reading) {
-            opaque(overlay)
+            covering(overlay, &mut covered)
         } else if let Some(overlay) = lost_stashes::lost_stashes_overlay(self, tokens, reading) {
-            opaque(overlay)
+            covering(overlay, &mut covered)
         } else if let Some(overlay) = palette_overlay(self, tokens, reading) {
             overlay
         } else if let Some(overlay) =
@@ -151,11 +162,12 @@ impl GitApp {
             overlay
         } else if let Some((label, seconds)) = self.loading_card() {
             // Covers the window and takes every click until the work lands.
-            opaque(opening::loading_cover(label, seconds, tokens, reading))
+            covering(opening::loading_cover(label, seconds, tokens, reading), &mut covered)
         } else {
             Space::new(Length::Shrink, Length::Shrink).into()
         };
-        stack![main, layer].into()
+        let covered = covered.then_some(Rectangle::with_size(Size::INFINITY));
+        stack![gate(main).covered(covered), layer].into()
     }
 
     /// The modal dialog that is waiting for the user, if any.
