@@ -572,8 +572,8 @@ public sealed partial class DiffWindow : Window
     }
 
     /// <summary>
-    /// Asks GitCthulhu to open the working copy of the file on show in the user's editor, at the current line of the new
-    /// side (of the old one where the new has none).
+    /// Asks GitCthulhu to open the working copy of the file on show in the user's editor, at the view's
+    /// <see cref="DiffView.LineToOpen"/>.
     /// </summary>
     private void JumpToSource()
     {
@@ -582,7 +582,7 @@ public sealed partial class DiffWindow : Window
             return;
         }
         ActedAgain();
-        _link.Send(Protocol.OpenFile(show.Seq, show.Path, (view.CurrentLine(DiffSide.New) ?? view.CurrentLine(DiffSide.Old) ?? 0) + 1));
+        _link.Send(Protocol.OpenFile(show.Seq, show.Path, view.LineToOpen + 1));
     }
 
     /// <summary>One point larger (+1) or smaller (-1).</summary>

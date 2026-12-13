@@ -42,6 +42,8 @@ public sealed class RowList
     private readonly int[] _rowOfOldLine;
     private readonly int[] _rowOfNewLine;
     private readonly int[] _foldRows;
+    /// <summary>The rows with lines of the new text, in order: shown on the row, or hidden in a fold.</summary>
+    private readonly int[] _newRows;
 
     public RowList(RowLayout layout, IReadOnlyList<DiffRow> rows)
     {
@@ -49,7 +51,7 @@ public sealed class RowList
         Layout = layout;
         Rows = rows;
 
-        List<int> differenceStart = [], hunkStart = [], foldRows = [];
+        List<int> differenceStart = [], hunkStart = [], foldRows = [], newRows = [];
         var maxOld = -1;
         var maxNew = -1;
         for (var index = 0; index < rows.Count; index++)
@@ -59,6 +61,7 @@ public sealed class RowList
                 if (rows[index] is DiffRow.Fold)
                 {
                     foldRows.Add(index);
+                    newRows.Add(index);
                 }
 
                 continue;
@@ -68,11 +71,16 @@ public sealed class RowList
             Note(hunkStart, line.Hunk, index);
             maxOld = Math.Max(maxOld, line.Old?.Line ?? -1);
             maxNew = Math.Max(maxNew, line.New?.Line ?? -1);
+            if (line.New is not null)
+            {
+                newRows.Add(index);
+            }
         }
 
         _differenceStart = [.. differenceStart];
         _hunkStart = [.. hunkStart];
         _foldRows = [.. foldRows];
+        _newRows = [.. newRows];
         _rowOfOldLine = new int[maxOld + 1];
         _rowOfNewLine = new int[maxNew + 1];
         Array.Fill(_rowOfOldLine, -1);
@@ -125,6 +133,22 @@ public sealed class RowList
 
     /// <summary>The fold row hiding that 0-based line of the old text; -1 when no fold hides it.</summary>
     public int FoldContainingOldLine(int line) => FoldContaining(line, fold => fold.Old);
+
+    /// <summary>
+    /// The 0-based line of the new text at the row (a fold's is the first it hides); for a row without one, the next
+    /// row's that has one, else the nearest before it. Null when no row has one.
+    /// </summary>
+    public int? NearestNewLine(int row)
+    {
+        if (_newRows.Length == 0)
+        {
+            return null;
+        }
+
+        var at = Array.BinarySearch(_newRows, row);
+        var nearest = _newRows[Math.Min(at < 0 ? ~at : at, _newRows.Length - 1)];
+        return Rows[nearest] is DiffRow.Fold fold ? fold.New.Start : ((DiffRow.Line)Rows[nearest]).New!.Value.Line;
+    }
 
     /// <summary>
     /// The index of the next difference, wrapping; -1 when there are none. From inside difference d it is d±1;

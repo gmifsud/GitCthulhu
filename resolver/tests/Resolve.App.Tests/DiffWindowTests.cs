@@ -726,27 +726,88 @@ public sealed class DiffWindowTests : IDisposable
         }
     }
 
-    [AvaloniaFact]
-    public void OpenFileUsesTheLeftLineWhenTheRightHasNone()
+    /// <summary>The line F4 asks for with the change that F7 reaches after <paramref name="steps"/> presses current.</summary>
+    private int LineOpenedAtChange(string show, int steps, bool unified = false)
     {
         using var output = new StringWriter();
+        var (window, input) = Showing(output, null, show);
+        using (input)
+        {
+            window.UnifiedSwitchButton.IsChecked = unified;
+            for (var step = 0; step < steps; step++)
+            {
+                Press(window, PhysicalKey.F7);
+            }
+            var view = window.View!;
+            // F7 stopped on a row with no new line: the case these tests are about.
+            Assert.Null(Assert.IsType<DiffRow.Line>(view.Rows.Rows[view.CurrentRow]).New);
+            Press(window, PhysicalKey.F4);
+            var line = Assert.Single(LinesOpened(output));
+            window.Close();
+            return line;
+        }
+    }
+
+    [AvaloniaFact]
+    public void F4OnAChangeInUnifiedViewOpensTheNewFilesLine()
+    {
+        // Five lines added at the top, then line 8 changed: line 13 of the new file.
+        var left = Numbered(10);
+        var right = "n1\nn2\nn3\nn4\nn5\n" + left.Replace("\nline 8\n", "\nLINE 8\n", StringComparison.Ordinal);
+        var show = ShowLine(left: left, right: right, hunks: [Hunk(0, 0, 1, 5, StageOnly), Hunk(8, 1, 13, 1, StageOnly)], canOpen: true);
+        Assert.Equal(13, LineOpenedAtChange(show, steps: 2, unified: true));
+    }
+
+    [AvaloniaFact]
+    public void F4OnADeletionOpensTheNewLineAfterIt()
+    {
+        // Two lines added before "a", then "b" and "c" (lines 2 and 3) deleted: "d" follows them, at line 4 of the new file.
+        var show = ShowLine(
+            left: "a\nb\nc\nd\ne\n",
+            right: "new\nnew\na\nd\ne\n",
+            hunks: [Hunk(0, 0, 1, 2, StageOnly), Hunk(2, 2, 3, 0, StageOnly)],
+            canOpen: true);
+        Assert.Equal(4, LineOpenedAtChange(show, steps: 2));
+    }
+
+    [AvaloniaFact]
+    public void F4OnADeletionAtTheEndOpensTheLastLine()
+    {
+        var show = ShowLine(left: "a\nb\nc\nd\n", right: "a\nb\n", hunks: [Hunk(3, 2, 2, 0, StageOnly)], canOpen: true);
+        Assert.Equal(2, LineOpenedAtChange(show, steps: 1));
+    }
+
+    [AvaloniaFact]
+    public void F4OnAnEmptiedFileOpensItsFirstLine()
+    {
+        // The new side is there, with no lines: the old file's numbers mean nothing in it.
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, ShowLine(left: "a\nb\nc\n", right: string.Empty, hunks: [Hunk(1, 3, 0, 0, StageOnly)], canOpen: true));
+        using (input)
+        {
+            window.View!.GoToRow(2);
+            Press(window, PhysicalKey.F4);
+            Assert.Equal([1], LinesOpened(output));
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void F4OnADeletedFileOpensTheOldLine()
+    {
+        // Deleted in the commit on show, and in the working tree again since.
+        using var output = new StringWriter();
         var (window, input) = Showing(output, null, ShowLine(
-            left: "a\nb\nc\nd\n",
-            right: "new\na\nd\n",
-            hunks: [Hunk(0, 0, 1, 1, StageOnly), Hunk(2, 2, 2, 0, StageOnly)],
+            left: "a\nb\nc\n",
+            right: string.Empty,
+            hunks: [Hunk(1, 3, 0, 0, StageOnly)],
+            rightAbsent: true,
             canOpen: true));
         using (input)
         {
-            var view = window.View!;
-            var removed = view.Rows.RowOfOldLine(2);               // "c", line 3 on the left and nowhere on the right
-            Assert.Null(((DiffRow.Line)view.Rows.Rows[removed]).New);
-            view.GoToRow(removed);
+            window.View!.GoToRow(2);
             Press(window, PhysicalKey.F4);
-            view.GoToRow(view.Rows.RowOfNewLine(2));               // "d": line 4 on the left, 3 on the right
-            Press(window, PhysicalKey.F4);
-            view.GoToRow(view.Rows.RowOfNewLine(1));               // "a": line 1 on the left, 2 on the right
-            Press(window, PhysicalKey.F4);
-            Assert.Equal([3, 3, 2], LinesOpened(output));
+            Assert.Equal([3], LinesOpened(output));
             window.Close();
         }
     }

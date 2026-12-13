@@ -183,15 +183,17 @@ public sealed partial class DiffView : Control, ILogicalScrollable
     public int CurrentRow => _currentRow;
 
     /// <summary>
-    /// The current row's 0-based line on <paramref name="side"/>, or the first visible row's when none is current; a
-    /// fold's is the first line it hides. Null when the row has no line on that side.
+    /// The 0-based line to open the file at: the new text's at the current row (the first visible one when none is
+    /// current), or nearest it where the row has none. Only a file with no new side gives the old text's line; a file
+    /// with no lines gives 0.
     /// </summary>
-    public int? CurrentLine(DiffSide side)
+    public int LineToOpen
     {
-        var row = _currentRow >= 0 ? _currentRow : VisibleRows.From;
-        return row < Rows.Rows.Count && Rows.Rows[row] is DiffRow.Fold fold
-            ? (side == DiffSide.Old ? fold.Old : fold.New).Start
-            : SideOf(row, side)?.Line;
+        get
+        {
+            var row = _currentRow >= 0 ? _currentRow : VisibleRows.From;
+            return (_document.RightAbsent ? SideOf(row, DiffSide.Old)?.Line : Rows.NearestNewLine(row)) ?? 0;
+        }
     }
 
     public Size Extent => _extent;

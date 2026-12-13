@@ -104,6 +104,27 @@ public class RowListTests
     }
 
     [Fact]
+    public void ARowWithNoNewLineTakesTheNextOneElseTheOneBefore()
+    {
+        // A removed line; a fold; two removed lines; an equal row; two removed lines at the end.
+        var rows = new RowList(
+            RowLayout.TwoColumns,
+            [
+                new DiffRow.Line(new RowSide(0, []), null, RowKind.Removed, 0, 0),
+                new DiffRow.Fold(new LineRange(1, 5), new LineRange(0, 4)),
+                new DiffRow.Line(new RowSide(5, []), null, RowKind.Removed, 1, 1),
+                new DiffRow.Line(new RowSide(6, []), null, RowKind.Removed, 1, 1),
+                new DiffRow.Line(new RowSide(7, []), new RowSide(4, []), RowKind.Equal, -1, -1),
+                new DiffRow.Line(new RowSide(8, []), null, RowKind.Removed, 2, 2),
+                new DiffRow.Line(new RowSide(9, []), null, RowKind.Removed, 2, 2),
+            ]);
+
+        Assert.Equal([0, 0, 4, 4, 4, 4, 4], Enumerable.Range(0, 7).Select(row => rows.NearestNewLine(row)));
+        Assert.Null(new RowList(RowLayout.OneColumn, [new DiffRow.Line(new RowSide(0, []), null, RowKind.Removed, 0, 0)]).NearestNewLine(0));
+        Assert.Null(new RowList(RowLayout.TwoColumns, []).NearestNewLine(0));
+    }
+
+    [Fact]
     public void NextDifferenceWraps()
     {
         var rows = Sample();
@@ -166,11 +187,12 @@ public class RowListTests
             wrong += list.DifferenceAt(row) == (row % 100 == 0 ? row / 100 : -1) ? 0 : 1;
             wrong += list.NextDifference(from, forward: true) == ((from / 100) + 1) % 1_000 ? 0 : 1;
             wrong += list.RowOfNewLine(line) == line ? 0 : 1;
+            wrong += list.NearestNewLine(line) == line ? 0 : 1;
         }
 
         watch.Stop();
         Assert.Equal(0, wrong);
-        // The lookups are O(1) or a binary search: 30,000 of them take well under a millisecond. A scan of the rows
+        // The lookups are O(1) or a binary search: 40,000 of them take well under a millisecond. A scan of the rows
         // per call would take some 10^9 steps, many seconds; the bound is loose so a busy machine cannot fail it.
         Assert.True(watch.ElapsedMilliseconds < 2_000, $"took {watch.ElapsedMilliseconds} ms");
     }
