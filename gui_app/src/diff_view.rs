@@ -188,7 +188,7 @@ fn displayable(hunk: &Hunk) -> Hunk {
         lines: hunk
             .lines
             .iter()
-            .map(|line| core_domain::DiffLine { kind: line.kind, text: display_text(&line.text) })
+            .map(|line| core_domain::DiffLine { kind: line.kind, text: display_text(&line.text), end: line.end })
             .collect(),
     }
 }
@@ -422,7 +422,7 @@ mod tests {
     fn hunk(header: &str, lines: &[(DiffLineKind, &str)]) -> Hunk {
         Hunk {
             header: header.into(),
-            lines: lines.iter().map(|(kind, text)| DiffLine { kind: *kind, text: (*text).into() }).collect(),
+            lines: lines.iter().map(|(kind, text)| DiffLine { kind: *kind, text: (*text).into(), end: core_domain::LineEnd::Lf }).collect(),
         }
     }
 

@@ -169,7 +169,7 @@ fn reverse_lines(lines: Vec<DiffLine>) -> Vec<DiffLine> {
             DiffLineKind::Removed => DiffLineKind::Added,
             DiffLineKind::Context => DiffLineKind::Context,
         },
-        text: line.text,
+        ..line
     };
     let mut out = Vec::with_capacity(lines.len());
     let mut run: Vec<DiffLine> = Vec::new();
@@ -210,7 +210,7 @@ mod tests {
     use super::*;
 
     fn line(kind: DiffLineKind, text: &str) -> DiffLine {
-        DiffLine { kind, text: text.into() }
+        DiffLine { kind, text: text.into(), end: core_domain::LineEnd::Lf }
     }
 
     #[test]
@@ -271,6 +271,23 @@ mod tests {
                 (DiffLineKind::Removed, "new"),
                 (DiffLineKind::Removed, "more"),
                 (DiffLineKind::Added, "old"),
+            ]
+        );
+    }
+
+    #[test]
+    fn reversing_keeps_each_lines_end_with_it() {
+        use core_domain::LineEnd;
+        let ended = |kind, text: &str, end| DiffLine { end, ..line(kind, text) };
+        let reversed = reverse_lines(vec![
+            ended(DiffLineKind::Removed, "old", LineEnd::Missing),
+            ended(DiffLineKind::Added, "new", LineEnd::CrLf),
+        ]);
+        assert_eq!(
+            reversed,
+            vec![
+                ended(DiffLineKind::Removed, "new", LineEnd::CrLf),
+                ended(DiffLineKind::Added, "old", LineEnd::Missing),
             ]
         );
     }

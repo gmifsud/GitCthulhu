@@ -473,7 +473,7 @@ mod tests {
 
     #[test]
     fn patch_stats_count_added_and_removed() {
-        let line = |kind, text: &str| DiffLine { kind, text: text.into() };
+        let line = |kind, text: &str| DiffLine { kind, text: text.into(), end: core_domain::LineEnd::Lf };
         let sample = Patch {
             path: "a.rs".into(),
             binary: false,

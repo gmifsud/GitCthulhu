@@ -125,11 +125,23 @@ pub enum FileDisposition {
     Untracked,
 }
 
-/// One line of a unified diff, without the leading `+`, `-`, or space.
+/// One line of a unified diff, without the leading `+`, `-`, or space. `text` is what to show;
+/// `end` is kept apart from it, so that a patch made from the line has the file's own bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffLine {
     pub kind: DiffLineKind,
     pub text: String,
+    pub end: LineEnd,
+}
+
+/// What ends a line in its file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LineEnd {
+    #[default]
+    Lf,
+    CrLf,
+    /// The file's last line, with no newline after it.
+    Missing,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

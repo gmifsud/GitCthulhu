@@ -258,3 +258,133 @@ fn a_whole_file_hunk_that_is_out_of_date_is_refused() {
     assert!(repo.adapter().stage_hunk("a.txt", &hunk).is_err());
     assert_eq!(index_entry(&repo, "a.txt"), entry("100644", "one\ntwo\nthree\n"));
 }
+
+// -- Line ends, byte for byte -----------------------------------------------
+
+/// Commit `before`, write `after`, then stage, unstage and discard the one hunk between them
+/// (`None`: no such file). Each must leave exactly the bytes of one side or the other. With
+/// `autocrlf` the disk has CRLF where the index has LF.
+fn every_way(autocrlf: bool, before: Option<&str>, after: Option<&str>) {
+    let repo = repo();
+    git_in(repo.workdir(), &["config", "core.autocrlf", if autocrlf { "true" } else { "false" }]);
+    let path = "ends.txt";
+    if let Some(text) = before {
+        repo.write_file(path, text);
+        git_in(repo.workdir(), &["add", path]);
+        git_in(repo.workdir(), &["commit", "-qm", "before"]);
+    }
+    match after {
+        Some(text) => repo.write_file(path, text),
+        None => remove(&repo, path),
+    }
+    let stored = |text: Option<&str>| {
+        text.and_then(|text| entry("100644", &if autocrlf { text.replace("\r\n", "\n") } else { text.to_string() }))
+    };
+    let place = if before.is_some() { FileDisposition::Unstaged } else { FileDisposition::Untracked };
+    let case = format!("{before:?} to {after:?}, autocrlf {autocrlf}");
+
+    let hunk = only_hunk(&repo, path, place);
+    for line in &hunk.lines {
+        assert!(!line.text.contains('\r'), "{case}: {line:?} would show its line end");
+    }
+    repo.adapter().stage_hunk(path, &hunk).unwrap_or_else(|error| panic!("stage {case}: {error:?}"));
+    assert_eq!(index_entry(&repo, path), stored(after), "staged {case}");
+
+    let staged = only_hunk(&repo, path, FileDisposition::Staged);
+    repo.adapter()
+        .discard_hunk(path, &staged, FileDisposition::Staged)
+        .unwrap_or_else(|error| panic!("unstage {case}: {error:?}"));
+    assert_eq!(index_entry(&repo, path), stored(before), "unstaged {case}");
+    assert_eq!(repo.read_file(path).as_deref(), after, "unstaging leaves the disk: {case}");
+
+    repo.adapter()
+        .discard_hunk(path, &hunk, place)
+        .unwrap_or_else(|error| panic!("discard {case}: {error:?}"));
+    assert_eq!(repo.read_file(path).as_deref(), before, "discarded {case}");
+}
+
+/// No last newline, CRLF, and both.
+const ENDS: [&str; 3] = ["one\ntwo", "one\r\ntwo\r\n", "one\r\ntwo"];
+
+#[test]
+fn a_changed_line_keeps_the_files_line_ends() {
+    for text in ENDS {
+        every_way(false, Some(text), Some(&text.replace("one", "1")));
+        every_way(false, Some(text), Some(&text.replace("two", "2")));
+    }
+}
+
+#[test]
+fn a_deleted_file_keeps_its_line_ends() {
+    for text in ENDS {
+        every_way(false, Some(text), None);
+    }
+}
+
+#[test]
+fn an_untracked_file_keeps_its_line_ends() {
+    for text in ENDS {
+        every_way(false, None, Some(text));
+    }
+}
+
+#[test]
+fn text_appended_to_a_file_of_lf_lines_keeps_its_own_line_ends() {
+    for text in ENDS {
+        every_way(false, Some("zero\n"), Some(&format!("zero\n{text}")));
+    }
+}
+
+#[test]
+fn a_hunk_that_changes_only_line_ends() {
+    every_way(false, Some("one\ntwo"), Some("one\ntwo\n"));
+    every_way(false, Some("one\ntwo\n"), Some("one\r\ntwo\r\n"));
+}
+
+/// git's answer ends with the hunk's last line, so nothing may trim that answer.
+#[test]
+fn a_hunk_that_ends_in_blanks_keeps_them() {
+    every_way(false, Some("one\n\n"), Some("1\n\n"));
+    every_way(false, Some("one\n"), Some("one\ntwo \t\n"));
+    every_way(false, Some("one\r\n\r\n"), Some("1\r\n\r\n"));
+}
+
+#[test]
+fn with_autocrlf_the_index_gets_lf_and_the_disk_keeps_crlf() {
+    for text in ["one\r\ntwo\r\n", "one\r\ntwo"] {
+        every_way(true, None, Some(text));
+        every_way(true, Some(text), None);
+        every_way(true, Some(text), Some(&text.replace("one", "1")));
+        every_way(true, Some(text), Some(&text.replace("two", "2")));
+    }
+}
+
+/// git converts no line ends in a file whose index text has CRLF already.
+#[test]
+fn with_autocrlf_a_file_committed_with_crlf_keeps_it_in_the_index() {
+    let repo = repo();
+    repo.write_file("a.txt", "one\r\ntwo\r\n");
+    git_in(repo.workdir(), &["commit", "-qam", "crlf"]);
+    git_in(repo.workdir(), &["config", "core.autocrlf", "true"]);
+    repo.write_file("a.txt", "one\r\n2\r\n");
+    let hunk = only_hunk(&repo, "a.txt", FileDisposition::Unstaged);
+    stage(&repo, "a.txt", FileDisposition::Unstaged);
+    assert_eq!(index_entry(&repo, "a.txt"), entry("100644", "one\r\n2\r\n"));
+    discard(&repo, "a.txt", FileDisposition::Staged);
+    assert_eq!(index_entry(&repo, "a.txt"), entry("100644", "one\r\ntwo\r\n"));
+    repo.adapter().discard_hunk("a.txt", &hunk, FileDisposition::Unstaged).expect("discard hunk");
+    assert_eq!(repo.read_file("a.txt").as_deref(), Some("one\r\ntwo\r\n"));
+}
+
+/// `.gitattributes` has the last word, as it has for `git add`.
+#[test]
+fn an_untracked_files_hunk_is_stored_as_its_attributes_say() {
+    let repo = repo();
+    repo.write_file(".gitattributes", "*.raw -text\n*.txt text\n");
+    for (autocrlf, name, stored) in [("true", "new.raw", "one\r\n"), ("false", "new.txt", "one\n")] {
+        git_in(repo.workdir(), &["config", "core.autocrlf", autocrlf]);
+        repo.write_file(name, "one\r\n");
+        stage(&repo, name, FileDisposition::Untracked);
+        assert_eq!(index_entry(&repo, name), entry("100644", stored), "{name}");
+    }
+}

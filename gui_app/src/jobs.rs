@@ -1745,8 +1745,8 @@ mod tests {
             hunks: vec![Hunk {
                 header: "@@ -1 +1 @@".to_string(),
                 lines: vec![
-                    core_domain::DiffLine { kind: core_domain::DiffLineKind::Added, text: "a".to_string() },
-                    core_domain::DiffLine { kind: core_domain::DiffLineKind::Removed, text: "b".to_string() },
+                    core_domain::DiffLine { kind: core_domain::DiffLineKind::Added, text: "a".to_string(), end: core_domain::LineEnd::Lf },
+                    core_domain::DiffLine { kind: core_domain::DiffLineKind::Removed, text: "b".to_string(), end: core_domain::LineEnd::Lf },
                 ],
             }],
             binary: false,
@@ -1782,7 +1782,7 @@ mod tests {
             path: "ignored.rs".to_string(),
             hunks: vec![Hunk {
                 header: "@@ -0,0 +1 @@".to_string(),
-                lines: vec![core_domain::DiffLine { kind: core_domain::DiffLineKind::Added, text: "z".repeat(chars) }],
+                lines: vec![core_domain::DiffLine { kind: core_domain::DiffLineKind::Added, text: "z".repeat(chars), end: core_domain::LineEnd::Lf }],
             }],
             binary: false,
             kind: core_domain::ChangeKind::Modified,

@@ -15,7 +15,7 @@ mod tests;
 
 use std::fmt::Display;
 
-use command::{run_git, run_git_paths, run_git_stdin, run_git_stdout, BLANK_COMMIT_MESSAGE};
+use command::{run_git, run_git_patch, run_git_paths, run_git_stdin, run_git_stdout, BLANK_COMMIT_MESSAGE};
 use core_domain::{
     Branch, CloneRequest, Commit, ConflictSide, DiffSource, DiffTexts, DomainError, FileDisposition, ForceGuard, GitRepository, Hunk, LineCounts, LogCursor, LostStash, MergePreview,
     Patch, PullMode, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
@@ -975,7 +975,7 @@ impl GitRepository for GitoxideAdapter {
                 "invalid commit: {commit_id:?}"
             )));
         }
-        let text = run_git_stdout(
+        let text = run_git_patch(
             &self.repo_path,
             // -m --first-parent: a merge (and a stash, which is a merge commit) diffs against
             // its first parent. Without it `git show` prints a combined diff, usually empty.
@@ -989,6 +989,7 @@ impl GitRepository for GitoxideAdapter {
         require_safe_path(path)?;
         if place == FileDisposition::Untracked {
             return match self.on_disk(path, u64::MAX)? {
+                OnDisk::File(bytes) if !bytes.contains(&0) => self.untracked_patch(path),
                 OnDisk::File(bytes) | OnDisk::Link(bytes) => Ok(patch_from_worktree(path, &bytes)),
                 OnDisk::Outside => Err(leaves_the_tree(path)),
                 OnDisk::Missing | OnDisk::TooLarge => {
@@ -1006,7 +1007,7 @@ impl GitRepository for GitoxideAdapter {
         }
         args.push("--");
         args.push(path);
-        let text = run_git_stdout(&self.repo_path, &args)?;
+        let text = run_git_patch(&self.repo_path, &args)?;
         Ok(single_patch(parse_patches(&text)).unwrap_or(Patch {
             path: path.to_string(),
             hunks: Vec::new(),
@@ -1633,9 +1634,42 @@ impl GitoxideAdapter {
             .map_err(|error| could_not_read(path, &error))
     }
 
-    /// Refuse to apply a hunk of `path` when either side of its diff is a link. A hunk carries
-    /// neither a link's file mode nor its missing last newline, so git would refuse it or, where
-    /// a file and a link changed places, stage an ordinary file holding the wrong text.
+    /// The patch that adds the untracked file `path`, which is no link, as git would store it:
+    /// its line ends as `core.autocrlf` and the attributes have them, since `git apply --cached`
+    /// puts a hunk's lines in the index as they are.
+    fn untracked_patch(&self, path: &str) -> Result<Patch, DomainError> {
+        let output = command::git_output(
+            &self.repo_path,
+            &[
+                "diff",
+                "--no-index",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--unified=3",
+                "--",
+                "/dev/null",
+                path,
+            ],
+        )?;
+        // 1: they differ, as a file and no file always do. Anything else is git refusing.
+        if output.status.code() != Some(1) {
+            return Err(DomainError::Unknown(command::git_failure_text(&output)));
+        }
+        let patch = parse_patches(&String::from_utf8_lossy(&output.stdout)).into_iter().next();
+        let (hunks, binary) = patch.map(|patch| (patch.hunks, patch.binary)).unwrap_or_default();
+        Ok(Patch {
+            path: path.to_string(),
+            hunks,
+            binary,
+            kind: core_domain::ChangeKind::Untracked,
+            old_path: None,
+        })
+    }
+
+    /// Refuse to apply a hunk of `path` when either side of its diff is a link. A hunk does
+    /// not carry a link's file mode, so git would refuse it or, where a file and a link changed
+    /// places, stage an ordinary file holding the wrong text.
     ///
     /// Gives what the diff does to the file: whether each side has it, which its hunk cannot say.
     fn require_hunks_apply(&self, path: &str, place: FileDisposition) -> Result<FileChange, DomainError> {

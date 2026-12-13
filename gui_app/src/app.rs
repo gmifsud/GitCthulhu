@@ -11856,7 +11856,7 @@ mod tests {
 
     fn app_with_a_diff() -> GitApp {
         use core_domain::{DiffLine, DiffLineKind, Hunk, Patch};
-        let line = |kind, text: &str| DiffLine { kind, text: text.to_string() };
+        let line = |kind, text: &str| DiffLine { kind, text: text.to_string(), end: core_domain::LineEnd::Lf };
         let mut app = GitApp::with_repo(std::sync::Arc::new(FakeGitRepository::ok()));
         app.diff_split = true;
         app.session_mut().patches = vec![Patch {
@@ -14863,7 +14863,7 @@ mod tests {
     #[test]
     fn stepping_through_differences_stops_at_the_last() {
         use core_domain::{DiffLine, DiffLineKind, Hunk, Patch};
-        let line = |kind, text: &str| DiffLine { kind, text: text.into() };
+        let line = |kind, text: &str| DiffLine { kind, text: text.into(), end: core_domain::LineEnd::Lf };
         let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
         app.session_mut().patches = vec![Patch {
             path: "a.rs".into(),
@@ -16511,7 +16511,7 @@ mod diff_window_tests {
 
     #[test]
     fn a_request_on_lines_that_changed_under_the_same_ranges_is_stale() {
-        let line = |text: &str| core_domain::DiffLine { kind: core_domain::DiffLineKind::Added, text: text.into() };
+        let line = |text: &str| core_domain::DiffLine { kind: core_domain::DiffLineKind::Added, text: text.into(), end: core_domain::LineEnd::Lf };
         let with_line = |text: &str| core_domain::Patch {
             path: "a.txt".into(),
             hunks: vec![core_domain::Hunk { header: "@@ -1 +1,2 @@".into(), lines: vec![line(text)] }],

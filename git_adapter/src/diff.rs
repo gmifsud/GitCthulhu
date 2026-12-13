@@ -1,6 +1,9 @@
 //! Parse unified diffs and turn one hunk back into a patch `git apply` accepts.
 
-use core_domain::{ChangeKind, DiffLine, DiffLineKind, DomainError, Hunk, Patch};
+use core_domain::{ChangeKind, DiffLine, DiffLineKind, DomainError, Hunk, LineEnd, Patch};
+
+/// How git marks, on a line of its own, that the line before has no newline after it.
+const NO_NEWLINE: &str = "\\ No newline at end of file";
 
 /// Parse `git diff` / `git show` output into one [`Patch`] per file.
 pub(crate) fn parse_patches(text: &str) -> Vec<Patch> {
@@ -74,28 +77,42 @@ pub(crate) fn parse_patches(text: &str) -> Vec<Patch> {
             }
             continue;
         }
-        if line.starts_with('\\') {
-            continue;
-        }
         let Some(draft) = current.as_mut() else {
             continue;
         };
         let Some(hunk) = draft.hunk.as_mut() else {
             continue;
         };
-        let (kind, text) = match line.chars().next() {
-            Some('+') => (DiffLineKind::Added, &line[1..]),
-            Some('-') => (DiffLineKind::Removed, &line[1..]),
-            Some(' ') => (DiffLineKind::Context, &line[1..]),
+        // Known by its `\`: git may translate the words.
+        if line.starts_with('\\') {
+            if let Some(last) = hunk.lines.last_mut() {
+                // The newline was the patch's, so a CR before it ends no line: it is text.
+                if last.end == LineEnd::CrLf {
+                    last.text.push('\r');
+                }
+                last.end = LineEnd::Missing;
+            }
+            continue;
+        }
+        let kind = match raw.chars().next() {
+            Some('+') => DiffLineKind::Added,
+            Some('-') => DiffLineKind::Removed,
+            Some(' ') => DiffLineKind::Context,
             _ => continue,
         };
-        hunk.lines.push(DiffLine {
-            kind,
-            text: text.to_string(),
-        });
+        hunk.lines.push(ended_line(kind, &raw[1..]));
     }
     push_draft(&mut patches, current);
     patches
+}
+
+/// A line of `text` that a newline followed, its CR taken off.
+fn ended_line(kind: DiffLineKind, text: &str) -> DiffLine {
+    let (text, end) = match text.strip_suffix('\r') {
+        Some(text) => (text, LineEnd::CrLf),
+        None => (text, LineEnd::Lf),
+    };
+    DiffLine { kind, text: text.to_string(), end }
 }
 
 /// The one change in `git diff`'s answer about one file. A file that became a link, or the other
@@ -164,12 +181,21 @@ pub(crate) fn render_hunk(path: &str, hunk: &Hunk, change: &FileChange) -> Resul
         };
         patch.push(mark);
         patch.push_str(&line.text);
-        patch.push('\n');
+        match line.end {
+            LineEnd::Lf => patch.push('\n'),
+            LineEnd::CrLf => patch.push_str("\r\n"),
+            LineEnd::Missing => {
+                patch.push('\n');
+                patch.push_str(NO_NEWLINE);
+                patch.push('\n');
+            }
+        }
     }
     Ok(patch)
 }
 
-/// An untracked worktree file, shown as one added hunk. A NUL byte marks it binary.
+/// An untracked file that git stores as `bytes`, shown as one added hunk. A NUL byte marks it
+/// binary.
 pub(crate) fn patch_from_worktree(path: &str, bytes: &[u8]) -> Patch {
     if bytes.contains(&0) {
         return Patch {
@@ -190,18 +216,11 @@ pub(crate) fn patch_from_worktree(path: &str, bytes: &[u8]) -> Patch {
         };
     }
     let text = String::from_utf8_lossy(bytes);
-    let mut pieces: Vec<&str> = text
-        .split('\n')
-        .map(|line| line.trim_end_matches('\r'))
-        .collect();
-    if text.ends_with('\n') {
-        pieces.pop();
-    }
-    let lines: Vec<DiffLine> = pieces
-        .into_iter()
-        .map(|line| DiffLine {
-            kind: DiffLineKind::Added,
-            text: line.to_string(),
+    let lines: Vec<DiffLine> = text
+        .split_inclusive('\n')
+        .map(|line| match line.strip_suffix('\n') {
+            Some(line) => ended_line(DiffLineKind::Added, line),
+            None => DiffLine { kind: DiffLineKind::Added, text: line.to_string(), end: LineEnd::Missing },
         })
         .collect();
     let count = lines.len();
@@ -399,19 +418,23 @@ index 111..222 100644
             vec![
                 DiffLine {
                     kind: DiffLineKind::Context,
-                    text: "keep".into()
+                    text: "keep".into(),
+                    end: LineEnd::Lf,
                 },
                 DiffLine {
                     kind: DiffLineKind::Removed,
-                    text: "old".into()
+                    text: "old".into(),
+                    end: LineEnd::Lf,
                 },
                 DiffLine {
                     kind: DiffLineKind::Added,
-                    text: "new".into()
+                    text: "new".into(),
+                    end: LineEnd::Lf,
                 },
                 DiffLine {
                     kind: DiffLineKind::Added,
-                    text: "extra".into()
+                    text: "extra".into(),
+                    end: LineEnd::Lf,
                 },
             ]
         );
@@ -526,10 +549,12 @@ Binary files a/pic.bin and b/pic.bin differ
                 DiffLine {
                     kind: DiffLineKind::Removed,
                     text: "old".into(),
+                    end: LineEnd::Lf,
                 },
                 DiffLine {
                     kind: DiffLineKind::Added,
                     text: "new".into(),
+                    end: LineEnd::Lf,
                 },
             ],
         };
@@ -537,6 +562,32 @@ Binary files a/pic.bin and b/pic.bin differ
         let patches = parse_patches(&rendered);
         assert_eq!(patches[0].path, "a.txt");
         assert_eq!(patches[0].hunks[0], hunk);
+    }
+
+    #[test]
+    fn every_line_end_round_trips_and_none_is_text() {
+        let body = "@@ -1,3 +1,2 @@\n lf\n-crlf\r\n-none\n\\ No newline at end of file\n+lone\r\n\\ No newline at end of file\n";
+        let text = format!("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n{body}");
+        let hunk = parse_patches(&text).remove(0).hunks.remove(0);
+        let ends: Vec<_> = hunk.lines.iter().map(|line| (line.text.as_str(), line.end)).collect();
+        assert_eq!(
+            ends,
+            vec![
+                ("lf", LineEnd::Lf),
+                ("crlf", LineEnd::CrLf),
+                ("none", LineEnd::Missing),
+                // A CR with no newline after it ends no line.
+                ("lone\r", LineEnd::Missing),
+            ]
+        );
+        assert_eq!(render_hunk("a.txt", &hunk, &FileChange::Modified).expect("render"), text);
+    }
+
+    #[test]
+    fn a_links_text_keeps_its_line_ends_out_of_what_is_shown() {
+        let lines = patch_from_worktree("link", b"one\r\ntwo").hunks.remove(0).lines;
+        let ends: Vec<_> = lines.iter().map(|line| (line.text.as_str(), line.end)).collect();
+        assert_eq!(ends, vec![("one", LineEnd::CrLf), ("two", LineEnd::Missing)]);
     }
 
     #[test]

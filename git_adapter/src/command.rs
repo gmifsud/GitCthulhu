@@ -21,11 +21,17 @@ pub(crate) fn run_git(repo_path: &str, args: &[&str]) -> Result<(), DomainError>
 
 /// Like [`run_git`], returning trimmed stdout when git exits successfully.
 pub(crate) fn run_git_stdout(repo_path: &str, args: &[&str]) -> Result<String, DomainError> {
+    run_git_patch(repo_path, args).map(|text| text.trim().to_string())
+}
+
+/// Like [`run_git_stdout`], untrimmed. For patches: the last line's blanks and line end are the
+/// file's own.
+pub(crate) fn run_git_patch(repo_path: &str, args: &[&str]) -> Result<String, DomainError> {
     let output = git_command(repo_path, args).output().map_err(|error| {
         DomainError::Unknown(format!("could not run {GIT_EXECUTABLE}: {error}"))
     })?;
     if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
         Err(DomainError::Unknown(git_failure_text(&output)))
     }
