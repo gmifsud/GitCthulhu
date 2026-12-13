@@ -1,6 +1,6 @@
 # Diff window: icon toolbar, branch in the headers, Jump to Source — design (short)
 
-Requested by grego on 2026-12-12 with a screenshot of the JetBrains diff toolbar: "I would have loved to have a toolbar with buttons like as shown in the image. Aside from the commit revision number i would like to see the branch and make it easy to identify what code am i looking at". His calls, 2026-12-12 and 2026-12-13: a commit's header names the branch he is viewing it from; every button in the screenshot is included; the pencil opens the file through an editor command set in Settings; the lock icons are included. Status: awaiting approval.
+Requested by grego on 2026-12-12 with a screenshot of the JetBrains diff toolbar: "I would have loved to have a toolbar with buttons like as shown in the image. Aside from the commit revision number i would like to see the branch and make it easy to identify what code am i looking at". His calls, 2026-12-12 and 2026-12-13: a commit's header names the branch he is viewing it from; every button in the screenshot is included; the pencil opens the file through an editor command set in Settings; the lock icons are included. Approved by grego on 2026-12-13. Plan: `docs/superpowers/plans/2026-12-13-diff-window-toolbar.md`.
 
 ## Why
 
