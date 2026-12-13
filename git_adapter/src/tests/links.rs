@@ -402,3 +402,102 @@ fn status_reads_through_a_junction_as_git_does() {
         assert_eq!(counts.unstaged.contains_key("dir/b.txt"), !wanted.is_empty(), "{text:?}");
     }
 }
+
+/// `.gitignore` and `.gitattributes` as git has them: a link is never read, whoever made it and
+/// wherever it leads. git for Windows reads a linked `.gitignore` all the same, by its file cache.
+#[test]
+fn status_never_reads_an_ignore_file_that_is_a_link() {
+    let mut names = vec![".gitignore", "dir/.gitignore"];
+    if cfg!(windows) {
+        names.push(".GITIGNORE");
+    }
+    for name in names {
+        for (born, tracked) in [(true, true), (true, false), (false, true)] {
+            let repo = Linked::new();
+            let rules = repo.folder.path().join("rules");
+            std::fs::write(&rules, "*.log\n").expect("a file");
+            if !repo.link(name, rules.to_str().expect("utf-8 temp path")) {
+                return;
+            }
+            assert_eq!(std::fs::read_to_string(repo.at(name)).expect("the link works"), "*.log\n");
+            if tracked {
+                git_in(&repo.root(), &["add", name]);
+            }
+            if tracked && born {
+                repo.commit();
+            }
+            if !born {
+                git_in(&repo.root(), &["update-ref", "-d", "HEAD"]);
+            }
+            std::fs::write(repo.at("dir/new.log"), "x\n").expect("a file");
+            let mut untracked = vec!["dir/new.log".to_string()];
+            if !tracked {
+                untracked.push(name.to_string());
+                untracked.sort();
+            }
+            assert_eq!(unstaged(&repo), (vec![], untracked), "{name}, born: {born}, tracked: {tracked}");
+        }
+    }
+}
+
+#[test]
+fn status_never_reads_an_attributes_file_that_is_a_link() {
+    for name in [".gitattributes", "dir/.gitattributes"] {
+        let repo = Linked::new();
+        let rules = repo.folder.path().join("rules");
+        std::fs::write(&rules, "*.txt text eol=crlf\n").expect("a file");
+        // Staged by the rules, so with other line ends than on the disk. Only a later time there
+        // has the text compared, and only the rules tell that it is the same.
+        std::fs::copy(&rules, repo.at(name)).expect("copied");
+        std::fs::write(repo.at("dir/b.txt"), "b\r\n").expect("a file");
+        git_in(&repo.root(), &["add", "dir/b.txt"]);
+        let file = std::fs::File::options().write(true).open(repo.at("dir/b.txt")).expect("the file");
+        file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60)).expect("a later time");
+        drop(file);
+        assert_eq!(unstaged(&repo).0, [], "{name}: an ordinary file is read");
+
+        if !repo.link(name, rules.to_str().expect("utf-8 temp path")) {
+            return;
+        }
+        let wanted = vec![("dir/b.txt".to_string(), core_domain::ChangeKind::Modified)];
+        assert_eq!(unstaged(&repo), (wanted, vec![name.to_string()]), "{name}");
+    }
+}
+
+/// What status lists can be staged: git must not find it ignored by a link status never read.
+/// The file cache, which makes git for Windows follow one, is on as its installer leaves it.
+#[test]
+fn staging_never_reads_a_gitignore_that_is_a_link() {
+    let repo = Linked::new();
+    git_in(&repo.root(), &["config", "core.fscache", "true"]);
+    let rules = repo.folder.path().join("rules");
+    std::fs::write(&rules, "*.log\n").expect("a file");
+    if !repo.link(".gitignore", rules.to_str().expect("utf-8 temp path")) {
+        return;
+    }
+    std::fs::write(repo.at("new.log"), "x\n").expect("a file");
+    let adapter = repo.adapter();
+    assert_eq!(adapter.status().expect("status").untracked_files, [".gitignore", "new.log"]);
+    adapter.stage_paths(&["new.log".to_string()]).expect("staged");
+    assert_eq!(adapter.status().expect("status").staged_files, ["new.log"]);
+}
+
+/// Where the user keeps ignore rules of their own is their business, a link included, as in git.
+#[test]
+fn status_reads_the_users_own_ignore_files_through_a_link() {
+    let repo = Linked::new();
+    let folder = repo.folder.path();
+    std::fs::write(folder.join("rules"), "*.log\n").expect("a file");
+    std::fs::create_dir_all(repo.at(".git/info")).expect("a folder");
+    if !repo.link(".git/info/exclude", folder.join("rules").to_str().expect("utf-8 temp path")) {
+        return;
+    }
+    std::fs::write(folder.join("mine"), "*.tmp\n").expect("a file");
+    assert!(symlink(&folder.join("linked"), "mine", false));
+    let linked = folder.join("linked").to_str().expect("utf-8 temp path").replace('\\', "/");
+    git_in(&repo.root(), &["config", "core.excludesFile", &linked]);
+    for name in ["new.log", "new.tmp", "new.txt"] {
+        std::fs::write(repo.at(name), "x\n").expect("a file");
+    }
+    assert_eq!(unstaged(&repo), (vec![], vec!["new.txt".to_string()]));
+}

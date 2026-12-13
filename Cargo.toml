@@ -41,5 +41,11 @@ strip = false
 
 # iced 0.13 ignores `Wrapping::None` (text meant to stay on one line wraps a letter per line when
 # squeezed). vendor/iced_graphics is 0.13.0 with that one fix. Remove with the move to iced 0.14.
+#
+# gix 0.66 reads a `.gitignore` or `.gitattributes` that is a symbolic link, which may lead out of
+# the repository or to a server. vendor/gix-glob is 0.16.5 with such a link refused, as git does.
+# On a move to a newer gix, drop it and see whether the tests in git_adapter/src/tests/links.rs
+# (status_never_reads_*) still pass.
 [patch.crates-io]
+gix-glob = { path = "vendor/gix-glob" }
 iced_graphics = { path = "vendor/iced_graphics" }

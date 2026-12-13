@@ -2052,8 +2052,6 @@ dependencies = [
 [[package]]
 name = "gix-glob"
 version = "0.16.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "74908b4bbc0a0a40852737e5d7889f676f081e340d5451a16e5b4c50d592f111"
 dependencies = [
  "bitflags 2.13.0",
  "bstr",

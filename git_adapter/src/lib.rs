@@ -1355,9 +1355,10 @@ impl GitRepository for GitoxideAdapter {
         for pattern in patterns {
             require_gitignore_pattern(pattern)?;
         }
-        // git does not read a `.gitignore` that is a link; following one would write elsewhere.
+        // Following a link would write outside the repository. No git this adapter runs reads a
+        // `.gitignore` that is one, but git for Windows in a terminal does (see `git_program`).
         if matches!(self.find_on_disk(".gitignore")?, Found::Link(_) | Found::Outside) {
-            return Err(DomainError::Unknown(".gitignore is a link, which git does not read".to_string()));
+            return Err(DomainError::Unknown(".gitignore is a link, which GitCthulhu does not follow".to_string()));
         }
         let path = std::path::Path::new(&self.repo_path).join(".gitignore");
         let mut body = if path.exists() {

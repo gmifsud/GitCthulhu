@@ -41,6 +41,12 @@ pub(crate) fn git_output(repo_path: &str, args: &[&str]) -> Result<std::process:
 
 pub(crate) fn git_program(repo_path: &str, args: &[&str]) -> std::process::Command {
     let mut command = std::process::Command::new(GIT_EXECUTABLE);
+    // With its file cache on, as it is installed, git for Windows follows a `.gitignore` that is a
+    // link, which may lead to a server; without, it refuses as git does elsewhere. `diff-files`
+    // never reads ignore files, runs on every refresh and takes twice as long without the cache.
+    if args.first() != Some(&"diff-files") {
+        command.args(["-c", "core.fscache=false"]);
+    }
     command
         .arg("-C")
         .arg(repo_path)
