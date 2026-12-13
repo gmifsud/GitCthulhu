@@ -41,6 +41,20 @@ public class ConfirmDialogTests
     }
 
     [AvaloniaFact]
+    public async Task The_question_carries_its_owners_icon()
+    {
+        var owner = new Window { Width = 400, Height = 300, Icon = AppIcon.Load() };
+        owner.Show();
+        var task = ConfirmDialog.ShowAsync(owner, "Really?");
+        Dispatcher.UIThread.RunJobs();
+        var dialog = owner.OwnedWindows.OfType<ConfirmDialog>().Single();
+        Assert.NotNull(dialog.Icon);
+        Assert.Same(owner.Icon, dialog.Icon);
+        dialog.NoButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.False(await task);
+    }
+
+    [AvaloniaFact]
     public async Task ShowAsync_is_the_public_entry_point()
     {
         var owner = new Window { Width = 400, Height = 300 };

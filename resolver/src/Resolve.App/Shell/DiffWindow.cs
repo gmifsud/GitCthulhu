@@ -102,6 +102,7 @@ public sealed partial class DiffWindow : Window
         _fileListWidth = _state.FileListWidth;
 
         Title = AppTitle;
+        Icon = AppIcon.Load();
         ShowActivated = false;
         // No smaller than a size the state would keep: a saved size is always one it loads.
         MinWidth = DiffWindowState.MinWidth;

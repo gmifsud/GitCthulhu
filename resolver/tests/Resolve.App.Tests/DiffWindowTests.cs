@@ -116,6 +116,35 @@ public sealed class DiffWindowTests : IDisposable
 
     private static string StatusMessage(long seq, string text) => JsonSerializer.Serialize(new { Type = "status", Seq = seq, Text = text }, Snake);
 
+    [AvaloniaFact]
+    public void TheWindowCarriesGitCthulhusIcon()
+    {
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, ShowLine());
+        using (input)
+        {
+            Assert.NotNull(window.Icon);
+            using var resource = Avalonia.Platform.AssetLoader.Open(AppIcon.Uri);
+            using var bytes = new MemoryStream();
+            resource.CopyTo(bytes);
+            Assert.Equal(File.ReadAllBytes(GitCthulhusIcon()), bytes.ToArray());
+        }
+    }
+
+    /// <summary>The icon file GitCthulhu's own executable is built with, found from the test's folder upwards.</summary>
+    private static string GitCthulhusIcon()
+    {
+        for (var folder = new DirectoryInfo(AppContext.BaseDirectory); folder is not null; folder = folder.Parent)
+        {
+            var icon = Path.Combine(folder.FullName, "app", "assets", "git_cthulhu.ico");
+            if (File.Exists(icon))
+            {
+                return icon;
+            }
+        }
+        throw new FileNotFoundException("app/assets/git_cthulhu.ico is not above the test's folder.");
+    }
+
     private DiffWindow Open(TextReader input, TextWriter output, Func<string, Task<bool>>? confirm = null, TimeProvider? clock = null)
     {
         var window = Keep(new DiffWindow(input, output, confirm ?? (_ => Task.FromResult(true)), TextWriter.Null, clock) { Width = 1000, Height = 600 });

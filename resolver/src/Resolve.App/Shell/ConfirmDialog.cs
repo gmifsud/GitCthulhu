@@ -52,7 +52,7 @@ public sealed class ConfirmDialog : Window
     public static Task<bool> ShowAsync(Window owner, string message)
     {
         ArgumentNullException.ThrowIfNull(owner);
-        return new ConfirmDialog(message).ShowDialog<bool>(owner);
+        return new ConfirmDialog(message) { Icon = owner.Icon }.ShowDialog<bool>(owner);
     }
 
     private void OnKeyDown(object? sender, KeyEventArgs e)

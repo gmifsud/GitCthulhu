@@ -18,6 +18,10 @@
     <PackageReference Include="Avalonia.AvaloniaEdit" />
   </ItemGroup>
   <ItemGroup>
+    <!-- GitCthulhu's own icon, the one file both programs use. -->
+    <AvaloniaResource Include="../../../app/assets/git_cthulhu.ico" Link="Assets/git_cthulhu.ico" />
+  </ItemGroup>
+  <ItemGroup>
     <InternalsVisibleTo Include="Resolve.App.Tests" />
     <ProjectReference Include="../Resolve.Core/Resolve.Core.csproj" />
   </ItemGroup>
