@@ -181,7 +181,7 @@ public sealed partial class DiffWindow : Window
 
         PreviousChangeButton = ToolbarButton(Icons.ArrowUp, "Previous change", "Previous change (Shift+F7)", () => StepHunk(forward: false));
         NextChangeButton = ToolbarButton(Icons.ArrowDown, "Next change", "Next change (F7)", () => StepHunk(forward: true));
-        JumpToSourceButton = ToolbarButton(Icons.Pencil, "Jump to Source", JumpToSourceTip, JumpToSource);
+        JumpToSourceButton = ToolbarButton(Icons.Pencil, "Jump to Source", "Open the working copy in your editor (F4)", JumpToSource);
         PreviousFileButton = ToolbarButton(Icons.ArrowLeft, "Previous file", "Previous file (Shift+F8)", () => StepFile(forward: false));
         NextFileButton = ToolbarButton(Icons.ArrowRight, "Next file", "Next file (F8)", () => StepFile(forward: true));
         FilesText = ToolbarText(DiffPalette.AccentText);

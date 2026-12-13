@@ -22,7 +22,13 @@ public sealed partial class DiffWindow
     private const double ToolbarButtonWidth = 26;
     private const double ToolbarButtonHeight = 24;
 
-    private const string JumpToSourceTip = "Open the working copy in your editor (F4)";
+    // Why a button cannot be pressed, for its tool tip.
+    private const string NoDiffReason = "No diff on show";
+    private const string NoChangesReason = "No changes in this file";
+    private const string OneFileReason = "Only one file";
+    private const string OneSideReason = "This file has only one side";
+    /// <summary>For a file GitCthulhu says cannot be opened, without saying why.</summary>
+    private const string CannotOpenReason = "This file cannot be opened";
 
     private const string NamedKeyClass = "named-key";
 
@@ -90,9 +96,21 @@ public sealed partial class DiffWindow
         button.HorizontalContentAlignment = HorizontalAlignment.Center;
         button.VerticalContentAlignment = VerticalAlignment.Center;
         AutomationProperties.SetName(button, name);
-        ToolTip.SetTip(button, tip ?? name);
+        // Kept for when the button is enabled again: disabled, it says why instead (EnableUnless).
+        button.Tag = tip ?? name;
+        ToolTip.SetTip(button, button.Tag);
         ToolTip.SetShowOnDisabled(button, true);
         return button;
+    }
+
+    /// <summary>Enables the button, or disables it with <paramref name="reason"/> as its tool tip when there is one.</summary>
+    private static void EnableUnless(string? reason, params ReadOnlySpan<Button> buttons)
+    {
+        foreach (var button in buttons)
+        {
+            button.IsEnabled = reason is null;
+            ToolTip.SetTip(button, reason ?? button.Tag);
+        }
     }
 
     private static TextBlock ToolbarText(IBrush colour) => new()
@@ -218,26 +236,26 @@ public sealed partial class DiffWindow
         Paint(button => button.Class(":checked").Class(":disabled"), DiffPalette.Hover, DiffPalette.DisabledIcon);
     }
 
-    /// <summary>The toolbar's counts and which buttons can act, for the diff on show (none for a placeholder).</summary>
+    /// <summary>The toolbar's counts, and which buttons can act or why not, for the diff on show (none for a placeholder).</summary>
     private void UpdateToolbar()
     {
         var view = _show is not null && View is { IsVisible: true } shown ? shown : null;
+        var noDiff = view is null ? NoDiffReason : null;
         var differences = view?.Rows.DifferenceCount ?? 0;
         // Under a note the sides are not aligned, so there is no count to give: the status line says why.
         DifferencesText.Text = view is null || _note is not null ? string.Empty : differences == 1 ? "1 difference" : $"{differences} differences";
-        PreviousChangeButton.IsEnabled = NextChangeButton.IsEnabled = differences > 0;
+        EnableUnless(noDiff ?? _note ?? (differences == 0 ? NoChangesReason : null), PreviousChangeButton, NextChangeButton);
 
         var files = _show?.Files ?? [];
         var index = _show is { } show ? files.Select(file => file.Path).ToList().IndexOf(show.Path) : -1;
         FilesText.Text = _show is null ? string.Empty : index < 0 ? $"{files.Count} files" : $"{index + 1}/{files.Count} files";
-        PreviousFileButton.IsEnabled = NextFileButton.IsEnabled = files.Count >= 2;
+        EnableUnless(noDiff ?? (files.Count < 2 ? OneFileReason : null), PreviousFileButton, NextFileButton);
 
-        JumpToSourceButton.IsEnabled = _show is { CanOpen: true };
-        ToolTip.SetTip(JumpToSourceButton, _show is { CanOpen: false, CannotOpenReason: { } reason } ? reason : JumpToSourceTip);
+        EnableUnless(noDiff ?? (_show is { CanOpen: false } closed ? closed.CannotOpenReason ?? CannotOpenReason : null), JumpToSourceButton);
 
+        EnableUnless(noDiff, CollapseButton);
         // A file with one side is one column either way: the switch keeps the choice it would apply.
-        CollapseButton.IsEnabled = view is not null;
-        SideBySideButton.IsEnabled = UnifiedSwitchButton.IsEnabled = view is not null && Document is { LeftAbsent: false, RightAbsent: false };
+        EnableUnless(noDiff ?? (Document is { LeftAbsent: false, RightAbsent: false } ? null : OneSideReason), SideBySideButton, UnifiedSwitchButton);
     }
 
     /// <summary>A view choice changed: the choice is the window's, applied to the diff on show (if any) and saved.</summary>

@@ -376,7 +376,8 @@ public sealed class DiffWindowTests : IDisposable
         left: "1\n2\n3\n4\n5\n6\n7\n8\n",
         right: "1\nTWO\n3\n4\n5\n6\nSEVEN\n8\n",
         files: ["a.txt", "b.txt"],
-        hunks: [Hunk(2, 1, 2, 1, StageOnly), Hunk(7, 1, 7, 1, StageOnly)]);
+        hunks: [Hunk(2, 1, 2, 1, StageOnly), Hunk(7, 1, 7, 1, StageOnly)],
+        canOpen: true);
 
     [AvaloniaFact]
     public void ToolbarCountsDifferencesAndFiles()
@@ -467,22 +468,97 @@ public sealed class DiffWindowTests : IDisposable
         {
             var buttons = ToolbarButtons(window);
             Assert.All(buttons, button => Assert.False(string.IsNullOrEmpty(AutomationProperties.GetName(button))));
-            Assert.Equal(
-                [
-                    "Previous change (Shift+F7)",
-                    "Next change (F7)",
-                    "Open the working copy in your editor (F4)",
-                    "Previous file (Shift+F8)",
-                    "Next file (F8)",
-                    "Collapse unchanged",
-                    "Side by side",
-                    "Unified",
-                    "Settings",
-                ],
-                buttons.Select(button => ToolTip.GetTip(button) as string));
-            // A disabled button still says what it is.
-            Assert.False(window.JumpToSourceButton.IsEnabled);
+            Assert.All(buttons, button => Assert.True(button.IsEnabled));
+            Assert.Equal(ToolbarTips, Tips(window));
             Assert.All(buttons, button => Assert.True(ToolTip.GetShowOnDisabled(button)));
+            window.Close();
+        }
+    }
+
+    /// <summary>The toolbar's tips while every button can be pressed, in the order of <see cref="ToolbarNames"/>.</summary>
+    private static readonly string[] ToolbarTips =
+    [
+        "Previous change (Shift+F7)",
+        "Next change (F7)",
+        "Open the working copy in your editor (F4)",
+        "Previous file (Shift+F8)",
+        "Next file (F8)",
+        "Collapse unchanged",
+        "Side by side",
+        "Unified",
+        "Settings",
+    ];
+
+    private static IEnumerable<string?> Tips(DiffWindow window) => ToolbarButtons(window).Select(button => ToolTip.GetTip(button) as string);
+
+    [AvaloniaFact]
+    public void ADisabledToolbarButtonSaysWhy()
+    {
+        const string noDiff = "No diff on show";
+        const string noChanges = "No changes in this file";
+        const string oneFile = "Only one file";
+        const string oneSide = "This file has only one side";
+        using var output = new StringWriter();
+        var input = new OpenReader([]);
+        using (input)
+        {
+            var window = Open(input, output);
+
+            // Each button's tip, where it is not the usual one; exactly those are disabled, and the names stay.
+            void Disabled(params (Button Button, string Why)[] expected)
+            {
+                var buttons = ToolbarButtons(window);
+                var usual = buttons.Zip(ToolbarTips);
+                Assert.Equal(usual.Select(pair => expected.FirstOrDefault(entry => entry.Button == pair.First).Why ?? pair.Second), Tips(window));
+                Assert.Equal(buttons.Select(button => expected.All(entry => entry.Button != button)), buttons.Select(button => button.IsEnabled));
+                Assert.Equal(ToolbarNames, buttons.Select(AutomationProperties.GetName));
+            }
+            void NothingOnShow() => Disabled(
+                (window.PreviousChangeButton, noDiff),
+                (window.NextChangeButton, noDiff),
+                (window.JumpToSourceButton, noDiff),
+                (window.PreviousFileButton, noDiff),
+                (window.NextFileButton, noDiff),
+                (window.CollapseButton, noDiff),
+                (window.SideBySideButton, noDiff),
+                (window.UnifiedSwitchButton, noDiff));
+            void Show(string line)
+            {
+                var before = window.Document;
+                input.Feed(line);
+                Pump(() => window.Document != before);
+                window.UpdateLayout();
+            }
+
+            NothingOnShow();
+
+            Show(TwoHunksInTheSecondOfTwoFiles());
+            Disabled();
+
+            // Only renamed: no change to step to.
+            Show(ShowLine(right: "a\nb\nc\n", hunks: [], files: ["src/file.txt", "b.txt"], canOpen: true));
+            Disabled((window.PreviousChangeButton, noChanges), (window.NextChangeButton, noChanges));
+
+            // Changed while it was read: there may be changes, but none can be found.
+            Show(ShowLine(hunks: [Hunk(10, 2, 10, 2, StageOnly)], files: ["src/file.txt", "b.txt"], canOpen: true));
+            Disabled((window.PreviousChangeButton, DiffDocument.MismatchNote), (window.NextChangeButton, DiffDocument.MismatchNote));
+
+            Show(ShowLine(canOpen: true));
+            Disabled((window.PreviousFileButton, oneFile), (window.NextFileButton, oneFile));
+
+            Show(ShowLine(left: string.Empty, hunks: [Hunk(0, 0, 1, 3, StageOnly)], leftAbsent: true, files: ["src/file.txt", "b.txt"], canOpen: true));
+            Disabled((window.SideBySideButton, oneSide), (window.UnifiedSwitchButton, oneSide));
+
+            // A reason is always given, even when GitCthulhu gives none.
+            Show(ShowLine(files: ["src/file.txt", "b.txt"]));
+            Disabled((window.JumpToSourceButton, "This file cannot be opened"));
+
+            Show(TwoHunksInTheSecondOfTwoFiles());
+            Disabled();
+            input.Feed(JsonSerializer.Serialize(new { Type = "placeholder", Seq = 9, Text = "Pick one." }, Snake));
+            Pump(() => window.PlaceholderText.IsVisible);
+            NothingOnShow();
+            Assert.Equal(string.Empty, output.ToString());
             window.Close();
         }
     }
@@ -826,13 +902,13 @@ public sealed class DiffWindowTests : IDisposable
             Press(window, PhysicalKey.F4);
             Assert.Equal(string.Empty, output.ToString());
 
-            // The same file again, now there; then nothing on show, which has no reason to give.
+            // The same file again, now there; then nothing on show.
             input.Feed(ShowLine(seq: 8, canOpen: true));
             Pump(() => window.JumpToSourceButton.IsEnabled);
             Assert.Equal((true, (object?)tip), Pencil());
             input.Feed(JsonSerializer.Serialize(new { Type = "placeholder", Seq = 9, Text = "Pick one." }, Snake));
             Pump(() => window.PlaceholderText.IsVisible);
-            Assert.Equal((false, (object?)tip), Pencil());
+            Assert.Equal((false, (object?)"No diff on show"), Pencil());
             window.KeyPressQwerty(PhysicalKey.F4, RawInputModifiers.None);
             Dispatcher.UIThread.RunJobs();
             Assert.Equal(string.Empty, output.ToString());
