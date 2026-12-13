@@ -1,0 +1,17 @@
+# SettingsPanel
+
+The one panel that floats beside the work instead of stopping it: Settings. Hand-written from `gui_app/src/view/settings.rs` and `gui_app/src/settings_panel.rs`.
+
+**Anatomy.** A card 720 × 520, `bg-sidebar` fill, `hairline` `border` edge, `radius-dialog`, the `popup` shadow, no scrim. Top to bottom: a 34 px title bar on `bg-chrome` (a grip of six dots, `Settings`, a close button); the search field; then a 150 px section list beside one scrolling page.
+
+**A setting** is a title, what it does, and its control. The title is `Group: Name` at `body`, the group in `text-secondary` and the name semibold in `text-primary`. The description is one step smaller in `text-muted`. The control is as wide as the page; a tick box stands before its description instead, and a press on the words flips it. Settings are 22 px apart, section headings are +4 semibold.
+
+**The section list** marks the section in front with a `bg-raised` fill and a 2 px `accent-primary` bar at its left. A section the search left nothing in is `text-muted`.
+
+**Placing.** It opens at the top right under the header, then wherever it was last dragged to by its title bar. It is always wholly inside the window, 8 px from the edges.
+
+**Behaviour.** The app around it stays in use. Over the panel, nothing beneath reacts to the pointer. A press on it takes the keyboard from the app and holds shortcuts that touch git until the app is pressed again. Changes apply as they are made, so there is no Done button: close it with the cross, Escape, or the header's Settings button.
+
+**What the consumer provides.** One entry in `SETTINGS` (section, group, name, description) and its control in `control`. The page, the list and the search follow from those.
+
+**Don't** use this for anything that asks a question: that is a Dialog. Don't add a scrim, a second column of controls, or a setting with no description.

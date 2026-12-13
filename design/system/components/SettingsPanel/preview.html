@@ -1,0 +1,26 @@
+<!-- @dsCard group="Overlays" height=420 subtitle="Title bar, search, section list and page" -->
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>SettingsPanel</title></head>
+<body class="gc-ground" style="margin:0;padding:16px">
+<div style="width:720px;height:380px;background:var(--bg-sidebar);border:1px solid var(--border);border-radius:8px;overflow:hidden;display:flex;flex-direction:column;color:var(--text-primary)">
+  <div style="height:34px;flex:none;background:var(--bg-chrome);border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;padding:0 12px"><span>Settings</span><span class="gc-ico">&#xEA76;</span></div>
+  <div style="padding:8px 12px;border-bottom:1px solid var(--border)"><input class="gc-field" placeholder="Search settings"></div>
+  <div style="display:flex;flex:1;min-height:0">
+    <div style="width:150px;flex:none;border-right:1px solid var(--border);padding:8px 0;color:var(--text-secondary);line-height:26px">
+      <div style="padding-left:12px">Appearance</div>
+      <div style="padding-left:10px;border-left:2px solid var(--accent-primary);background:var(--bg-raised);color:var(--text-primary)">Git</div>
+      <div style="padding-left:12px">Changes</div>
+      <div style="padding-left:12px">Worktree tabs</div>
+      <div style="padding-left:12px">Agents and models</div>
+    </div>
+    <div style="flex:1;padding:14px 20px;display:flex;flex-direction:column;gap:22px">
+      <div style="font-size:18px;font-weight:600">Git</div>
+      <div><div><span style="color:var(--text-secondary)">Pull: </span><b style="font-weight:600">Mode</b></div>
+        <div style="color:var(--text-muted);font-size:13px;margin:4px 0 8px">Fast-forward only never starts a merge or a rebase: a diverged branch is refused.</div>
+        <div class="gc-pick has-value"><span>Fast-forward only (--ff-only)</span><span class="gc-ico">&#xEAB4;</span></div></div>
+      <div><div style="margin-bottom:4px"><span style="color:var(--text-secondary)">Fetch: </span><b style="font-weight:600">Prune</b></div>
+        <label class="gc-check"><span class="gc-check__box is-on"><span class="gc-ico">&#xEAB2;</span></span><span style="color:var(--text-muted);font-size:13px">Remove remote branches deleted on the remote (--prune).</span></label></div>
+    </div>
+  </div>
+</div>
+</body></html>

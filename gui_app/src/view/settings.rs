@@ -345,7 +345,7 @@ fn entry<'a>(app: &'a GitApp, setting: &'static Setting, tokens: DesignTokens, r
     };
     let rest = match control(app, setting.id, tokens, reading) {
         Control::Below(control) => column![note(setting.about, tokens, reading), control].spacing(8),
-        Control::Tick(on, flip) => column![tick(on, flip, setting.about, tokens, reading)],
+        Control::Tick(on, flip) => column![tick(on, *flip, setting.about, tokens, reading)],
     };
     column![title, rest].spacing(4).width(Length::Fill).into()
 }
@@ -355,7 +355,7 @@ enum Control<'a> {
     /// A control on its own line, under the description.
     Below(Element<'a, Message>),
     /// A tick box: whether it is on, and what flips it.
-    Tick(bool, Message),
+    Tick(bool, Box<Message>),
 }
 
 /// The control of each setting. A new [`SettingId`] does not compile until it has one here.
@@ -365,7 +365,7 @@ fn control<'a>(app: &'a GitApp, id: SettingId, tokens: DesignTokens, reading: Re
     let git_tick = |on: bool, set: fn(&mut GitBehaviour)| {
         let mut changed = git;
         set(&mut changed);
-        Control::Tick(on, Message::GitBehaviourChanged(changed))
+        Control::Tick(on, Box::new(Message::GitBehaviourChanged(changed)))
     };
     let pick = Pick { app, id, tokens, reading };
     match id {
@@ -428,7 +428,9 @@ fn control<'a>(app: &'a GitApp, id: SettingId, tokens: DesignTokens, reading: Re
                 .into(),
             )
         }
-        SettingId::ShowUnversioned => Control::Tick(settings.show_untracked, Message::ShowUntrackedChanged(!settings.show_untracked)),
+        SettingId::ShowUnversioned => {
+            Control::Tick(settings.show_untracked, Box::new(Message::ShowUntrackedChanged(!settings.show_untracked)))
+        },
         SettingId::KeepTab => Control::Below(pick.list(
             RETENTION_CHOICES,
             Some(RetentionChoice(settings.worktree_tab_retention)),

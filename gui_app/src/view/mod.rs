@@ -345,8 +345,14 @@ mod perf_harness {
             drop(history::history_table(&app, &selection, 1_200.0, tokens, reading));
         });
 
+        // Settings can stay open all day, so it is paid for on every rebuild.
+        app.agent_models = (0..400).map(|index| format!("vendor/model-{index}")).collect();
+        let _ = app.update(Message::OpenSettings);
+        let with_settings = per_run(|| app.view());
+
         eprintln!("perf_harness: {BRANCHES} branches, {COMMITS} commits, {WORKTREES} worktrees");
         eprintln!("  whole window (history pane excluded, it lays out lazily): {whole:.2} ms");
+        eprintln!("  the same, Settings open with 400 models loaded:          {with_settings:.2} ms");
         eprintln!("  explorer pane:                                           {explorer_pane:.2} ms");
         eprintln!("  history table, index built cold:                         {history_first:.2} ms");
         eprintln!("  history table, index cached:                             {history_cached:.2} ms");
