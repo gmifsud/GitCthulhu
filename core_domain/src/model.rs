@@ -448,6 +448,13 @@ pub struct WindowPlacement {
     pub maximised: bool,
 }
 
+/// Where a panel floating over the window has its top left corner, in the window's pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PanelPlace {
+    pub x: u16,
+    pub y: u16,
+}
+
 /// How the window's panes are arranged and sized, as the user left them. Sizes are whole
 /// numbers, so saving one and reading it back gives the same.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -468,6 +475,9 @@ pub struct WindowLayout {
     /// The diff is shown in its own window (Cthulhu Resolve) instead of the Diff pane, and
     /// that window starts with the app.
     pub diff_window: bool,
+    /// Where the user dragged Settings to. `None` is its standard place.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings_panel: Option<PanelPlace>,
 }
 
 impl Default for WindowLayout {
@@ -479,6 +489,7 @@ impl Default for WindowLayout {
             terminal_px: None,
             splits: Vec::new(),
             diff_window: false,
+            settings_panel: None,
         }
     }
 }

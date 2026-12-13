@@ -315,7 +315,7 @@ pub(crate) struct GitApp {
     /// Status-bar error shows full text when true; first line only when false.
     pub(crate) error_expanded: bool,
     pub(crate) tokens: DesignTokens,
-    pub(crate) settings_open: bool,
+    pub(crate) settings_panel: crate::settings_panel::SettingsPanel,
     /// The Settings tab in front; kept while Settings is closed, so it reopens where it was.
     pub(crate) settings_tab: SettingsTab,
     /// Paths to discard after the confirm dialog (one file, or every match under a folder).
@@ -571,6 +571,10 @@ pub(crate) enum Message {
     /// Select the row the ribbon describes.
     Select(Selection),
     OpenSettings,
+    /// Settings was taken by its title bar.
+    SettingsDragStarted,
+    /// Settings is held and the pointer moved. Sent only during the drag.
+    SettingsDragMoved(iced::Point),
     RefreshAgentModels,
     AgentTokenChanged(String),
     AgentModelChosen(String),
@@ -1356,6 +1360,7 @@ impl GitApp {
             saved.terminal_px.map_or(TERMINAL_HEIGHT, f32::from).clamp(TERMINAL_MIN_HEIGHT, TERMINAL_MAX_HEIGHT);
         let files_rail_open = saved.explorer_open;
         let inspector_open = settings.inspector_open;
+        let settings_panel = crate::settings_panel::SettingsPanel { place: saved.settings_panel, ..Default::default() };
         // The Diff window is off until something starts it: see `start_saved_diff_window`.
         let panes = layout::new_panes(layout, &ratios[layout.index()], files_rail_open, inspector_open, true);
         let split_slots = layout::split_slots(&panes);
@@ -1463,7 +1468,7 @@ impl GitApp {
             error: None,
             error_expanded: false,
             tokens: DesignTokens::deep_focus(),
-            settings_open: false,
+            settings_panel,
             settings_tab: SettingsTab::default(),
             confirm_discard: None,
             confirm_drop: None,
@@ -1651,6 +1656,7 @@ impl GitApp {
             terminal_px: px(self.terminal_height, TERMINAL_HEIGHT),
             splits: layout::saved_splits(&self.ratios),
             diff_window: self.diff_window_saved_as(),
+            settings_panel: self.settings_panel.place,
         }
     }
 
@@ -2268,6 +2274,20 @@ impl GitApp {
         }
     }
 
+    /// Where Settings is drawn, in the window's pixels.
+    pub(crate) fn settings_rect(&self) -> iced::Rectangle {
+        crate::settings_panel::panel_rect(self.settings_panel.place, self.window_size())
+    }
+
+    /// What the header's Settings button does: it opens Settings, and puts it away again.
+    pub(crate) fn settings_button(&self) -> Message {
+        if self.settings_panel.open { Message::CloseSettings } else { Message::OpenSettings }
+    }
+
+    fn grab_settings(&mut self, at: iced::Point) {
+        self.settings_panel.drag = Some(at - self.settings_rect().position());
+    }
+
     /// Whether closing has something to save: the window is somewhere new, or a Settings text box
     /// was typed in. A system that cannot say where the window is gives `None`.
     fn must_save_on_close(&self, placement: Option<core_domain::WindowPlacement>) -> bool {
@@ -2454,6 +2474,12 @@ impl GitApp {
                 session.quiet_load = false;
             }
         }
+        // The welcome screen has no Settings, so it goes with the last tab.
+        let closed = if self.sessions.is_empty() && self.settings_panel.open {
+            self.update(Message::CloseSettings)
+        } else {
+            Task::none()
+        };
         let remembered = self.remember_open_tabs();
         let previewed = self.sync_merge_preview();
         // Before the hold is judged, so a tab brought forward unloaded is covered at once.
@@ -2476,7 +2502,7 @@ impl GitApp {
         } else {
             Task::none()
         };
-        Task::batch([saved, handled, followed, remembered, previewed, shown, probes, loaded, restored])
+        Task::batch([saved, handled, followed, closed, remembered, previewed, shown, probes, loaded, restored])
     }
 
     /// Load the tabs waiting to be shown that now are: the one in front and the one inspected.
@@ -3392,6 +3418,12 @@ impl GitApp {
                 let bottom_tab = self.bottom_tab;
                 // The window is the same one: without its size the Explorer's width cannot hold.
                 let window = self.window_size();
+                // Settings is open beside the work: it stays, with what was typed in it.
+                let settings_panel = std::mem::take(&mut self.settings_panel);
+                let settings_tab = self.settings_tab;
+                let settings_unsaved = self.settings_unsaved;
+                let agent_models = std::mem::take(&mut self.agent_models);
+                let agent_models_loading = self.agent_models_loading;
                 *self = Self::new(
                     Some(Arc::clone(&repo)),
                     Some(path),
@@ -3404,6 +3436,11 @@ impl GitApp {
                 );
                 self.window_width = window.width;
                 self.window_height = window.height;
+                self.settings_panel = settings_panel;
+                self.settings_tab = settings_tab;
+                self.settings_unsaved = settings_unsaved;
+                self.agent_models = agent_models;
+                self.agent_models_loading = agent_models_loading;
                 self.diff_window_launcher = diff_window_launcher;
                 self.diff_window_found = diff_window_found;
                 self.diff_window = diff_window;
@@ -3608,8 +3645,26 @@ impl GitApp {
                 }
                 self.start_patch()
             }
+            Message::SettingsDragStarted => {
+                let (x, y) = crate::pointer::position();
+                self.grab_settings(iced::Point::new(x, y));
+                Task::none()
+            }
+            Message::SettingsDragMoved(at) => {
+                if let Some(grabbed) = self.settings_panel.drag {
+                    let corner = at - grabbed;
+                    let wanted = core_domain::PanelPlace { x: corner.x.round() as u16, y: corner.y.round() as u16 };
+                    // Kept where it can be drawn, so it follows the pointer back at once.
+                    let drawn = crate::settings_panel::panel_rect(Some(wanted), self.window_size());
+                    self.settings_panel.place = Some(core_domain::PanelPlace { x: drawn.x.round() as u16, y: drawn.y.round() as u16 });
+                }
+                Task::none()
+            }
             Message::OpenSettings => {
-                self.settings_open = true;
+                self.settings_panel.open = true;
+                // A tip the panel covers would be drawn over it until the pointer next moved.
+                self.tip_hover = None;
+                self.tip_ready_key = None;
                 if self.agent_models.is_empty() && !self.agent_models_loading {
                     self.refresh_models()
                 } else {
@@ -3773,6 +3828,7 @@ impl GitApp {
             Message::PointerReleased => {
                 self.terminal_drag = None;
                 self.diff_autoscroll = None;
+                self.settings_panel.drag = None;
                 // So is a pane's or the terminal's size, if this release ended a drag of one.
                 let laid_out = self.remember_layout();
                 // A column's new width is saved once, when the drag ends.
@@ -4203,8 +4259,11 @@ impl GitApp {
                 )
             }
             Message::CloseSettings => {
-                self.settings_open = false;
+                self.settings_panel.open = false;
                 self.settings_unsaved = false;
+                if self.settings_panel.drag.take().is_some() {
+                    self.settings.window_layout.settings_panel = self.settings_panel.place;
+                }
                 self.persist_settings(self.settings.clone())
             }
             Message::SettingsTabChosen(tab) => {
@@ -6214,7 +6273,6 @@ impl GitApp {
             || self.context_menu.is_some()
             || self.clone_dialog.is_some()
             || self.compare.is_some()
-            || self.settings_open
             || self.shortcuts_open
             || self.lost_stashes.is_some()
     }
@@ -7680,6 +7738,15 @@ impl GitApp {
                 _ => None,
             }));
         }
+        // So does Settings while it is held by its title bar.
+        if self.settings_panel.drag.is_some() {
+            subscriptions.push(iced::event::listen_with(|event, _status, _id| match event {
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                    Some(Message::SettingsDragMoved(position))
+                }
+                _ => None,
+            }));
+        }
         // Likewise a history column's edge follows the pointer only while it is dragged.
         if self.column_drag.is_some() {
             subscriptions.push(iced::event::listen_with(|event, _status, _id| match event {
@@ -7750,9 +7817,6 @@ impl GitApp {
         if self.palette.take().is_some() {
             return Some(Task::none());
         }
-        if self.diff_find.is_some() {
-            return Some(self.update(Message::DiffFindClose));
-        }
         // A running clone is stopped with its own button, never by Escape.
         if self.clone_dialog.as_ref().is_some_and(|dialog| dialog.running.is_none()) {
             self.clone_dialog = None;
@@ -7772,14 +7836,6 @@ impl GitApp {
         if self.context_menu.is_some() {
             return Some(self.update(Message::CloseContextMenu));
         }
-        if self.restore_focus_mode() {
-            return Some(Task::none());
-        }
-        if self.tip_hover.is_some() || self.tip_ready_key.is_some() {
-            self.tip_hover = None;
-            self.tip_ready_key = None;
-            return Some(Task::none());
-        }
         if self.confirm_discard.is_some() {
             return Some(self.update(Message::CancelDiscard));
         }
@@ -7798,15 +7854,27 @@ impl GitApp {
         if self.worktree_prompt.is_some() {
             return Some(self.update(Message::CancelWorktree));
         }
-        if self.settings_open {
+        if self.branch_list_open {
+            self.branch_list_open = false;
+            return Some(Task::none());
+        }
+        // Everything above is drawn over Settings; everything below is the app under it.
+        if self.diff_find.is_some() {
+            return Some(self.update(Message::DiffFindClose));
+        }
+        if self.settings_panel.open {
             return Some(self.update(Message::CloseSettings));
+        }
+        if self.restore_focus_mode() {
+            return Some(Task::none());
+        }
+        if self.tip_hover.is_some() || self.tip_ready_key.is_some() {
+            self.tip_hover = None;
+            self.tip_ready_key = None;
+            return Some(Task::none());
         }
         if self.tab_picker_open {
             self.tab_picker_open = false;
-            return Some(Task::none());
-        }
-        if self.branch_list_open {
-            self.branch_list_open = false;
             return Some(Task::none());
         }
         if self.error.is_some() {
@@ -9274,6 +9342,177 @@ mod tests {
         assert!(app.column_drag.is_none());
     }
 
+    fn a_branch_prompt() -> BranchPrompt {
+        BranchPrompt::Create { start: "HEAD".into(), name: String::new(), checkout: true, publish: false }
+    }
+
+    /// Settings open in a window of grego's usual size.
+    fn app_with_settings() -> GitApp {
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        let _ = app.update(Message::WindowResized(iced::Size::new(1_282.0, 832.0)));
+        let _ = app.update(Message::OpenSettings);
+        assert!(app.settings_panel.open);
+        app
+    }
+
+    /// Take the panel by its title bar and move the pointer by `by`.
+    fn drag_settings(app: &mut GitApp, by: iced::Vector) {
+        let grabbed = app.settings_rect().position() + iced::Vector::new(60.0, 12.0);
+        app.grab_settings(grabbed);
+        let _ = app.update(Message::SettingsDragMoved(grabbed + by));
+    }
+
+    #[test]
+    fn a_drag_moves_the_panel_and_is_saved_once() {
+        let mut app = app_with_settings();
+        let before = app.settings_rect();
+        drag_settings(&mut app, iced::Vector::new(-200.0, 50.0));
+        assert_eq!(app.settings_rect().position(), before.position() + iced::Vector::new(-200.0, 50.0));
+        assert_eq!(app.settings.window_layout.settings_panel, None, "not while it is held");
+
+        let _ = app.update(Message::PointerReleased);
+        let place = Some(core_domain::PanelPlace { x: 354, y: 129 });
+        assert_eq!(app.settings.window_layout.settings_panel, place);
+        let _ = app.update(Message::SettingsDragMoved(iced::Point::ORIGIN));
+        assert_eq!(app.settings_panel.place, place, "let go");
+
+        let _ = app.update(Message::SetLayout(LayoutPreset::Stacked));
+        assert_eq!(app.settings.window_layout.settings_panel, place, "another layout save keeps it");
+        assert_eq!(reopened_with(app.settings.clone()).settings_panel.place, place);
+    }
+
+    #[test]
+    fn a_press_without_a_move_sets_no_place() {
+        let mut app = app_with_settings();
+        app.grab_settings(app.settings_rect().position());
+        let _ = app.update(Message::PointerReleased);
+        assert_eq!(app.settings_panel.place, None);
+    }
+
+    #[test]
+    fn a_smaller_window_moves_it_and_a_larger_one_brings_it_back() {
+        let mut app = app_with_settings();
+        drag_settings(&mut app, iced::Vector::new(0.0, 200.0));
+        let _ = app.update(Message::PointerReleased);
+        let placed = app.settings_rect();
+
+        let _ = app.update(Message::WindowResized(iced::Size::new(900.0, 600.0)));
+        let squeezed = app.settings_rect();
+        assert!(squeezed.x + squeezed.width <= 892.0 && squeezed.y + squeezed.height <= 592.0, "{squeezed:?}");
+        let _ = app.update(Message::WindowResized(iced::Size::new(1_282.0, 832.0)));
+        assert_eq!(app.settings_rect(), placed);
+    }
+
+    #[test]
+    fn closing_ends_the_drag() {
+        let mut app = app_with_settings();
+        drag_settings(&mut app, iced::Vector::new(-100.0, 0.0));
+        let place = app.settings_panel.place;
+        let _ = app.update(Message::CloseSettings);
+        assert!(app.settings_panel.drag.is_none());
+        let _ = app.update(Message::SettingsDragMoved(iced::Point::ORIGIN));
+        assert_eq!(app.settings_panel.place, place);
+        assert_eq!(app.settings.window_layout.settings_panel, place, "and where it got to is saved");
+    }
+
+    #[test]
+    fn switching_tabs_keeps_settings() {
+        let mut app = two_session_app();
+        let _ = app.update(Message::OpenSettings);
+        let _ = app.update(Message::AgentTokenChanged("half a k".into()));
+        let _ = app.update(Message::SelectWorktreeTab(1));
+        assert_eq!(app.active, 1);
+        assert!(app.settings_panel.open);
+        assert_eq!(app.settings.agent_token, "half a k");
+    }
+
+    #[test]
+    fn opening_another_repository_keeps_settings() {
+        let mut app = app_with_settings();
+        drag_settings(&mut app, iced::Vector::new(-100.0, 0.0));
+        let _ = app.update(Message::PointerReleased);
+        let rect = app.settings_rect();
+        let _ = app.update(Message::AgentTokenChanged("half a k".into()));
+        app.agent_models = vec!["a".into(), "b".into()];
+        let _ = app.update(Message::RepositoryOpened(r"D:\other".into(), Ok(opened(Arc::new(FakeGitRepository::ok())))));
+        assert!(app.settings_panel.open);
+        assert_eq!(app.settings_rect(), rect);
+        assert_eq!(app.settings.agent_token, "half a k");
+        assert!(app.must_save_on_close(None), "still to be saved");
+        assert_eq!(app.agent_models.len(), 2);
+    }
+
+    #[test]
+    fn the_button_toggles_and_the_palette_only_opens() {
+        let mut app = app_with_settings();
+        assert!(matches!(app.settings_button(), Message::CloseSettings));
+        let _ = app.update(Message::RunAction(crate::actions::ActionId::OpenSettings));
+        assert!(app.settings_panel.open, "Ctrl+P's Settings never closes it");
+        let _ = app.update(app.settings_button());
+        assert!(!app.settings_panel.open);
+        assert!(matches!(app.settings_button(), Message::OpenSettings));
+    }
+
+    #[test]
+    fn closing_the_last_tab_closes_settings() {
+        let mut app = app_with_settings();
+        let _ = app.update(Message::AgentTokenChanged("kilo".into()));
+        let path = app.session().path.clone();
+        app.drop_sessions_at(&path);
+        let _ = app.update(Message::PointerReleased);
+        assert!(app.sessions.is_empty() && !app.settings_panel.open);
+        assert!(!app.must_save_on_close(None), "closed as ever: what was typed is saved");
+    }
+
+    #[test]
+    fn settings_is_not_a_dialog() {
+        let mut app = app_diverged(0, 0);
+        app.settings.git.auto_fetch_minutes = 5;
+        let _ = app.update(Message::OpenSettings);
+        assert!(!app.modal_open(), "the list keeps the arrow keys and git its shortcuts");
+
+        app.branch_prompt = Some(a_branch_prompt());
+        let _ = app.update(Message::AutoFetchTick);
+        assert!(!app.session().state.loading, "a confirm still holds a fetch back");
+        app.branch_prompt = None;
+        let _ = app.update(Message::AutoFetchTick);
+        assert!(app.session().state.loading, "Settings does not");
+    }
+
+    #[test]
+    fn escape_closes_front_first() {
+        let escape = |app: &mut GitApp| drop(app.update(Message::Escape));
+
+        let mut app = app_with_settings();
+        app.branch_prompt = Some(a_branch_prompt());
+        escape(&mut app);
+        assert!(app.branch_prompt.is_none() && app.settings_panel.open);
+
+        app.branch_list_open = true;
+        escape(&mut app);
+        assert!(!app.branch_list_open && app.settings_panel.open);
+
+        let target = crate::context_menu::ContextTarget::LocalBranch { name: "main".into(), tip: String::new() };
+        app.context_menu = Some(crate::context_menu::ContextMenuState { target, x: 0.0, y: 0.0 });
+        escape(&mut app);
+        assert!(app.context_menu.is_none() && app.settings_panel.open);
+
+        let _ = app.update(Message::TogglePalette(String::new()));
+        escape(&mut app);
+        assert!(app.palette.is_none() && app.settings_panel.open);
+
+        app.diff_find = Some(DiffFind { surface: crate::diff_select::Surface::Pane, query: String::new(), at: None, count: 0 });
+        escape(&mut app);
+        assert!(app.diff_find.is_none() && app.settings_panel.open);
+
+        app.apply_hunk_mode(HunkMode::Focus);
+        escape(&mut app);
+        assert!(!app.settings_panel.open, "then Settings");
+        assert!(app.focus_restore.is_some(), "before focus mode");
+        escape(&mut app);
+        assert!(app.focus_restore.is_none());
+    }
+
     #[test]
     fn settings_remember_the_tab_in_front_across_closing() {
         let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
@@ -9351,7 +9590,7 @@ mod tests {
         assert_eq!(app.session().marked_files.len(), all, "leaving the commit summary keeps the selection");
         let _ = app.update(Message::OpenSettings);
         let _ = app.update(Message::Escape);
-        assert!(!app.settings_open);
+        assert!(!app.settings_panel.open);
         assert_eq!(app.session().marked_files.len(), all, "that Escape closed Settings");
 
         let _ = app.update(Message::Escape);
@@ -13201,10 +13440,10 @@ mod tests {
         assert!(!app.session().state.loading, "off by default");
 
         app.settings.git.auto_fetch_minutes = 5;
-        app.settings_open = true;
+        app.branch_prompt = Some(a_branch_prompt());
         let _ = app.update(Message::AutoFetchTick);
         assert!(!app.session().state.loading, "not under a dialog");
-        app.settings_open = false;
+        app.branch_prompt = None;
 
         app.session_mut().state.apply_event(ViewEvent::RemotesUpdated(vec![]));
         let _ = app.update(Message::AutoFetchTick);

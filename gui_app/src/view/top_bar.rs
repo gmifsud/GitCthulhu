@@ -13,7 +13,7 @@ const TITLE_ROW_HEIGHT: f32 = 36.0;
 /// Its own row so a long repository path can never push the chip around.
 const BRANCH_ROW_HEIGHT: f32 = 34.0;
 /// Both rows plus the hairline under them: where the area below the header starts.
-pub(super) const HEADER_HEIGHT: f32 = TITLE_ROW_HEIGHT + BRANCH_ROW_HEIGHT + 1.0;
+pub(crate) const HEADER_HEIGHT: f32 = TITLE_ROW_HEIGHT + BRANCH_ROW_HEIGHT + 1.0;
 const TOP_BAR_PADDING: f32 = 12.0;
 const CLUSTER_SPACING: f32 = 8.0;
 const COMMAND_SPACING: f32 = 6.0;
@@ -92,7 +92,7 @@ fn title_row<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Ele
     ));
     bar.push(quiet_button(
         SETTINGS,
-        Message::OpenSettings,
+        app.settings_button(),
         true,
         tokens,
         reading,

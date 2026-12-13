@@ -38,6 +38,8 @@ mod worktrees;
 pub(crate) use history::{MAX_DRAGGED_COLUMN, MIN_GRAPH_COL_WIDTH};
 /// A patch's kind and line counts, which the commit suggestion lists for the last commit's files.
 pub(crate) use patch::{patch_kind, patch_stats};
+/// Where the area under the header starts, which Settings first opens in.
+pub(crate) use top_bar::HEADER_HEIGHT;
 
 use crate::app::{GitApp, Message};
 use crate::selection::visible_selection;
@@ -51,7 +53,7 @@ use confirm::{confirm_detach, confirm_discard, confirm_drop_stash, history_promp
 use context_overlay::context_menu_overlay;
 use gate::gate;
 use palette::palette_overlay;
-use settings::settings_dialog;
+use settings::settings_panel;
 use status_bar::status_bar;
 use tabs::tab_strip;
 use terminal::terminal_pane;
@@ -129,12 +131,12 @@ impl GitApp {
             border: Border::default(),
             shadow: Shadow::default(),
         });
-        // The root is always `stack![main, layer]`. iced keeps widget state (scroll offsets,
+        // The root is always `stack![main, settings, layer]`. iced keeps widget state (scroll offsets,
         // text cursors) by position in the tree, so swapping the root for a dialog or wrapping
         // it in a stack only while a menu is open reset every scrollable to the top.
         //
-        // `opaque` keeps presses from the screen underneath, but not the pointer's moves: the gate
-        // round `main` does that while one of these layers covers the window.
+        // `opaque` keeps presses from what is underneath, but not the pointer's moves: the gates do
+        // that, over the whole window or, for Settings, over its panel.
         let mut covered = false;
         let layer: Element<'_, Message> = if let Some(dialog) = self.dialog(tokens, reading) {
             if self.compare.is_some() && self.clone_dialog.is_none() {
@@ -167,7 +169,12 @@ impl GitApp {
             Space::new(Length::Shrink, Length::Shrink).into()
         };
         let covered = covered.then_some(Rectangle::with_size(Size::INFINITY));
-        stack![gate(main).covered(covered), layer].into()
+        let (settings, under_settings): (Element<'_, Message>, _) = if self.settings_panel.open {
+            (settings_panel(self, tokens), Some(self.settings_rect()))
+        } else {
+            (Space::new(Length::Shrink, Length::Shrink).into(), None)
+        };
+        stack![gate(main).covered(covered.or(under_settings)), gate(settings).covered(covered), layer].into()
     }
 
     /// The modal dialog that is waiting for the user, if any.
@@ -228,9 +235,6 @@ impl GitApp {
                 tokens,
                 reading,
             ));
-        }
-        if self.settings_open {
-            return Some(settings_dialog(self, tokens));
         }
         None
     }

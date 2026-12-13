@@ -8,7 +8,46 @@
 
 use iced::advanced::widget::operation::{Focusable, Operation, Outcome};
 use iced::advanced::widget::Id;
-use iced::Rectangle;
+use iced::{Rectangle, Size, Vector};
+
+use core_domain::PanelPlace;
+
+use crate::view::HEADER_HEIGHT;
+
+/// The panel's size in a window with room for it.
+pub(crate) const PANEL: Size = Size::new(720.0, 520.0);
+/// Kept between the panel and the window's edges.
+pub(crate) const MARGIN: f32 = 8.0;
+/// Stands in for the window's size until iced first reports it.
+const USUAL_WINDOW: Size = Size::new(1280.0, 800.0);
+
+/// Settings as it is on screen. What it changes is in `AppSettings`.
+#[derive(Debug, Default)]
+pub(crate) struct SettingsPanel {
+    pub open: bool,
+    /// Where the user dragged it to; kept as it is when the window is too small for it.
+    pub place: Option<PanelPlace>,
+    /// Held by its title bar: how far from the panel's corner it was taken.
+    pub drag: Option<Vector>,
+}
+
+/// Where the panel is drawn: where the user put it, or at the top right under the header, and
+/// always wholly inside the window.
+pub(crate) fn panel_rect(place: Option<PanelPlace>, window: Size) -> Rectangle {
+    let window = if window.width <= 0.0 || window.height <= 0.0 { USUAL_WINDOW } else { window };
+    let fit = |wanted: f32, room: f32| wanted.min(room - 2.0 * MARGIN).max(0.0);
+    let (width, height) = (fit(PANEL.width, window.width), fit(PANEL.height, window.height));
+    let (x, y) = match place {
+        Some(place) => (f32::from(place.x), f32::from(place.y)),
+        None => (window.width, HEADER_HEIGHT + MARGIN),
+    };
+    Rectangle {
+        x: x.min(window.width - width - MARGIN).max(MARGIN),
+        y: y.min(window.height - height - MARGIN).max(MARGIN),
+        width,
+        height,
+    }
+}
 
 /// The panel's card.
 pub(crate) const PANEL_ID: &str = "settings-panel";
@@ -281,6 +320,29 @@ mod tests {
 
     fn ids(query: &str) -> Vec<SettingId> {
         found(query).map(|setting| setting.id).collect()
+    }
+
+    #[test]
+    fn the_first_place_is_the_top_right() {
+        let rect = panel_rect(None, Size::new(1282.0, 832.0));
+        assert_eq!((rect.x, rect.width, rect.height), (1282.0 - 720.0 - 8.0, 720.0, 520.0));
+        assert_eq!(rect.y, HEADER_HEIGHT + 8.0);
+    }
+
+    #[test]
+    fn an_absurd_place_is_drawn_in_view() {
+        for window in [Size::new(1282.0, 832.0), Size::new(600.0, 400.0), Size::new(0.0, 0.0)] {
+            let rect = panel_rect(Some(PanelPlace { x: 65535, y: 65535 }), window);
+            let window = if window.width == 0.0 { Size::new(1280.0, 800.0) } else { window };
+            assert!(rect.x >= 8.0 && rect.x + rect.width <= window.width - 8.0, "{rect:?} in {window:?}");
+            assert!(rect.y >= 8.0 && rect.y + rect.height <= window.height - 8.0, "{rect:?} in {window:?}");
+        }
+    }
+
+    #[test]
+    fn a_window_smaller_than_the_margins_still_has_a_panel() {
+        let rect = panel_rect(None, Size::new(10.0, 10.0));
+        assert!(rect.width >= 0.0 && rect.height >= 0.0 && rect.x >= 0.0 && rect.y >= 0.0, "{rect:?}");
     }
 
     #[test]

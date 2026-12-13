@@ -414,6 +414,20 @@ mod tests {
     }
 
     #[test]
+    fn the_settings_panels_place_round_trips_and_is_absent_until_dragged() {
+        with_store("settings-panel", |store| {
+            let mut settings = store.load_settings().expect("default");
+            assert_eq!(settings.window_layout.settings_panel, None);
+            store.save_settings(&settings).expect("save");
+            assert_eq!(store.load_settings().expect("reload").window_layout.settings_panel, None);
+
+            settings.window_layout.settings_panel = Some(core_domain::PanelPlace { x: 554, y: 79 });
+            store.save_settings(&settings).expect("save");
+            assert_eq!(store.load_settings().expect("reload"), settings);
+        });
+    }
+
+    #[test]
     fn pane_sizes_round_trip_beside_the_other_tables() {
         with_store("panes", |store| {
             let mut settings = store.load_settings().expect("default");
@@ -428,6 +442,7 @@ mod tests {
                     core_domain::PaneSplits { preset: "stacked".into(), files: Some(200), middle: Some(555), graph: None },
                 ],
                 diff_window: true,
+                settings_panel: None,
             };
             settings.history_columns.refs = Some(200);
             settings.window_placement =

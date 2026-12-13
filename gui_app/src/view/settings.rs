@@ -110,33 +110,26 @@ impl std::fmt::Display for EditorChoice {
     }
 }
 
-use iced::widget::{button, checkbox, column, container, horizontal_space, pick_list, row, scrollable, slider, text, text_input};
-use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Theme};
+use iced::widget::{
+    button, checkbox, column, container, horizontal_space, mouse_area, opaque, pick_list, row, scrollable, slider, text,
+    text_input, Space,
+};
+use iced::{mouse, Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Theme};
 
-use super::chrome::{accent_button, command_button, field_style, hairline, reading, Reading};
+use super::chrome::{command_button, field_style, hairline, icon_button, reading, Reading};
+use crate::icons::Icon;
+use crate::settings_panel::PANEL_ID;
 use crate::app::SettingsTab;
 
-/// The panel never grows past this, so the app stays in view around it on a large window.
-const PANEL_MAX_WIDTH: f32 = 760.0;
-const PANEL_MAX_HEIGHT: f32 = 560.0;
-/// Space kept around the panel on a small window.
-const PANEL_MARGIN: f32 = 24.0;
-/// Light enough that the app underneath stays readable: Settings changes it live.
-const BACKDROP_ALPHA: f32 = 0.35;
+const TITLE_BAR_HEIGHT: f32 = 34.0;
+const CLOSE_TIP: &str = "Close (Esc)";
 /// Form fields stop at a comfortable reading width inside the wider panel.
 const FIELD_WIDTH: f32 = 460.0;
 
-/// Settings: a panel with its tabs across the top, over the app, which stays visible and shows
-/// each change as it is made. Escape or Done closes it.
-pub(super) fn settings_dialog<'a>(app: &'a GitApp, tokens: DesignTokens) -> Element<'a, Message> {
+/// Settings: a panel that floats over the app, dragged by its title bar. The app around it stays
+/// in use and shows each change as it is made. Escape or ✕ closes it.
+pub(super) fn settings_panel<'a>(app: &'a GitApp, tokens: DesignTokens) -> Element<'a, Message> {
     let reading = reading(&app.settings);
-    let title = text("Settings")
-        .font(reading.font)
-        .size(reading.size + 4.0)
-        .style(move |_| text::Style { color: Some(tokens.text_primary) });
-    let head = row![title, horizontal_space(), accent_button("Done", Message::CloseSettings, true, tokens, reading)]
-        .align_y(Alignment::Center)
-        .padding([tokens.space.bar_inset, tokens.space.dialog_inset]);
     let body = match app.settings_tab {
         SettingsTab::Appearance => appearance_tab(app, tokens, reading),
         SettingsTab::Git => git_tab(app.settings.git, &app.settings.editor_command, tokens, reading),
@@ -144,38 +137,77 @@ pub(super) fn settings_dialog<'a>(app: &'a GitApp, tokens: DesignTokens) -> Elem
         SettingsTab::WorktreeTabs => worktree_tabs_tab(app, tokens, reading),
         SettingsTab::Agents => agents_tab(app, tokens, reading),
     };
+    let place = app.settings_rect();
     let panel = column![
-        head,
+        title_bar(app, tokens, reading),
+        hairline(tokens),
         tab_bar(app.settings_tab, tokens, reading),
         hairline(tokens),
         scrollable(container(body).padding([16.0, tokens.space.dialog_inset]).width(Length::Fill)).height(Length::Fill),
-    ]
-    .width(Length::Fill)
-    .height(Length::Fill);
+    ];
     let card = container(panel)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .max_width(PANEL_MAX_WIDTH)
-        .max_height(PANEL_MAX_HEIGHT)
+        .id(container::Id::new(PANEL_ID))
+        .width(Length::Fixed(place.width))
+        .height(Length::Fixed(place.height))
         .style(move |_theme: &Theme| container::Style {
             background: Some(Background::Color(tokens.bg_sidebar)),
             text_color: Some(tokens.text_primary),
             border: Border { color: tokens.border, width: 1.0, radius: tokens.radius.dialog.into() },
             shadow: tokens.shadow.popup,
         });
-    container(card)
+    container(opaque(card))
+        .padding(Padding { top: place.y, left: place.x, ..Padding::ZERO })
         .width(Length::Fill)
         .height(Length::Fill)
-        .padding(PANEL_MARGIN)
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)
+        .into()
+}
+
+/// The bar the panel is dragged by, and its ✕.
+fn title_bar<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let held = app.settings_panel.drag.is_some();
+    let title = row![
+        grip(tokens),
+        text("Settings").font(reading.font).size(reading.size).style(move |_| text::Style { color: Some(tokens.text_primary) }),
+    ]
+    .spacing(tokens.space.cluster_gap)
+    .align_y(Alignment::Center);
+    let handle = mouse_area(
+        container(title).padding([0.0, tokens.space.bar_inset]).width(Length::Fill).center_y(Length::Fill),
+    )
+    .on_press(Message::SettingsDragStarted)
+    .interaction(if held { mouse::Interaction::Grabbing } else { mouse::Interaction::Grab });
+    let close = icon_button(
+        Icon::Close,
+        CLOSE_TIP,
+        CLOSE_TIP,
+        app.tip_ready(CLOSE_TIP),
+        Message::CloseSettings,
+        true,
+        false,
+        tokens,
+        reading,
+    );
+    container(row![handle, container(close).padding([0.0, 6.0])].align_y(Alignment::Center))
+        .height(Length::Fixed(TITLE_BAR_HEIGHT))
         .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(Color { a: BACKDROP_ALPHA, ..Color::BLACK })),
-            text_color: Some(tokens.text_primary),
-            border: Border::default(),
-            shadow: Shadow::default(),
+            background: Some(Background::Color(tokens.bg_chrome)),
+            // Inside the card's hairline, so the corners stay concentric.
+            border: Border { radius: iced::border::top(tokens.radius.dialog - 1.0), ..Border::default() },
+            ..container::Style::default()
         })
         .into()
+}
+
+/// Two columns of three dots: "take me here". The icon font has none.
+fn grip<'a>(tokens: DesignTokens) -> Element<'a, Message> {
+    let dot = move || {
+        container(Space::new(Length::Fixed(2.0), Length::Fixed(2.0))).style(move |_theme: &Theme| container::Style {
+            background: Some(Background::Color(tokens.text_muted)),
+            ..container::Style::default()
+        })
+    };
+    let dots = move || column![dot(), dot(), dot()].spacing(2);
+    row![dots(), dots()].spacing(2).into()
 }
 
 /// The tabs, left to right; the one in front is underlined in the accent colour.
