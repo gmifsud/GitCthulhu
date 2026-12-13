@@ -23,7 +23,7 @@ The window's toolbar is worded buttons, and its headers say only `e810867^` or `
    - The left side of a commit's diff (its parent) takes the same branch as the right.
 - The window's title gains the branch: ` · — `.
 5. **The lock** marks a side that cannot be edited. Every side is read-only today, so both show it; its tool tip says why ("Read-only: a committed version", "Read-only: the diff window does not edit files"; added during the build: "Read-only: the staged version" for the index, "Read-only: there is no version on this side" for an absent side). When a later round lets the right side be edited, that side loses its lock.
-6. **Jump to Source (F4, the pencil):** opens the file on show in grego's editor at the current row's line (the first visible line when no row is current).
+6. **Jump to Source (F4, the pencil):** opens the file on show in grego's editor at the current row's line (the first visible line when no row is current). A row with no line in the new file (a deleted line) gives the nearest new line, the next one first (build ruling).
    - The window asks GitCthulhu; GitCthulhu runs the editor. The window never starts programs (as it never runs git).
    - **Settings → Git gains "Editor command"**: a text box with ready-made choices for Rider (`rider --line {line} "{file}"`, the command JetBrains Toolbox installs), VS Code (`code -g "{file}:{line}"`) and Zed (`zed "{file}:{line}"`). `{file}` is the absolute path, `{line}` the 1-based line. Empty means Windows' default program for the file, without the line. That fallback opens only plain text and source types on an allowlist: the default program for a `.bat`, `.js` or `.py` would run it, and the file comes from a repository grego may not control. Any other type asks for an editor command first (ruling during the build, 2026-12-13).
    - It opens the working copy of the file. On a commit's new side that is today's file at the same line number, which may have moved since; the tool tip says "Open the working copy in your editor (F4)".
@@ -42,7 +42,7 @@ The window's toolbar is worded buttons, and its headers say only `e810867^` or `
 - The window starts a program or runs git.
 - The editor command is run through a shell, or a path from a repository can add arguments or commands to it. The command is split into program and arguments once, from the setting; `{file}` and `{line}` are substituted into single arguments.
 - A header names a branch the code is not on.
-- An icon that does nothing when pressed (a disabled one says why).
+- An icon that does nothing when pressed (a disabled one says why). So the view switch and collapse are disabled, with the reason, on a file they cannot change: two sides that could not be lined up, or only one side (build ruling).
 
 ## Approach
 
