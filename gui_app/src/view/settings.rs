@@ -405,7 +405,7 @@ fn agents_tab<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> El
         .text_size(reading.size)
         .width(Length::Fill)
         .into(),
-        command_button("Load models", Message::RefreshAgentModels, !app.agent_busy, tokens, reading),
+        command_button("Load models", Message::RefreshAgentModels, !app.agent_models_loading, tokens, reading),
     ];
     if let Some(error) = &app.agent_models_error {
         items.push(

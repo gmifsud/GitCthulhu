@@ -221,7 +221,13 @@ pub(crate) struct GitApp {
     files_px: f32,
     pub(crate) agent_models: Vec<String>,
     pub(crate) agent_models_error: Option<String>,
+    /// Kilo is writing a commit message.
     pub(crate) agent_busy: bool,
+    /// The model list is being read for Settings.
+    pub(crate) agent_models_loading: bool,
+    /// A Settings text box was typed in since the last save: it is written when Settings or the
+    /// app closes, not on every key.
+    pub(crate) settings_unsaved: bool,
     /// Scrollback and history. `terminal_log` mirrors its text for selection and copy.
     pub(crate) console: crate::terminal::Console,
     pub(crate) terminal_log: text_editor::Content,
@@ -1409,6 +1415,8 @@ impl GitApp {
             agent_models: Vec::new(),
             agent_models_error: None,
             agent_busy: false,
+            agent_models_loading: false,
+            settings_unsaved: false,
             console: crate::terminal::Console::new(),
             terminal_log: text_editor::Content::new(),
             // Collapsed by default: it costs History rows. Ctrl+` / the status bar opens it.
@@ -2260,6 +2268,12 @@ impl GitApp {
         }
     }
 
+    /// Whether closing has something to save: the window is somewhere new, or a Settings text box
+    /// was typed in. A system that cannot say where the window is gives `None`.
+    fn must_save_on_close(&self, placement: Option<core_domain::WindowPlacement>) -> bool {
+        self.settings_unsaved || (placement.is_some() && placement != self.settings.window_placement)
+    }
+
     fn persist_settings(&self, settings: AppSettings) -> Task<Message> {
         let save = Arc::clone(&self.save_settings);
         Task::perform(save_settings_in_background(save, settings), |_| {
@@ -2268,10 +2282,10 @@ impl GitApp {
     }
 
     fn refresh_models(&mut self) -> Task<Message> {
-        if self.agent_busy {
+        if self.agent_models_loading {
             return Task::none();
         }
-        self.agent_busy = true;
+        self.agent_models_loading = true;
         self.agent_models_error = None;
         let token = self.settings.agent_token.clone();
         let list = std::sync::Arc::clone(&self.list_models);
@@ -3183,10 +3197,12 @@ impl GitApp {
             }
             Message::WindowPlacementRead(placement) => {
                 // A system that cannot say keeps what was saved before.
-                if placement.is_none() || placement == self.settings.window_placement {
+                if !self.must_save_on_close(placement) {
                     return iced::exit();
                 }
-                self.settings.window_placement = placement;
+                if placement.is_some() {
+                    self.settings.window_placement = placement;
+                }
                 self.persist_settings(self.settings.clone()).chain(iced::exit())
             }
             Message::SetLayout(preset) => {
@@ -3594,7 +3610,7 @@ impl GitApp {
             }
             Message::OpenSettings => {
                 self.settings_open = true;
-                if self.agent_models.is_empty() && !self.agent_busy {
+                if self.agent_models.is_empty() && !self.agent_models_loading {
                     self.refresh_models()
                 } else {
                     Task::none()
@@ -3602,14 +3618,15 @@ impl GitApp {
             }
             Message::RefreshAgentModels => self.refresh_models(),
             Message::AgentTokenChanged(token) => {
-                // Keep typing responsive: update state only; persist on CloseSettings.
+                // Keep typing responsive: update state only; persist on closing.
+                self.settings_unsaved = true;
                 self.store_agent(token, self.settings.agent_model.clone(), false)
             }
             Message::AgentModelChosen(model) => {
                 self.store_agent(self.settings.agent_token.clone(), model, true)
             }
             Message::AgentModelsLoaded(result) => {
-                self.agent_busy = false;
+                self.agent_models_loading = false;
                 let change = self.console.record(result.exchange);
                 self.mirror_console(change);
                 match result.ids {
@@ -4187,6 +4204,7 @@ impl GitApp {
             }
             Message::CloseSettings => {
                 self.settings_open = false;
+                self.settings_unsaved = false;
                 self.persist_settings(self.settings.clone())
             }
             Message::SettingsTabChosen(tab) => {
@@ -4234,6 +4252,7 @@ impl GitApp {
             Message::EditorCommandChanged(command) => {
                 // Saved when Settings closes, as the Kilo key is, so typing stays responsive.
                 self.settings.editor_command = command;
+                self.settings_unsaved = true;
                 Task::none()
             }
             Message::EditorCommandChosen(command) => {
@@ -6607,6 +6626,9 @@ impl GitApp {
         }
         if self.agent_busy {
             return Some("Writing a commit message…".to_string());
+        }
+        if self.agent_models_loading {
+            return Some("Loading models…".to_string());
         }
         let front = self.active_session();
         if let Some(session) = front.filter(|session| session.state.loading) {
@@ -9380,6 +9402,33 @@ mod tests {
         let saved = again.settings.clone();
         let _ = again.update(Message::PointerReleased);
         assert_eq!(again.settings, saved, "opening and clicking changes nothing");
+    }
+
+    #[test]
+    fn loading_models_is_not_writing_a_commit_message() {
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        let _ = app.update(Message::RefreshAgentModels);
+        assert!(app.agent_models_loading);
+        assert!(!app.agent_busy, "the suggest button stays available");
+        assert_eq!(app.busy_label().as_deref(), Some("Loading models…"));
+        let _ = app.update(Message::AgentModelsLoaded(crate::ModelList {
+            ids: Ok(vec!["kilo-auto/free".to_string()]),
+            exchange: crate::ProviderExchange::kilo("models"),
+        }));
+        assert!(!app.agent_models_loading);
+    }
+
+    #[test]
+    fn what_was_typed_in_settings_just_before_quitting_is_saved() {
+        for typed in [Message::AgentTokenChanged("kilo-token".into()), Message::EditorCommandChanged("zed".into())] {
+            let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+            assert!(!app.must_save_on_close(None));
+            let _ = app.update(typed);
+            assert!(app.must_save_on_close(None), "the window's place is unknown");
+            assert!(app.must_save_on_close(app.settings.window_placement), "nor has it moved");
+            let _ = app.update(Message::CloseSettings);
+            assert!(!app.must_save_on_close(None), "closing Settings saved it");
+        }
     }
 
     #[test]
