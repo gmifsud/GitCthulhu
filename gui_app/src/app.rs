@@ -2488,7 +2488,17 @@ impl GitApp {
                 }
                 // Older history streams in behind the first page, without waiting to be asked.
                 let stream = self.stream_history(&path, false);
-                let patch = if self.session().id == path.id && !status_follows { self.start_patch() } else { Task::none() };
+                let patch = if self.session().id != path.id {
+                    Task::none()
+                } else if !status_follows {
+                    self.start_patch()
+                } else if !self.session().changes_pending {
+                    // The status landed first and its diff may be on show already, naming the
+                    // branch from before this graph.
+                    self.follow_selection()
+                } else {
+                    Task::none()
+                };
                 let extras = self.load_extras_after_graph(&path);
                 Task::batch([patch, stream, extras])
             }
@@ -15441,6 +15451,51 @@ mod diff_window_tests {
         assert_eq!(branch(&app), (3, Some("feature".into())), "the branch is part of what is shown");
         refresh(&mut app, &[("feature", id), ("other", "fedcba")]);
         assert_eq!(branch(&app), (3, Some("feature".into())), "a label elsewhere is not");
+    }
+
+    #[test]
+    fn a_file_follows_the_branches_that_land_after_its_status() {
+        let mut repo = FakeGitRepository::ok();
+        repo.diff_texts_result = Ok(text("a\n", "b\n"));
+        let (mut app, _window) = on_with(repo);
+        let patches = vec![patch("a.txt", &["@@ -1 +1 @@"])];
+        let status = kinds(&[], &[("a.txt", ChangeKind::Modified)]);
+        app.session_mut().state.current_status = Some(status.clone());
+        select(&mut app, file("a.txt", FileDisposition::Unstaged), patches.clone());
+        // A refresh whose status, patch and texts are all in before the graph part lands.
+        let refresh = |app: &mut GitApp, head: &str| {
+            let key = app.session().key();
+            let _ = app.begin_refresh_for(&key, false);
+            let generation = app.session().load_generation;
+            let changes = vec![ViewEvent::StatusUpdated(status.clone())];
+            let _ = app.update(Message::RepositoryDetailsLoaded(key.clone(), generation, LoadPart::Changes, changes));
+            land_patches(app, patches.clone());
+            finish_texts(app);
+            let read = app.diff_texts_generation;
+            let head = core_domain::Branch {
+                name: head.into(),
+                is_remote: false,
+                is_head: true,
+                tip: "abcdef".into(),
+                ahead: 0,
+                behind: 0,
+            };
+            let graph = vec![ViewEvent::LogUpdated(Vec::new()), ViewEvent::BranchesUpdated(vec![head])];
+            let _ = app.update(Message::RepositoryLoaded(key, graph));
+            assert_ne!(app.diff_texts_generation, read, "the window follows the new branches");
+            finish_texts(app);
+        };
+        let branch = |app: &GitApp| match shown(app) {
+            (seq, Some(ToWindow::Show { right_branch, .. })) => (seq, right_branch),
+            other => panic!("a show, not {other:?}"),
+        };
+        assert_eq!(branch(&app), (2, None));
+        refresh(&mut app, "main");
+        assert_eq!(branch(&app), (3, Some("main".into())));
+        refresh(&mut app, "feature");
+        assert_eq!(branch(&app), (4, Some("feature".into())));
+        refresh(&mut app, "feature");
+        assert_eq!(branch(&app), (4, Some("feature".into())), "nothing changed, nothing sent");
     }
 
     #[test]

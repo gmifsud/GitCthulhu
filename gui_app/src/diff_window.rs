@@ -11,8 +11,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
 use core_domain::{
-    ChangeKind, DiffSource, DiffTexts, DiffWindowLauncher, DiffWindowReceiver, DiffWindowSender, DomainError, FileDisposition,
-    FileStatus, FromWindow, Hunk, HunkAction, Patch, ToWindow, WindowFile, WindowHunk,
+    Branch, ChangeKind, DiffSource, DiffTexts, DiffWindowLauncher, DiffWindowReceiver, DiffWindowSender, DomainError,
+    FileDisposition, FileStatus, FromWindow, Hunk, HunkAction, Patch, ToWindow, WindowFile, WindowHunk,
 };
 use iced::futures::channel::{mpsc, oneshot};
 
@@ -195,6 +195,10 @@ pub(crate) const STALE: &str = "The diff changed: try again";
 /// A short commit id, as the panes' labels show it.
 const SHORT_ID: usize = 7;
 
+fn short_id(id: &str) -> String {
+    id.chars().take(SHORT_ID).collect()
+}
+
 /// What each of `patch`'s hunks offers, in order, so a hunk's index is the patch's. `place` is
 /// where a working-tree file sits; `None` (a commit, stash or tag) offers nothing. The rules are
 /// `edit_hunk`'s: a staged hunk can only be unstaged.
@@ -238,7 +242,8 @@ pub(crate) fn diff_source(session: &WorktreeSession) -> Option<DiffSource> {
     }
 }
 
-/// The branch of the working tree, the index and HEAD while no branch is checked out.
+/// The branch of the working tree, the index and HEAD while no branch is checked out; HEAD's
+/// short commit id follows it when known.
 const DETACHED: &str = "detached";
 
 /// What [`branch_for`] needs to know of every commit, worked out once per change to the tab's
@@ -247,7 +252,9 @@ pub(crate) struct CommitBranches {
     /// The session's `history_generation` this was built at.
     generation: u64,
     /// The first branch or tag label on each labelled commit: the checked-out branch, then
-    /// local branches, remote ones and tags, as the graph orders its pills.
+    /// local branches, remote ones and tags, as the graph orders its pills. One exception: the
+    /// graph puts a branch checked out in another worktree before the other local ones, and the
+    /// session does not know the worktrees, so here they keep the order they were read in.
     labels: HashMap<String, String>,
     /// The checked-out branch, when one is.
     head: Option<String>,
@@ -255,6 +262,11 @@ pub(crate) struct CommitBranches {
     on_head: HashSet<String>,
     /// The branch filter last asked about, and the loaded commits it reaches.
     on_filter: Option<(String, HashSet<String>)>,
+}
+
+/// The branch checked out in `branches`' folder, when one is.
+fn checked_out(branches: &[Branch]) -> Option<&Branch> {
+    branches.iter().find(|branch| branch.is_head && !branch.is_remote)
 }
 
 impl CommitBranches {
@@ -269,7 +281,7 @@ impl CommitBranches {
         for tag in &state.tags {
             labels.entry(tag.commit_id.clone()).or_insert_with(|| tag.name.clone());
         }
-        let head = state.branches.iter().find(|branch| branch.is_head && !branch.is_remote);
+        let head = checked_out(&state.branches);
         Self {
             generation: session.history_generation,
             labels,
@@ -301,11 +313,19 @@ pub(crate) fn branch_for(session: &WorktreeSession, source: &DiffSource) -> Opti
     let id = match source {
         DiffSource::File { .. } => {
             let state = &session.state;
-            if let Some(head) = state.branches.iter().find(|branch| branch.is_head && !branch.is_remote) {
+            if let Some(head) = checked_out(&state.branches) {
                 return Some(head.name.clone());
             }
-            let status = state.current_status.as_ref()?;
-            return detached(status, on_branch(&state.branches)).then(|| DETACHED.to_string());
+            let on_branch = on_branch(&state.branches);
+            return match &state.current_status {
+                // No name either with no commits yet, or with the branches not read.
+                Some(status) => status
+                    .head_commit_id
+                    .as_deref()
+                    .filter(|_| detached(status, on_branch))
+                    .map(|id| format!("{DETACHED} {}", short_id(id))),
+                None => (!on_branch).then(|| DETACHED.to_string()),
+            };
         }
         DiffSource::Commit { id, .. } => id,
     };
@@ -348,7 +368,7 @@ pub(crate) fn show_for(
             (path.clone(), Some(*place), left.to_string(), right.to_string())
         }
         DiffSource::Commit { id, path } => {
-            let short: String = id.chars().take(SHORT_ID).collect();
+            let short = short_id(id);
             (path.clone(), None, format!("{short}^"), short)
         }
     };
@@ -612,7 +632,7 @@ pub(crate) fn receiver_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_domain::{AppSettings, Branch, Commit, DiffWindowLauncher, RepoStatus, Tag};
+    use core_domain::{AppSettings, Commit, DiffWindowLauncher, RepoStatus, Tag};
     use test_support::{FakeDiffWindow, FakeGitRepository};
 
     use crate::selection::Selection;
@@ -735,10 +755,13 @@ mod tests {
         let mut session = session();
         session.state.branches[0].is_head = false;
         for place in PLACES {
-            assert_eq!(branch_for(&session, &file(place)).as_deref(), Some("detached"), "{place:?}");
+            assert_eq!(branch_for(&session, &file(place)).as_deref(), Some("detached ccccccc"), "{place:?}");
         }
         // A commit is not on "detached": there is no checked-out branch to name.
         assert_eq!(branch_for(&session, &commit_source(BASE)), None);
+        // The status, which holds HEAD's commit, is not read yet.
+        session.state.current_status = None;
+        assert_eq!(branch_for(&session, &file(FileDisposition::Unstaged)).as_deref(), Some("detached"));
     }
 
     #[test]
