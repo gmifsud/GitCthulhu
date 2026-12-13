@@ -70,8 +70,8 @@ public sealed class DiffWindowTests : IDisposable
         bool rightAbsent = false,
         object[]? fileEntries = null,
         string? oldPath = null,
-        string leftLabel = "Index",
-        string rightLabel = "Working tree",
+        string leftRevision = "Index",
+        string rightRevision = "Working tree",
         string? leftBranch = null,
         string? rightBranch = null,
         bool canOpen = false,
@@ -85,12 +85,10 @@ public sealed class DiffWindowTests : IDisposable
                 Path = path,
                 Status = oldPath is null ? "modified" : "renamed",
                 OldPath = oldPath,
-                LeftLabel = leftLabel,
-                RightLabel = rightLabel,
                 LeftBranch = leftBranch,
                 RightBranch = rightBranch,
-                LeftRevision = leftLabel,
-                RightRevision = rightLabel,
+                LeftRevision = leftRevision,
+                RightRevision = rightRevision,
                 CanOpen = canOpen,
                 CannotOpenReason = cannotOpenReason,
                 LeftText = left,
@@ -1798,7 +1796,7 @@ public sealed class DiffWindowTests : IDisposable
                 Assert.Equal((DiffPalette.Text, null), (padlock.Stroke, padlock.Fill));
             }
 
-            input.Feed(ShowLine(seq: 8, path: "src/other.txt", leftLabel: "HEAD", rightLabel: "Index", leftBranch: "detached e810867", rightBranch: "detached e810867"));
+            input.Feed(ShowLine(seq: 8, path: "src/other.txt", leftRevision: "HEAD", rightRevision: "Index", leftBranch: "detached e810867", rightBranch: "detached e810867"));
             Pump(() => window.RightHeader.Text == "detached e810867 · Index  src/other.txt");
 
             Assert.Equal("detached e810867 · HEAD  src/other.txt", window.LeftHeader.Text);
@@ -1810,14 +1808,14 @@ public sealed class DiffWindowTests : IDisposable
     public void AHeaderWithoutABranchShowsRevisionAndPath()
     {
         using var output = new StringWriter();
-        var (window, input) = Showing(output, null, ShowLine(leftLabel: "e810867^", rightLabel: "e810867"));
+        var (window, input) = Showing(output, null, ShowLine(leftRevision: "e810867^", rightRevision: "e810867"));
         using (input)
         {
             Assert.Equal([("e810867^", DiffPalette.AccentText), ("src/file.txt", DiffPalette.DimText)], Drawn(window.LeftHeader));
             Assert.Equal([("e810867", DiffPalette.AccentText), ("src/file.txt", DiffPalette.DimText)], Drawn(window.RightHeader));
 
             // A version that does not exist is on no branch, whatever its side was sent with.
-            input.Feed(ShowLine(seq: 8, leftLabel: "(none)", leftBranch: "main", rightBranch: "main"));
+            input.Feed(ShowLine(seq: 8, leftRevision: "(none)", leftBranch: "main", rightBranch: "main"));
             Pump(() => window.RightHeader.Text == "main · Working tree  src/file.txt");
             Assert.Equal([("(none)", DiffPalette.AccentText), ("src/file.txt", DiffPalette.DimText)], Drawn(window.LeftHeader));
             window.Close();
@@ -1893,7 +1891,7 @@ public sealed class DiffWindowTests : IDisposable
         })
         {
             using var output = new StringWriter();
-            var (window, input) = Showing(output, null, ShowLine(leftLabel: left, rightLabel: right));
+            var (window, input) = Showing(output, null, ShowLine(leftRevision: left, rightRevision: right));
             using (input)
             {
                 Assert.Equal((leftTip, rightTip), (ToolTip.GetTip(window.LeftHeader.Lock), ToolTip.GetTip(window.RightHeader.Lock)));
@@ -1921,7 +1919,7 @@ public sealed class DiffWindowTests : IDisposable
         })
         {
             using var output = new StringWriter();
-            var (window, input) = Showing(output, null, ShowLine(leftLabel: "e810867^", rightLabel: "e810867", leftBranch: leftBranch, rightBranch: rightBranch));
+            var (window, input) = Showing(output, null, ShowLine(leftRevision: "e810867^", rightRevision: "e810867", leftBranch: leftBranch, rightBranch: rightBranch));
             using (input)
             {
                 window.UnifiedSwitchButton.IsChecked = true;
@@ -2043,7 +2041,7 @@ public sealed class DiffWindowTests : IDisposable
     public void ACommitRenameWithNoListShowsItsOldName()
     {
         using var output = new StringWriter();
-        var show = ShowLine(path: "src/new.txt", oldPath: "src/old.txt", leftLabel: "abc1234^", rightLabel: "abc1234", leftBranch: "feature/orders", rightBranch: "feature/orders");
+        var show = ShowLine(path: "src/new.txt", oldPath: "src/old.txt", leftRevision: "abc1234^", rightRevision: "abc1234", leftBranch: "feature/orders", rightBranch: "feature/orders");
         var (window, input) = Showing(output, null, show);
         using (input)
         {

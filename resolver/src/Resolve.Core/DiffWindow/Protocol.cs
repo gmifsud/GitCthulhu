@@ -45,8 +45,6 @@ public abstract record ToWindow
         string Repository,
         string Path,
         FileStatus Status,
-        string LeftLabel,
-        string RightLabel,
         string LeftRevision,
         string RightRevision,
         bool CanOpen,
