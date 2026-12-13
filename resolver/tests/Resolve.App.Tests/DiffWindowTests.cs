@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using System.Text.Json;
 using Avalonia;
 using Avalonia.Automation;
@@ -780,6 +781,46 @@ public sealed class DiffWindowTests : IDisposable
             Assert.True(window.FindBar.Box.IsFocused);
             Press(window, PhysicalKey.F4);
             Assert.Equal(4, LinesOpened(output).Count);
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void HoldingF4OpensTheFileOnce()
+    {
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, ShowLine(canOpen: true));
+        using (input)
+        {
+            void Hold()
+            {
+                for (var repeat = 0; repeat < 5; repeat++)
+                {
+                    window.KeyPressQwerty(PhysicalKey.F4, RawInputModifiers.None);
+                }
+                Dispatcher.UIThread.RunJobs();
+            }
+
+            window.Activate();
+            Pump(() => window.IsActive);
+            window.View!.Focus();
+            Hold();
+            Assert.Single(LinesOpened(output));
+
+            // Let go, and pressed again.
+            window.KeyReleaseQwerty(PhysicalKey.F4, RawInputModifiers.None);
+            Hold();
+            Assert.Equal(2, LinesOpened(output).Count);
+
+            // The editor came to the front with the key down: its release went there.
+            // The headless platform never takes a window's activation away, so it is told here that it lost it.
+            typeof(WindowBase).GetMethod("HandleDeactivated", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, null);
+            Assert.False(window.IsActive);
+            window.Activate();
+            Pump(() => window.IsActive);
+            window.View.Focus();
+            Hold();
+            Assert.Equal(3, LinesOpened(output).Count);
             window.Close();
         }
     }

@@ -56,6 +56,8 @@ public sealed partial class DiffWindow : Window
     /// <summary>The text size, kept here so a view made later takes it.</summary>
     private double _fontSize = DiffView.DefaultFontSize;
     private bool _selecting;
+    /// <summary>The key that jumped to the source, until it is let go: held down it repeats, and each jump starts an editor.</summary>
+    private Key? _heldJumpKey;
     private bool _linkClosed;
     private bool _closed;
     /// <summary>Where the window's state is kept, or null to keep nothing.</summary>
@@ -220,6 +222,9 @@ public sealed partial class DiffWindow : Window
         Content = root;
 
         AddHandler(KeyDownEvent, OnKeyDown, RoutingStrategies.Tunnel);
+        AddHandler(KeyUpEvent, OnKeyUp, RoutingStrategies.Tunnel);
+        // A key let go while another window is in front is let go there.
+        Deactivated += (_, _) => _heldJumpKey = null;
         Opened += (_, _) => _link.Start(Receive, OnInputEnded);
         // Before the window goes, while its size and place can still be read.
         Closing += (_, _) => SaveState();
@@ -637,7 +642,23 @@ public sealed partial class DiffWindow : Window
             return;
         }
         e.Handled = true;
+        if (chosen == DiffCommand.JumpToSource)
+        {
+            if (_heldJumpKey == e.Key)
+            {
+                return;
+            }
+            _heldJumpKey = e.Key;
+        }
         RunCommand(chosen);
+    }
+
+    private void OnKeyUp(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == _heldJumpKey)
+        {
+            _heldJumpKey = null;
+        }
     }
 
     private void RunCommand(DiffCommand command)
