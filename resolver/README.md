@@ -20,7 +20,7 @@ Phase 0 (foundation and spikes) is done; its table is further down.
 | Accessible conflict navigator (O1-A) | ✅ | `src/Resolve.App/Shell/ConflictNavigator.cs` |
 | Merge-tool window, keys, confirmations | ✅ | `src/Resolve.App/Shell/` |
 | Program entry (command line to window to exit code) | ✅ | `src/Resolve.App/Program.cs` |
-| `diff-window`: a read-only side-by-side diff GitCthulhu keeps fed over stdin/stdout (JSON lines; hunk Stage/Unstage/Discard sent back as requests) | ✅ built 2026-12-09; by hand check pending | `src/Resolve.Core/DiffWindow/Protocol.cs`, `src/Resolve.Core/Diff/`, `src/Resolve.App/Diff/`, `src/Resolve.App/Shell/DiffWindow.cs` |
+| `diff-window`: a read-only diff, side by side or unified, that GitCthulhu keeps fed over stdin/stdout (JSON lines). The window sends back what the user asks for: Stage, Unstage or Discard a hunk (`request`), another file (`pick_file`), the file in the user's editor (`open_file`), another text size (`set_font_size`). GitCthulhu, not the window, runs git and the editor | ✅ built 2026-12-09; by hand check pending | `src/Resolve.Core/DiffWindow/Protocol.cs`, `src/Resolve.Core/Diff/`, `src/Resolve.App/Diff/`, `src/Resolve.App/Shell/DiffWindow.cs` |
 | `git mergetool` end to end (acceptance 8), no display needed | ✅ | `tests/Resolve.MergeToolProbe/`, `tests/Resolve.Core.Tests/MergeToolAcceptanceTests.cs` |
 | CI on Windows, macOS, Linux | Configured; not yet observed running for Phase 1 | `../.github/workflows/resolver.yml` |
 

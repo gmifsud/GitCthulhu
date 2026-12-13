@@ -20,10 +20,11 @@ namespace Resolve.App.Shell;
 /// <summary>
 /// The diff window GitCthulhu drives over stdin and stdout: a toolbar, a file list (with two files or more), the diff
 /// view (a find bar while open; a header over each side, or one over a single column; the rows; the change marks) or a
-/// placeholder, and a status line. It draws what it is told and sends back what the user asks for; it never runs git,
-/// and it never takes focus or comes to the front when a message arrives. The toolbar is in
-/// <c>DiffWindow.Toolbar.cs</c>, find in <c>DiffWindow.Find.cs</c>, the headers in <c>DiffWindow.Headers.cs</c>, the
-/// remembered state in <c>DiffWindow.State.cs</c>, the palette over the system accent in <c>DiffWindow.Theme.cs</c>.
+/// placeholder, and a status line. It draws what it is told and sends back what the user asks for; it never runs git
+/// nor starts any program (GitCthulhu opens the editor), and it never takes focus or comes to the front when a message
+/// arrives. The toolbar is in <c>DiffWindow.Toolbar.cs</c>, find in <c>DiffWindow.Find.cs</c>, the headers in
+/// <c>DiffWindow.Headers.cs</c>, the remembered state in <c>DiffWindow.State.cs</c>, the palette over the system accent
+/// in <c>DiffWindow.Theme.cs</c>.
 /// </summary>
 public sealed partial class DiffWindow : Window
 {
