@@ -562,8 +562,8 @@ pub struct AppSettings {
     /// and changed in the window itself.
     pub diff_window_font_size: u8,
     /// What Jump to Source runs, with `{file}` and `{line}` in it (see
-    /// [`crate::editor_invocation`]). Empty: the system's default program for the file. Under
-    /// Settings → Git.
+    /// [`crate::editor_invocation`]). Empty: the system's default program, for plain text and
+    /// source files only. Under Settings → Git.
     pub editor_command: String,
 }
 

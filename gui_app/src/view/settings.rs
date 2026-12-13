@@ -99,7 +99,7 @@ struct EditorChoice {
 }
 
 const EDITOR_CHOICES: [EditorChoice; 3] = [
-    EditorChoice { name: "Rider", command: r#"rider64 --line {line} "{file}""# },
+    EditorChoice { name: "Rider", command: r#"rider --line {line} "{file}""# },
     EditorChoice { name: "VS Code", command: r#"code -g "{file}:{line}""# },
     EditorChoice { name: "Zed", command: r#"zed "{file}:{line}""# },
 ];
@@ -348,7 +348,7 @@ fn git_tab<'a>(git: GitBehaviour, editor_command: &'a str, tokens: DesignTokens,
         note(
             "What the Diff window's Jump to Source (F4) runs: {file} is the file's full path, \
              {line} its line. Put a program's path in double quotes when it has spaces. Empty opens \
-             the file in its default program, without the line, unless that could run it (a .bat, a .py).",
+             plain text and source in their default program, without the line; other files need a command here.",
             tokens,
             reading,
         ),
@@ -429,4 +429,21 @@ fn model_choices(app: &GitApp) -> Vec<String> {
     } else {
         saved.to_string()
     }]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_ready_made_editor_commands() {
+        let choices = EDITOR_CHOICES.map(|choice| (choice.name, choice.command));
+        // Rider by the name JetBrains Toolbox puts on PATH (`Rider.cmd`), not its `rider64.exe`.
+        let wanted = [
+            ("Rider", r#"rider --line {line} "{file}""#),
+            ("VS Code", r#"code -g "{file}:{line}""#),
+            ("Zed", r#"zed "{file}:{line}""#),
+        ];
+        assert_eq!(choices, wanted);
+    }
 }

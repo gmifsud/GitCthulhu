@@ -15662,7 +15662,7 @@ mod diff_window_tests {
 
     use test_support::FakeEditor;
 
-    const COMMAND: &str = r#"rider64 --line {line} "{file}""#;
+    const COMMAND: &str = r#"rider --line {line} "{file}""#;
 
     /// A window that is on, showing `a.txt` (at seq 2) of a real folder that holds it, with an
     /// editor that only takes notes.

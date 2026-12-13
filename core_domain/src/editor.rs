@@ -67,7 +67,7 @@ fn split_command(command: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
-    const RIDER: &str = r#"rider64 --line {line} "{file}""#;
+    const RIDER: &str = r#"rider --line {line} "{file}""#;
     const VS_CODE: &str = r#"code -g "{file}:{line}""#;
 
     fn invoke(command: &str, file: &str, line: u32) -> (String, Vec<String>) {
@@ -81,7 +81,7 @@ mod tests {
     #[test]
     fn editor_invocation_substitutes_single_arguments() {
         let file = r"D:\my repo\src\a.cs";
-        assert_eq!(invoke(RIDER, file, 12), ("rider64".into(), strings(&["--line", "12", file])));
+        assert_eq!(invoke(RIDER, file, 12), ("rider".into(), strings(&["--line", "12", file])));
         assert_eq!(invoke(VS_CODE, file, 12), ("code".into(), strings(&["-g", r"D:\my repo\src\a.cs:12"])));
         // Unquoted placeholders are single arguments too, as often as they appear.
         assert_eq!(invoke("ed {file} +{line} {file}", file, 3), ("ed".into(), strings(&[file, "+3", file])));
@@ -113,7 +113,7 @@ mod tests {
             "{file}.cs",
         ];
         for file in hostile {
-            assert_eq!(invoke(RIDER, file, 7), ("rider64".into(), strings(&["--line", "7", file])));
+            assert_eq!(invoke(RIDER, file, 7), ("rider".into(), strings(&["--line", "7", file])));
             assert_eq!(invoke(VS_CODE, file, 7), ("code".into(), strings(&["-g", &format!("{file}:7")])));
             assert_eq!(invoke("zed", file, 7), ("zed".into(), strings(&[file])));
         }

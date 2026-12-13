@@ -13,11 +13,16 @@ use core_domain::{editor_invocation, DomainError, EditorLauncher};
 /// What to do about a file the default program cannot be trusted with.
 const SET_AN_EDITOR: &str = "set Editor command under Settings → Git";
 
-/// Extensions whose default program commonly runs the file. Windows is asked as well
-/// ([`windows::runs`]), but it knows only its own: these belong to programs installed later.
-const RUN_BY_DEFAULT: &[&str] = &[
-    "ahk", "appimage", "au3", "bash", "command", "desktop", "fish", "jar", "jnlp", "lua", "php", "pl", "ps1", "py", "pyc",
-    "pyw", "pyz", "pyzw", "rb", "rbw", "run", "scpt", "sh", "tcl", "terminal", "tool", "workflow", "zsh",
+/// What the default program may be given when no editor is set: plain text and source that
+/// Windows neither runs nor draws with scripts in it. A list of what is allowed, not of what is
+/// refused: the file is from a repository the user may not control, any program installed later
+/// can claim an extension and run its files, and a type nobody thought of must be refused. So
+/// scripts, web pages, XML (a browser follows its stylesheets) and project files (an IDE may run
+/// the build on load) are left out on purpose; when in doubt, leave it out.
+const SHOWN_BY_DEFAULT: &[&str] = &[
+    "c", "cc", "cpp", "cs", "css", "diff", "editorconfig", "fs", "gitattributes", "gitignore", "go", "h", "hpp", "ini", "java",
+    "json", "kt", "less", "log", "markdown", "md", "patch", "proto", "rs", "rst", "scss", "sql", "swift", "toml", "ts", "tsx",
+    "txt", "yaml", "yml",
 ];
 
 /// Runs the command under Settings → Git, or the file's default program when there is none.
@@ -69,21 +74,25 @@ fn find(program: &str) -> Result<PathBuf, DomainError> {
     Ok(path.to_path_buf())
 }
 
-/// Refuses a file that its default program would run instead of showing: opening the source of a
-/// `.bat` or `.py` from someone's repository must never execute it. A name with no extension is
-/// refused too, since the system then guesses (Windows may even try `name.exe` beside it).
+/// Refuses a file that its default program might run instead of showing: opening the source of a
+/// `.bat` or `.py` from someone's repository must never execute it. Both the name given, which
+/// picks the program, and the name of the file itself, at the end of any link, must be allowed.
 fn refuse_to_run(file: &Path) -> Result<(), DomainError> {
+    let real = file.canonicalize().map_err(|error| unknown(error.to_string()))?;
+    refuse_name(file)?;
+    refuse_name(&real)
+}
+
+/// The check on one name, as it is written: Windows drops dots and spaces at the end of a name,
+/// and reads what follows a `:` as a stream in the file, so no such name has an allowed end. With
+/// no extension the system guesses, and Windows may even try `name.exe` beside the file.
+fn refuse_name(file: &Path) -> Result<(), DomainError> {
     let name = file.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
-    // Windows drops dots and spaces at the end of a name, and reads `.gitignore` as an extension.
-    let extension = match name.trim_end_matches(['.', ' ']).rsplit_once('.') {
-        Some((_, extension)) => extension.to_ascii_lowercase(),
-        None => return Err(unknown(format!("a file with no extension has no default program: {SET_AN_EDITOR}"))),
+    // `.gitignore` is all extension, as Windows reads it.
+    let Some((_, extension)) = name.rsplit_once('.') else {
+        return Err(unknown(format!("a file with no extension has no default program: {SET_AN_EDITOR}")));
     };
-    #[cfg(windows)]
-    let runs = windows::runs(&extension);
-    #[cfg(not(windows))]
-    let runs = false;
-    if runs || RUN_BY_DEFAULT.contains(&extension.as_str()) {
+    if name.contains(':') || !SHOWN_BY_DEFAULT.contains(&extension.to_ascii_lowercase().as_str()) {
         return Err(unknown(format!("the default program for .{extension} files may run them: {SET_AN_EDITOR}")));
     }
     Ok(())
@@ -142,7 +151,7 @@ mod windows {
     use windows_sys::Win32::System::Com::{
         CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
     };
-    use windows_sys::Win32::UI::Shell::{AssocIsDangerous, ShellExecuteW};
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
     /// What `CreateProcess` and the standard library can start, in PATHEXT's usual order.
@@ -184,13 +193,6 @@ mod windows {
 
     fn wide(text: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
         text.as_ref().encode_wide().chain(std::iter::once(0)).collect()
-    }
-
-    /// Whether Windows itself counts files with `extension` (no dot) as dangerous to open.
-    pub(super) fn runs(extension: &str) -> bool {
-        let dotted = wide(format!(".{extension}"));
-        // SAFETY: a zero-terminated string that outlives the call.
-        RUNNABLE.contains(&extension) || unsafe { AssocIsDangerous(dotted.as_ptr()) } != 0
     }
 
     /// The file's default program. `ShellExecuteW` takes the file as a value of its own, where
@@ -244,23 +246,75 @@ mod tests {
         }
     }
 
+    /// `name` as a real file in `folder`, refused or not when no editor is set.
+    fn allowed(folder: &Path, name: &str) -> bool {
+        let file = folder.join(name);
+        std::fs::write(&file, "").expect("a file");
+        refuse_to_run(&file).is_ok()
+    }
+
     #[test]
-    fn the_default_program_never_gets_a_file_it_may_run() {
-        for name in ["evil.sh", "EVIL.PY", "x.tar.jar", "evil.ps1", "Makefile", "evil.py.", "name."] {
-            let refused = reason(ProcessEditor.open("", Path::new(name), 1));
-            assert!(refused.contains("Settings → Git"), "{name}: {refused}");
-        }
-        for name in ["a.txt", "a.cs", "a.rs", ".gitignore", "a.b.md"] {
-            assert_eq!(refuse_to_run(Path::new(name)), Ok(()), "{name}");
+    fn the_default_program_gets_plain_text_and_source() {
+        let folder = tempfile::tempdir().expect("a folder");
+        for name in ["a.txt", "a.md", "a.cs", "a.rs", "a.b.json", ".gitignore", "UPPER.CS", "Mixed.Md", "my file.txt"] {
+            assert!(allowed(folder.path(), name), "{name}");
         }
     }
 
-    #[cfg(windows)]
     #[test]
-    fn windows_says_which_files_it_runs() {
-        for name in ["a.exe", "a.BAT", "a.cmd", "a.com", "a.js", "a.vbs", "a.lnk", "a.hta", "a.reg", "a.msi", "a.bat. ."] {
-            assert!(refuse_to_run(Path::new(name)).is_err(), "{name}");
+    fn the_default_program_gets_nothing_else() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let names = [
+            // Run by Windows or by an interpreter.
+            "a.py", "a.pyw", "a.js", "a.jse", "a.vbs", "a.ps1", "a.bat", "a.cmd", "a.sh", "a.reg", "a.hta", "a.exe", "a.lnk",
+            "a.jar", "EVIL.PY", "Evil.Bat",
+            // Drawn by a browser, script and all.
+            "a.html", "a.htm", "a.xhtml", "a.svg", "a.xml",
+            // Opened by an IDE that may run the build on load.
+            "a.sln", "a.csproj",
+            // Nobody knows.
+            "a.unheardof", "a.txt.unheardof", "Makefile", "txt",
+        ];
+        for name in names {
+            assert!(!allowed(folder.path(), name), "{name}");
+            let refused = reason(ProcessEditor.open("", &folder.path().join(name), 1));
+            assert!(refused.contains("Settings → Git"), "{name}: {refused}");
         }
+        assert!(refuse_to_run(&folder.path().join("gone.txt")).is_err(), "no such file");
+    }
+
+    #[test]
+    fn a_name_windows_rewrites_is_refused() {
+        let folder = tempfile::tempdir().expect("a folder");
+        assert!(allowed(folder.path(), "a.txt"));
+        for name in ["a.txt.", "a.txt ", "a.txt. .", "a.bat.", "a.txt:b.exe", "a.bat:b.txt", "a.txt::$DATA", "a."] {
+            assert!(refuse_to_run(&folder.path().join(name)).is_err(), "{name:?}");
+        }
+    }
+
+    /// The link's name picks the program and its target holds the text: both must be allowed.
+    #[test]
+    fn a_link_is_judged_by_both_its_names() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let at = |name: &str| folder.path().join(name);
+        let link = |target: &str, link: &str| {
+            #[cfg(windows)]
+            return std::os::windows::fs::symlink_file(at(target), at(link));
+            #[cfg(unix)]
+            return std::os::unix::fs::symlink(at(target), at(link));
+        };
+        std::fs::write(at("run.bat"), "").expect("a file");
+        std::fs::write(at("text.txt"), "").expect("a file");
+        // Windows lets only some users make file links.
+        if link("run.bat", "notes.txt").is_err() {
+            eprintln!("skipped: no right to make a link");
+            return;
+        }
+        assert!(refuse_to_run(&at("notes.txt")).is_err());
+        link("text.txt", "text.bat").expect("a link");
+        assert!(refuse_to_run(&at("text.bat")).is_err());
+        link("text.txt", "also.txt").expect("a link");
+        assert!(refuse_to_run(&at("also.txt")).is_ok());
     }
 
     #[cfg(windows)]
@@ -285,6 +339,15 @@ mod tests {
         assert_eq!(find("code.cmd", std::slice::from_ref(&both)), Some(both.join("code.cmd")));
         assert_eq!(find("tool1.2", std::slice::from_ref(&both)), Some(both.join("tool1.2.exe")));
         assert_eq!(find("code", &[PathBuf::from("."), PathBuf::new()]), None, "never the current folder");
+        // As JetBrains Toolbox installs Rider, and as Zed installs itself.
+        let toolbox = folder("toolbox", &["Rider", "Rider.cmd"]);
+        let zed = folder("zed", &["Zed.exe"]);
+        let same = |found: Option<PathBuf>, wanted: PathBuf| {
+            let found = found.expect("found").canonicalize().expect("there");
+            assert_eq!(found, wanted.canonicalize().expect("there"));
+        };
+        same(find("rider", &[zed.clone(), toolbox.clone()]), toolbox.join("Rider.cmd"));
+        same(find("zed", &[toolbox, zed.clone()]), zed.join("Zed.exe"));
         // A full path needs no PATH, and may leave its extension out.
         let full = both.join("code");
         assert_eq!(find(&full.to_string_lossy(), &[]), Some(both.join("code.exe")));
