@@ -16342,12 +16342,16 @@ mod diff_window_tests {
     #[test]
     fn a_stale_open_file_is_dropped() {
         let editor = Arc::new(FakeEditor::new(Ok(())));
-        let (mut app, window, _folder) = on_a_folder(&editor);
+        let (mut app, window, folder) = on_a_folder(&editor);
+        // `b.txt` exists, so only "is this the file on show" can refuse it.
+        std::fs::write(folder.path().join("b.txt"), "other\n").expect("a file");
         // An older diff, and a file that is not the one on show.
         let _ = app.update(open_file(1, "a.txt", 3));
         let status = ToWindow::Status { seq: 2, text: "The diff changed: try again".into() };
         assert!(sent_once(&window, &status).contains(&status));
+        window.sent.lock().expect("unpoisoned").clear();
         let _ = app.update(open_file(2, "b.txt", 4));
+        assert!(sent_once(&window, &status).contains(&status), "the other file is refused with the same status");
 
         let _ = app.update(open_file(2, "a.txt", 5));
         let lines: Vec<u32> = opened(&editor, 1).iter().map(|(_, _, line)| *line).collect();
