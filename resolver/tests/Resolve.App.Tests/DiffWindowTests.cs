@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using Avalonia;
 using Avalonia.Automation;
+using Avalonia.Automation.Peers;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
@@ -67,7 +68,9 @@ public sealed class DiffWindowTests : IDisposable
         object[]? fileEntries = null,
         string? oldPath = null,
         string leftLabel = "Index",
-        string rightLabel = "Working tree") =>
+        string rightLabel = "Working tree",
+        string? leftBranch = null,
+        string? rightBranch = null) =>
         JsonSerializer.Serialize(
             new
             {
@@ -79,6 +82,11 @@ public sealed class DiffWindowTests : IDisposable
                 OldPath = oldPath,
                 LeftLabel = leftLabel,
                 RightLabel = rightLabel,
+                LeftBranch = leftBranch,
+                RightBranch = rightBranch,
+                LeftRevision = leftLabel,
+                RightRevision = rightLabel,
+                CanOpen = false,
                 LeftText = left,
                 RightText = right,
                 LeftAbsent = leftAbsent,
@@ -1038,21 +1046,219 @@ public sealed class DiffWindowTests : IDisposable
         }
     }
 
+    /// <summary>What a header draws, after its trimming: each text with its brush, left to right, none over another.</summary>
+    private static List<(string Text, IBrush? Ink)> Drawn(DiffWindow.PaneHeader header)
+    {
+        header.UpdateLayout();
+        var texts = header.Children.OfType<TextBlock>().Where(text => text.Bounds.Width > 0).ToList();
+        var edge = header.Lock.Bounds.Right;
+        Assert.True(header.Lock.Bounds.Width > 0);
+        foreach (var text in texts)
+        {
+            Assert.True(text.Bounds.X >= edge, $"\"{text.Text}\" starts at {text.Bounds.X}, before {edge}");
+            edge = text.Bounds.Right;
+        }
+        Assert.True(edge <= header.Bounds.Width + 0.01, $"the header draws to {edge} of {header.Bounds.Width}");
+        return [.. texts.Select(text => (Shown(text), text.Foreground))];
+    }
+
     [AvaloniaFact]
-    public void HeadersShowLabelAndPath()
+    public void HeadersShowLockBranchRevisionAndPath()
     {
         using var output = new StringWriter();
-        var (window, input) = Showing(output, null, ShowLine());
+        var (window, input) = Showing(output, null, ShowLine(leftBranch: "main", rightBranch: "main"));
         using (input)
         {
-            Assert.Equal("Index  src/file.txt", window.LeftHeader.Text);
-            Assert.Equal("Working tree  src/file.txt", window.RightHeader.Text);
+            foreach (var (header, revision) in new[] { (window.LeftHeader, "Index"), (window.RightHeader, "Working tree") })
+            {
+                Assert.Equal(
+                    [("main", DiffPalette.Text), (" · ", DiffPalette.Text), (revision, DiffPalette.AccentText), ("src/file.txt", DiffPalette.DimText)],
+                    Drawn(header));
+                Assert.Equal(DiffPalette.Text, Assert.Single(header.Lock.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Path>()).Fill);
+            }
 
-            input.Feed(ShowLine(seq: 8, path: "src/other.txt").Replace("\"Index\"", "\"HEAD\"", StringComparison.Ordinal));
-            Pump(() => window.RightHeader.Text == "Working tree  src/other.txt");
+            input.Feed(ShowLine(seq: 8, path: "src/other.txt", leftLabel: "HEAD", rightLabel: "Index", leftBranch: "detached e810867", rightBranch: "detached e810867"));
+            Pump(() => window.RightHeader.Text == "detached e810867 · Index  src/other.txt");
 
-            Assert.Equal("HEAD  src/other.txt", window.LeftHeader.Text);
+            Assert.Equal("detached e810867 · HEAD  src/other.txt", window.LeftHeader.Text);
             window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void AHeaderWithoutABranchShowsRevisionAndPath()
+    {
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, ShowLine(leftLabel: "e810867^", rightLabel: "e810867"));
+        using (input)
+        {
+            Assert.Equal([("e810867^", DiffPalette.AccentText), ("src/file.txt", DiffPalette.DimText)], Drawn(window.LeftHeader));
+            Assert.Equal([("e810867", DiffPalette.AccentText), ("src/file.txt", DiffPalette.DimText)], Drawn(window.RightHeader));
+
+            // A version that does not exist is on no branch, whatever its side was sent with.
+            input.Feed(ShowLine(seq: 8, leftLabel: "(none)", leftBranch: "main", rightBranch: "main"));
+            Pump(() => window.RightHeader.Text == "main · Working tree  src/file.txt");
+            Assert.Equal([("(none)", DiffPalette.AccentText), ("src/file.txt", DiffPalette.DimText)], Drawn(window.LeftHeader));
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void ALongBranchNeverHidesTheRevisionOrFileName()
+    {
+        using var output = new StringWriter();
+        var branch = "feature/" + string.Join('-', Enumerable.Repeat("a-very-long-branch-name", 20));
+        var folder = string.Join('/', Enumerable.Repeat("a-very-long-folder-name", 20));
+        var (window, input) = Showing(output, null, ShowLine(path: folder + "/Deep.cs", leftBranch: branch, rightBranch: branch));
+        using (input)
+        {
+            // The folder goes before any of the branch; the branch keeps its start.
+            foreach (var (header, revision) in new[] { (window.LeftHeader, "Index"), (window.RightHeader, "Working tree") })
+            {
+                var drawn = Drawn(header).ConvertAll(part => part.Text);
+                Assert.Equal(4, drawn.Count);
+                Assert.StartsWith("feature/a-", drawn[0], StringComparison.Ordinal);
+                Assert.EndsWith("…", drawn[0], StringComparison.Ordinal);
+                Assert.Equal([" · ", revision, "…/Deep.cs"], drawn[1..]);
+            }
+
+            // One column, two long branches: both give way, neither revision does.
+            input.Feed(ShowLine(seq: 8, path: folder + "/Deep.cs", leftBranch: branch, rightBranch: "other/" + branch));
+            Pump(() => window.RightHeader.Text.StartsWith("other/", StringComparison.Ordinal));
+            window.UnifiedButton.IsChecked = true;
+            window.UpdateLayout();
+            var one = Drawn(window.LeftHeader).ConvertAll(part => part.Text);
+            Assert.Equal(8, one.Count);
+            Assert.StartsWith("feature/", one[0], StringComparison.Ordinal);
+            Assert.StartsWith("other/", one[4], StringComparison.Ordinal);
+            Assert.Equal((" · ", "Index", " → ", " · ", "Working tree", "…/Deep.cs"), (one[1], one[2], one[3], one[5], one[6], one[7]));
+            window.UnifiedButton.IsChecked = false;
+
+            // A branch that is short stays whole while the folder can give way.
+            input.Feed(ShowLine(seq: 9, path: folder + "/Deep.cs", leftBranch: "main", rightBranch: "main"));
+            Pump(() => window.RightHeader.Text.StartsWith("main", StringComparison.Ordinal));
+            var kept = Drawn(window.RightHeader).ConvertAll(part => part.Text);
+            Assert.Equal(["main", " · ", "Working tree"], kept[..3]);
+            Assert.StartsWith("…", kept[3], StringComparison.Ordinal);
+            Assert.EndsWith("name/Deep.cs", kept[3], StringComparison.Ordinal);
+
+            // Next to no room: the branch goes altogether, then the file's name is cut; the revision stays whole.
+            window.View!.Split = 0.9;
+            window.UpdateLayout();
+            var fixedParts = window.RightHeader.Lock.DesiredSize.Width + window.RightHeader.Children.OfType<TextBlock>().Single(part => part.Text == "Working tree").Bounds.Width;
+            foreach (var room in new[] { 60.0, 10.0 })
+            {
+                window.RightHeader.Width = fixedParts + room;
+                var narrow = Drawn(window.RightHeader).ConvertAll(part => part.Text);
+                Assert.Equal("Working tree", narrow[0]);
+                Assert.DoesNotContain("/Deep.cs", narrow[^1], StringComparison.Ordinal);
+            }
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void TheLockSaysWhyTheSideIsReadOnly()
+    {
+        const string committed = "Read-only: a committed version";
+        const string staged = "Read-only: the staged version";
+        const string files = "Read-only: the diff window does not edit files";
+        foreach (var (left, right, leftTip, rightTip) in new[]
+        {
+            ("e810867^", "e810867", committed, committed),
+            ("HEAD", "Index", committed, staged),
+            ("Index", "Working tree", staged, files),
+        })
+        {
+            using var output = new StringWriter();
+            var (window, input) = Showing(output, null, ShowLine(leftLabel: left, rightLabel: right));
+            using (input)
+            {
+                Assert.Equal((leftTip, rightTip), (ToolTip.GetTip(window.LeftHeader.Lock), ToolTip.GetTip(window.RightHeader.Lock)));
+
+                // The whole icon answers the pointer, the holes in its shape included.
+                window.MouseMove(window.LeftHeader.Lock.TranslatePoint(new Point(1, 1), window)!.Value);
+                Assert.True(window.LeftHeader.Lock.IsPointerOver);
+
+                // One header for both sides: the newer side is the one a reader might expect to edit.
+                window.UnifiedButton.IsChecked = true;
+                Assert.Equal(rightTip, ToolTip.GetTip(window.LeftHeader.Lock));
+                window.Close();
+            }
+        }
+    }
+
+    [AvaloniaFact]
+    public void TheOneColumnHeaderNamesBothRevisions()
+    {
+        foreach (var (leftBranch, rightBranch, text) in new[]
+        {
+            ("main", "main", "main · e810867^ → e810867  src/file.txt"),
+            ("main", "feature/orders", "main · e810867^ → feature/orders · e810867  src/file.txt"),
+            ((string?)null, (string?)null, "e810867^ → e810867  src/file.txt"),
+        })
+        {
+            using var output = new StringWriter();
+            var (window, input) = Showing(output, null, ShowLine(leftLabel: "e810867^", rightLabel: "e810867", leftBranch: leftBranch, rightBranch: rightBranch));
+            using (input)
+            {
+                window.UnifiedButton.IsChecked = true;
+                window.UpdateLayout();
+                Assert.Equal(text, window.LeftHeader.Text);
+                Assert.Equal(
+                    ["e810867^", "e810867"],
+                    Drawn(window.LeftHeader).Where(part => part.Ink == DiffPalette.AccentText).Select(part => part.Text));
+                Assert.False(window.RightHeader.IsVisible);
+                window.Close();
+            }
+        }
+    }
+
+    [AvaloniaFact]
+    public void TheTitleNamesTheBranch()
+    {
+        foreach (var (leftBranch, rightBranch, title) in new[]
+        {
+            ("main", "feature/orders", "repo · feature/orders — src/file.txt"),
+            ("main", (string?)null, "repo · main — src/file.txt"),
+            (null, null, "repo — src/file.txt"),
+        })
+        {
+            using var output = new StringWriter();
+            var (window, input) = Showing(output, null, ShowLine(leftBranch: leftBranch, rightBranch: rightBranch));
+            using (input)
+            {
+                Assert.Equal(title, window.Title);
+                window.Close();
+            }
+        }
+    }
+
+    [AvaloniaFact]
+    public void AHeaderIsOneTextToAScreenReader()
+    {
+        using var output = new StringWriter();
+        var path = string.Join('/', Enumerable.Repeat("a-very-long-folder-name", 20)) + "/Deep.cs";
+        var (window, input) = Showing(output, null, ShowLine(path: path, leftBranch: "main", rightBranch: "main"));
+        using (input)
+        {
+            var peer = ControlAutomationPeer.CreatePeerForElement(window.LeftHeader);
+            Assert.Equal($"main · Index  {path}", peer.GetName());     // whole, though the header draws it cut
+            Assert.Equal(AutomationControlType.Text, peer.GetAutomationControlType());
+            Assert.True(peer.IsContentElement());
+            // Its parts are not read again one by one.
+            Assert.All(window.LeftHeader.Children, part => Assert.False(ControlAutomationPeer.CreatePeerForElement(part).IsControlElement()));
+            window.Close();
+        }
+    }
+
+    [Fact]
+    public void TheHeadersReadOnTheirBackground()
+    {
+        foreach (var ink in new[] { DiffPalette.Text, DiffPalette.AccentText, DiffPalette.DimText })
+        {
+            var ratio = Contrast(ColourOf(ink), ColourOf(DiffPalette.Gutter));
+            Assert.True(ratio >= 4.5, $"{ink}: contrast {ratio:F2}");
         }
     }
 
@@ -1061,17 +1267,20 @@ public sealed class DiffWindowTests : IDisposable
     {
         using var output = new StringWriter();
         using var temp = new TempState();
-        var show = ShowLine(path: "src/new.txt", oldPath: "lib/old.txt", files: ["src/new.txt", "src/other.txt"]);
+        var show = ShowLine(path: "src/new.txt", oldPath: "lib/old.txt", files: ["src/new.txt", "src/other.txt"], leftBranch: "main", rightBranch: "main");
         var (window, input) = ShowingWithState(output, temp.Path, show);
         using (input)
         {
             // Side by side: the left header names the file where it was, the right where it is.
-            Assert.Equal("Index  lib/old.txt", window.LeftHeader.Text);
-            Assert.Equal("Working tree  src/new.txt", window.RightHeader.Text);
+            Assert.Equal("main · Index  lib/old.txt", window.LeftHeader.Text);
+            Assert.Equal("main · Working tree  src/new.txt", window.RightHeader.Text);
+            Assert.Equal("lib/old.txt", Drawn(window.LeftHeader)[^1].Text);
+            Assert.Equal("src/new.txt", Drawn(window.RightHeader)[^1].Text);
 
             // Unified: one header with both names.
             window.UnifiedButton.IsChecked = true;
-            Assert.Equal("Index → Working tree  lib/old.txt → src/new.txt", window.LeftHeader.Text);
+            Assert.Equal("main · Index → Working tree  lib/old.txt → src/new.txt", window.LeftHeader.Text);
+            Assert.Equal("lib/old.txt → src/new.txt", Drawn(window.LeftHeader)[^1].Text);
             Assert.False(window.RightHeader.IsVisible);
             window.Close();
         }
@@ -1081,19 +1290,19 @@ public sealed class DiffWindowTests : IDisposable
     public void ACommitRenameWithNoListShowsItsOldName()
     {
         using var output = new StringWriter();
-        var show = ShowLine(path: "src/new.txt", oldPath: "src/old.txt", leftLabel: "abc1234^", rightLabel: "abc1234");
+        var show = ShowLine(path: "src/new.txt", oldPath: "src/old.txt", leftLabel: "abc1234^", rightLabel: "abc1234", leftBranch: "feature/orders", rightBranch: "feature/orders");
         var (window, input) = Showing(output, null, show);
         using (input)
         {
             Assert.False(window.FileList.IsVisible);
-            Assert.Equal("abc1234^  src/old.txt", window.LeftHeader.Text);
-            Assert.Equal("abc1234  src/new.txt", window.RightHeader.Text);
+            Assert.Equal("feature/orders · abc1234^  src/old.txt", window.LeftHeader.Text);
+            Assert.Equal("feature/orders · abc1234  src/new.txt", window.RightHeader.Text);
             window.Close();
         }
     }
 
     [AvaloniaFact]
-    public void ALongPathKeepsItsLabelAndFileNameInTheHeaders()
+    public void ALongPathKeepsItsRevisionAndFileNameInTheHeaders()
     {
         using var output = new StringWriter();
         var path = string.Join('/', Enumerable.Repeat("a-very-long-folder-name", 20)) + "/Deep.cs";
@@ -1102,13 +1311,14 @@ public sealed class DiffWindowTests : IDisposable
         {
             window.UpdateLayout();
 
-            // Folders go from the middle: the side's label and the file's name stay.
-            foreach (var (header, label) in new[] { (window.LeftHeader, "Index"), (window.RightHeader, "Working tree") })
+            // Folders go from the middle: the side's revision and the file's name stay.
+            foreach (var (header, revision) in new[] { (window.LeftHeader, "Index"), (window.RightHeader, "Working tree") })
             {
-                var shown = Shown(header);
-                Assert.NotEqual(header.Text, shown);
-                Assert.StartsWith(label + "  ", shown, StringComparison.Ordinal);
-                Assert.EndsWith("/Deep.cs", shown, StringComparison.Ordinal);
+                var drawn = Drawn(header).ConvertAll(part => part.Text);
+                Assert.Equal(2, drawn.Count);
+                Assert.Equal(revision, drawn[0]);
+                Assert.StartsWith("…", drawn[1], StringComparison.Ordinal);
+                Assert.EndsWith("/Deep.cs", drawn[1], StringComparison.Ordinal);
             }
             window.Close();
         }

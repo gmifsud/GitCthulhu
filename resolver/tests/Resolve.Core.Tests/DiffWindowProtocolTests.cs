@@ -9,6 +9,7 @@ public class DiffWindowProtocolTests
     private const string RustShow =
         "{\"type\":\"show\",\"seq\":1,\"repository\":\"repo\",\"path\":\"a.txt\",\"status\":\"modified\",\"old_path\":null," +
         "\"left_label\":\"HEAD\",\"right_label\":\"Index\"," +
+        "\"left_revision\":\"HEAD\",\"right_revision\":\"Index\",\"can_open\":false," +
         "\"left_text\":\"one\\ntwo\\n\",\"right_text\":\"one\\n\",\"left_absent\":false,\"right_absent\":false," +
         "\"hunks\":[{\"old_start\":1,\"old_lines\":2,\"new_start\":1,\"new_lines\":1,\"actions\":[\"unstage\"]}]," +
         "\"files\":[{\"path\":\"a.txt\",\"status\":\"modified\"}]}";
@@ -35,6 +36,45 @@ public class DiffWindowProtocolTests
     }
 
     [Fact]
+    public void ShowParsesBranchesRevisionsAndCanOpen()
+    {
+        // Where the Rust side writes them: the branches after the labels, the reason after can_open.
+        var line = RustShow
+            .Replace("\"left_revision\"", "\"left_branch\":\"main\",\"right_branch\":\"feature/orders\",\"left_revision\"", StringComparison.Ordinal)
+            .Replace("\"can_open\":false,", "\"can_open\":false,\"cannot_open_reason\":\"gone\",", StringComparison.Ordinal);
+        var show = Assert.IsType<ToWindow.Show>(Protocol.Parse(line));
+        Assert.Equal(("main", "feature/orders"), (show.LeftBranch, show.RightBranch));
+        Assert.Equal(("HEAD", "Index"), (show.LeftRevision, show.RightRevision));
+        Assert.False(show.CanOpen);
+        Assert.Equal("gone", show.CannotOpenReason);
+
+        var open = Assert.IsType<ToWindow.Show>(Protocol.Parse(RustShow.Replace("\"can_open\":false", "\"can_open\":true", StringComparison.Ordinal)));
+        Assert.True(open.CanOpen);
+    }
+
+    [Fact]
+    public void AShowWithoutBranchesParses()
+    {
+        Assert.DoesNotContain("_branch", RustShow, StringComparison.Ordinal);
+        Assert.DoesNotContain("cannot_open_reason", RustShow, StringComparison.Ordinal);
+        var show = Assert.IsType<ToWindow.Show>(Protocol.Parse(RustShow));
+        Assert.Null(show.LeftBranch);
+        Assert.Null(show.RightBranch);
+        Assert.Null(show.CannotOpenReason);
+        Assert.Equal(("HEAD", "Index"), (show.LeftRevision, show.RightRevision));
+    }
+
+    [Theory]
+    [InlineData("\"left_revision\":\"HEAD\",")]
+    [InlineData("\"right_revision\":\"Index\",")]
+    [InlineData("\"can_open\":false,")]
+    public void AShowWithoutRevisionsOrCanOpenIsRefused(string part)
+    {
+        Assert.Contains(part, RustShow, StringComparison.Ordinal);
+        Assert.Throws<FormatException>(() => Protocol.Parse(RustShow.Replace(part, string.Empty, StringComparison.Ordinal)));
+    }
+
+    [Fact]
     public void ShowWithoutOldPathParses()
     {
         var line = RustShow.Replace("\"old_path\":null,", "", StringComparison.Ordinal);
@@ -48,7 +88,7 @@ public class DiffWindowProtocolTests
     public void ShowParsesFilesStatusAndAbsentSides()
     {
         var line = "{\"type\":\"show\",\"seq\":2,\"repository\":\"r\",\"path\":\"new.txt\",\"status\":\"renamed\",\"old_path\":\"old.txt\"," +
-            "\"left_label\":\"c^\",\"right_label\":\"c\",\"left_text\":\"\",\"right_text\":\"x\\n\",\"left_absent\":true,\"right_absent\":false," +
+            "\"left_label\":\"c^\",\"right_label\":\"c\",\"left_revision\":\"c^\",\"right_revision\":\"c\",\"can_open\":false,\"left_text\":\"\",\"right_text\":\"x\\n\",\"left_absent\":true,\"right_absent\":false," +
             "\"hunks\":[],\"files\":[{\"path\":\"new.txt\",\"status\":\"renamed\",\"old_path\":\"old.txt\"}," +
             "{\"path\":\"gone.txt\",\"status\":\"deleted\"},{\"path\":\"u.txt\",\"status\":\"untracked\"}," +
             "{\"path\":\"c.txt\",\"status\":\"conflicted\"},{\"path\":\"a.txt\",\"status\":\"added\"}]}";
@@ -81,10 +121,10 @@ public class DiffWindowProtocolTests
     }
 
     [Fact]
-    public void HelloSaysVersion2()
+    public void HelloSaysVersion3()
     {
-        Assert.Equal(2, Protocol.Version);
-        Assert.Equal("{\"type\":\"hello\",\"protocol\":2}", Protocol.Hello());
+        Assert.Equal(3, Protocol.Version);
+        Assert.Equal("{\"type\":\"hello\",\"protocol\":3}", Protocol.Hello());
     }
 
     [Fact]
@@ -151,17 +191,17 @@ public class DiffWindowProtocolTests
     [Fact]
     public void ShowWithNullHunkThrows()
     {
-        var line = "{\"type\":\"show\",\"seq\":1,\"repository\":\"r\",\"path\":\"a\",\"status\":\"modified\",\"old_path\":null,\"left_label\":\"l\",\"right_label\":\"r\"," +
+        var line = "{\"type\":\"show\",\"seq\":1,\"repository\":\"r\",\"path\":\"a\",\"status\":\"modified\",\"old_path\":null,\"left_label\":\"l\",\"right_label\":\"r\",\"left_revision\":\"l\",\"right_revision\":\"r\",\"can_open\":false," +
             "\"left_text\":\"\",\"right_text\":\"\",\"left_absent\":false,\"right_absent\":false,\"hunks\":[null],\"files\":[]}";
         Assert.Throws<FormatException>(() => Protocol.Parse(line));
     }
 
     [Theory]
-    [InlineData("{\"type\":\"show\",\"seq\":1,\"repository\":\"r\",\"path\":\"a\",\"status\":\"modified\",\"old_path\":null,\"left_label\":\"l\",\"right_label\":\"r\",\"left_text\":\"\",\"right_text\":\"\",\"left_absent\":false,\"right_absent\":false,\"hunks\":[],\"files\":null}")]
-    [InlineData("{\"type\":\"show\",\"seq\":1,\"repository\":\"r\",\"path\":\"a\",\"status\":\"modified\",\"old_path\":null,\"left_label\":\"l\",\"right_label\":\"r\",\"left_text\":\"\",\"right_text\":\"\",\"left_absent\":false,\"right_absent\":false,\"hunks\":[{\"old_start\":1,\"old_lines\":1,\"new_start\":1,\"new_lines\":1}],\"files\":[]}")]
-    [InlineData("{\"type\":\"show\",\"seq\":1,\"repository\":\"r\",\"path\":\"a\",\"status\":\"modified\",\"old_path\":null,\"left_label\":\"l\",\"right_label\":\"r\",\"left_text\":\"\",\"right_text\":\"\",\"left_absent\":false,\"right_absent\":false,\"hunks\":[{\"old_start\":1,\"old_lines\":1,\"new_start\":1,\"new_lines\":1,\"actions\":null}],\"files\":[]}")]
-    [InlineData("{\"type\":\"show\",\"seq\":1,\"repository\":\"r\",\"path\":\"a\",\"status\":\"modified\",\"old_path\":null,\"left_label\":\"l\",\"right_label\":\"r\",\"left_text\":\"\",\"right_text\":\"\",\"left_absent\":false,\"right_absent\":false,\"hunks\":[{\"old_lines\":1,\"new_start\":1,\"new_lines\":1,\"actions\":[]}],\"files\":[]}")]
-    [InlineData("{\"type\":\"show\",\"seq\":1,\"repository\":\"r\",\"path\":\"a\",\"status\":\"modified\",\"old_path\":null,\"left_label\":\"l\",\"right_label\":\"r\",\"left_text\":\"\",\"right_text\":\"\",\"left_absent\":false,\"right_absent\":false,\"hunks\":[{\"old_start\":1,\"old_lines\":1,\"new_start\":1,\"new_lines\":1,\"actions\":[\"explode\"]}],\"files\":[]}")]
+    [InlineData("{\"type\":\"show\",\"seq\":1,\"repository\":\"r\",\"path\":\"a\",\"status\":\"modified\",\"old_path\":null,\"left_label\":\"l\",\"right_label\":\"r\",\"left_revision\":\"l\",\"right_revision\":\"r\",\"can_open\":false,\"left_text\":\"\",\"right_text\":\"\",\"left_absent\":false,\"right_absent\":false,\"hunks\":[],\"files\":null}")]
+    [InlineData("{\"type\":\"show\",\"seq\":1,\"repository\":\"r\",\"path\":\"a\",\"status\":\"modified\",\"old_path\":null,\"left_label\":\"l\",\"right_label\":\"r\",\"left_revision\":\"l\",\"right_revision\":\"r\",\"can_open\":false,\"left_text\":\"\",\"right_text\":\"\",\"left_absent\":false,\"right_absent\":false,\"hunks\":[{\"old_start\":1,\"old_lines\":1,\"new_start\":1,\"new_lines\":1}],\"files\":[]}")]
+    [InlineData("{\"type\":\"show\",\"seq\":1,\"repository\":\"r\",\"path\":\"a\",\"status\":\"modified\",\"old_path\":null,\"left_label\":\"l\",\"right_label\":\"r\",\"left_revision\":\"l\",\"right_revision\":\"r\",\"can_open\":false,\"left_text\":\"\",\"right_text\":\"\",\"left_absent\":false,\"right_absent\":false,\"hunks\":[{\"old_start\":1,\"old_lines\":1,\"new_start\":1,\"new_lines\":1,\"actions\":null}],\"files\":[]}")]
+    [InlineData("{\"type\":\"show\",\"seq\":1,\"repository\":\"r\",\"path\":\"a\",\"status\":\"modified\",\"old_path\":null,\"left_label\":\"l\",\"right_label\":\"r\",\"left_revision\":\"l\",\"right_revision\":\"r\",\"can_open\":false,\"left_text\":\"\",\"right_text\":\"\",\"left_absent\":false,\"right_absent\":false,\"hunks\":[{\"old_lines\":1,\"new_start\":1,\"new_lines\":1,\"actions\":[]}],\"files\":[]}")]
+    [InlineData("{\"type\":\"show\",\"seq\":1,\"repository\":\"r\",\"path\":\"a\",\"status\":\"modified\",\"old_path\":null,\"left_label\":\"l\",\"right_label\":\"r\",\"left_revision\":\"l\",\"right_revision\":\"r\",\"can_open\":false,\"left_text\":\"\",\"right_text\":\"\",\"left_absent\":false,\"right_absent\":false,\"hunks\":[{\"old_start\":1,\"old_lines\":1,\"new_start\":1,\"new_lines\":1,\"actions\":[\"explode\"]}],\"files\":[]}")]
     [InlineData("{\"type\":\"status\",\"text\":\"x\"}")]
     [InlineData("{\"type\":\"status\",\"seq\":1,\"text\":null}")]
     public void MissingOrNullRequiredFieldsThrow(string line)

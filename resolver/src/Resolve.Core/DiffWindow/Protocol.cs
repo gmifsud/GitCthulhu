@@ -33,6 +33,8 @@ public sealed record WindowHunk(int OldStart, int OldLines, int NewStart, int Ne
 /// GitCthulhu to the window. In a <see cref="Show"/>, an absent side (<c>LeftAbsent</c>, <c>RightAbsent</c>) is a version
 /// that does not exist, such as the left of an added file; its text is empty. A show's <c>OldPath</c> (where a renamed
 /// file was) may be left out of the line, as in <see cref="WindowFile"/>; it is last only because a C# default must be.
+/// A side's revision is its version's short name (<c>e810867^</c>, <c>Index</c>); its branch is left out when none is
+/// known to hold it. <c>CannotOpenReason</c> says why <c>CanOpen</c> is false.
 /// </summary>
 public abstract record ToWindow
 {
@@ -45,13 +47,19 @@ public abstract record ToWindow
         FileStatus Status,
         string LeftLabel,
         string RightLabel,
+        string LeftRevision,
+        string RightRevision,
+        bool CanOpen,
         string LeftText,
         string RightText,
         bool LeftAbsent,
         bool RightAbsent,
         IReadOnlyList<WindowHunk> Hunks,
         IReadOnlyList<WindowFile> Files,
-        string? OldPath = null) : ToWindow
+        string? OldPath = null,
+        string? LeftBranch = null,
+        string? RightBranch = null,
+        string? CannotOpenReason = null) : ToWindow
     {
         /// <summary>The file's status. Declared here because the name would otherwise mean the <see cref="ToWindow.Status"/> message.</summary>
         public new FileStatus Status { get; init; } = Status;
@@ -73,7 +81,7 @@ public abstract record ToWindow
 /// </summary>
 public static class Protocol
 {
-    public const int Version = 2;
+    public const int Version = 3;
 
     private static readonly JsonSerializerOptions Options = new()
     {

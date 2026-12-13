@@ -12,6 +12,8 @@ internal static class DiffPalette
     internal static readonly IBrush EditorBackground = Brush("#1E1F22");
     internal static readonly IBrush Gutter = Brush("#2B2D30");
     internal static readonly IBrush Text = Brush("#BCBEC4");
+    // Text beside what matters more: a header's path. Above 4.5:1 on the gutter, which the headers lie on.
+    internal static readonly IBrush DimText = Brush("#9DA0A8");
     internal static readonly IBrush LineNumber = Brush("#4B5059");
     internal static readonly IBrush ChangedLineNumber = Brush("#A1A3AB");
     internal static readonly IBrush AddedLine = Brush("#294436");

@@ -7,7 +7,6 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
-using Avalonia.Media.TextFormatting;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -24,7 +23,8 @@ namespace Resolve.App.Shell;
 /// view (a find bar while open; a header over each side, or one over a single column; the rows; the change marks) or a
 /// placeholder, and a status line. It draws what it is told and sends back what the user asks for; it never runs git,
 /// and it never takes focus or comes to the front when a message arrives. Find is in <c>DiffWindow.Find.cs</c>, the
-/// remembered state in <c>DiffWindow.State.cs</c>, the palette over the system accent in <c>DiffWindow.Theme.cs</c>.
+/// headers in <c>DiffWindow.Headers.cs</c>, the remembered state in <c>DiffWindow.State.cs</c>, the palette over the
+/// system accent in <c>DiffWindow.Theme.cs</c>.
 /// </summary>
 public sealed partial class DiffWindow : Window
 {
@@ -34,7 +34,6 @@ public sealed partial class DiffWindow : Window
     private const double SplitterWidth = 4;
     /// <summary>The splitter's grab area: the whole gap between the list and the view, over the list's margin too.</summary>
     private const double SplitterGrabWidth = Gap;
-    private const double HeaderFontSize = 12;
 
     /// <summary>How long a status stays unless something replaces it: it may stop being true without word.</summary>
     internal static readonly TimeSpan StatusLifetime = TimeSpan.FromSeconds(5);
@@ -151,8 +150,8 @@ public sealed partial class DiffWindow : Window
             IsVisible = false,
         };
         StatusLine = new TextBlock { Margin = new Thickness(0, Gap, 0, 0), TextWrapping = TextWrapping.Wrap };
-        LeftHeader = Header();
-        RightHeader = Header();
+        LeftHeader = new PaneHeader();
+        RightHeader = new PaneHeader();
         _headers = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*") };
         Grid.SetColumn(RightHeader, 1);
         _headers.Children.Add(LeftHeader);
@@ -235,11 +234,11 @@ public sealed partial class DiffWindow : Window
     /// <summary>The bar of difference marks right of the view, made with it.</summary>
     internal RowChangeMarks? ChangeMarks { get; private set; }
 
-    /// <summary>The left side's label and the file's path, over the old side.</summary>
-    internal TextBlock LeftHeader { get; }
+    /// <summary>Which code the left side is, over the old side; over both in one column.</summary>
+    internal PaneHeader LeftHeader { get; }
 
-    /// <summary>The right side's label and the file's path, over the new side.</summary>
-    internal TextBlock RightHeader { get; }
+    /// <summary>Which code the right side is, over the new side; hidden in one column.</summary>
+    internal PaneHeader RightHeader { get; }
 
     /// <summary>The files of the diff on show, as <see cref="WindowFile"/>s drawn by <see cref="FileListRow"/>.</summary>
     internal ListBox FileList { get; }
@@ -286,14 +285,6 @@ public sealed partial class DiffWindow : Window
         Grid.SetRow(control, row);
         _body.Children.Add(control);
     }
-
-    private static TextBlock Header() => new()
-    {
-        Foreground = DiffPalette.Text,
-        FontSize = HeaderFontSize,
-        Margin = new Thickness(8, 4),
-        TextTrimming = TextTrimming.CharacterEllipsis,
-    };
 
     /// <summary>A toolbar button that does what its key does, then gives focus back to the view so the keys keep working.</summary>
     private Button ToolbarButton(string glyph, string tip, Action act)
@@ -375,7 +366,8 @@ public sealed partial class DiffWindow : Window
     {
         NewDiff(show.Seq);
         _show = show;
-        Title = $"{RepositoryFolder(show.Repository)} — {show.Path}";
+        var branch = show.RightBranch ?? show.LeftBranch;
+        Title = $"{RepositoryFolder(show.Repository)}{(branch is null ? string.Empty : $" · {branch}")} — {show.Path}";
         var document = DiffDocument.Create(show.LeftAbsent ? null : show.LeftText, show.RightAbsent ? null : show.RightText, show.Hunks);
         Document = document;
         if (show.Path != _foldsPath)
@@ -418,40 +410,6 @@ public sealed partial class DiffWindow : Window
         ChangeMarks!.Set(rows);
         SetHeaders(show, document, rows.Layout);
         ShowFindMarks();
-    }
-
-    /// <summary>
-    /// Two columns: each side's label and the path over it. One column: one header, "left → right  path", or the
-    /// existing side's label alone for a file with one side; the right header hides. A renamed file names where it was
-    /// on the left: its old path over the left side, or "old → path" in the one header.
-    /// </summary>
-    private void SetHeaders(ToWindow.Show show, DiffDocument document, RowLayout layout)
-    {
-        var oneColumn = layout == RowLayout.OneColumn;
-        var label = (document.LeftAbsent, document.RightAbsent) switch
-        {
-            (true, false) => show.RightLabel,
-            (false, true) => show.LeftLabel,
-            _ => $"{show.LeftLabel} → {show.RightLabel}",
-        };
-        var leftLabel = oneColumn ? label : show.LeftLabel;
-        var leftPath = show.OldPath is not { } oldPath ? show.Path : oneColumn ? $"{oldPath} → {show.Path}" : oldPath;
-        LeftHeader.Text = $"{leftLabel}  {leftPath}";
-        LeftHeader.TextTrimming = new LabelKeepingTrimming(leftLabel.Length + 2);
-        RightHeader.Text = $"{show.RightLabel}  {show.Path}";
-        RightHeader.TextTrimming = new LabelKeepingTrimming(show.RightLabel.Length + 2);
-        Grid.SetColumnSpan(LeftHeader, oneColumn ? 2 : 1);
-        RightHeader.IsVisible = !oneColumn;
-    }
-
-    /// <summary>
-    /// A header too long for its pane keeps its first <paramref name="labelLength"/> characters (the side's label) and
-    /// the end of the path, the file's name, with an ellipsis for the folders between.
-    /// </summary>
-    private sealed class LabelKeepingTrimming(int labelLength) : TextTrimming
-    {
-        public override TextCollapsingProperties CreateCollapsingProperties(TextCollapsingCreateInfo createInfo) =>
-            new TextLeadingPrefixCharacterEllipsis("\u2026", labelLength, createInfo.Width, createInfo.TextRunProperties, createInfo.FlowDirection);
     }
 
     /// <summary>A toggle changed: the choice is the window's, applied to the diff on show (if any) and saved.</summary>
