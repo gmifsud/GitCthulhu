@@ -298,6 +298,8 @@ pub(crate) struct GitApp {
     /// must never do (ADR 0007).
     pub(crate) diff_window_found: bool,
     pub(crate) diff_window: crate::diff_window::DiffWindowState,
+    /// Starts the user's editor for Jump to Source. None until the composition root sets one.
+    pub(crate) editor: crate::EditorKeeper,
     /// Where a finished launch leaves the window's ends: see [`Message::DiffWindowStarted`].
     pub(crate) diff_window_handoff: crate::diff_window::Handoff,
     /// Numbers the Diff window's text reads: bumped each time it follows the selection, so a
@@ -718,6 +720,10 @@ pub(crate) enum Message {
     WorktreeRetentionChosen(WorktreeTabRetention),
     /// A choice under Settings → Git changed; the whole group as it now stands.
     GitBehaviourChanged(core_domain::GitBehaviour),
+    /// Typing in the Editor command box.
+    EditorCommandChanged(String),
+    /// A ready-made editor command picked from the list: it fills the box.
+    EditorCommandChosen(String),
     PatchLoaded {
         session: SessionKey,
         generation: u64,
@@ -738,8 +744,10 @@ pub(crate) enum Message {
     DiffTextsLoaded {
         session: SessionKey,
         generation: u64,
-        result: Result<core_domain::DiffTexts, DomainError>,
+        result: Result<crate::diff_window::DiffRead, DomainError>,
     },
+    /// Jump to Source started the user's editor, or why not, ready to show.
+    EditorOpened(Result<(), String>),
     /// Jump to the next (true) or previous difference.
     StepDiffChange(bool),
     AskDiscard,
@@ -1441,6 +1449,7 @@ impl GitApp {
             diff_window_launcher: Arc::new(crate::diff_window::NoDiffWindow),
             diff_window_found: false,
             diff_window: crate::diff_window::DiffWindowState::Off,
+            editor: Arc::new(crate::diff_window::NoEditor),
             diff_window_handoff: Default::default(),
             diff_texts_generation: 0,
             error: None,
@@ -1790,8 +1799,8 @@ impl GitApp {
         }
     }
 
-    /// What the window said: a hunk request, a file picked from its list, a new text size, or its
-    /// going away.
+    /// What the window said: a hunk request, a file picked from its list or to open in the editor,
+    /// a new text size, or its going away.
     fn diff_window_event(&mut self, event: Option<Result<core_domain::FromWindow, DomainError>>) -> Task<Message> {
         use crate::diff_window::{stopped, DiffWindowState, IT_CLOSED};
         use core_domain::FromWindow;
@@ -1807,6 +1816,7 @@ impl GitApp {
                 self.update(Message::FocusDiffPath(path))
             }
             Some(Ok(FromWindow::PickFile { .. })) => Task::none(),
+            Some(Ok(FromWindow::OpenFile { seq, path, line })) => self.open_in_editor(seq, &path, line),
             // The window shows `size` already: it is told only when it asked for more than it may have.
             Some(Ok(FromWindow::SetFontSize { size })) => {
                 let saved = self.store_diff_window_font_size(size);
@@ -1880,6 +1890,41 @@ impl GitApp {
         edit
     }
 
+    /// Jump to Source in the window: open the working copy of the file on show in the user's
+    /// editor. A request made on an older diff is refused as a hunk's is. The file is the shown
+    /// diff's, in the tab it came from, whichever tab is in front now. Looking at the disk and
+    /// starting the editor happen on a thread; [`Message::EditorOpened`] says how it went.
+    fn open_in_editor(&mut self, seq: u64, path: &str, line: u32) -> Task<Message> {
+        use core_domain::ToWindow;
+        let root = match self.diff_window.current() {
+            Some((current, Some(ToWindow::Show { path: shown, .. }), Some(basis))) if seq == current && shown == path => {
+                self.sessions.iter().find(|session| session.id == basis.session).map(|session| session.path.clone())
+            }
+            _ => None,
+        };
+        let Some(root) = root else {
+            self.diff_window.say(crate::diff_window::STALE);
+            return Task::none();
+        };
+        let opening = crate::jobs::open_file_in_background(
+            Arc::clone(&self.editor),
+            self.settings.editor_command.clone(),
+            root,
+            path.to_string(),
+            line,
+        );
+        Task::perform(opening, Message::EditorOpened)
+    }
+
+    /// Say why the editor did not start, here and in the window that asked.
+    fn editor_opened(&mut self, result: Result<(), String>) -> Task<Message> {
+        if let Err(reason) = result {
+            self.diff_window.say(&reason);
+            self.error = Some(reason);
+        }
+        Task::none()
+    }
+
     /// Show the Diff window the active tab's selection: read its two texts in the background,
     /// or say there is nothing to show. Nothing while the window is not on.
     fn follow_selection(&mut self) -> Task<Message> {
@@ -1905,7 +1950,8 @@ impl GitApp {
             return Task::none();
         };
         let key = session.key();
-        Task::perform(crate::jobs::diff_texts_in_background(session.adapter.clone(), source), move |result| {
+        let read = crate::jobs::read_diff_in_background(session.adapter.clone(), source, session.path.clone());
+        Task::perform(read, move |result| {
             Message::DiffTextsLoaded { session: key.clone(), generation, result }
         })
     }
@@ -1915,7 +1961,7 @@ impl GitApp {
         &mut self,
         key: &SessionKey,
         generation: u64,
-        result: Result<core_domain::DiffTexts, DomainError>,
+        result: Result<crate::diff_window::DiffRead, DomainError>,
     ) -> Task<Message> {
         if generation != self.diff_texts_generation {
             return Task::none();
@@ -1925,8 +1971,8 @@ impl GitApp {
             return Task::none();
         };
         let (message, status) = match result {
-            Ok(texts) => {
-                crate::diff_window::show_for(session, texts, 0, crate::session::basename(&session.path))
+            Ok(read) => {
+                crate::diff_window::show_for(session, read, 0, crate::session::basename(&session.path))
             }
             Err(error) => (core_domain::ToWindow::Placeholder { seq: 0, text: error_message(&error) }, None),
         };
@@ -2701,6 +2747,7 @@ impl GitApp {
             Message::DiffWindowStarted(result) => self.diff_window_started(result),
             Message::DiffWindowEvent(event) => self.diff_window_event(event),
             Message::DiffTextsLoaded { session, generation, result } => self.diff_texts_loaded(&session, generation, result),
+            Message::EditorOpened(result) => self.editor_opened(result),
             Message::ClearError => {
                 self.error = None;
                 self.error_expanded = false;
@@ -3306,6 +3353,7 @@ impl GitApp {
                 let diff_window_found = self.diff_window_found;
                 let diff_window = std::mem::replace(&mut self.diff_window, crate::diff_window::DiffWindowState::Off);
                 let diff_window_handoff = Arc::clone(&self.diff_window_handoff);
+                let editor = Arc::clone(&self.editor);
                 let terminal = self.take_terminal();
                 // This repository's tabs are parked, not dropped, and the one being opened is
                 // taken back if it was parked earlier: A → B → A finds A as it was left.
@@ -3344,6 +3392,7 @@ impl GitApp {
                 self.diff_window_found = diff_window_found;
                 self.diff_window = diff_window;
                 self.diff_window_handoff = diff_window_handoff;
+                self.editor = editor;
                 self.install_layout();
                 self.list_models = list_models;
                 self.suggest_commit = suggest_commit;
@@ -4180,6 +4229,15 @@ impl GitApp {
                 // Read when each command starts, so nothing running changes under the user.
                 self.settings.git = git;
                 self.apply_settings_to_sessions();
+                self.persist_settings(self.settings.clone())
+            }
+            Message::EditorCommandChanged(command) => {
+                // Saved when Settings closes, as the Kilo key is, so typing stays responsive.
+                self.settings.editor_command = command;
+                Task::none()
+            }
+            Message::EditorCommandChosen(command) => {
+                self.settings.editor_command = command;
                 self.persist_settings(self.settings.clone())
             }
             Message::PatchLoaded {
@@ -15136,7 +15194,7 @@ mod diff_window_tests {
     /// Runs the texts read the app asked for, here rather than on a thread, and reports it.
     fn finish_texts(app: &mut GitApp) {
         let source = crate::diff_window::diff_source(app.session()).expect("a diff to read");
-        let result = app.session().adapter.diff_texts(&source);
+        let result = crate::diff_window::read_diff(app.session().adapter.as_ref(), &source, &app.session().path);
         let _ = app.update(Message::DiffTextsLoaded {
             session: app.session().key(),
             generation: app.diff_texts_generation,
@@ -15198,7 +15256,7 @@ mod diff_window_tests {
             left_revision: "Index".into(),
             right_revision: "Working tree".into(),
             can_open: false,
-            cannot_open_reason: None,
+            cannot_open_reason: Some("The file is not in the working tree".into()),
             left_text: "one\n".into(),
             right_text: "one\ntwo\n".into(),
             left_absent: false,
@@ -15600,6 +15658,196 @@ mod diff_window_tests {
         assert_eq!(app.activity.running().expect("logged").record.title, "Discard hunk");
     }
 
+    // ---- Jump to Source ----
+
+    use test_support::FakeEditor;
+
+    const COMMAND: &str = r#"rider64 --line {line} "{file}""#;
+
+    /// A window that is on, showing `a.txt` (at seq 2) of a real folder that holds it, with an
+    /// editor that only takes notes.
+    fn on_a_folder(editor: &Arc<FakeEditor>) -> (GitApp, Arc<FakeDiffWindow>, tempfile::TempDir) {
+        let folder = tempfile::tempdir().expect("a folder");
+        std::fs::write(folder.path().join("a.txt"), "one\n").expect("a file");
+        let (mut app, window) = on_with(FakeGitRepository::ok());
+        app.editor = Arc::clone(editor) as crate::EditorKeeper;
+        app.settings.editor_command = COMMAND.into();
+        app.session_mut().path = folder.path().to_string_lossy().into_owned();
+        select(&mut app, file("a.txt", FileDisposition::Unstaged), vec![patch("a.txt", &["@@ -1 +1 @@"])]);
+        assert_eq!(shown(&app).0, 2);
+        (app, window, folder)
+    }
+
+    fn open_file(seq: u64, path: &str, line: u32) -> Message {
+        Message::DiffWindowEvent(Some(Ok(FromWindow::OpenFile { seq, path: path.into(), line })))
+    }
+
+    /// What the editor was asked to open, once there are `count` of them (the job is a thread).
+    fn opened(editor: &FakeEditor, count: usize) -> Vec<(String, std::path::PathBuf, u32)> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let opened = editor.opened.lock().expect("unpoisoned").clone();
+            if opened.len() >= count || std::time::Instant::now() > deadline {
+                return opened;
+            }
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn open_file_runs_the_configured_command() {
+        let editor = Arc::new(FakeEditor::new(Ok(())));
+        let (mut app, _window, folder) = on_a_folder(&editor);
+        let _ = app.update(open_file(2, "a.txt", 12));
+        let wanted = std::path::absolute(folder.path().join("a.txt")).expect("absolute");
+        assert_eq!(opened(&editor, 1), vec![(COMMAND.to_string(), wanted.clone(), 12)]);
+
+        // A line is never below 1.
+        let _ = app.update(open_file(2, "a.txt", 0));
+        assert_eq!(opened(&editor, 2).last(), Some(&(COMMAND.to_string(), wanted, 1)));
+
+        // It started: nothing to say.
+        let _ = app.update(Message::EditorOpened(Ok(())));
+        assert_eq!(app.error, None);
+        assert_eq!(shown(&app).0, 2, "the diff on show is as it was");
+    }
+
+    #[test]
+    fn a_stale_open_file_is_dropped() {
+        let editor = Arc::new(FakeEditor::new(Ok(())));
+        let (mut app, window, _folder) = on_a_folder(&editor);
+        // An older diff, and a file that is not the one on show.
+        let _ = app.update(open_file(1, "a.txt", 3));
+        let status = ToWindow::Status { seq: 2, text: "The diff changed: try again".into() };
+        assert!(sent_once(&window, &status).contains(&status));
+        let _ = app.update(open_file(2, "b.txt", 4));
+
+        let _ = app.update(open_file(2, "a.txt", 5));
+        let lines: Vec<u32> = opened(&editor, 1).iter().map(|(_, _, line)| *line).collect();
+        assert_eq!(lines, vec![5], "only the request on the diff on show ran");
+    }
+
+    #[test]
+    fn the_file_opened_is_the_one_shown_whatever_tab_is_in_front() {
+        let editor = Arc::new(FakeEditor::new(Ok(())));
+        let (mut app, _window, folder) = on_a_folder(&editor);
+        let elsewhere = tempfile::tempdir().expect("a folder");
+        std::fs::write(elsewhere.path().join("a.txt"), "another\n").expect("a file");
+        let mut other = WorktreeSession::new(
+            elsewhere.path().to_string_lossy().into_owned(),
+            Arc::new(FakeGitRepository::ok()),
+            AppSettings::default(),
+        );
+        other.selection = Some(file("a.txt", FileDisposition::Unstaged));
+        other.patches = vec![patch("a.txt", &["@@ -1 +1 @@"])];
+        app.sessions.push(other);
+        let _ = app.update(Message::SelectWorktreeTab(1));
+        // The other tab's texts have not arrived: the window still shows the first tab's file.
+        let _ = app.update(open_file(2, "a.txt", 1));
+        let wanted = std::path::absolute(folder.path().join("a.txt")).expect("absolute");
+        assert_eq!(opened(&editor, 1)[0].1, wanted);
+    }
+
+    #[test]
+    fn a_path_outside_the_working_tree_is_refused() {
+        let editor = Arc::new(FakeEditor::new(Ok(())));
+        let (mut app, window, _folder) = on_a_folder(&editor);
+        // The shown file went since the diff was read.
+        std::fs::remove_file(std::path::Path::new(&app.session().path).join("a.txt")).expect("removed");
+        let root = app.session().path.clone();
+        let refused = crate::diff_window::open_file(editor.as_ref(), COMMAND, &root, "a.txt", 1);
+        assert_eq!(refused, Err("The file is not in the working tree".into()));
+        assert_eq!(crate::diff_window::open_file(editor.as_ref(), COMMAND, &root, "../a.txt", 1), refused);
+        assert!(editor.opened.lock().expect("unpoisoned").is_empty());
+
+        let _ = app.update(Message::EditorOpened(refused));
+        assert_eq!(app.error.as_deref(), Some("The file is not in the working tree"));
+        let status = ToWindow::Status { seq: 2, text: "The file is not in the working tree".into() };
+        assert!(sent_once(&window, &status).contains(&status));
+    }
+
+    #[test]
+    fn a_missing_editor_reports_and_carries_on() {
+        let editor = Arc::new(FakeEditor::new(Err(DomainError::Unknown("nope is not on PATH".into()))));
+        let (mut app, window, _folder) = on_a_folder(&editor);
+        let _ = app.update(open_file(2, "a.txt", 1));
+        assert_eq!(opened(&editor, 1).len(), 1);
+        let result = crate::diff_window::open_file(editor.as_ref(), COMMAND, &app.session().path, "a.txt", 1);
+        let _ = app.update(Message::EditorOpened(result));
+
+        let text = "Could not start the editor: nope is not on PATH";
+        assert_eq!(app.error.as_deref(), Some(text));
+        let status = ToWindow::Status { seq: 2, text: text.into() };
+        assert!(sent_once(&window, &status).contains(&status));
+        // The window is on and the next request runs.
+        assert!(matches!(app.diff_window, DiffWindowState::On { .. }));
+        let _ = app.update(open_file(2, "a.txt", 9));
+        assert_eq!(opened(&editor, 3).last().map(|(_, _, line)| *line), Some(9));
+    }
+
+    #[test]
+    fn can_open_follows_the_working_tree() {
+        let editor = Arc::new(FakeEditor::new(Ok(())));
+        let (mut app, _window, folder) = on_a_folder(&editor);
+        let can_open = |app: &GitApp| match shown(app).1 {
+            Some(ToWindow::Show { can_open, cannot_open_reason, .. }) => (can_open, cannot_open_reason),
+            other => panic!("a show, not {other:?}"),
+        };
+        assert_eq!(can_open(&app), (true, None));
+
+        // Gone at the next refresh, though the two texts are the same.
+        std::fs::remove_file(folder.path().join("a.txt")).expect("removed");
+        land_patches(&mut app, vec![patch("a.txt", &["@@ -1 +1 @@"])]);
+        finish_texts(&mut app);
+        assert_eq!(can_open(&app), (false, Some("The file is not in the working tree".into())));
+        assert_eq!(shown(&app).0, 3);
+
+        // A commit's file opens if today's working tree has it.
+        std::fs::write(folder.path().join("b.txt"), "b\n").expect("a file");
+        select(&mut app, Selection::Commit { id: "abcdef0123".into() }, vec![patch("a.txt", &[]), patch("b.txt", &[])]);
+        assert!(!can_open(&app).0);
+        let _ = app.update(Message::FocusDiffPath("b.txt".into()));
+        finish_texts(&mut app);
+        assert_eq!(can_open(&app), (true, None));
+    }
+
+    #[test]
+    fn opening_another_repository_keeps_the_editor() {
+        let editor = Arc::new(FakeEditor::new(Ok(())));
+        let (mut app, _window, _folder) = on_a_folder(&editor);
+        let opened = crate::opening::OpenedWorkspace { repo: Arc::new(FakeGitRepository::ok()), events: Vec::new() };
+        let _ = app.update(Message::RepositoryOpened(r"D:\Repos\Other".into(), Ok(opened)));
+        let _ = app.editor.open("ed", std::path::Path::new("f"), 1);
+        assert_eq!(editor.opened.lock().expect("unpoisoned").len(), 1);
+        assert_eq!(app.settings.editor_command, COMMAND);
+    }
+
+    #[test]
+    fn the_editor_command_is_kept_as_typed_and_saved_when_chosen_or_on_closing_settings() {
+        let saves: Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        let record = Arc::clone(&saves);
+        app.save_settings = Arc::new(move |settings: AppSettings| {
+            record.lock().expect("unpoisoned").push(settings.editor_command);
+        });
+        let saved = |count: usize| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while saves.lock().expect("unpoisoned").len() < count && std::time::Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            saves.lock().expect("unpoisoned").clone()
+        };
+        let _ = app.update(Message::EditorCommandChanged("ze".into()));
+        let _ = app.update(Message::EditorCommandChanged("zed ".into()));
+        assert_eq!(app.settings.editor_command, "zed ", "what is typed stays as typed");
+        let _ = app.update(Message::CloseSettings);
+        assert_eq!(saved(1), vec!["zed "]);
+
+        let _ = app.update(Message::EditorCommandChosen(COMMAND.into()));
+        assert_eq!(app.settings.editor_command, COMMAND);
+        assert_eq!(saved(2), vec!["zed ", COMMAND]);
+    }
+
     #[test]
     fn a_request_after_a_tab_switch_is_stale() {
         let (mut app, window) = on_with(FakeGitRepository::ok());
@@ -15664,7 +15912,7 @@ mod diff_window_tests {
         let _ = app.update(Message::DiffTextsLoaded {
             session: app.session().key(),
             generation: app.diff_texts_generation,
-            result: Ok(text("a", "b")),
+            result: Ok(crate::diff_window::DiffRead { texts: text("a", "b"), can_open: false }),
         });
         assert!(matches!(app.diff_window, DiffWindowState::Off));
     }

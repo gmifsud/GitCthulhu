@@ -88,6 +88,28 @@ fn fetch_choices(current: u16) -> Vec<FetchEvery> {
     choices
 }
 
+/// The Git row for what Jump to Source runs.
+const EDITOR_COMMAND: &str = "Editor command";
+
+/// A ready-made editor command, which fills the box when picked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EditorChoice {
+    name: &'static str,
+    command: &'static str,
+}
+
+const EDITOR_CHOICES: [EditorChoice; 3] = [
+    EditorChoice { name: "Rider", command: r#"rider64 --line {line} "{file}""# },
+    EditorChoice { name: "VS Code", command: r#"code -g "{file}:{line}""# },
+    EditorChoice { name: "Zed", command: r#"zed "{file}:{line}""# },
+];
+
+impl std::fmt::Display for EditorChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name)
+    }
+}
+
 use iced::widget::{button, checkbox, column, container, horizontal_space, pick_list, row, scrollable, slider, text, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Theme};
 
@@ -117,7 +139,7 @@ pub(super) fn settings_dialog<'a>(app: &'a GitApp, tokens: DesignTokens) -> Elem
         .padding([tokens.space.bar_inset, tokens.space.dialog_inset]);
     let body = match app.settings_tab {
         SettingsTab::Appearance => appearance_tab(app, tokens, reading),
-        SettingsTab::Git => git_tab(app.settings.git, tokens, reading),
+        SettingsTab::Git => git_tab(app.settings.git, &app.settings.editor_command, tokens, reading),
         SettingsTab::Changes => changes_tab(app, tokens, reading),
         SettingsTab::WorktreeTabs => worktree_tabs_tab(app, tokens, reading),
         SettingsTab::Agents => agents_tab(app, tokens, reading),
@@ -238,8 +260,9 @@ fn appearance_tab<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -
     ])
 }
 
-/// Pull, merge, fetch and push. Each control sends the whole group with its one change.
-fn git_tab<'a>(git: GitBehaviour, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+/// Pull, merge, fetch and push, whose controls each send the whole group with their one change;
+/// then the editor command.
+fn git_tab<'a>(git: GitBehaviour, editor_command: &'a str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let toggle = |label: &'static str, on: bool, set: fn(&mut GitBehaviour, bool)| {
         checkbox(label, on)
             .on_toggle(move |value| {
@@ -301,6 +324,31 @@ fn git_tab<'a>(git: GitBehaviour, tokens: DesignTokens, reading: Reading) -> Ele
             "Only when Push already offers Force push: the branch diverged because you rewrote it \
              here. The lease still refuses if the remote moved since your last fetch. A branch that \
              is behind someone else's commits still has to pull first.",
+            tokens,
+            reading,
+        ),
+        heading(EDITOR_COMMAND, tokens, reading),
+        row![
+            text_input("The default program for the file", editor_command)
+                .on_input(Message::EditorCommandChanged)
+                .padding(6)
+                .width(Length::Fill)
+                .style(field_style(tokens)),
+            pick_list(
+                EDITOR_CHOICES,
+                EDITOR_CHOICES.into_iter().find(|choice| choice.command == editor_command),
+                |choice| Message::EditorCommandChosen(choice.command.to_string()),
+            )
+            .placeholder("Ready-made")
+            .text_size(reading.size),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into(),
+        note(
+            "What the Diff window's Jump to Source (F4) runs: {file} is the file's full path, \
+             {line} its line. Put a program's path in double quotes when it has spaces. Empty opens \
+             the file in its default program, without the line, unless that could run it (a .bat, a .py).",
             tokens,
             reading,
         ),

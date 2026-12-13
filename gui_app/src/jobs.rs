@@ -1127,14 +1127,29 @@ pub(crate) fn load_patch_in_background(
     )
 }
 
-/// Both whole texts of one file's diff, for the Diff window.
-pub(crate) fn diff_texts_in_background(
+/// Both whole texts of one file's diff, for the Diff window, and whether its file can be opened.
+pub(crate) fn read_diff_in_background(
     repo: SharedRepository,
     source: core_domain::DiffSource,
-) -> impl Future<Output = Result<core_domain::DiffTexts, DomainError>> {
+    root: String,
+) -> impl Future<Output = Result<crate::diff_window::DiffRead, DomainError>> {
     in_background(
-        move || repo.diff_texts(&source),
+        move || crate::diff_window::read_diff(repo.as_ref(), &source, &root),
         || Err(DomainError::Unknown("reading the diff was interrupted".to_string())),
+    )
+}
+
+/// Jump to Source: [`crate::diff_window::open_file`] on a thread.
+pub(crate) fn open_file_in_background(
+    editor: crate::EditorKeeper,
+    command: String,
+    root: String,
+    path: String,
+    line: u32,
+) -> impl Future<Output = Result<(), String>> {
+    in_background(
+        move || crate::diff_window::open_file(editor.as_ref(), &command, &root, &path, line),
+        || Err("Could not start the editor: it was interrupted".to_string()),
     )
 }
 

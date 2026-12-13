@@ -7,12 +7,13 @@
 //! the process) is dropped there too.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
 use core_domain::{
     Branch, ChangeKind, DiffSource, DiffTexts, DiffWindowLauncher, DiffWindowReceiver, DiffWindowSender, DomainError,
-    FileDisposition, FileStatus, FromWindow, Hunk, HunkAction, Patch, ToWindow, WindowFile, WindowHunk,
+    EditorLauncher, FileDisposition, FileStatus, FromWindow, GitRepository, Hunk, HunkAction, Patch, ToWindow, WindowFile, WindowHunk,
 };
 use iced::futures::channel::{mpsc, oneshot};
 
@@ -189,6 +190,8 @@ fn numbered(mut message: ToWindow, seq: u64) -> ToWindow {
 pub(crate) const PLACEHOLDER: &str = "Select a changed file or a commit to see its diff.";
 pub(crate) const BINARY: &str = "Binary file: no text diff.";
 pub(crate) const TOO_LARGE: &str = "Too large to show here (over 4 MiB).";
+/// Why Jump to Source cannot open a file: it is gone, or its path leads out of the working tree.
+pub(crate) const NOT_IN_TREE: &str = "The file is not in the working tree";
 /// A request made on a diff the window no longer shows.
 pub(crate) const STALE: &str = "The diff changed: try again";
 
@@ -345,18 +348,59 @@ pub(crate) fn branch_for(session: &WorktreeSession, source: &DiffSource) -> Opti
     known.head.clone().filter(|_| known.on_head.contains(id))
 }
 
-/// The message for `session`'s selection, read as `texts`, and the status line that goes with
+/// What a background read found for one diff: its two texts, and whether its file is in the
+/// working tree now, to open in an editor.
+#[derive(Debug, Clone)]
+pub(crate) struct DiffRead {
+    pub texts: DiffTexts,
+    pub can_open: bool,
+}
+
+/// Reads `source`'s texts and looks for its file under `root`, the repository's working tree.
+/// Blocking: `root` may be on a network drive.
+pub(crate) fn read_diff(repo: &dyn GitRepository, source: &DiffSource, root: &str) -> Result<DiffRead, DomainError> {
+    let (DiffSource::File { path, .. } | DiffSource::Commit { path, .. }) = source;
+    Ok(DiffRead { texts: repo.diff_texts(source)?, can_open: working_file(root, path).is_some() })
+}
+
+/// The absolute path of `path`'s file in the working tree at `root`, or `None` when there is no
+/// such file there. `path` comes from the repository, which the user may not control: only plain
+/// names below `root` are taken, and a link in them may not lead out of it. Blocking.
+pub(crate) fn working_file(root: &str, path: &str) -> Option<PathBuf> {
+    let relative = Path::new(path);
+    let plain = relative.components().all(|part| matches!(part, Component::Normal(_)))
+        // On Windows `a.txt:b` names a stream hidden in a file, not a file.
+        && !(cfg!(windows) && path.contains(':'));
+    if path.is_empty() || !plain {
+        return None;
+    }
+    let file = std::path::absolute(Path::new(root).join(relative)).ok()?;
+    let real = file.canonicalize().ok()?;
+    (real.starts_with(Path::new(root).canonicalize().ok()?) && real.is_file()).then_some(file)
+}
+
+/// Opens the working copy of `path` in the user's editor, at `line`. The error is ready to show.
+/// Blocking.
+pub(crate) fn open_file(editor: &dyn EditorLauncher, command: &str, root: &str, path: &str, line: u32) -> Result<(), String> {
+    let file = working_file(root, path).ok_or_else(|| NOT_IN_TREE.to_string())?;
+    editor
+        .open(command, &file, line.max(1))
+        .map_err(|error| format!("Could not start the editor: {}", crate::jobs::error_message(&error)))
+}
+
+/// The message for `session`'s selection, read as `read`, and the status line that goes with
 /// it. A binary or too-large file is a placeholder saying so; inside a commit of several files
 /// it is a `Show` with no text instead, so the window keeps the list, and the status says it.
 pub(crate) fn show_for(
     session: &WorktreeSession,
-    texts: DiffTexts,
+    read: DiffRead,
     seq: u64,
     repository: &str,
 ) -> (ToWindow, Option<&'static str>) {
     let Some(source) = diff_source(session) else {
         return (ToWindow::Placeholder { seq, text: PLACEHOLDER.to_string() }, None);
     };
+    let DiffRead { texts, can_open } = read;
     let branch = branch_for(session, &source);
     let (path, place, left_label, right_label) = match &source {
         DiffSource::File { path, place } => {
@@ -391,8 +435,8 @@ pub(crate) fn show_for(
         right_branch: branch.clone(),
         left_revision: left_label.clone(),
         right_revision: right_label.clone(),
-        can_open: false,
-        cannot_open_reason: None,
+        can_open,
+        cannot_open_reason: (!can_open).then(|| NOT_IN_TREE.to_string()),
         left_absent: left_text.is_none(),
         right_absent: right_text.is_none(),
         left_text: left_text.unwrap_or_default(),
@@ -478,6 +522,15 @@ impl DiffWindowLauncher for NoDiffWindow {
 
     fn launch(&self) -> Result<Launched, DomainError> {
         Err(DomainError::Unknown(NOT_BUILT.to_string()))
+    }
+}
+
+/// Used until the composition root hands over the real one, and in tests: nothing starts.
+pub(crate) struct NoEditor;
+
+impl EditorLauncher for NoEditor {
+    fn open(&self, _command: &str, _file: &Path, _line: u32) -> Result<(), DomainError> {
+        Err(DomainError::Unknown("no editor can be started".to_string()))
     }
 }
 
@@ -661,6 +714,79 @@ mod tests {
         }
     }
 
+    // ---- Files to open ----
+
+    /// A working tree with `a.txt` and `src/b.txt` in it, and `secret.txt` beside it.
+    fn tree() -> (tempfile::TempDir, String) {
+        let folder = tempfile::tempdir().expect("a folder");
+        let root = folder.path().join("repo");
+        std::fs::create_dir_all(root.join("src")).expect("folders");
+        std::fs::write(root.join("a.txt"), "a").expect("a file");
+        std::fs::write(root.join("src").join("b.txt"), "b").expect("a file");
+        std::fs::write(folder.path().join("secret.txt"), "s").expect("a file");
+        let root = root.to_string_lossy().into_owned();
+        (folder, root)
+    }
+
+    #[test]
+    fn a_working_file_is_an_absolute_path_below_the_root() {
+        let (_folder, root) = tree();
+        let wanted = std::path::absolute(Path::new(&root).join("src").join("b.txt")).expect("absolute");
+        assert_eq!(working_file(&root, "src/b.txt"), Some(wanted));
+        assert!(working_file(&root, "a.txt").is_some_and(|file| file.is_absolute()));
+        for absent in ["gone.txt", "src", "", "src/gone/b.txt"] {
+            assert_eq!(working_file(&root, absent), None, "{absent:?}");
+        }
+        assert_eq!(working_file("no such folder", "a.txt"), None);
+    }
+
+    #[test]
+    fn a_path_that_leaves_the_working_tree_is_no_working_file() {
+        let (folder, root) = tree();
+        let secret = folder.path().join("secret.txt").to_string_lossy().into_owned();
+        assert!(Path::new(&secret).is_file());
+        let inside = Path::new(&root).join("a.txt").to_string_lossy().into_owned();
+        for path in ["../secret.txt", "src/../../secret.txt", "src/../a.txt", "./../secret.txt", &secret, &inside, "/a.txt", "a\0.txt"] {
+            assert_eq!(working_file(&root, path), None, "{path:?}");
+        }
+        #[cfg(windows)]
+        for path in [r"..\secret.txt", r"\a.txt", "a.txt:stream", "a.txt::$DATA", "C:a.txt", r"\\?\C:\Windows\win.ini", "nul"] {
+            assert_eq!(working_file(&root, path), None, "{path:?}");
+        }
+    }
+
+    /// A folder link at `link` to `target`: a junction on Windows, which needs no rights.
+    fn link_folder(link: &Path, target: &Path) {
+        #[cfg(windows)]
+        {
+            let made = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .expect("mklink runs");
+            assert!(made.success());
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).expect("a link");
+    }
+
+    #[test]
+    fn a_link_out_of_the_working_tree_is_not_followed() {
+        let (folder, root) = tree();
+        let root_path = Path::new(&root);
+        link_folder(&root_path.join("out"), folder.path());
+        assert!(root_path.join("out").join("secret.txt").is_file(), "the link works");
+        assert_eq!(working_file(&root, "out/secret.txt"), None);
+        // One that stays inside is fine, as is a working tree reached through a link.
+        link_folder(&root_path.join("in"), &root_path.join("src"));
+        assert!(working_file(&root, "in/b.txt").is_some());
+        link_folder(&folder.path().join("alias"), root_path);
+        let alias = folder.path().join("alias").to_string_lossy().into_owned();
+        assert!(working_file(&alias, "a.txt").is_some());
+    }
+
     // ---- The branch each side is on ----
 
     const TIP: &str = "ccccccc3333";
@@ -727,12 +853,12 @@ mod tests {
         session.patches =
             vec![Patch { path: "a.txt".into(), hunks: Vec::new(), binary: false, kind: ChangeKind::Modified, old_path: None }];
         let texts = DiffTexts::Text { left: Some("a\n".into()), right: Some("b\n".into()) };
-        match show_for(&session, texts, 1, "repo").0 {
+        match show_for(&session, DiffRead { texts, can_open: true }, 1, "repo").0 {
             ToWindow::Show {
                 left_branch, right_branch, left_label, right_label, left_revision, right_revision, can_open, cannot_open_reason, ..
             } => {
                 assert_eq!((&left_label, &right_label), (&left_revision, &right_revision), "the labels stay");
-                assert_eq!((can_open, cannot_open_reason), (false, None));
+                assert_eq!((can_open, cannot_open_reason), (true, None));
                 (left_branch, right_branch, left_revision, right_revision)
             }
             other => panic!("a show, not {other:?}"),

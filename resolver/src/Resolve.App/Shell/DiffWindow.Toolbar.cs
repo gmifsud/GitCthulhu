@@ -22,6 +22,8 @@ public sealed partial class DiffWindow
     private const double ToolbarButtonWidth = 26;
     private const double ToolbarButtonHeight = 24;
 
+    private const string JumpToSourceTip = "Open the working copy in your editor (F4)";
+
     private const string NamedKeyClass = "named-key";
 
     internal Control Toolbar { get; }
@@ -216,7 +218,7 @@ public sealed partial class DiffWindow
         Paint(button => button.Class(":checked").Class(":disabled"), DiffPalette.Hover, DiffPalette.DisabledIcon);
     }
 
-    /// <summary>The toolbar's counts and which arrows can act, for the diff on show (none for a placeholder).</summary>
+    /// <summary>The toolbar's counts and which buttons can act, for the diff on show (none for a placeholder).</summary>
     private void UpdateToolbar()
     {
         var view = _show is not null && View is { IsVisible: true } shown ? shown : null;
@@ -229,6 +231,9 @@ public sealed partial class DiffWindow
         var index = _show is { } show ? files.Select(file => file.Path).ToList().IndexOf(show.Path) : -1;
         FilesText.Text = _show is null ? string.Empty : index < 0 ? $"{files.Count} files" : $"{index + 1}/{files.Count} files";
         PreviousFileButton.IsEnabled = NextFileButton.IsEnabled = files.Count >= 2;
+
+        JumpToSourceButton.IsEnabled = _show is { CanOpen: true };
+        ToolTip.SetTip(JumpToSourceButton, _show is { CanOpen: false, CannotOpenReason: { } reason } ? reason : JumpToSourceTip);
 
         // A file with one side is one column either way: the switch keeps the choice it would apply.
         CollapseButton.IsEnabled = view is not null;

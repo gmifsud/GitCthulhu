@@ -59,6 +59,7 @@ pub fn merge_window_settings(stored: &mut AppSettings, incoming: AppSettings) {
     stored.window_placement = incoming.window_placement;
     stored.git = incoming.git;
     stored.diff_window_font_size = incoming.diff_window_font_size;
+    stored.editor_command = incoming.editor_command;
 }
 
 #[cfg(test)]
@@ -131,6 +132,7 @@ mod tests {
             history_columns: Default::default(),
             git: Default::default(),
             diff_window_font_size: AppSettings::DEFAULT_DIFF_WINDOW_FONT_SIZE,
+            editor_command: String::new(),
         }
     }
 
@@ -155,6 +157,7 @@ mod tests {
         incoming.git.auto_fetch_minutes = 5;
         incoming.git.push_rewritten_without_asking = true;
         incoming.diff_window_font_size = 20;
+        incoming.editor_command = "zed {file}:{line}".to_string();
 
         merge_window_settings(&mut stored, incoming);
 
@@ -173,6 +176,7 @@ mod tests {
         assert_eq!(stored.git.auto_fetch_minutes, 5);
         assert!(stored.git.push_rewritten_without_asking);
         assert_eq!(stored.diff_window_font_size, 20, "the diff window's text size is kept");
+        assert_eq!(stored.editor_command, "zed {file}:{line}", "the editor is kept");
         assert_eq!(stored.recent_repositories, vec![r"D:\last".to_string()]);
     }
 

@@ -465,6 +465,25 @@ impl DiffWindowLauncher for FakeDiffWindow {
     }
 }
 
+/// An editor that only writes down what it was asked to open: (command, file, line).
+pub struct FakeEditor {
+    pub opened: Mutex<Vec<(String, std::path::PathBuf, u32)>>,
+    pub result: Result<(), DomainError>,
+}
+
+impl FakeEditor {
+    pub fn new(result: Result<(), DomainError>) -> Self {
+        Self { opened: Default::default(), result }
+    }
+}
+
+impl core_domain::EditorLauncher for FakeEditor {
+    fn open(&self, command: &str, file: &std::path::Path, line: u32) -> Result<(), DomainError> {
+        self.opened.lock().expect("unpoisoned").push((command.to_string(), file.to_path_buf(), line));
+        self.result.clone()
+    }
+}
+
 struct FakeDiffWindowSender {
     sent: Arc<Mutex<Vec<ToWindow>>>,
 }

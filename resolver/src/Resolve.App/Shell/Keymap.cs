@@ -32,6 +32,8 @@ public enum DiffCommand
     PreviousHunk,
     NextFile,
     PreviousFile,
+    /// <summary>Open the file on show in the user's editor, at the current line.</summary>
+    JumpToSource,
     /// <summary>Stage or unstage the hunk at the caret, whichever it offers.</summary>
     StageOrUnstage,
     Discard,
@@ -163,6 +165,7 @@ public static class Keymap
         (Key.F7, KeyModifiers.Shift) => DiffCommand.PreviousHunk,
         (Key.F8, KeyModifiers.None) => DiffCommand.NextFile,
         (Key.F8, KeyModifiers.Shift) => DiffCommand.PreviousFile,
+        (Key.F4, KeyModifiers.None) => DiffCommand.JumpToSource,     // as in Rider
         (Key.S, KeyModifiers.Alt) => DiffCommand.StageOrUnstage,
         (Key.D, KeyModifiers.Alt) => DiffCommand.Discard,
         (Key.OemPlus or Key.Add, KeyModifiers.Control) => DiffCommand.FontLarger,       // Ctrl+=, and the keypad's +

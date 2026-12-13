@@ -61,6 +61,9 @@ struct AppSettingsDto {
     /// Absent in settings written before the Diff window's text size could be chosen.
     #[serde(default = "default_diff_window_font_size")]
     pub diff_window_font_size: u8,
+    /// Absent in settings written before an editor could be chosen.
+    #[serde(default)]
+    pub editor_command: String,
 }
 
 fn default_diff_window_font_size() -> u8 {
@@ -113,6 +116,7 @@ impl Default for AppSettingsDto {
             history_columns: HistoryColumnWidths::default(),
             git: GitBehaviour::default(),
             diff_window_font_size: default_diff_window_font_size(),
+            editor_command: String::new(),
         }
     }
 }
@@ -139,6 +143,7 @@ impl From<AppSettingsDto> for AppSettings {
             history_columns: dto.history_columns,
             git: dto.git,
             diff_window_font_size: dto.diff_window_font_size,
+            editor_command: dto.editor_command,
         }
     }
 }
@@ -165,6 +170,7 @@ impl From<&AppSettings> for AppSettingsDto {
             history_columns: domain.history_columns,
             git: domain.git,
             diff_window_font_size: domain.diff_window_font_size,
+            editor_command: domain.editor_command.clone(),
         }
     }
 }
@@ -334,6 +340,23 @@ mod tests {
             assert_eq!(AppSettings::DEFAULT_DIFF_WINDOW_FONT_SIZE, 12);
 
             settings.diff_window_font_size = 17;
+            store.save_settings(&settings).expect("save");
+            assert_eq!(store.load_settings().expect("reload"), settings);
+        });
+    }
+
+    #[test]
+    fn the_editor_command_survives_save_and_load() {
+        with_store("editor", |store| {
+            let path = store.path().expect("config path");
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("config dir");
+            }
+            std::fs::write(&path, "theme = \"DeepFocus\"\nrepository_shortcuts = []\n").expect("write old settings");
+            let mut settings = store.load_settings().expect("load old settings");
+            assert_eq!(settings.editor_command, "", "an old file uses the default program");
+
+            settings.editor_command = r#""C:\Program Files\X\x.exe" --line {line} "{file}""#.to_string();
             store.save_settings(&settings).expect("save");
             assert_eq!(store.load_settings().expect("reload"), settings);
         });

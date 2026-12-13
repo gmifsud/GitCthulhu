@@ -111,6 +111,8 @@ pub enum FromWindow {
     Hello { protocol: u32 },
     Request { seq: u64, hunk: usize, action: HunkAction },
     PickFile { seq: u64, path: String },
+    /// Open the working copy of the file on show in the user's editor, at the 1-based `line`.
+    OpenFile { seq: u64, path: String, line: u32 },
     /// The user changed the text size in the window (it already shows `size`).
     SetFontSize { size: u8 },
     Closed,
@@ -228,6 +230,14 @@ mod tests {
         let parsed: FromWindow =
             serde_json::from_str(r#"{"type":"request","seq":4,"hunk":2,"action":"discard"}"#).expect("parses");
         assert_eq!(parsed, FromWindow::Request { seq: 4, hunk: 2, action: HunkAction::Discard });
+    }
+
+    #[test]
+    fn an_open_file_parses_from_the_window() {
+        // The exact line the window writes.
+        let parsed: FromWindow =
+            serde_json::from_str(r#"{"type":"open_file","seq":6,"path":"src/a.rs","line":12}"#).expect("parses");
+        assert_eq!(parsed, FromWindow::OpenFile { seq: 6, path: "src/a.rs".into(), line: 12 });
     }
 
     #[test]

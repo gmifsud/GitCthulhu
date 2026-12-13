@@ -72,7 +72,9 @@ public sealed class DiffWindowTests : IDisposable
         string leftLabel = "Index",
         string rightLabel = "Working tree",
         string? leftBranch = null,
-        string? rightBranch = null) =>
+        string? rightBranch = null,
+        bool canOpen = false,
+        string? cannotOpenReason = null) =>
         JsonSerializer.Serialize(
             new
             {
@@ -88,7 +90,8 @@ public sealed class DiffWindowTests : IDisposable
                 RightBranch = rightBranch,
                 LeftRevision = leftLabel,
                 RightRevision = rightLabel,
-                CanOpen = false,
+                CanOpen = canOpen,
+                CannotOpenReason = cannotOpenReason,
                 LeftText = left,
                 RightText = right,
                 LeftAbsent = leftAbsent,
@@ -651,6 +654,144 @@ public sealed class DiffWindowTests : IDisposable
         window.Close();
     }
 
+    // ---- Jump to Source ----
+
+    /// <summary>The lines asked for, in order: every line the window sent must open <paramref name="path"/> of show 7.</summary>
+    private static List<int> LinesOpened(StringWriter output, string path = "src/file.txt") =>
+        [.. output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line =>
+        {
+            using var document = JsonDocument.Parse(line);
+            var sent = document.RootElement;
+            Assert.Equal("open_file", sent.GetProperty("type").GetString());
+            Assert.Equal((7L, path), (sent.GetProperty("seq").GetInt64(), sent.GetProperty("path").GetString()));
+            return sent.GetProperty("line").GetInt32();
+        })];
+
+    [AvaloniaFact]
+    public void F4AndThePencilSendOpenFileWithTheCurrentLine()
+    {
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, OneChangeIn(200, 100, canOpen: true));
+        using (input)
+        {
+            var view = window.View!;
+            var scroller = (ScrollViewer)view.Parent!;
+            window.CollapseButton.IsChecked = false;               // every line, so there is something to scroll
+            window.UpdateLayout();
+            scroller.Offset = default;                             // it kept the first line that was not folded at the top
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(window.JumpToSourceButton.IsEnabled);
+            Assert.Equal("Open the working copy in your editor (F4)", ToolTip.GetTip(window.JumpToSourceButton));
+
+            // No current row: the first visible row's line, at the top and scrolled.
+            Press(window, PhysicalKey.F4);
+            scroller.Offset = new Vector(0, 40 * view.RowHeight);
+            Dispatcher.UIThread.RunJobs();
+            Press(window, PhysicalKey.F4);
+            Assert.Equal([1, 41], LinesOpened(output));
+
+            // The current row's, with the key and with the button, wherever the view is scrolled.
+            Press(window, PhysicalKey.F7);
+            Press(window, PhysicalKey.F4);
+            scroller.Offset = default;
+            Dispatcher.UIThread.RunJobs();
+            MouseClick(window.JumpToSourceButton);
+            Assert.Equal([1, 41, 100, 100], LinesOpened(output));
+            Assert.True(view.IsFocused);
+
+            // In the find box the key is not the window's.
+            Press(window, PhysicalKey.F, Keys.Command);
+            Assert.True(window.FindBar.Box.IsFocused);
+            Press(window, PhysicalKey.F4);
+            Assert.Equal(4, LinesOpened(output).Count);
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void AFoldOpensAtTheFirstLineItHides()
+    {
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, OneChangeIn(200, 100, canOpen: true));
+        using (input)
+        {
+            window.CollapseButton.IsChecked = true;
+            var view = window.View!;
+            var fold = view.Rows.Rows.Select((row, index) => (row, index)).Last(entry => entry.row is DiffRow.Fold);
+            view.GoToRow(fold.index);
+            Press(window, PhysicalKey.F4);
+            Assert.Equal([((DiffRow.Fold)fold.row).New.Start + 1], LinesOpened(output));
+            Assert.True(((DiffRow.Fold)fold.row).New.Start > 100);
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void OpenFileUsesTheLeftLineWhenTheRightHasNone()
+    {
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, ShowLine(
+            left: "a\nb\nc\nd\n",
+            right: "new\na\nd\n",
+            hunks: [Hunk(0, 0, 1, 1, StageOnly), Hunk(2, 2, 2, 0, StageOnly)],
+            canOpen: true));
+        using (input)
+        {
+            var view = window.View!;
+            var removed = view.Rows.RowOfOldLine(2);               // "c", line 3 on the left and nowhere on the right
+            Assert.Null(((DiffRow.Line)view.Rows.Rows[removed]).New);
+            view.GoToRow(removed);
+            Press(window, PhysicalKey.F4);
+            view.GoToRow(view.Rows.RowOfNewLine(2));               // "d": line 4 on the left, 3 on the right
+            Press(window, PhysicalKey.F4);
+            view.GoToRow(view.Rows.RowOfNewLine(1));               // "a": line 1 on the left, 2 on the right
+            Press(window, PhysicalKey.F4);
+            Assert.Equal([3, 3, 2], LinesOpened(output));
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void ThePencilIsDisabledWithItsReason()
+    {
+        const string reason = "The file is not in the working tree";
+        const string tip = "Open the working copy in your editor (F4)";
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, ShowLine(cannotOpenReason: reason));
+        using (input)
+        {
+            (bool, object?) Pencil() => (window.JumpToSourceButton.IsEnabled, ToolTip.GetTip(window.JumpToSourceButton));
+            Assert.Equal((false, (object?)reason), Pencil());
+            Press(window, PhysicalKey.F4);
+            Assert.Equal(string.Empty, output.ToString());
+
+            // The same file again, now there; then nothing on show, which has no reason to give.
+            input.Feed(ShowLine(seq: 8, canOpen: true));
+            Pump(() => window.JumpToSourceButton.IsEnabled);
+            Assert.Equal((true, (object?)tip), Pencil());
+            input.Feed(JsonSerializer.Serialize(new { Type = "placeholder", Seq = 9, Text = "Pick one." }, Snake));
+            Pump(() => window.PlaceholderText.IsVisible);
+            Assert.Equal((false, (object?)tip), Pencil());
+            window.KeyPressQwerty(PhysicalKey.F4, RawInputModifiers.None);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(string.Empty, output.ToString());
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void AnEmptyFileOpensAtItsFirstLine()
+    {
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, ShowLine(left: string.Empty, right: string.Empty, hunks: [], canOpen: true));
+        using (input)
+        {
+            Press(window, PhysicalKey.F4);
+            Assert.Equal([1], LinesOpened(output));
+            window.Close();
+        }
+    }
+
     [AvaloniaFact]
     public void CollapseIsAToggleAndIsSaved()
     {
@@ -828,6 +969,11 @@ public sealed class DiffWindowTests : IDisposable
         Assert.Equal(DiffCommand.Discard, Keymap.ForDiff(Key.D, KeyModifiers.Alt, KeyStyle.Standard));
         Assert.Equal(DiffCommand.PreviousFile, Keymap.ForDiff(Key.F8, KeyModifiers.Shift, KeyStyle.Standard));
         Assert.Null(Keymap.ForDiff(Key.S, KeyModifiers.Control, KeyStyle.Standard));
+        Assert.Equal(DiffCommand.JumpToSource, Keymap.ForDiff(Key.F4, KeyModifiers.None, KeyStyle.Standard));
+        Assert.Equal(DiffCommand.JumpToSource, Keymap.ForDiff(Key.F4, KeyModifiers.None, KeyStyle.Mac));
+        Assert.Null(Keymap.ForDiff(Key.F4, KeyModifiers.Alt, KeyStyle.Standard));       // Alt+F4 closes the window
+        Assert.Null(Keymap.ForDiff(Key.F4, KeyModifiers.Control, KeyStyle.Standard));
+        Assert.Null(Keymap.ForDiff(Key.F4, KeyModifiers.Shift, KeyStyle.Standard));
 
         // macOS: Cmd+Option for the Alt chords; Option+letter alone is typing.
         Assert.Equal(DiffCommand.StageOrUnstage, Keymap.ForDiff(Key.S, KeyModifiers.Meta | KeyModifiers.Alt, KeyStyle.Mac));
@@ -1838,11 +1984,11 @@ public sealed class DiffWindowTests : IDisposable
     private static string Numbered(int count) => string.Concat(Enumerable.Range(1, count).Select(number => $"line {number}\n"));
 
     /// <summary>A show of <paramref name="count"/> lines with line <paramref name="changed"/> (1-based) changed, one hunk.</summary>
-    private static string OneChangeIn(int count, int changed, long seq = 7, string path = "src/file.txt")
+    private static string OneChangeIn(int count, int changed, long seq = 7, string path = "src/file.txt", bool canOpen = false)
     {
         var left = Numbered(count);
         var right = left.Replace($"\nline {changed}\n", $"\nLINE {changed}\n", StringComparison.Ordinal);
-        return ShowLine(seq: seq, path: path, left: left, right: right, hunks: [Hunk(changed, 1, changed, 1, StageOnly)]);
+        return ShowLine(seq: seq, path: path, left: left, right: right, hunks: [Hunk(changed, 1, changed, 1, StageOnly)], canOpen: canOpen);
     }
 
     /// <summary>Presses and lets go at <paramref name="x"/> across the middle of the view's row <paramref name="row"/>.</summary>

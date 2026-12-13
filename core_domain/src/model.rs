@@ -561,6 +561,10 @@ pub struct AppSettings {
     /// [`Self::MIN_DIFF_WINDOW_FONT_SIZE`]..=[`Self::MAX_DIFF_WINDOW_FONT_SIZE`]. Under Appearance,
     /// and changed in the window itself.
     pub diff_window_font_size: u8,
+    /// What Jump to Source runs, with `{file}` and `{line}` in it (see
+    /// [`crate::editor_invocation`]). Empty: the system's default program for the file. Under
+    /// Settings → Git.
+    pub editor_command: String,
 }
 
 impl AppSettings {
@@ -743,6 +747,7 @@ impl Default for AppSettings {
             history_columns: HistoryColumnWidths::default(),
             git: GitBehaviour::default(),
             diff_window_font_size: Self::DEFAULT_DIFF_WINDOW_FONT_SIZE,
+            editor_command: String::new(),
         }
     }
 }

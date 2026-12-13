@@ -181,9 +181,7 @@ public sealed partial class DiffWindow : Window
 
         PreviousChangeButton = ToolbarButton(Icons.ArrowUp, "Previous change", "Previous change (Shift+F7)", () => StepHunk(forward: false));
         NextChangeButton = ToolbarButton(Icons.ArrowDown, "Next change", "Next change (F7)", () => StepHunk(forward: true));
-        // Waits for the request that opens the file.
-        JumpToSourceButton = ToolbarButton(Icons.Pencil, "Jump to Source", "Open the working copy in your editor (F4)", () => { });
-        JumpToSourceButton.IsEnabled = false;
+        JumpToSourceButton = ToolbarButton(Icons.Pencil, "Jump to Source", JumpToSourceTip, JumpToSource);
         PreviousFileButton = ToolbarButton(Icons.ArrowLeft, "Previous file", "Previous file (Shift+F8)", () => StepFile(forward: false));
         NextFileButton = ToolbarButton(Icons.ArrowRight, "Next file", "Next file (F8)", () => StepFile(forward: true));
         FilesText = ToolbarText(DiffPalette.AccentText);
@@ -573,6 +571,20 @@ public sealed partial class DiffWindow : Window
         KeepKeysWorking();
     }
 
+    /// <summary>
+    /// Asks GitCthulhu to open the working copy of the file on show in the user's editor, at the current line of the new
+    /// side (of the old one where the new has none).
+    /// </summary>
+    private void JumpToSource()
+    {
+        if (_closed || _show is not { CanOpen: true } show || View is not { } view)
+        {
+            return;
+        }
+        ActedAgain();
+        _link.Send(Protocol.OpenFile(show.Seq, show.Path, (view.CurrentLine(DiffSide.New) ?? view.CurrentLine(DiffSide.Old) ?? 0) + 1));
+    }
+
     /// <summary>One point larger (+1) or smaller (-1).</summary>
     private void ChangeFontSize(int delta) => RequestFontSize(_fontSize + delta);
 
@@ -642,6 +654,9 @@ public sealed partial class DiffWindow : Window
                 break;
             case DiffCommand.PreviousFile:
                 StepFile(forward: false);
+                break;
+            case DiffCommand.JumpToSource:
+                JumpToSource();
                 break;
             case DiffCommand.StageOrUnstage:
                 ActAtCurrentRow(HunkAction.Stage, HunkAction.Unstage);

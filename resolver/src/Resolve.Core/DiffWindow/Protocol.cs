@@ -148,6 +148,13 @@ public static class Protocol
         return JsonSerializer.Serialize(new PickFileLine("pick_file", seq, path), Options);
     }
 
+    /// <summary>Asks for the working copy of the file on show in the user's editor; <paramref name="line"/> is 1-based.</summary>
+    public static string OpenFile(long seq, string path, int line)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        return JsonSerializer.Serialize(new OpenFileLine("open_file", seq, path, line), Options);
+    }
+
     public static string Closed() => JsonSerializer.Serialize(new ClosedLine("closed"), Options);
 
     /// <summary>The user changed the text size in the window, which already shows <paramref name="size"/>.</summary>
@@ -171,6 +178,8 @@ public static class Protocol
     private sealed record RequestLine(string Type, long Seq, int Hunk, HunkAction Action);
 
     private sealed record PickFileLine(string Type, long Seq, string Path);
+
+    private sealed record OpenFileLine(string Type, long Seq, string Path, int Line);
 
     private sealed record ClosedLine(string Type);
 

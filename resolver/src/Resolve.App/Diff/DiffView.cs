@@ -182,6 +182,18 @@ public sealed partial class DiffView : Control, ILogicalScrollable
     /// <summary>The current row, or -1 for none.</summary>
     public int CurrentRow => _currentRow;
 
+    /// <summary>
+    /// The current row's 0-based line on <paramref name="side"/>, or the first visible row's when none is current; a
+    /// fold's is the first line it hides. Null when the row has no line on that side.
+    /// </summary>
+    public int? CurrentLine(DiffSide side)
+    {
+        var row = _currentRow >= 0 ? _currentRow : VisibleRows.From;
+        return row < Rows.Rows.Count && Rows.Rows[row] is DiffRow.Fold fold
+            ? (side == DiffSide.Old ? fold.Old : fold.New).Start
+            : SideOf(row, side)?.Line;
+    }
+
     public Size Extent => _extent;
 
     public Vector Offset
