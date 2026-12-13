@@ -3,6 +3,7 @@ using System.Text.Json;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Automation.Peers;
+using Avalonia.Automation.Provider;
 using Avalonia.Controls;
 using Avalonia.Controls.Documents;
 using Avalonia.Headless;
@@ -483,6 +484,10 @@ public sealed class DiffWindowTests : IDisposable
         }
     }
 
+    /// <summary>Whether a screen reader is told that this part of a switch is the one chosen.</summary>
+    private static bool IsSelected(Control part) =>
+        Assert.IsAssignableFrom<ISelectionItemProvider>(ControlAutomationPeer.CreatePeerForElement(part)).IsSelected;
+
     [AvaloniaFact]
     public void TheViewSwitchHasExactlyOneSideOn()
     {
@@ -493,6 +498,7 @@ public sealed class DiffWindowTests : IDisposable
         {
             void IsOn(bool unified)
             {
+                Assert.Equal((!unified, unified), (IsSelected(window.SideBySideButton), IsSelected(window.UnifiedSwitchButton)));
                 Assert.Equal((!unified, unified), (window.SideBySideButton.IsChecked, window.UnifiedSwitchButton.IsChecked));
                 Assert.Equal(unified ? RowLayout.OneColumn : RowLayout.TwoColumns, window.View!.Rows.Layout);
                 Assert.Equal(unified ? DiffMode.Unified : DiffMode.SideBySide, DiffWindowState.Load(temp.Path).Mode);
@@ -572,6 +578,10 @@ public sealed class DiffWindowTests : IDisposable
             Assert.Equal(
                 (Keymap.CommandKeyName('-', Keymap.Current), Keymap.CommandKeyName('=', Keymap.Current), string.Empty),
                 (Key(window.SmallerTextItem), Key(window.LargerTextItem), Key(window.ResetTextSizeItem)));
+            // A screen reader hears the key that is drawn, not Avalonia's name for it.
+            Assert.All(
+                [window.SmallerTextItem, window.LargerTextItem, window.ResetTextSizeItem],
+                item => Assert.Equal(Key(item), AutomationProperties.GetAcceleratorKey(item) ?? string.Empty));
 
             // Esc is the menu's while it is open: the find bar stays, and the keys go back to the view.
             TopLevel.GetTopLevel(window.WrapItem)!.KeyPressQwerty(PhysicalKey.Escape, RawInputModifiers.None);
@@ -579,6 +589,47 @@ public sealed class DiffWindowTests : IDisposable
             Assert.False(window.SettingsMenu.IsOpen);
             Assert.True(window.FindBar.IsVisible);
             Assert.True(window.View!.IsFocused);
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void TheWindowsKeysDoNothingWhileTheGearMenuIsOpen()
+    {
+        using var output = new StringWriter();
+        string[] actions = ["stage", "discard"];
+        var (window, input) = Showing(output, null, ShowLine(
+            left: "1\n2\n3\n4\n5\n6\n7\n8\n",
+            right: "1\nTWO\n3\n4\n5\n6\nSEVEN\n8\n",
+            hunks: [Hunk(2, 1, 2, 1, actions), Hunk(7, 1, 7, 1, actions)]));
+        using (input)
+        {
+            Press(window, PhysicalKey.F7);                         // on a hunk that all three keys act on
+            var row = window.View!.CurrentRow;
+            Assert.True(row >= 0);
+            MouseClick(window.SettingsButton);
+            var menu = TopLevel.GetTopLevel(window.WrapItem)!;
+            foreach (var (key, modifiers) in new[]
+            {
+                (PhysicalKey.S, Keys.Exit),
+                (PhysicalKey.D, Keys.Exit),
+                (PhysicalKey.F7, RawInputModifiers.None),
+            })
+            {
+                Assert.True(window.SettingsMenu.IsOpen);
+                menu.KeyPressQwerty(key, modifiers);
+                menu.KeyReleaseQwerty(key, modifiers);
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal((row, string.Empty), (window.View.CurrentRow, output.ToString()));
+            }
+
+            // Closed, the same keys act again.
+            menu.KeyPressQwerty(PhysicalKey.Escape, RawInputModifiers.None);
+            Dispatcher.UIThread.RunJobs();
+            Press(window, PhysicalKey.S, Keys.Exit);
+            Press(window, PhysicalKey.F7);
+            Assert.StartsWith("{\"type\":\"request\"", output.ToString(), StringComparison.Ordinal);
+            Assert.NotEqual(row, window.View.CurrentRow);
             window.Close();
         }
     }

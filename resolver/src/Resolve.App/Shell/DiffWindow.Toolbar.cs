@@ -116,14 +116,16 @@ public sealed partial class DiffWindow
         var item = new MenuItem { Header = header };
         if (key is { } chord)
         {
+            var name = Keymap.CommandKeyName(chord, Keymap.Current);
             // The gesture is only shown: the window's own keys act. It would name the = key "+", so its text is laid over.
             item.InputGesture = new KeyGesture(chord == '-' ? Key.OemMinus : Key.OemPlus, KeyModifiers.Control);
             // A style beats what the template binds only when it depends on a class.
             item.Classes.Add(NamedKeyClass);
             item.Styles.Add(new Style(x => x.OfType<MenuItem>().Class(NamedKeyClass).Template().OfType<TextBlock>().Name("PART_InputGestureText"))
             {
-                Setters = { new Setter(TextBlock.TextProperty, Keymap.CommandKeyName(chord, Keymap.Current)) },
+                Setters = { new Setter(TextBlock.TextProperty, name) },
             });
+            AutomationProperties.SetAcceleratorKey(item, name);
         }
         item.Click += (_, _) => act();
         return item;
