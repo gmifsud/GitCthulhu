@@ -112,7 +112,7 @@ pub(super) fn explorer_pane<'a>(app: &'a GitApp, tokens: DesignTokens, reading: 
     if !collapsed.worktrees {
         let inspected = app.inspected_path();
         for entry in worktrees.iter().filter(|entry| matches_filter(filter, &[&entry.path, &entry.branch])) {
-            tree = tree.push(worktree_row(app, entry, inspected, tokens, reading));
+            tree = tree.push(worktree_row(entry, inspected, tokens, reading));
         }
         if worktrees.is_empty() {
             tree = tree.push(hint_row("No worktrees loaded", tokens, reading));
@@ -397,7 +397,6 @@ fn hint_row<'a>(label: &'static str, tokens: DesignTokens, reading: Reading) -> 
 /// worktree's colour, as its tab, pill and graph line are. Everything it shows about itself
 /// is in the model's row; `inspected` is the one thing the window holds apart.
 fn worktree_row<'a>(
-    app: &'a GitApp,
     entry: &'a WorktreeRow,
     inspected: Option<&str>,
     tokens: DesignTokens,
@@ -407,7 +406,7 @@ fn worktree_row<'a>(
     let active = entry.in_front;
     let inspected = inspected.is_some_and(|path| same_path(path, &entry.path));
     let colour = entry.colour.unwrap_or(tokens.text_secondary);
-    let (ahead, behind) = tracking_for_worktree(app, entry);
+    let (ahead, behind) = (entry.ahead, entry.behind);
     // The folder, then its branch, each whole: a long one wraps and the row grows.
     let small = crate::appearance::step_down(reading.size, 1.0, 10.0);
     let folder = container(super::chrome::full_text(
@@ -472,37 +471,6 @@ fn wt_tag<'a>(label: &'static str, tokens: DesignTokens, reading: Reading) -> El
         shadow: Shadow::default(),
     })
     .into()
-}
-
-fn tracking_for_worktree(app: &GitApp, entry: &WorktreeRow) -> (usize, usize) {
-    if let Some(session) = app
-        .sessions
-        .iter()
-        .find(|session| same_path(&session.path, &entry.path))
-    {
-        if let Some(branch) = session
-            .state
-            .branches
-            .iter()
-            .find(|b| b.is_head && !b.is_remote)
-        {
-            return session.branch_counts(branch);
-        }
-    }
-    if entry.branch.is_empty() || entry.branch == DETACHED {
-        return (0, 0);
-    }
-    for session in &app.sessions {
-        if let Some(branch) = session
-            .state
-            .branches
-            .iter()
-            .find(|b| !b.is_remote && b.name == entry.branch)
-        {
-            return session.branch_counts(branch);
-        }
-    }
-    (0, 0)
 }
 
 /// Incoming ↓ and outgoing ↑ counts on one line, in their own colours, nothing when both

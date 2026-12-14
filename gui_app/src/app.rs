@@ -6341,10 +6341,13 @@ impl GitApp {
     pub(crate) fn rebuild_sidebar(&mut self) {
         // The labels that tell same-named folders apart are the dear part, so they are worked
         // out only if the model is rebuilt, and then once for all its rows.
-        let known = self.known_worktree_paths();
-        let labels = std::cell::OnceCell::new();
+        let known_and_labels = std::cell::OnceCell::new();
         let folder = |path: &str| {
-            let labels = labels.get_or_init(|| crate::wip::folder_labels(&known));
+            let (known, labels) = known_and_labels.get_or_init(|| {
+                let known = self.known_worktree_paths();
+                let labels = crate::wip::folder_labels(&known);
+                (known, labels)
+            });
             known
                 .iter()
                 .position(|candidate| same_path(candidate, path))

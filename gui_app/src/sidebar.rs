@@ -35,6 +35,9 @@ pub(crate) struct WorktreeRow {
     /// Belongs to a repository that is not open.
     pub foreign: bool,
     pub missing: bool,
+    /// Commits ahead of and behind its upstream, as the Explorer's badges show them.
+    pub ahead: usize,
+    pub behind: usize,
 }
 
 /// What a tab shows besides its folder name.
@@ -156,7 +159,19 @@ pub(crate) fn fingerprint(source: &ModelSource) -> u64 {
         hash.text(&session.path);
         let head = session.state.branches.iter().find(|branch| !branch.is_remote && branch.is_head);
         hash.text(head.map_or("", |branch| branch.name.as_str()));
+        // What the badges read: every local branch's counts, and the head's from the status.
+        if let Some(head) = head {
+            let (ahead, behind) = session.branch_counts(head);
+            hash.number(ahead);
+            hash.number(behind);
+        }
+        for branch in session.state.branches.iter().filter(|branch| !branch.is_remote) {
+            hash.text(&branch.name);
+            hash.number(branch.ahead);
+            hash.number(branch.behind);
+        }
     }
+    // 64 bits could in theory collide, leaving the model stale until the next change.
     hash.0
 }
 
@@ -187,9 +202,29 @@ pub(crate) fn build(source: &ModelSource) -> SidebarModel {
     let front = source.sessions.get(source.active).map(|session| session.path.as_str());
     let has_tab = |path: &str| source.sessions.iter().any(|session| same_path(&session.path, path));
     let in_front = |path: &str| front.is_some_and(|front| same_path(front, path));
+    // What a row with no tab of its own shows: the counts of the first tab that has its branch.
+    let mut counts_by_branch: std::collections::HashMap<&str, (usize, usize)> = std::collections::HashMap::new();
+    for session in source.sessions {
+        for branch in session.state.branches.iter().filter(|branch| !branch.is_remote) {
+            counts_by_branch.entry(branch.name.as_str()).or_insert_with(|| session.branch_counts(branch));
+        }
+    }
+    let counts_of = |entry: &Worktree| -> (usize, usize) {
+        let own = source.sessions.iter().find(|session| same_path(&session.path, &entry.path)).and_then(|session| {
+            let head = session.state.branches.iter().find(|branch| branch.is_head && !branch.is_remote)?;
+            Some(session.branch_counts(head))
+        });
+        match own {
+            Some(counts) => counts,
+            None if entry.branch.is_empty() => (0, 0),
+            None => counts_by_branch.get(entry.branch.as_str()).copied().unwrap_or((0, 0)),
+        }
+    };
     let own_badge = source.repository.map(|repository| badge_letters(folder_name(repository))).unwrap_or_default();
 
-    let listed = |entry: &Worktree, pinned: bool| WorktreeRow {
+    let listed = |entry: &Worktree, pinned: bool| {
+        let (ahead, behind) = counts_of(entry);
+        WorktreeRow {
         path: entry.path.clone(),
         name: (source.folder)(&entry.path),
         branch: if entry.branch.is_empty() { DETACHED.to_string() } else { entry.branch.clone() },
@@ -203,6 +238,9 @@ pub(crate) fn build(source: &ModelSource) -> SidebarModel {
         pinned,
         foreign: false,
         missing: false,
+        ahead,
+        behind,
+        }
     };
 
     let pinned = source
@@ -227,6 +265,8 @@ pub(crate) fn build(source: &ModelSource) -> SidebarModel {
                     pinned: true,
                     foreign: true,
                     missing: false,
+                    ahead: 0,
+                    behind: 0,
                 };
             }
             match source.catalogue.iter().find(|entry| same_path(&entry.path, &pin.path)) {
@@ -246,6 +286,8 @@ pub(crate) fn build(source: &ModelSource) -> SidebarModel {
                     foreign: false,
                     // Only once the list is here: before that nothing is known to be gone.
                     missing: !source.catalogue.is_empty(),
+                    ahead: 0,
+                    behind: 0,
                 },
             }
         })
@@ -469,6 +511,57 @@ mod tests {
         moved(&mut app, "the front tab");
         push_session(&mut app, THIRD);
         moved(&mut app, "a new tab");
+    }
+
+    fn branch(name: &str, head: bool, ahead: usize, behind: usize) -> core_domain::Branch {
+        core_domain::Branch {
+            name: name.to_string(),
+            is_remote: false,
+            is_head: head,
+            tip: String::new(),
+            ahead,
+            behind,
+        }
+    }
+
+    fn row<'a>(app: &'a GitApp, path: &str) -> &'a WorktreeRow {
+        app.sidebar.shown.iter().find(|row| row.path == path).expect("listed")
+    }
+
+    #[test]
+    fn a_worktree_row_carries_its_ahead_and_behind() {
+        let mut app = catalogued_app();
+        app.worktree_catalogue.push(linked(r"D:\detached", "", false));
+        app.sessions[0].state.branches = vec![branch("main", true, 2, 1)];
+        // SECOND's tab has "other" as a local branch that is not its head; THIRD has no tab.
+        app.sessions[1].state.branches = vec![branch("feature", true, 0, 0), branch("other", false, 4, 3)];
+
+        app.rebuild_sidebar();
+
+        assert_eq!((row(&app, FIRST).ahead, row(&app, FIRST).behind), (2, 1), "its own tab's head");
+        assert_eq!((row(&app, THIRD).ahead, row(&app, THIRD).behind), (4, 3), "another tab's branch of its name");
+        assert_eq!((row(&app, r"D:\detached").ahead, row(&app, r"D:\detached").behind), (0, 0));
+        app.worktree_catalogue.push(linked(r"D:\unknown", "nowhere", false));
+        app.rebuild_sidebar();
+        assert_eq!((row(&app, r"D:\unknown").ahead, row(&app, r"D:\unknown").behind), (0, 0));
+    }
+
+    #[test]
+    fn the_model_rebuilds_when_ahead_or_behind_change() {
+        let mut app = catalogued_app();
+        let key = app.active_key();
+        let _ = app.update(Message::RepositoryLoaded(
+            key.clone(),
+            vec![core_domain::ViewEvent::BranchesUpdated(vec![branch("main", true, 0, 0)])],
+        ));
+        assert_eq!(row(&app, FIRST).ahead, 0);
+
+        let _ = app.update(Message::RepositoryLoaded(
+            key,
+            vec![core_domain::ViewEvent::BranchesUpdated(vec![branch("main", true, 3, 5)])],
+        ));
+
+        assert_eq!((row(&app, FIRST).ahead, row(&app, FIRST).behind), (3, 5));
     }
 
     #[test]
