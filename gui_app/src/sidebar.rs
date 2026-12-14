@@ -18,6 +18,65 @@ impl core_domain::RepositoryGlancer for NoGlancer {
     }
 }
 
+/// The lists that can be reordered by a drag. A drag never leaves the list it began in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ListId {
+    Repositories,
+    /// The pinned worktrees (Task 7 draws them).
+    #[cfg_attr(not(test), allow(dead_code))]
+    Pinned,
+    /// The open repository's worktrees: sidebar rows, tabs and Explorer rows alike.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Worktrees,
+}
+
+/// What a press that never left its row does: the same drag serves rows that click differently.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ListClick {
+    /// A repository row.
+    OpenRepository,
+    /// A sidebar worktree row (Task 8 gives it its own message).
+    #[cfg_attr(not(test), allow(dead_code))]
+    OpenWorktree { repository: String },
+    /// A tab.
+    #[cfg_attr(not(test), allow(dead_code))]
+    SelectTab,
+    /// An Explorer worktree row (`Message::WorktreeClicked`).
+    #[cfg_attr(not(test), allow(dead_code))]
+    InspectWorktree,
+}
+
+/// A row held by the pointer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ListDrag {
+    pub list: ListId,
+    /// What is being moved: a repository's or a worktree's folder.
+    pub item: String,
+    pub click: ListClick,
+    /// The row under the pointer: where the item lands when let go.
+    pub over: Option<String>,
+    /// The pointer reached another row or left the list. Let go without that, it was a click.
+    pub moved: bool,
+}
+
+/// Which side of a row the carried item will land on, when that row is the one under the
+/// pointer: before it when coming from below, after it when coming from above.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Landing {
+    Before,
+    After,
+}
+
+pub(crate) fn landing_side(order: &[&str], drag: &ListDrag, row: &str) -> Option<Landing> {
+    let over = drag.over.as_deref()?;
+    if !same_path(over, row) || same_path(&drag.item, row) {
+        return None;
+    }
+    let from = order.iter().position(|path| same_path(path, &drag.item))?;
+    let onto = order.iter().position(|path| same_path(path, row))?;
+    Some(if from < onto { Landing::After } else { Landing::Before })
+}
+
 /// What a worktree on a detached HEAD reads as.
 pub(crate) const DETACHED: &str = "(detached)";
 
@@ -588,5 +647,387 @@ mod tests {
             app.settings.sidebar.pinned,
             vec![PinnedWorktree { repository: FIRST.to_string(), path: SECOND.to_string() }]
         );
+    }
+
+    // ---- One drag for every list ----
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    /// Count the saves the window asks for.
+    fn counting_saves(app: &mut GitApp) -> Arc<AtomicUsize> {
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&count);
+        app.save_settings = Arc::new(move |_| {
+            seen.fetch_add(1, Ordering::SeqCst);
+        });
+        count
+    }
+
+    /// Saves run off the window's thread: wait for `expected`, then give a stray extra one time to show.
+    fn saves(count: &AtomicUsize, expected: usize) -> usize {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while count.load(Ordering::SeqCst) < expected && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        count.load(Ordering::SeqCst)
+    }
+
+    fn press(app: &mut GitApp, list: ListId, item: &str, click: ListClick) {
+        let _ = app.update(Message::ListPressed { list, item: item.to_string(), click });
+    }
+
+    fn over(app: &mut GitApp, item: &str) {
+        let _ = app.update(Message::ListDragOver(item.to_string()));
+    }
+
+    fn release(app: &mut GitApp) {
+        let _ = app.update(Message::PointerReleased);
+    }
+
+    fn repositories_app() -> GitApp {
+        let mut app = catalogued_app();
+        app.settings.recent_repositories = vec![r"D:\a".to_string(), r"D:\b".to_string(), r"D:\c".to_string()];
+        app
+    }
+
+    fn listed(app: &GitApp) -> Vec<&str> {
+        app.settings.recent_repositories.iter().map(String::as_str).collect()
+    }
+
+    fn catalogue_paths(app: &GitApp) -> Vec<&str> {
+        app.worktree_catalogue.iter().map(|entry| entry.path.as_str()).collect()
+    }
+
+    fn pin_paths(app: &GitApp) -> Vec<&str> {
+        app.settings.sidebar.pinned.iter().map(|pin| pin.path.as_str()).collect()
+    }
+
+    /// Three tabs and the three worktrees, the second tab in front.
+    fn three_tabs() -> GitApp {
+        let mut app = catalogued_app();
+        push_session(&mut app, THIRD);
+        app.active = 1;
+        app
+    }
+
+    fn with_pins(app: &mut GitApp) {
+        for path in [SECOND, THIRD, FOURTH] {
+            app.settings.sidebar.pin(FIRST, path);
+        }
+    }
+
+    #[test]
+    fn dragging_a_repository_onto_another_row_moves_it_there() {
+        let mut app = repositories_app();
+        press(&mut app, ListId::Repositories, r"D:\a", ListClick::OpenRepository);
+        over(&mut app, r"D:\b");
+        over(&mut app, r"D:\c");
+        release(&mut app);
+        assert_eq!(listed(&app), vec![r"D:\b", r"D:\c", r"D:\a"]);
+        assert!(app.list_drag.is_none());
+    }
+
+    #[test]
+    fn letting_go_outside_the_list_or_back_on_its_own_row_moves_nothing() {
+        let mut app = repositories_app();
+        let order = app.settings.recent_repositories.clone();
+
+        press(&mut app, ListId::Repositories, r"D:\a", ListClick::OpenRepository);
+        over(&mut app, r"D:\b");
+        let _ = app.update(Message::ListDragLeft);
+        release(&mut app);
+        assert_eq!(app.settings.recent_repositories, order);
+        assert!(!app.opening, "a drag that went somewhere is not a click");
+
+        press(&mut app, ListId::Repositories, r"D:\a", ListClick::OpenRepository);
+        over(&mut app, r"D:\b");
+        over(&mut app, r"D:\a");
+        release(&mut app);
+        assert_eq!(app.settings.recent_repositories, order);
+        assert!(!app.opening);
+    }
+
+    #[test]
+    fn leaving_the_list_drops_nothing() {
+        for (list, item, target) in [(ListId::Pinned, SECOND, THIRD), (ListId::Worktrees, FIRST, THIRD)] {
+            let mut app = three_tabs();
+            with_pins(&mut app);
+            let (catalogue, pins) = (app.worktree_catalogue.clone(), app.settings.sidebar.pinned.clone());
+            press(&mut app, list, item, ListClick::InspectWorktree);
+            over(&mut app, target);
+            let _ = app.update(Message::ListDragLeft);
+            release(&mut app);
+            assert_eq!(app.worktree_catalogue, catalogue);
+            assert_eq!(app.settings.sidebar.pinned, pins);
+            assert!(app.list_drag.is_none());
+        }
+    }
+
+    #[test]
+    fn a_worktree_dragged_onto_another_takes_its_place_everywhere() {
+        let mut app = three_tabs();
+        let saved = counting_saves(&mut app);
+
+        press(&mut app, ListId::Worktrees, FIRST, ListClick::SelectTab);
+        over(&mut app, SECOND);
+        over(&mut app, THIRD);
+        release(&mut app);
+
+        assert_eq!(catalogue_paths(&app), vec![SECOND, THIRD, FIRST]);
+        assert_eq!(paths(&app), vec![SECOND, THIRD, FIRST]);
+        assert_eq!(row_paths(app.sidebar.shown.iter()), vec![SECOND, THIRD, FIRST]);
+        assert_eq!(app.sessions[app.active].path, SECOND, "the tab that was in front is still in front");
+        assert_eq!(saves(&saved, 1), 1, "saved once");
+        assert!(app.list_drag.is_none());
+    }
+
+    #[test]
+    fn a_pin_dragged_onto_another_moves_only_the_pins() {
+        let mut app = three_tabs();
+        with_pins(&mut app);
+        arrange(&mut app, &[THIRD, FIRST, SECOND]);
+        let arrangements = app.settings.sidebar.arrangements.clone();
+        let catalogue = app.worktree_catalogue.clone();
+        let saved = counting_saves(&mut app);
+        assert_eq!(pin_paths(&app), vec![SECOND, THIRD, FOURTH]);
+
+        press(&mut app, ListId::Pinned, FOURTH, ListClick::OpenWorktree { repository: FIRST.to_string() });
+        over(&mut app, THIRD);
+        over(&mut app, SECOND);
+        release(&mut app);
+
+        assert_eq!(pin_paths(&app), vec![FOURTH, SECOND, THIRD]);
+        assert_eq!(app.settings.sidebar.arrangements, arrangements, "the repository's own order is untouched");
+        assert_eq!(app.worktree_catalogue, catalogue);
+        assert_eq!(saves(&saved, 1), 1);
+    }
+
+    #[test]
+    fn a_drag_never_crosses_lists() {
+        let mut app = three_tabs();
+        app.settings.sidebar.pin(FIRST, SECOND);
+        app.settings.sidebar.pin(FIRST, FOURTH);
+        let (pins, catalogue) = (app.settings.sidebar.pinned.clone(), app.worktree_catalogue.clone());
+        let saved = counting_saves(&mut app);
+
+        // THIRD is a worktree, not a pin.
+        press(&mut app, ListId::Pinned, SECOND, ListClick::InspectWorktree);
+        over(&mut app, THIRD);
+        release(&mut app);
+        assert_eq!(app.settings.sidebar.pinned, pins);
+
+        // FOURTH is a pin, not one of the repository's listed worktrees.
+        press(&mut app, ListId::Worktrees, FIRST, ListClick::InspectWorktree);
+        over(&mut app, FOURTH);
+        release(&mut app);
+        assert_eq!(app.worktree_catalogue, catalogue);
+        assert_eq!(saves(&saved, 0), 0);
+    }
+
+    #[test]
+    fn a_press_and_release_on_one_row_is_a_click() {
+        // A repository row opens the repository.
+        let mut app = repositories_app();
+        app.settings.recent_repositories = vec![r"D:\elsewhere".to_string()];
+        press(&mut app, ListId::Repositories, r"D:\elsewhere", ListClick::OpenRepository);
+        release(&mut app);
+        assert!(app.opening, "the open started");
+
+        // The open repository's own row does nothing.
+        let mut app = catalogued_app();
+        app.settings.recent_repositories = vec![FIRST.to_string()];
+        press(&mut app, ListId::Repositories, FIRST, ListClick::OpenRepository);
+        release(&mut app);
+        assert!(!app.opening);
+
+        // A tab comes to the front.
+        let mut app = three_tabs();
+        app.active = 0;
+        let catalogue = app.worktree_catalogue.clone();
+        press(&mut app, ListId::Worktrees, SECOND, ListClick::SelectTab);
+        release(&mut app);
+        assert_eq!(app.active, 1);
+        assert_eq!(app.worktree_catalogue, catalogue, "nothing moved");
+
+        // An Explorer row is inspected.
+        let mut app = catalogued_app();
+        press(&mut app, ListId::Worktrees, SECOND, ListClick::InspectWorktree);
+        release(&mut app);
+        assert_eq!(app.inspected_path(), Some(SECOND));
+
+        // A sidebar row opens its worktree (Task 8 gives a pin of another repository its own path).
+        let mut app = catalogued_app();
+        press(&mut app, ListId::Worktrees, THIRD, ListClick::OpenWorktree { repository: FIRST.to_string() });
+        release(&mut app);
+        assert_eq!(app.worktree_opening.as_deref(), Some(THIRD));
+    }
+
+    #[test]
+    fn no_drag_while_sorted_or_filtered() {
+        let mut app = repositories_app();
+        assert!(app.can_drag(ListId::Repositories));
+        assert!(app.can_drag(ListId::Pinned));
+        assert!(app.can_drag(ListId::Worktrees));
+
+        app.settings.sidebar.repository_sort = core_domain::ListSort::Name;
+        assert!(!app.can_drag(ListId::Repositories));
+        let order = app.settings.recent_repositories.clone();
+        press(&mut app, ListId::Repositories, r"D:\a", ListClick::OpenRepository);
+        over(&mut app, r"D:\b");
+        release(&mut app);
+        assert_eq!(app.settings.recent_repositories, order);
+        assert!(app.opening, "a press and a release is a click, whatever the pointer crossed");
+
+        let mut app = repositories_app();
+        app.repository_filter = "a".to_string();
+        assert!(!app.can_drag(ListId::Repositories));
+        press(&mut app, ListId::Repositories, r"D:\a", ListClick::OpenRepository);
+        over(&mut app, r"D:\b");
+        let _ = app.update(Message::ListDragLeft);
+        release(&mut app);
+        assert_eq!(app.settings.recent_repositories, order);
+        assert!(app.opening);
+
+        let mut app = three_tabs();
+        app.active = 0;
+        app.settings.sidebar.worktree_sort = core_domain::ListSort::Name;
+        assert!(!app.can_drag(ListId::Worktrees));
+        assert!(app.can_drag(ListId::Pinned));
+        let saved = counting_saves(&mut app);
+        press(&mut app, ListId::Worktrees, SECOND, ListClick::SelectTab);
+        over(&mut app, THIRD);
+        release(&mut app);
+        assert_eq!(catalogue_paths(&app), vec![FIRST, SECOND, THIRD]);
+        assert_eq!(app.active, 1, "it only clicked");
+        assert_eq!(saves(&saved, 0), 0);
+    }
+
+    #[test]
+    fn the_menus_moves_do_what_a_drag_would() {
+        use core_domain::ListMove::{Down, Top, Up};
+        let moved = |app: &mut GitApp, list: ListId, item: &str, to| {
+            let _ = app.update(Message::ListMoved { list, item: item.to_string(), to });
+        };
+
+        let mut app = repositories_app();
+        moved(&mut app, ListId::Repositories, r"D:\c", Up);
+        assert_eq!(listed(&app), vec![r"D:\a", r"D:\c", r"D:\b"]);
+        moved(&mut app, ListId::Repositories, r"D:\a", Down);
+        assert_eq!(listed(&app), vec![r"D:\c", r"D:\a", r"D:\b"]);
+        moved(&mut app, ListId::Repositories, r"D:\b", Top);
+        assert_eq!(listed(&app), vec![r"D:\b", r"D:\c", r"D:\a"]);
+        // A filter is no obstacle to a menu: the row moves one place whatever is shown.
+        app.repository_filter = "a".to_string();
+        moved(&mut app, ListId::Repositories, r"D:\a", Up);
+        assert_eq!(listed(&app), vec![r"D:\b", r"D:\a", r"D:\c"]);
+        app.settings.sidebar.repository_sort = core_domain::ListSort::Name;
+        moved(&mut app, ListId::Repositories, r"D:\c", Top);
+        assert_eq!(listed(&app), vec![r"D:\b", r"D:\a", r"D:\c"], "sorted A–Z, nothing moves");
+
+        let mut app = three_tabs();
+        with_pins(&mut app);
+        moved(&mut app, ListId::Pinned, FOURTH, Up);
+        assert_eq!(pin_paths(&app), vec![SECOND, FOURTH, THIRD]);
+        moved(&mut app, ListId::Pinned, SECOND, Down);
+        assert_eq!(pin_paths(&app), vec![FOURTH, SECOND, THIRD]);
+        moved(&mut app, ListId::Pinned, THIRD, Top);
+        assert_eq!(pin_paths(&app), vec![THIRD, FOURTH, SECOND]);
+
+        let mut app = three_tabs();
+        moved(&mut app, ListId::Worktrees, THIRD, Up);
+        assert_eq!(catalogue_paths(&app), vec![FIRST, THIRD, SECOND]);
+        assert_eq!(paths(&app), vec![FIRST, THIRD, SECOND], "the tabs follow");
+        moved(&mut app, ListId::Worktrees, FIRST, Down);
+        assert_eq!(catalogue_paths(&app), vec![THIRD, FIRST, SECOND]);
+        moved(&mut app, ListId::Worktrees, SECOND, Top);
+        assert_eq!(catalogue_paths(&app), vec![SECOND, THIRD, FIRST]);
+        assert_eq!(app.sessions[app.active].path, SECOND, "the front tab stays in front");
+        app.settings.sidebar.worktree_sort = core_domain::ListSort::Name;
+        moved(&mut app, ListId::Worktrees, FIRST, Top);
+        assert_eq!(catalogue_paths(&app), vec![SECOND, THIRD, FIRST], "sorted A–Z, nothing moves");
+    }
+
+    #[test]
+    fn toggling_the_sort_redraws_in_name_order_and_back() {
+        let mut app = three_tabs();
+        arrange(&mut app, &[THIRD, FIRST, SECOND]);
+        app.arrange_worktrees();
+        assert_eq!(catalogue_paths(&app), vec![THIRD, FIRST, SECOND]);
+        let saved = counting_saves(&mut app);
+
+        let _ = app.update(Message::WorktreeSortToggled);
+        assert_eq!(app.settings.sidebar.worktree_sort, core_domain::ListSort::Name);
+        assert_eq!(catalogue_paths(&app), vec![FIRST, SECOND, THIRD]);
+        assert_eq!(paths(&app), vec![FIRST, SECOND, THIRD]);
+        assert_eq!(row_paths(app.sidebar.shown.iter()), vec![FIRST, SECOND, THIRD]);
+        assert_eq!(saves(&saved, 1), 1);
+
+        let _ = app.update(Message::WorktreeSortToggled);
+        assert_eq!(app.settings.sidebar.worktree_sort, core_domain::ListSort::Manual);
+        assert_eq!(catalogue_paths(&app), vec![THIRD, FIRST, SECOND]);
+        assert_eq!(paths(&app), vec![THIRD, FIRST, SECOND]);
+        assert_eq!(saves(&saved, 2), 2);
+    }
+
+    #[test]
+    fn toggling_the_repository_sort_flips_it_and_saves() {
+        let mut app = repositories_app();
+        let saved = counting_saves(&mut app);
+        let _ = app.update(Message::RepositorySortToggled);
+        assert_eq!(app.settings.sidebar.repository_sort, core_domain::ListSort::Name);
+        let _ = app.update(Message::RepositorySortToggled);
+        assert_eq!(app.settings.sidebar.repository_sort, core_domain::ListSort::Manual);
+        assert_eq!(listed(&app), vec![r"D:\a", r"D:\b", r"D:\c"], "the saved order is never touched");
+        assert_eq!(saves(&saved, 2), 2);
+    }
+
+    #[test]
+    fn a_drop_on_a_row_that_has_gone_moves_nothing() {
+        let mut app = three_tabs();
+        press(&mut app, ListId::Worktrees, SECOND, ListClick::SelectTab);
+        over(&mut app, THIRD);
+        // An auto-fetch reloads the list, and THIRD is no longer in it.
+        load_catalogue_list(&mut app, vec![linked(FIRST, "main", true), linked(SECOND, "feature", false)]);
+        let before = (app.worktree_catalogue.clone(), app.settings.sidebar.clone(), paths(&app).len());
+        let saved = counting_saves(&mut app);
+
+        release(&mut app);
+
+        assert_eq!(app.worktree_catalogue, before.0);
+        assert_eq!(app.settings.sidebar, before.1);
+        assert_eq!(paths(&app).len(), before.2);
+        assert!(app.list_drag.is_none());
+        assert_eq!(saves(&saved, 0), 0);
+
+        // The carried repository is forgotten between the press and the release.
+        let mut app = repositories_app();
+        press(&mut app, ListId::Repositories, r"D:\a", ListClick::OpenRepository);
+        over(&mut app, r"D:\b");
+        let _ = app.update(Message::ForgetRepository(r"D:\a".to_string()));
+        let saved = counting_saves(&mut app);
+        release(&mut app);
+        assert_eq!(listed(&app), vec![r"D:\b", r"D:\c"]);
+        assert!(app.list_drag.is_none());
+        assert!(!app.opening);
+        assert_eq!(saves(&saved, 0), 0);
+    }
+
+    #[test]
+    fn the_landing_line_goes_on_the_side_the_row_will_land() {
+        let order = ["a", "b", "c"];
+        let drag = |item: &str, at: Option<&str>| ListDrag {
+            list: ListId::Repositories,
+            item: item.to_string(),
+            click: ListClick::OpenRepository,
+            over: at.map(str::to_string),
+            moved: true,
+        };
+        assert!(matches!(landing_side(&order, &drag("a", Some("c")), "c"), Some(Landing::After)));
+        assert!(matches!(landing_side(&order, &drag("c", Some("a")), "a"), Some(Landing::Before)));
+        assert!(landing_side(&order, &drag("a", Some("c")), "b").is_none(), "only the row under the pointer");
+        assert!(landing_side(&order, &drag("a", Some("a")), "a").is_none(), "not on its own row");
+        assert!(landing_side(&order, &drag("a", None), "c").is_none());
     }
 }

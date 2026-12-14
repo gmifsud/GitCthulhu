@@ -44,17 +44,6 @@ pub(crate) struct FocusRestore {
     pub hunk_mode: HunkMode,
 }
 
-/// A repository held by its tile in the Repositories column.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RepositoryDrag {
-    /// The repository being moved.
-    pub(crate) path: String,
-    /// The row under the pointer: where the repository lands when let go.
-    pub(crate) over: Option<String>,
-    /// The pointer reached another row or left the list. Let go without that, it was a click.
-    pub(crate) moved: bool,
-}
-
 /// Repository handed from a background open into [`Message::RepositoryOpened`].
 ///
 /// Wraps the trait object so [`Message`] can stay `Debug`.
@@ -159,7 +148,7 @@ pub(crate) struct GitApp {
     /// A `git worktree add` / `remove` is in flight; further confirms are ignored.
     pub(crate) worktree_busy: bool,
     /// The path being opened into a tab; further opens are ignored until it lands.
-    worktree_opening: Option<String>,
+    pub(crate) worktree_opening: Option<String>,
     /// The folder this repository was opened from. Its open tabs are remembered under it,
     /// whichever tab is first now.
     workspace_path: Option<String>,
@@ -254,8 +243,9 @@ pub(crate) struct GitApp {
     last_column_press: Option<(HistoryColumn, std::time::Instant)>,
     /// The last changed file clicked, so a double-click does not select it and clear it again.
     last_file_click: Option<(MarkedFile, std::time::Instant)>,
-    /// A repository being dragged to a new place in the Repositories column.
-    pub(crate) repository_drag: Option<RepositoryDrag>,
+    /// A row held by the pointer, in any of the lists that reorder by a drag. Transient: a
+    /// repository switch ends it.
+    pub(crate) list_drag: Option<crate::sidebar::ListDrag>,
     /// Draft line for the interactive terminal.
     pub(crate) shell_input: String,
     /// A shell command is running in the active worktree.
@@ -355,7 +345,7 @@ pub(crate) struct GitApp {
     open_worktree: WorktreeOpener,
     initialise: RepositoryInitialiser,
     clone_repository: RepositoryCloner,
-    save_settings: SettingsSaver,
+    pub(crate) save_settings: SettingsSaver,
 }
 
 /// A history column. Each one's right edge can be dragged.
@@ -621,12 +611,22 @@ pub(crate) enum Message {
     RepositoryFilterChanged(String),
     /// Take a repository off the Repositories list. The folder is left alone.
     ForgetRepository(String),
-    /// The pointer went down on a repository's tile: a drag to reorder, or a click to open.
-    RepositoryDragStart(String),
-    /// While a drag is on, the pointer entered this repository's row.
-    RepositoryDragOver(String),
-    /// While a drag is on, the pointer left the Repositories list: letting go now drops nothing.
-    RepositoryDragLeft,
+    /// The pointer went down on a row of a list that reorders: a drag, or a click if it never
+    /// leaves the row.
+    ListPressed { list: crate::sidebar::ListId, item: String, click: crate::sidebar::ListClick },
+    /// While a drag is on, the pointer entered this row.
+    ListDragOver(String),
+    /// While a drag is on, the pointer left the list: letting go now drops nothing.
+    ListDragLeft,
+    /// A menu's "Move up", "Move down" or "Move to top" (Tasks 7 to 9 draw the menus).
+    #[cfg_attr(not(test), allow(dead_code))]
+    ListMoved { list: crate::sidebar::ListId, item: String, to: core_domain::ListMove },
+    /// Switch the Repositories list between the user's order and A–Z (Task 7 draws the toggle).
+    #[cfg_attr(not(test), allow(dead_code))]
+    RepositorySortToggled,
+    /// Switch the open repository's worktrees between the user's order and A–Z (Task 7).
+    #[cfg_attr(not(test), allow(dead_code))]
+    WorktreeSortToggled,
     /// Settings: how the header draws the app name.
     HeaderMarkChosen(core_domain::HeaderMark),
     /// Open the Compare window: a file (else the selected or first changed file), and
@@ -1450,7 +1450,7 @@ impl GitApp {
             column_drag: None,
             last_column_press: None,
             last_file_click: None,
-            repository_drag: None,
+            list_drag: None,
             shell_input: String::new(),
             shell_busy: false,
             shell_cwd: None,
@@ -4012,8 +4012,8 @@ impl GitApp {
                     Some(_) => self.persist_settings(self.settings.clone()),
                     None => Task::none(),
                 };
-                let dropped = match self.repository_drag.take() {
-                    Some(drag) => self.drop_repository(drag),
+                let dropped = match self.list_drag.take() {
+                    Some(drag) => self.drop_list(drag),
                     None => Task::none(),
                 };
                 Task::batch([laid_out, sized, dropped])
@@ -4053,23 +4053,47 @@ impl GitApp {
                 }
                 Task::none()
             }
-            Message::RepositoryDragStart(path) => {
-                self.repository_drag = Some(RepositoryDrag { path, over: None, moved: false });
+            Message::ListPressed { list, item, click } => {
+                self.list_drag = Some(crate::sidebar::ListDrag { list, item, click, over: None, moved: false });
                 Task::none()
             }
-            Message::RepositoryDragOver(path) => {
-                if let Some(drag) = &mut self.repository_drag {
-                    drag.moved |= !core_domain::same_repository_path(&path, &drag.path);
+            Message::ListDragOver(path) => {
+                // A list that cannot be reordered right now (sorted, or filtered) still records the
+                // press, so the release clicks; the pointer crossing rows never makes it a drag.
+                let draggable = self.list_drag.as_ref().is_some_and(|drag| self.can_drag(drag.list));
+                if let Some(drag) = &mut self.list_drag {
+                    if draggable {
+                        drag.moved |= !core_domain::same_repository_path(&path, &drag.item);
+                    }
                     drag.over = Some(path);
                 }
                 Task::none()
             }
-            Message::RepositoryDragLeft => {
-                if let Some(drag) = &mut self.repository_drag {
-                    drag.moved = true;
+            Message::ListDragLeft => {
+                let draggable = self.list_drag.as_ref().is_some_and(|drag| self.can_drag(drag.list));
+                if let Some(drag) = &mut self.list_drag {
+                    drag.moved |= draggable;
                     drag.over = None;
                 }
                 Task::none()
+            }
+            Message::ListMoved { list, item, to } => self.move_listed(list, &item, to),
+            Message::RepositorySortToggled => {
+                let sidebar = &mut self.settings.sidebar;
+                sidebar.repository_sort = match sidebar.repository_sort {
+                    core_domain::ListSort::Manual => core_domain::ListSort::Name,
+                    core_domain::ListSort::Name => core_domain::ListSort::Manual,
+                };
+                self.persist_settings(self.settings.clone())
+            }
+            Message::WorktreeSortToggled => {
+                let sidebar = &mut self.settings.sidebar;
+                sidebar.worktree_sort = match sidebar.worktree_sort {
+                    core_domain::ListSort::Manual => core_domain::ListSort::Name,
+                    core_domain::ListSort::Name => core_domain::ListSort::Manual,
+                };
+                self.arrange_worktrees();
+                self.persist_settings(self.settings.clone())
             }
             Message::ToggleRepositoriesPinned => {
                 self.settings.repositories_pinned = !self.settings.repositories_pinned;
@@ -5288,27 +5312,101 @@ impl GitApp {
         }
     }
 
-    /// Reload the catalogue through the active session.
-    /// Let go of a dragged repository. Over another row, it takes that row's place and the new
-    /// order is saved. Never moved off its own row, it was a click on the tile: open it, as a
-    /// click on its name would.
-    fn drop_repository(&mut self, drag: RepositoryDrag) -> Task<Message> {
-        if !drag.moved {
-            let current = self.is_current_repository(&drag.path);
-            return if current || self.opening {
-                Task::none()
-            } else {
-                self.update(Message::OpenRepository(drag.path))
-            };
-        }
-        match drag.over {
-            Some(onto) if self.settings.move_repository(&drag.path, &onto) => {
-                self.persist_settings(self.settings.clone())
+    /// Whether a drag may reorder `list` now. Sorted A–Z, a list has no order of its own to
+    /// change; a filtered Repositories list would drop the row where the user cannot see.
+    pub(crate) fn can_drag(&self, list: crate::sidebar::ListId) -> bool {
+        use core_domain::ListSort::Manual;
+        use crate::sidebar::ListId;
+        match list {
+            ListId::Repositories => {
+                self.settings.sidebar.repository_sort == Manual && self.repository_filter.is_empty()
             }
-            _ => Task::none(),
+            ListId::Pinned => true,
+            ListId::Worktrees => self.settings.sidebar.worktree_sort == Manual,
         }
     }
 
+    /// Let go of a held row. Over another row of its own list, it takes that row's place and the
+    /// new order is saved once. Never moved off its own row, it was a click: what a click on that
+    /// kind of row does. A row the list no longer has (reloaded or forgotten mid-drag) moves
+    /// nothing, because the drop looks `over` up in the item's own list only.
+    fn drop_list(&mut self, drag: crate::sidebar::ListDrag) -> Task<Message> {
+        use crate::sidebar::{ListClick, ListId};
+        if !drag.moved {
+            return match drag.click {
+                ListClick::OpenRepository => {
+                    if self.is_current_repository(&drag.item) || self.opening {
+                        Task::none()
+                    } else {
+                        self.update(Message::OpenRepository(drag.item))
+                    }
+                }
+                // Task 8 gives this row its own message.
+                ListClick::OpenWorktree { .. } => self.update(Message::OpenWorktree(drag.item)),
+                ListClick::SelectTab => {
+                    match self.sessions.iter().position(|session| same_path(&session.path, &drag.item)) {
+                        Some(index) => self.update(Message::SelectWorktreeTab(index)),
+                        None => Task::none(),
+                    }
+                }
+                ListClick::InspectWorktree => self.update(Message::WorktreeClicked(drag.item)),
+            };
+        }
+        let Some(onto) = drag.over else {
+            return Task::none();
+        };
+        let changed = match drag.list {
+            ListId::Repositories => self.settings.move_repository(&drag.item, &onto),
+            ListId::Pinned => self.settings.sidebar.move_pin(&drag.item, &onto),
+            ListId::Worktrees => {
+                let Some(root) = self.repository_root() else {
+                    return Task::none();
+                };
+                let moved = self.settings.sidebar.move_worktree(&root, &self.worktree_catalogue, &drag.item, &onto);
+                if moved {
+                    self.arrange_worktrees();
+                }
+                moved
+            }
+        };
+        if changed {
+            self.persist_settings(self.settings.clone())
+        } else {
+            Task::none()
+        }
+    }
+
+    /// A menu's one step, or move to the top. Does nothing while the list is sorted A–Z. A filter
+    /// typed in the Repositories box does not stop it: the filter rule exists because a drag in a
+    /// filtered list lands where the user cannot see, which a step does not suffer from.
+    fn move_listed(&mut self, list: crate::sidebar::ListId, item: &str, to: core_domain::ListMove) -> Task<Message> {
+        use crate::sidebar::ListId;
+        let sorted = |sort: core_domain::ListSort| sort != core_domain::ListSort::Manual;
+        let changed = match list {
+            ListId::Repositories => {
+                !sorted(self.settings.sidebar.repository_sort) && self.settings.move_repository_to(item, to)
+            }
+            ListId::Pinned => self.settings.sidebar.move_pin_to(item, to),
+            ListId::Worktrees => {
+                let Some(root) = self.repository_root() else {
+                    return Task::none();
+                };
+                let moved = !sorted(self.settings.sidebar.worktree_sort)
+                    && self.settings.sidebar.move_worktree_to(&root, &self.worktree_catalogue, item, to);
+                if moved {
+                    self.arrange_worktrees();
+                }
+                moved
+            }
+        };
+        if changed {
+            self.persist_settings(self.settings.clone())
+        } else {
+            Task::none()
+        }
+    }
+
+    /// Reload the catalogue through the active session.
     fn load_catalogue(&mut self) -> Task<Message> {
         let Some(key) = self.active_session().map(WorktreeSession::key) else {
             return Task::none();
@@ -14615,51 +14713,6 @@ pub(crate) mod tests {
             app.settings.recent_repositories,
             vec![r"D:\a".to_string(), r"D:\b".to_string(), r"D:\new".to_string()]
         );
-    }
-
-    #[test]
-    fn dragging_a_repository_onto_another_row_moves_it_there() {
-        let mut app = GitApp::with_repo(std::sync::Arc::new(FakeGitRepository::ok()));
-        app.settings.recent_repositories = vec![r"D:\a".to_string(), r"D:\b".to_string(), r"D:\c".to_string()];
-        let _ = app.update(Message::RepositoryDragStart(r"D:\a".to_string()));
-        let _ = app.update(Message::RepositoryDragOver(r"D:\b".to_string()));
-        let _ = app.update(Message::RepositoryDragOver(r"D:\c".to_string()));
-        let _ = app.update(Message::PointerReleased);
-        assert_eq!(
-            app.settings.recent_repositories,
-            vec![r"D:\b".to_string(), r"D:\c".to_string(), r"D:\a".to_string()]
-        );
-        assert!(app.repository_drag.is_none());
-    }
-
-    #[test]
-    fn letting_go_outside_the_list_or_back_on_its_own_row_moves_nothing() {
-        let mut app = GitApp::with_repo(std::sync::Arc::new(FakeGitRepository::ok()));
-        let order = vec![r"D:\a".to_string(), r"D:\b".to_string()];
-        app.settings.recent_repositories = order.clone();
-
-        let _ = app.update(Message::RepositoryDragStart(r"D:\a".to_string()));
-        let _ = app.update(Message::RepositoryDragOver(r"D:\b".to_string()));
-        let _ = app.update(Message::RepositoryDragLeft);
-        let _ = app.update(Message::PointerReleased);
-        assert_eq!(app.settings.recent_repositories, order);
-        assert!(!app.opening, "a drag that went somewhere is not a click");
-
-        let _ = app.update(Message::RepositoryDragStart(r"D:\a".to_string()));
-        let _ = app.update(Message::RepositoryDragOver(r"D:\b".to_string()));
-        let _ = app.update(Message::RepositoryDragOver(r"D:\a".to_string()));
-        let _ = app.update(Message::PointerReleased);
-        assert_eq!(app.settings.recent_repositories, order);
-        assert!(!app.opening);
-    }
-
-    #[test]
-    fn a_click_on_a_tile_opens_that_repository() {
-        let mut app = GitApp::with_repo(std::sync::Arc::new(FakeGitRepository::ok()));
-        app.settings.recent_repositories = vec![r"D:\elsewhere".to_string()];
-        let _ = app.update(Message::RepositoryDragStart(r"D:\elsewhere".to_string()));
-        let _ = app.update(Message::PointerReleased);
-        assert!(app.opening, "the open started");
     }
 
     #[test]
