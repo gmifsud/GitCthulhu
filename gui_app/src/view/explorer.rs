@@ -10,23 +10,27 @@ use crate::context_menu::ContextTarget;
 use crate::ref_tree::{ref_rows, RefRow};
 use crate::selection::Selection;
 use crate::session::{same_path, ExplorerSection};
-use crate::sidebar::WorktreeRow;
+use crate::sidebar::{landing_side, Landing, ListClick, ListDrag, ListId, WorktreeRow};
 use crate::theme::DesignTokens;
 use crate::worktree_ink::WorktreeInks;
 use core_domain::Branch;
 use iced::widget::button::Status;
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, mouse_area, row, scrollable, text, text_input, Space};
-use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shadow};
+use iced::widget::{button, column, container, mouse_area, row, scrollable, stack, text, text_input, Space};
+use iced::{alignment, Alignment, Background, Border, Color, Element, Length, Padding, Shadow};
 
 use super::chrome::{field_style, glyph, icon_button, one_line, Reading};
+use super::hover_row::hover_row;
+use super::repositories::drop_rule;
 use crate::icons::Icon;
 
 /// Text-input id of the branch-tree filter.
 pub(crate) const REF_FILTER_ID: &str = "ref-filter";
 const INDENT: f32 = 14.0;
 const ROW_PAD_X: f32 = 6.0;
+/// The room a worktree row keeps before its name for the "has a tab" dot.
+const DOT_SLOT: f32 = 8.0;
 const DETACHED: &str = "(detached)";
 const FILTER_PLACEHOLDER: &str = "Branch or tag";
 
@@ -111,9 +115,27 @@ pub(super) fn explorer_pane<'a>(app: &'a GitApp, tokens: DesignTokens, reading: 
     tree = tree.push(group_header("Worktrees", count, ExplorerSection::Worktrees, collapsed.worktrees, Some(new_worktree), tokens, reading));
     if !collapsed.worktrees {
         let inspected = app.inspected_path();
+        // A drag counts here only while the worktrees can reorder. Rows are handles only while
+        // the filter is empty: a filtered list would drop the row where the user cannot see.
+        let draggable = app.can_drag(ListId::Worktrees) && filter.is_empty();
+        let drag = app.list_drag.as_ref().filter(|drag| drag.list == ListId::Worktrees && app.can_drag(ListId::Worktrees));
+        // The landing line needs the whole order, and is worked out only while a drag is on.
+        let order: Vec<&str> = if drag.is_some() {
+            app.worktree_catalogue.iter().map(|entry| entry.path.as_str()).collect()
+        } else {
+            Vec::new()
+        };
+        let mut rows = column![].spacing(0).width(Length::Fill);
         for entry in worktrees.iter().filter(|entry| matches_filter(filter, &[&entry.path, &entry.branch])) {
-            tree = tree.push(worktree_row(entry, inspected, tokens, reading));
+            let landing = drag.and_then(|drag| landing_side(&order, drag, &entry.path));
+            rows = rows.push(worktree_row(entry, inspected, drag, landing, draggable, tokens, reading));
         }
+        // Leaving the group while dragging means "not here": letting go then drops nothing.
+        tree = tree.push(if drag.is_some() {
+            Element::from(mouse_area(rows).on_exit(Message::ListDragLeft).interaction(iced::mouse::Interaction::Grabbing))
+        } else {
+            rows.into()
+        });
         if worktrees.is_empty() {
             tree = tree.push(hint_row("No worktrees loaded", tokens, reading));
         }
@@ -394,19 +416,34 @@ fn hint_row<'a>(label: &'static str, tokens: DesignTokens, reading: Reading) -> 
 /// One line per worktree: folder name, its branch, default/locked tags. A click inspects it
 /// (the active tab and the terminal stay where they are), a double-click opens its tab;
 /// right-click offers open, new, folder, copy and remove. Its mark and branch are in the
-/// worktree's colour, as its tab, pill and graph line are. Everything it shows about itself
-/// is in the model's row; `inspected` is the one thing the window holds apart.
+/// worktree's colour, as its tab, pill and graph line are; a dot before the name says it has a
+/// tab. Everything it shows about itself is in the model's row; `inspected` is the one thing the
+/// window holds apart. Press anywhere to click it, or to drag it when the worktrees can reorder.
 fn worktree_row<'a>(
     entry: &'a WorktreeRow,
     inspected: Option<&str>,
+    drag: Option<&ListDrag>,
+    landing: Option<Landing>,
+    draggable: bool,
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
     let open = entry.has_tab;
     let active = entry.in_front;
+    let dragging = drag.is_some();
+    let carried = drag.is_some_and(|drag| same_path(&drag.item, &entry.path));
     let inspected = inspected.is_some_and(|path| same_path(path, &entry.path));
+    let selected = active || inspected;
     let colour = entry.colour.unwrap_or(tokens.text_secondary);
     let (ahead, behind) = (entry.ahead, entry.behind);
+    let name_ink = if carried {
+        tokens.text_muted
+    } else if open {
+        tokens.text_primary
+    } else {
+        tokens.text_secondary
+    };
+    let branch_ink = if carried { tokens.text_muted } else { colour };
     // The folder, then its branch, each whole: a long one wraps and the row grows.
     let small = crate::appearance::step_down(reading.size, 1.0, 10.0);
     let folder = container(super::chrome::full_text(
@@ -414,14 +451,26 @@ fn worktree_row<'a>(
         entry.name.clone(),
         reading.font,
         reading.size,
-        if open { tokens.text_primary } else { tokens.text_secondary },
+        name_ink,
     ))
     .width(Length::Fill)
     .align_y(Alignment::Center);
-    let branch_line = container(super::chrome::full_text(entry.branch.clone(), reading.font, small, colour))
+    // The branch lines up under the name, past the dot's slot.
+    let branch_line = container(super::chrome::full_text(entry.branch.clone(), reading.font, small, branch_ink))
         .width(Length::Fill)
+        .padding(Padding { left: DOT_SLOT + 6.0, ..Padding::ZERO })
         .align_y(Alignment::Center);
-    let mut content = row![folder].spacing(6).align_y(Alignment::Center);
+    let mut content = row![].spacing(6).align_y(Alignment::Center);
+    // A mark that does not rely on a shade (audit W6): this worktree has a tab. Its slot is there
+    // on every row, so the names line up whether or not a worktree is open.
+    let dot_size = crate::appearance::step_down(small, 3.0, 6.0);
+    let dot: Element<'a, Message> = if open {
+        glyph(Icon::CircleFilled, dot_size, tokens.text_muted, &reading)
+    } else {
+        Space::with_width(0).into()
+    };
+    content = content.push(container(dot).width(Length::Fixed(DOT_SLOT)).center_x(Length::Fixed(DOT_SLOT)));
+    content = content.push(folder);
     if entry.is_default {
         content = content.push(wt_tag("Default", tokens, reading));
     }
@@ -430,20 +479,62 @@ fn worktree_row<'a>(
     }
     content = content.push(tracking_badges(ahead, behind, tokens, reading));
     let content = column![content, branch_line].spacing(0);
-    tree_row(
-        1,
-        None,
-        Some(glyph(Icon::Worktree, crate::appearance::step_down(reading.size, 2.0, 9.0), colour, &reading)),
-        content.into(),
-        active || inspected,
-        Message::WorktreeClicked(entry.path.clone()),
-        Some(ContextTarget::Worktree {
+
+    // The row's shape is `tree_row`'s: indent, an empty chevron slot, the mark, the content.
+    let mut line = row![Space::with_width(Length::Fixed(INDENT))].spacing(4).align_y(Alignment::Center);
+    line = line.push(container(Space::with_width(0)).width(Length::Fixed(10.0)));
+    line = line.push(glyph(Icon::Worktree, crate::appearance::step_down(reading.size, 2.0, 9.0), colour, &reading));
+    line = line.push(container(content).width(Length::Fill).clip(true));
+    let base = container(line).padding([2.0, ROW_PAD_X]).width(Length::Fill).style(move |_theme| container::Style {
+        background: selected.then_some(Background::Color(tokens.border)),
+        border: Border { radius: tokens.radius.row.into(), ..Border::default() },
+        ..container::Style::default()
+    });
+    let mut lit = hover_row(base).still(dragging);
+    if !selected {
+        lit = lit.fill(tokens.bg_raised, tokens.radius.row);
+    }
+
+    let mut area = mouse_area(lit).on_right_press(Message::OpenContextMenu {
+        target: ContextTarget::Worktree {
             path: entry.path.clone(),
             branch: Some(entry.branch.clone()).filter(|name| name != DETACHED).unwrap_or_default(),
             is_main: entry.is_default,
-        }),
-        tokens,
-    )
+        },
+    });
+    area = if draggable {
+        area.on_press(Message::ListPressed {
+            list: ListId::Worktrees,
+            item: entry.path.clone(),
+            click: ListClick::InspectWorktree,
+        })
+    } else {
+        area.on_press(Message::WorktreeClicked(entry.path.clone()))
+    };
+    // Rows report the pointer entering only while a drag is on: never a message per move.
+    if dragging {
+        area = area.on_enter(Message::ListDragOver(entry.path.clone()));
+    } else if draggable {
+        area = area.interaction(iced::mouse::Interaction::Grab);
+    } else {
+        area = area.interaction(iced::mouse::Interaction::Pointer);
+    }
+
+    match landing {
+        // Over the row's edge, not between rows, so no row moves under the pointer. Rows differ
+        // in height, so the stack takes the row's own.
+        Some(side) => stack![
+            area,
+            container(drop_rule(tokens))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_y(if side == Landing::Before { alignment::Vertical::Top } else { alignment::Vertical::Bottom }),
+        ]
+        .width(Length::Fill)
+        .height(Length::Shrink)
+        .into(),
+        None => area.into(),
+    }
 }
 
 pub(super) fn wt_tag<'a>(label: &'static str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {

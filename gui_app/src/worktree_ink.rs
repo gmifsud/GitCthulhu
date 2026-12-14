@@ -17,7 +17,7 @@ use crate::theme::hex_color;
 /// The worktree palette. Exported to the design system as `worktree-0` … `worktree-9`.
 /// The accent orange is left out: it means "current" and "active" elsewhere.
 pub(crate) const WORKTREE_COLOURS: [u32; 10] = [
-    0x3B82F6, 0x22C55E, 0xA855F7, 0xEC4899, 0x14B8A6, 0xEAB308, 0xF43F5E, 0x38BDF8, 0x84CC16, 0x818CF8,
+    0x3B82F6, 0x22C55E, 0xB46CF8, 0xEC4899, 0x14B8A6, 0xEAB308, 0xF43F5E, 0x38BDF8, 0x84CC16, 0x818CF8,
 ];
 
 const SLOTS: usize = WORKTREE_COLOURS.len();
@@ -155,6 +155,37 @@ mod tests {
         assert_eq!(inks.colour_of_branch(&catalogue, "feature/x"), Some(inks.colour("/r/wt")));
         assert_eq!(inks.colour_of_branch(&catalogue, "other"), None);
         assert_eq!(inks.colour_of_branch(&catalogue, ""), None, "a detached worktree has no branch");
+    }
+
+    /// WCAG 2.x relative luminance of an sRGB colour.
+    fn luminance(colour: Color) -> f32 {
+        let linear = |channel: f32| {
+            if channel <= 0.03928 {
+                channel / 12.92
+            } else {
+                ((channel + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(colour.r) + 0.7152 * linear(colour.g) + 0.0722 * linear(colour.b)
+    }
+
+    /// WCAG contrast ratio, from 1 to 21.
+    fn contrast(one: Color, other: Color) -> f32 {
+        let (a, b) = (luminance(one), luminance(other));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn every_ink_passes_as_text_on_every_fill_it_is_drawn_on() {
+        let tokens = crate::theme::DesignTokens::deep_focus();
+        // An inactive tab and the sidebar are on `bg_sidebar`; the active tab, a hovered tab and a
+        // hovered sidebar row are on `bg_raised`.
+        for (fill_name, fill) in [("bg_sidebar", tokens.bg_sidebar), ("bg_raised", tokens.bg_raised)] {
+            for hex in WORKTREE_COLOURS {
+                let ratio = contrast(hex_color(hex), fill);
+                assert!(ratio >= 4.5, "#{hex:06X} on {fill_name} is {ratio:.2}:1, under 4.5:1");
+            }
+        }
     }
 
     #[test]

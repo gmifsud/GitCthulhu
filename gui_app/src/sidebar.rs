@@ -38,10 +38,8 @@ pub(crate) enum ListClick {
     /// A sidebar worktree row (`Message::SidebarWorktreeClicked`).
     OpenWorktree { repository: String },
     /// A tab.
-    #[cfg_attr(not(test), allow(dead_code))]
     SelectTab,
     /// An Explorer worktree row (`Message::WorktreeClicked`).
-    #[cfg_attr(not(test), allow(dead_code))]
     InspectWorktree,
 }
 
@@ -1076,6 +1074,48 @@ mod tests {
         assert_eq!(app.sessions[app.active].path, SECOND, "the tab that was in front is still in front");
         assert_eq!(saves(&saved, 1), 1, "saved once");
         assert!(app.list_drag.is_none());
+    }
+
+    #[test]
+    fn a_tab_dragged_onto_another_moves_the_worktree() {
+        let mut app = three_tabs();
+        press(&mut app, ListId::Worktrees, THIRD, ListClick::SelectTab);
+        over(&mut app, FIRST);
+        release(&mut app);
+
+        assert_eq!(catalogue_paths(&app), vec![THIRD, FIRST, SECOND]);
+        assert_eq!(paths(&app), vec![THIRD, FIRST, SECOND], "the tabs follow the order");
+        assert_eq!(row_paths(app.sidebar.shown.iter()), vec![THIRD, FIRST, SECOND]);
+        assert_eq!(app.sessions[app.active].path, SECOND, "the tab in front stays in front");
+        assert_eq!(app.sidebar.tabs.len(), app.sessions.len());
+    }
+
+    #[test]
+    fn a_click_on_a_tab_selects_it() {
+        let mut app = three_tabs();
+        app.active = 0;
+        press(&mut app, ListId::Worktrees, THIRD, ListClick::SelectTab);
+        assert!(app.list_drag.is_some(), "the press holds the tab until it is let go");
+        assert_eq!(app.active, 0);
+        release(&mut app);
+        assert_eq!(app.sessions[app.active].path, THIRD);
+        assert!(app.list_drag.is_none());
+        assert_eq!(paths(&app), vec![FIRST, SECOND, THIRD], "nothing moved");
+    }
+
+    #[test]
+    fn a_click_on_an_explorer_row_inspects_and_a_second_opens() {
+        let mut app = catalogued_app();
+        press(&mut app, ListId::Worktrees, SECOND, ListClick::InspectWorktree);
+        release(&mut app);
+        assert_eq!(app.inspected_path(), Some(SECOND));
+        assert_eq!(app.active, 0, "a single click does not change tabs");
+
+        // The second click, within the double-click time, opens it.
+        press(&mut app, ListId::Worktrees, SECOND, ListClick::InspectWorktree);
+        release(&mut app);
+        assert_eq!(app.active, 1);
+        assert_eq!(app.inspected_path(), None, "opening ends the inspection");
     }
 
     #[test]
