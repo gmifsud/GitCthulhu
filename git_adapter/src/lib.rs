@@ -6,6 +6,7 @@ mod diff;
 mod diff_window;
 mod disk;
 mod folder_links;
+mod glance;
 mod stash;
 mod status;
 mod worktree;
@@ -266,6 +267,11 @@ pub(crate) fn bundled_resolver() -> Option<std::path::PathBuf> {
 /// Starts the diff window: Cthulhu Resolve in `diff-window` mode, found as `bundled_resolver` does.
 pub fn diff_window_launcher() -> impl core_domain::DiffWindowLauncher {
     diff_window::launcher_for(bundled_resolver())
+}
+
+/// Reads the branch and linked worktrees of repositories that are not open, from files alone.
+pub fn repository_glancer() -> impl core_domain::RepositoryGlancer {
+    glance::FileGlancer
 }
 
 /// The same, for the resolver at `path`; tests use it so they never depend on what is built.

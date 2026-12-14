@@ -68,6 +68,7 @@ fn main() -> iced::Result {
     let activity = activity_keeper();
     let diff_window: gui_app::DiffWindowKeeper = Arc::new(git_adapter::diff_window_launcher());
     let editor: gui_app::EditorKeeper = Arc::new(editor::ProcessEditor);
+    let glancer: gui_app::GlanceKeeper = Arc::new(git_adapter::repository_glancer());
     let argument = std::env::args().nth(1);
     if let Some(path) = argument.as_deref() {
         remember(store.as_ref(), path);
@@ -88,6 +89,7 @@ fn main() -> iced::Result {
             activity,
             diff_window,
             editor,
+            glancer,
         ),
         None => gui_app::run_welcome(
             open,
@@ -101,6 +103,7 @@ fn main() -> iced::Result {
             activity,
             diff_window,
             editor,
+            glancer,
         ),
     }
 }

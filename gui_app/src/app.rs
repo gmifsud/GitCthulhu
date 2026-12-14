@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use core_domain::{
-    AppSettings, DomainError, FileDisposition, Patch, ResetMode, Stash, ViewEvent, Worktree,
+    AppSettings, DomainError, FileDisposition, Patch, RepositoryGlance, ResetMode, Stash, ViewEvent, Worktree,
     WorktreeTabRetention,
 };
 use iced::widget::{pane_grid, text_editor};
@@ -21,6 +21,7 @@ use crate::jobs::{
     publish_in_background, push_in_background, remove_worktree_in_background, save_settings_in_background,
     apply_stash_commit_in_background, compare_in_background, lost_stashes_in_background, shell_stream, stage_hunk_in_background, stash_in_background,
     stop_shell, suggest_commit_in_background, undo_commit_in_background, commit_message_in_background, worktrees_in_background,
+    glance_in_background,
     BranchAction,
     HistoryAction, SharedRepository, ShellEvent, StashAction, WorktreeEdit,
 };
@@ -316,6 +317,11 @@ pub(crate) struct GitApp {
     pub(crate) diff_window: crate::diff_window::DiffWindowState,
     /// Starts the user's editor for Jump to Source. None until the composition root sets one.
     pub(crate) editor: crate::EditorKeeper,
+    /// Reads the branch and worktrees of repositories that are not open, from their files.
+    pub(crate) glancer: crate::GlanceKeeper,
+    /// What was last read of each listed repository, by `repository_key`. `None` is "asked,
+    /// nothing readable". A later answer for the same repository replaces the earlier one.
+    pub(crate) glances: Vec<(String, Option<RepositoryGlance>)>,
     /// Where a finished launch leaves the window's ends: see [`Message::DiffWindowStarted`].
     pub(crate) diff_window_handoff: crate::diff_window::Handoff,
     /// Numbers the Diff window's text reads: bumped each time it follows the selection, so a
@@ -876,6 +882,10 @@ pub(crate) enum Message {
     WorktreeOpened(String, Result<OpenedRepository, DomainError>),
     /// The path is the session that asked, so a result for a closed tab is dropped.
     WorktreesLoaded(SessionKey, Result<Vec<Worktree>, DomainError>),
+    /// Read the branch and worktrees of every listed repository that is not open.
+    GlanceSidebar,
+    /// What that read found, by `repository_key`; `None` where nothing was readable.
+    SidebarGlanced(Vec<(String, Option<RepositoryGlance>)>),
     AskCreateWorktree,
     /// Prefill the create dialog from a context-menu target.
     AskCreateWorktreeFrom {
@@ -1467,6 +1477,8 @@ impl GitApp {
             diff_window_found: false,
             diff_window: crate::diff_window::DiffWindowState::Off,
             editor: Arc::new(crate::diff_window::NoEditor),
+            glancer: Arc::new(crate::sidebar::NoGlancer),
+            glances: Vec::new(),
             diff_window_handoff: Default::default(),
             diff_texts_generation: 0,
             error: None,
@@ -3519,6 +3531,8 @@ impl GitApp {
                 let diff_window = std::mem::replace(&mut self.diff_window, crate::diff_window::DiffWindowState::Off);
                 let diff_window_handoff = Arc::clone(&self.diff_window_handoff);
                 let editor = Arc::clone(&self.editor);
+                let glancer = Arc::clone(&self.glancer);
+                let glances = std::mem::take(&mut self.glances);
                 let terminal = self.take_terminal();
                 // This repository's tabs are parked, not dropped, and the one being opened is
                 // taken back if it was parked earlier: A → B → A finds A as it was left.
@@ -3567,6 +3581,8 @@ impl GitApp {
                 self.diff_window = diff_window;
                 self.diff_window_handoff = diff_window_handoff;
                 self.editor = editor;
+                self.glancer = glancer;
+                self.glances = glances;
                 self.install_layout();
                 self.list_models = list_models;
                 self.suggest_commit = suggest_commit;
@@ -3579,13 +3595,15 @@ impl GitApp {
                 // Opened from the welcome screen: a window saved as on starts now there is a
                 // repository (and a top bar to turn it off). One already on or starting stays.
                 let saved_window = self.start_saved_diff_window();
+                // The open repository changed, so the others to read changed with it.
+                let glanced = self.glance_sidebar();
                 // A window already on follows this repository's tab in front: see `update`.
                 if let Some(workspace) = returning {
-                    return Task::batch([saved_window, self.take_back(workspace, repo, events)]);
+                    return Task::batch([saved_window, glanced, self.take_back(workspace, repo, events)]);
                 }
                 let key = self.session().key();
                 let loaded = self.update(Message::RepositoryLoaded(key, events));
-                Task::batch([saved_window, loaded, self.load_catalogue()])
+                Task::batch([saved_window, glanced, loaded, self.load_catalogue()])
             }
             Message::RepositoryOpened(_, Err(mut failure)) => {
                 self.opening = false;
@@ -4937,10 +4955,22 @@ impl GitApp {
                         // In his order, before any tab is put back or opened.
                         self.arrange_worktrees();
                         let restore = self.begin_tab_restore();
-                        return Task::batch([restore, self.probe_unopened_worktrees()]);
+                        return Task::batch([restore, self.probe_unopened_worktrees(), self.glance_sidebar()]);
                     }
                     // Keep the last good catalogue; the explorer shows why it is stale.
                     Err(error) => self.catalogue_error = Some(error_message(&error)),
+                }
+                Task::none()
+            }
+            Message::GlanceSidebar => self.glance_sidebar(),
+            Message::SidebarGlanced(found) => {
+                // Good for a window that has since switched repository: it is about the listed
+                // repositories, not the open one.
+                for (key, glance) in found {
+                    match self.glances.iter_mut().find(|(kept, _)| *kept == key) {
+                        Some(entry) => entry.1 = glance,
+                        None => self.glances.push((key, glance)),
+                    }
                 }
                 Task::none()
             }
@@ -5268,6 +5298,30 @@ impl GitApp {
             return Task::none();
         };
         self.load_catalogue_for(&key)
+    }
+
+    /// Read, off the window's thread, the branch and worktrees of every listed repository but the
+    /// open one; one [`Message::SidebarGlanced`] answers.
+    fn glance_sidebar(&self) -> Task<Message> {
+        let targets: Vec<String> = self
+            .settings
+            .recent_repositories
+            .iter()
+            .filter(|path| !self.is_current_repository(path))
+            .cloned()
+            .collect();
+        if targets.is_empty() {
+            return Task::none();
+        }
+        Task::perform(glance_in_background(Arc::clone(&self.glancer), targets), Message::SidebarGlanced)
+    }
+
+    /// What was last read of the repository at `repository`; `None` when nothing was readable
+    /// or it has not been read yet.
+    #[allow(dead_code)] // Drawn from by the sidebar's repository rows (Tasks 7 and 8).
+    pub(crate) fn glance_of(&self, repository: &str) -> Option<&RepositoryGlance> {
+        let key = core_domain::repository_key(repository);
+        self.glances.iter().find(|(kept, _)| *kept == key).and_then(|(_, glance)| glance.as_ref())
     }
 
     /// Reload the catalogue through the session at `path`. An unknown path is dropped.
@@ -17059,5 +17113,134 @@ mod diff_window_tests {
             result: Ok(crate::diff_window::DiffRead { texts: text("a", "b"), can_open: false }),
         });
         assert!(matches!(app.diff_window, DiffWindowState::Off));
+    }
+}
+
+/// The read of repositories that are not open: when it starts, that it never holds the window,
+/// and what survives a repository switch.
+#[cfg(test)]
+mod glance_tests {
+    use super::*;
+    use core_domain::{GlanceHead, RepositoryGlance, RepositoryGlancer};
+    use std::sync::Mutex;
+    use test_support::FakeGitRepository;
+
+    const OPEN: &str = r"D:\open";
+    const CLOSED_ONE: &str = r"D:\closed\one";
+    const CLOSED_TWO: &str = r"D:\closed\two";
+
+    /// Answers every repository with a branch named for it, after `delay`, and notes each ask.
+    struct FakeGlancer {
+        delay: std::time::Duration,
+        asked: Mutex<Vec<String>>,
+    }
+
+    impl FakeGlancer {
+        fn new(delay_ms: u64) -> Arc<Self> {
+            Arc::new(Self { delay: std::time::Duration::from_millis(delay_ms), asked: Mutex::new(Vec::new()) })
+        }
+
+        fn asked(&self) -> Vec<String> {
+            self.asked.lock().expect("unpoisoned").clone()
+        }
+
+        /// What was asked once there are `count` asks (the read is a thread).
+        fn asked_after(&self, count: usize) -> Vec<String> {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let asked = self.asked();
+                if asked.len() >= count || std::time::Instant::now() > deadline {
+                    return asked;
+                }
+                std::thread::yield_now();
+            }
+        }
+    }
+
+    impl RepositoryGlancer for FakeGlancer {
+        fn glance(&self, repository: &str) -> Option<RepositoryGlance> {
+            std::thread::sleep(self.delay);
+            self.asked.lock().expect("unpoisoned").push(repository.to_string());
+            Some(RepositoryGlance { head: GlanceHead::Branch(format!("on-{repository}")), linked: Vec::new() })
+        }
+    }
+
+    fn listing(glancer: &Arc<FakeGlancer>) -> GitApp {
+        let mut settings = AppSettings::default();
+        for path in [OPEN, CLOSED_ONE, CLOSED_TWO] {
+            settings.remember_recent(path);
+        }
+        let mut app = tests::app_opened_with(OPEN, settings);
+        app.glancer = Arc::clone(glancer) as crate::GlanceKeeper;
+        app
+    }
+
+    fn sorted(mut paths: Vec<String>) -> Vec<String> {
+        paths.sort();
+        paths
+    }
+
+    #[test]
+    fn the_sidebar_read_runs_at_start_and_after_the_worktrees_load() {
+        let glancer = FakeGlancer::new(0);
+        let mut app = listing(&glancer);
+        let wanted = vec![CLOSED_ONE.to_string(), CLOSED_TWO.to_string()];
+
+        // At the start: the first task of both run functions sends this message.
+        let _ = app.update(Message::GlanceSidebar);
+        assert_eq!(sorted(glancer.asked_after(2)), wanted, "every listed repository but the open one");
+
+        // After the worktrees load.
+        let key = app.active_key();
+        let _ = app.update(Message::WorktreesLoaded(key, Ok(Vec::new())));
+        assert_eq!(sorted(glancer.asked_after(4)).len(), 4);
+        assert!(!glancer.asked().iter().any(|asked| asked == OPEN));
+    }
+
+    #[test]
+    fn a_glance_never_blocks_the_window() {
+        let glancer = FakeGlancer::new(200);
+        let mut app = listing(&glancer);
+        let started = std::time::Instant::now();
+        let _ = app.update(Message::GlanceSidebar);
+        assert!(started.elapsed() < std::time::Duration::from_millis(150), "update waited {:?}", started.elapsed());
+        assert!(glancer.asked().is_empty(), "the read is still going on its own thread");
+    }
+
+    #[test]
+    fn an_answer_replaces_the_one_before_and_none_is_kept() {
+        let glancer = FakeGlancer::new(0);
+        let mut app = listing(&glancer);
+        let key = core_domain::repository_key(CLOSED_ONE);
+        let first = RepositoryGlance { head: GlanceHead::Detached, linked: Vec::new() };
+        let _ = app.update(Message::SidebarGlanced(vec![(key.clone(), Some(first.clone()))]));
+        assert_eq!(app.glance_of(CLOSED_ONE), Some(&first));
+
+        let _ = app.update(Message::SidebarGlanced(vec![(key.clone(), None)]));
+        assert_eq!(app.glance_of(CLOSED_ONE), None);
+        assert_eq!(app.glances.iter().filter(|(kept, _)| *kept == key).count(), 1);
+    }
+
+    #[test]
+    fn glances_survive_a_repository_switch() {
+        let glancer = FakeGlancer::new(0);
+        let mut app = listing(&glancer);
+        let key = core_domain::repository_key(CLOSED_ONE);
+        let answer = RepositoryGlance { head: GlanceHead::Branch("main".into()), linked: Vec::new() };
+        let _ = app.update(Message::SidebarGlanced(vec![(key, Some(answer.clone()))]));
+
+        let repo: crate::jobs::SharedRepository = Arc::new(FakeGitRepository::ok());
+        let events = crate::jobs::load_repository(repo.as_ref());
+        let _ = app.update(Message::RepositoryOpened(
+            CLOSED_TWO.to_string(),
+            Ok(crate::opening::OpenedWorkspace { repo, events }),
+        ));
+
+        assert_eq!(app.repository_root().as_deref(), Some(CLOSED_TWO));
+        assert_eq!(app.glance_of(CLOSED_ONE), Some(&answer));
+        assert!(Arc::ptr_eq(&(Arc::clone(&glancer) as crate::GlanceKeeper), &app.glancer));
+        // And the switch asked again, for every repository but the one now open.
+        let asked = glancer.asked_after(1);
+        assert!(!asked.is_empty() && !asked.iter().any(|path| path == CLOSED_TWO), "{asked:?}");
     }
 }

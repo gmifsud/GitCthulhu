@@ -9,6 +9,15 @@ use iced::Color;
 use crate::session::{same_path, WorktreeSession};
 use crate::worktree_ink::WorktreeInks;
 
+/// Used until the composition root hands over the real glancer, and in tests: nothing is readable.
+pub(crate) struct NoGlancer;
+
+impl core_domain::RepositoryGlancer for NoGlancer {
+    fn glance(&self, _repository: &str) -> Option<core_domain::RepositoryGlance> {
+        None
+    }
+}
+
 /// What a worktree on a detached HEAD reads as.
 pub(crate) const DETACHED: &str = "(detached)";
 

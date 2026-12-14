@@ -396,6 +396,44 @@ impl SidebarSettings {
     }
 }
 
+/// Where a repository's, or one of its worktrees', `HEAD` points, as far as a file read can tell.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum GlanceHead {
+    Branch(String),
+    Detached,
+    #[default]
+    Unknown,
+}
+
+/// A linked worktree as its repository's `.git` folder records it. `path` is text only: nothing
+/// has looked at the folder it names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeGlance {
+    pub path: String,
+    pub head: GlanceHead,
+}
+
+/// What can be read of a repository without opening it: the branch it has checked out and the
+/// worktrees linked to it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RepositoryGlance {
+    pub head: GlanceHead,
+    pub linked: Vec<WorktreeGlance>,
+}
+
+impl RepositoryGlance {
+    /// The main worktree and the linked ones.
+    pub fn worktrees(&self) -> usize {
+        1 + self.linked.len()
+    }
+}
+
+/// Port: what can be read of a repository without opening it. `None` when the folder, or a
+/// `.git` that is a real folder inside it, is not there.
+pub trait RepositoryGlancer: Send + Sync {
+    fn glance(&self, repository: &str) -> Option<RepositoryGlance>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

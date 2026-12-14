@@ -1000,6 +1000,26 @@ pub(crate) fn worktrees_in_background(
     )
 }
 
+/// What `glancer` reads of each of `repositories`, in order, as one answer keyed by
+/// `repository_key`. Blocking file reads, so on a thread of their own.
+pub(crate) fn glance_in_background(
+    glancer: crate::GlanceKeeper,
+    repositories: Vec<String>,
+) -> impl Future<Output = Vec<(String, Option<core_domain::RepositoryGlance>)>> {
+    in_background(
+        move || {
+            repositories
+                .into_iter()
+                .map(|path| {
+                    let glance = glancer.glance(&path);
+                    (core_domain::repository_key(&path), glance)
+                })
+                .collect()
+        },
+        Vec::new,
+    )
+}
+
 /// `git worktree add`. With `create_branch`, `branch` is made at `start_point` or HEAD.
 pub(crate) fn add_worktree_in_background(
     repo: SharedRepository,

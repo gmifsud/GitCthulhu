@@ -1,0 +1,177 @@
+//! The file-only read of a repository that is not open: its branch and its linked worktrees.
+
+use super::*;
+use crate::glance::{glance_in, GlanceDisk};
+use core_domain::{same_repository_path, GlanceHead, RepositoryGlancer};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+fn glance(path: &Path) -> Option<core_domain::RepositoryGlance> {
+    repository_glancer().glance(path.to_str().expect("utf-8 temp path"))
+}
+
+#[test]
+fn a_plain_repository_has_its_branch_and_one_worktree() {
+    let fixture = TestRepo::with_feature_branch();
+    let found = glance(fixture.workdir()).expect("a repository");
+    assert_eq!(found.head, GlanceHead::Branch(fixture.head_branch()));
+    assert_eq!(found.worktrees(), 1);
+    assert!(found.linked.is_empty());
+}
+
+#[test]
+fn linked_worktrees_are_listed_with_their_branches() {
+    let fixture = TestRepo::with_feature_branch();
+    let adapter = fixture.adapter();
+    let parent = tempfile::tempdir().expect("temp dir");
+    let first = linked_path(&parent, "first");
+    let second = linked_path(&parent, "second");
+    adapter.add_worktree(&first, "feature", false, None).expect("add on an existing branch");
+    adapter.add_worktree(&second, "topic", true, None).expect("add on a new branch");
+
+    let found = glance(fixture.workdir()).expect("a repository");
+    assert_eq!(found.worktrees(), 3);
+    for (path, branch) in [(&first, "feature"), (&second, "topic")] {
+        let one = found.linked.iter().find(|linked| same_repository_path(&linked.path, path));
+        let one = one.unwrap_or_else(|| panic!("{path} is listed in {:?}", found.linked));
+        assert_eq!(one.head, GlanceHead::Branch(branch.to_string()));
+    }
+}
+
+#[test]
+fn a_detached_head_reads_as_detached() {
+    let fixture = TestRepo::with_feature_branch();
+    git_in(fixture.workdir(), &["checkout", "-q", "--detach"]);
+    let found = glance(fixture.workdir()).expect("a repository");
+    assert_eq!(found.head, GlanceHead::Detached);
+}
+
+#[test]
+fn a_missing_folder_and_a_git_file_read_as_none() {
+    let parent = tempfile::tempdir().expect("temp dir");
+    assert_eq!(glance(&parent.path().join("nothing-here")), None);
+
+    let fixture = TestRepo::with_feature_branch();
+    let linked = linked_path(&parent, "linked");
+    fixture.adapter().add_worktree(&linked, "feature", false, None).expect("add worktree");
+    assert!(Path::new(&linked).join(".git").is_file(), "a linked worktree's .git is a file");
+    assert_eq!(glance(Path::new(&linked)), None);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_git_folder_that_is_a_link_is_not_followed() {
+    let fixture = TestRepo::with_feature_branch();
+    let outside = tempfile::tempdir().expect("temp dir");
+    links::junction(&outside.path().join(".git"), &fixture.workdir().join(".git"));
+    assert!(glance(fixture.workdir()).is_some(), "the real repository reads");
+    assert_eq!(glance(outside.path()), None);
+}
+
+/// A disk that is only a list of what is on it, and a note of every question asked.
+#[derive(Default)]
+struct RecordingDisk {
+    dirs: Vec<PathBuf>,
+    files: HashMap<PathBuf, Vec<u8>>,
+    /// A file this large is claimed to exist, whatever was asked for.
+    huge: Vec<PathBuf>,
+    entries: usize,
+    asked: RefCell<Vec<PathBuf>>,
+    caps: RefCell<Vec<usize>>,
+    most: RefCell<Vec<usize>>,
+    reads: RefCell<usize>,
+}
+
+impl GlanceDisk for RecordingDisk {
+    fn is_real_dir(&self, path: &Path) -> bool {
+        self.asked.borrow_mut().push(path.to_path_buf());
+        self.dirs.iter().any(|dir| dir == path)
+    }
+
+    fn read_capped(&self, path: &Path, cap: usize) -> Option<Vec<u8>> {
+        self.asked.borrow_mut().push(path.to_path_buf());
+        self.caps.borrow_mut().push(cap);
+        *self.reads.borrow_mut() += 1;
+        if self.huge.iter().any(|one| one == path) {
+            // A file of 50 MB: only as much as was asked for is ever given.
+            return Some(vec![b'x'; cap.min(50 * 1024 * 1024)]);
+        }
+        self.files.get(path).map(|bytes| bytes[..bytes.len().min(cap)].to_vec())
+    }
+
+    fn subdirs(&self, path: &Path, most: usize) -> Vec<PathBuf> {
+        self.asked.borrow_mut().push(path.to_path_buf());
+        self.most.borrow_mut().push(most);
+        (0..self.entries.min(most)).map(|number| path.join(format!("entry{number}"))).collect()
+    }
+}
+
+#[test]
+fn a_hostile_git_folder_is_read_within_bounds() {
+    let repository = PathBuf::from("R");
+    let git = repository.join(".git");
+    let worktrees = git.join("worktrees");
+    let mut disk = RecordingDisk { dirs: vec![git.clone()], entries: 5_000, ..RecordingDisk::default() };
+
+    // A HEAD of 50 MB is unknown, and no more than 4,096 bytes of it were asked for.
+    disk.huge.push(git.join("HEAD"));
+    let found = glance_in(&repository, &disk).expect("a repository");
+    assert_eq!(found.head, GlanceHead::Unknown);
+    assert!(disk.caps.borrow().iter().all(|cap| *cap <= 4_096), "{:?}", disk.caps.borrow().iter().max());
+
+    // At most 1,000 of the 5,000 entries are asked for, and read.
+    assert!(disk.most.borrow().iter().all(|most| *most <= 1_000), "{:?}", disk.most);
+    assert!(*disk.reads.borrow() <= 1 + 2 * 1_000, "{} reads", disk.reads.borrow());
+
+    // Bytes that are not text are unknown too.
+    disk.huge.clear();
+    disk.files.insert(git.join("HEAD"), vec![0xff, 0xfe, 0x00, 0x80]);
+    assert_eq!(glance_in(&repository, &disk).expect("a repository").head, GlanceHead::Unknown);
+
+    // A worktree whose gitdir names a share is listed with that text, and nothing looks at it.
+    let mut disk = RecordingDisk { dirs: vec![git.clone()], entries: 1, ..RecordingDisk::default() };
+    disk.files.insert(git.join("HEAD"), b"ref: refs/heads/main\n".to_vec());
+    disk.files.insert(worktrees.join("entry0").join("gitdir"), b"\\\\server\\share\\x\\.git\n".to_vec());
+    disk.files.insert(worktrees.join("entry0").join("HEAD"), b"ref: refs/heads/feature/one\n".to_vec());
+    let found = glance_in(&repository, &disk).expect("a repository");
+    assert_eq!(found.head, GlanceHead::Branch("main".to_string()));
+    assert_eq!(found.linked.len(), 1);
+    assert_eq!(found.linked[0].path, "\\\\server\\share\\x");
+    assert_eq!(found.linked[0].head, GlanceHead::Branch("feature/one".to_string()));
+
+    // Every path any of this asked about is inside the repository's own .git folder.
+    assert!(!disk.asked.borrow().is_empty());
+    assert!(disk.asked.borrow().iter().all(|path| path.starts_with(&git)), "{:?}", disk.asked);
+}
+
+#[test]
+fn a_head_is_read_as_git_writes_it() {
+    let git = PathBuf::from("R").join(".git");
+    let read = |text: &[u8]| {
+        let mut disk = RecordingDisk { dirs: vec![git.clone()], ..RecordingDisk::default() };
+        disk.files.insert(git.join("HEAD"), text.to_vec());
+        glance_in(Path::new("R"), &disk).expect("a repository").head
+    };
+    let forty = "a".repeat(40);
+    let sixty_four = "0123456789abcdef".repeat(4);
+    assert_eq!(read(b"ref: refs/heads/a/b\r\n"), GlanceHead::Branch("a/b".to_string()));
+    assert_eq!(read(format!("{forty}\n").as_bytes()), GlanceHead::Detached);
+    assert_eq!(read(format!("{sixty_four}\n").as_bytes()), GlanceHead::Detached);
+    assert_eq!(read(format!("{}\n", "a".repeat(39)).as_bytes()), GlanceHead::Unknown);
+    assert_eq!(read(b"ref: refs/remotes/origin/main\n"), GlanceHead::Unknown);
+    assert_eq!(read(b"ref: refs/heads/\n"), GlanceHead::Unknown);
+    assert_eq!(read(b""), GlanceHead::Unknown);
+}
+
+#[test]
+fn a_worktree_entry_with_no_readable_gitdir_is_skipped() {
+    let git = PathBuf::from("R").join(".git");
+    let mut disk = RecordingDisk { dirs: vec![git.clone()], entries: 3, ..RecordingDisk::default() };
+    disk.files.insert(git.join("HEAD"), b"ref: refs/heads/main\n".to_vec());
+    // entry0 has no gitdir; entry1's is empty; entry2's is not text.
+    disk.files.insert(git.join("worktrees").join("entry1").join("gitdir"), b"  \n".to_vec());
+    disk.files.insert(git.join("worktrees").join("entry2").join("gitdir"), vec![0xff, 0xfe]);
+    let found = glance_in(Path::new("R"), &disk).expect("a repository");
+    assert!(found.linked.is_empty(), "{:?}", found.linked);
+}

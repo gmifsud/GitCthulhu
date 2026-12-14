@@ -1,0 +1,138 @@
+//! A repository's branch and linked worktrees, read from files alone.
+//!
+//! The repositories listed in the sidebar may be other people's clones, so nothing here is steered
+//! by what their files say: no git process is started, only the listed repository's own `.git`
+//! folder is read, a `gitdir:` pointer is never followed, and the folder a worktree's `gitdir`
+//! file names is taken as text and never statted, opened or canonicalised (it may be a network
+//! share). Every read is capped, and so is the number of worktrees looked at.
+//!
+//! The count of worktrees may include one whose folder has gone, which `git worktree list` would
+//! leave out: nothing looks at the folder, so nothing can tell. That is accepted.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use core_domain::{GlanceHead, RepositoryGlance, RepositoryGlancer, WorktreeGlance};
+
+/// The most of a `HEAD` or `gitdir` file that is read. A real one is a line; a file that fills
+/// this is not one, and is not looked at further.
+const FILE_CAP: usize = 4_096;
+/// The most entries of `.git/worktrees` that are read.
+const MOST_WORKTREES: usize = 1_000;
+
+/// The one way the disk is touched, so that tests can see every question asked of it.
+pub(crate) trait GlanceDisk {
+    /// A folder, not a link, a junction or any other reparse point.
+    fn is_real_dir(&self, path: &Path) -> bool;
+    /// The first `cap` bytes of a plain file (not a link), or `None` when there is none.
+    fn read_capped(&self, path: &Path, cap: usize) -> Option<Vec<u8>>;
+    /// Real folders directly under `path`, at most `most` of them, in name order.
+    fn subdirs(&self, path: &Path, most: usize) -> Vec<PathBuf>;
+}
+
+/// The real disk.
+struct RealDisk;
+
+/// Whether `meta` is a link of any kind, or on Windows any reparse point (a junction, a mount
+/// point, a cloud placeholder): the standard library calls the first two links and not the rest.
+fn is_link_of_any_kind(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        meta.file_type().is_symlink() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+impl GlanceDisk for RealDisk {
+    fn is_real_dir(&self, path: &Path) -> bool {
+        path.symlink_metadata().is_ok_and(|meta| meta.is_dir() && !is_link_of_any_kind(&meta))
+    }
+
+    fn read_capped(&self, path: &Path, cap: usize) -> Option<Vec<u8>> {
+        let meta = path.symlink_metadata().ok()?;
+        if !meta.is_file() || is_link_of_any_kind(&meta) {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        std::fs::File::open(path).ok()?.take(cap as u64).read_to_end(&mut bytes).ok()?;
+        Some(bytes)
+    }
+
+    fn subdirs(&self, path: &Path, most: usize) -> Vec<PathBuf> {
+        let Ok(entries) = std::fs::read_dir(path) else {
+            return Vec::new();
+        };
+        // The entries looked at are capped, not only those kept, so a folder of a million files
+        // costs no more than one of a thousand.
+        let mut found: Vec<PathBuf> =
+            entries.take(most).filter_map(Result::ok).map(|entry| entry.path()).filter(|one| self.is_real_dir(one)).collect();
+        found.sort();
+        found
+    }
+}
+
+/// The port, on the real disk.
+pub(crate) struct FileGlancer;
+
+impl RepositoryGlancer for FileGlancer {
+    fn glance(&self, repository: &str) -> Option<RepositoryGlance> {
+        glance_in(Path::new(repository), &RealDisk)
+    }
+}
+
+/// What `disk` holds of the repository at `repository`; `None` unless `.git` in it is a real
+/// folder (so not a worktree's own folder, whose `.git` is a file, and not a link).
+pub(crate) fn glance_in(repository: &Path, disk: &dyn GlanceDisk) -> Option<RepositoryGlance> {
+    let git = repository.join(".git");
+    if !disk.is_real_dir(&git) {
+        return None;
+    }
+    let head = read_head(disk, &git.join("HEAD"));
+    let mut linked = Vec::new();
+    for entry in disk.subdirs(&git.join("worktrees"), MOST_WORKTREES).into_iter().take(MOST_WORKTREES) {
+        let Some(path) = read_text(disk, &entry.join("gitdir")).and_then(|text| worktree_folder(&text)) else {
+            continue;
+        };
+        linked.push(WorktreeGlance { path, head: read_head(disk, &entry.join("HEAD")) });
+    }
+    Some(RepositoryGlance { head, linked })
+}
+
+/// The file at `path` as text, capped; `None` when it is missing, as long as the cap (so not a
+/// line) or not UTF-8.
+fn read_text(disk: &dyn GlanceDisk, path: &Path) -> Option<String> {
+    let bytes = disk.read_capped(path, FILE_CAP)?;
+    if bytes.len() >= FILE_CAP {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+fn read_head(disk: &dyn GlanceDisk, path: &Path) -> GlanceHead {
+    read_text(disk, path).map_or(GlanceHead::Unknown, |text| parse_head(&text))
+}
+
+/// `ref: refs/heads/NAME` is a branch; a bare object name of 40 or 64 hex digits is detached.
+fn parse_head(text: &str) -> GlanceHead {
+    let text = text.trim();
+    if let Some(name) = text.strip_prefix("ref:").map(str::trim).and_then(|target| target.strip_prefix("refs/heads/")) {
+        return if name.is_empty() { GlanceHead::Unknown } else { GlanceHead::Branch(name.to_string()) };
+    }
+    if matches!(text.len(), 40 | 64) && text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return GlanceHead::Detached;
+    }
+    GlanceHead::Unknown
+}
+
+/// The worktree's folder from the text of its `gitdir` file: trimmed, less one trailing `/.git`
+/// or `\.git`. Text only; `None` when nothing is left.
+fn worktree_folder(text: &str) -> Option<String> {
+    let text = text.trim();
+    let folder = text.strip_suffix("/.git").or_else(|| text.strip_suffix("\\.git")).unwrap_or(text);
+    (!folder.is_empty()).then(|| folder.to_string())
+}
