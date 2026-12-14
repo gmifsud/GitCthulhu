@@ -14,7 +14,9 @@
 
 ## Before Task 1
 
-On 2026-12-15 another session had uncommitted work (the draggable sidebar column) in `gui_app/src/app.rs`, `gui_app/src/sidebar.rs`, `gui_app/src/view/repositories.rs`, `gui_app/src/view/mod.rs`, `core_domain/src/model.rs` and `config_adapter/src/lib.rs`. **Do not start until `git status --short` shows those files clean:** a commit by path would take the other session's half-done work with it. If they are still changed, say so and stop.
+Other sessions work in this folder (the draggable sidebar column was committed to these same files on 2026-12-15, while this plan was written). **Start each task only when `git status --short` shows the files it touches clean:** a commit by path would take another session's half-done work with it. If one is changed and not by you, say so and stop.
+
+This file was stripped of its generics in the working folder within minutes of its first commit. Read it with `git show HEAD:docs/superpowers/plans/2026-12-15-workspaces.md`, not from disk.
 
 ## Global Constraints
 
@@ -123,7 +125,7 @@ Field order matters for TOML: in every struct the plain values come before the l
 
 - [ ] **Step 2: Run** `cargo test --offline -p core_domain working_set`. Expected: FAIL to compile.
 - [ ] **Step 3: Implement** the interfaces. A new identifier is one more than the highest in use.
-- [ ] **Step 4: Run** `cargo test --offline -p core_domain`. Expected: PASS. `gui_app` will not compile yet, because `fingerprint` destructures `SidebarSettings`: name the fields there as `sets: _, picked: _` with the comment "Task 3 hashes these", and run `cargo check --offline --workspace`.
+- [ ] **Step 4: Run** `cargo test --offline -p core_domain`. Expected: PASS. `gui_app` will not compile yet, because `fingerprint` destructures `SidebarSettings`: name the fields there as `sets: _, picked: _` with the comment "Task 3 hashes these", and run `cargo check --offline --workspace --all-targets` (tests that spell out a whole `SidebarSettings` need the new fields or `..Default::default()`).
 - [ ] **Step 5: Commit** `feat(domain): working sets: named sets of repositories and worktrees`.
 
 ---
@@ -227,12 +229,13 @@ Behaviour the tests pin:
   - `a_removed_worktree_stays_as_a_missing_row`: the worktree list arrives without it: `missing`; a click and a pick open nothing; `RemoveFromSet` takes it out.
   - `what_was_last_in_front_is_kept`: selecting another tab that is a row changes `last`; going to a pin outside the set does not, and keeps the set picked with no row `current`; during a tab restore nothing is recorded.
   - `a_draft_survives_a_switch_there_and_back`: a commit subject typed on `FIRST`, pick the set (opens `ELSEWHERE`), then a set that holds `FIRST`: the subject is there.
+  - `the_picked_set_is_shown_at_start_and_opens_nothing`: a window opened on `FIRST` from settings with a picked set that does not hold it: the set's rows, none `current`, `opening` false.
   - `a_drag_in_a_set_moves_only_that_set`: `ListId::Set(id)`: the set's order changes and is saved once; `recent_repositories` and the other set do not. Sorted or filtered, no drag starts, as for the repositories.
   - In `view/repositories.rs`: `a_sets_filter_matches_name_branch_and_folder`; `the_repositories_filter_is_unchanged`.
 
 - [ ] **Step 2: Run** `cargo test --offline -p gui_app --lib`. Expected: FAIL to compile.
 - [ ] **Step 3: Implement the handlers** (`drop_list`, `can_drag` and `move_listed` gain the `Set` case, with the repositories' sort and filter rules).
-- [ ] **Step 4: Draw it** in `view/repositories.rs`. With a set picked: the header's title is the name in capitals, cut with an ellipsis to the room it has, and its count the set's rows; the filter's hint is "Filter {name}"; an empty set shows the note; a row uses `ListId::Set(id)` and `ListClick::OpenSetRow`; its `×` sends `RemoveFromSet` and is there on the outlined row too; a missing row is drawn as a missing pin is in `view/sidebar_worktrees.rs`; the rail's badges send `SetRowClicked`. The header's `+` stays as it is until Task 7.
+- [ ] **Step 4: Draw it** in `view/repositories.rs`. With a set picked: the header's title is the name in capitals, cut with an ellipsis to the room it has, and its count the set's rows; the filter's hint is "Filter {name}"; an empty set shows the note; a row uses `ListId::Set(id)` and `ListClick::OpenSetRow`; its `×` sends `RemoveFromSet` and is there on the outlined row too; a missing row is drawn as a missing pin is in `view/sidebar_worktrees.rs`; the rail's badges send `SetRowClicked`. The header's `+` stays as it is until Task 7, and a set's rows have no right-click menu until then (the repository menu's Forget must not be offered on them).
 - [ ] **Step 5: Run** `cargo test --offline --workspace`. Expected: PASS.
 - [ ] **Step 6: Render** (memory note `offscreen-render-check`) at 1282×832 with a set of three in the probe's settings: at rest, hover on the outlined and another row, a drag mid-way and dropped, a missing row, an empty set, the rail and its flyout. Look at every shot.
 - [ ] **Step 7: Commit** `feat(gui): a picked workspace shows its own rows in the sidebar`.

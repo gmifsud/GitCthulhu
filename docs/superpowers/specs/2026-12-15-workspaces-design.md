@@ -173,7 +173,7 @@ A row stands for one of two things:
 - **A worktree that is gone** is drawn muted with "missing" in place of its branch, as a pin is, and stays until he
   takes it out. A click on it does nothing. One limit, the same as for pins: for a repository that is not open,
   only what its `.git` folder says is known, so a worktree whose folder was deleted by hand still looks present. A
-  click then opens the repository with its own folder in front, and the row turns missing.
+  click then opens the repository as it was left, and the row turns missing.
 - The filter matches the name shown, the branch and the folder.
 
 ### Adding to a workspace
