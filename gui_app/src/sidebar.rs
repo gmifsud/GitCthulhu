@@ -24,11 +24,9 @@ impl core_domain::RepositoryGlancer for NoGlancer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ListId {
     Repositories,
-    /// The pinned worktrees (Task 7 draws them).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// The pinned worktrees.
     Pinned,
     /// The open repository's worktrees: sidebar rows, tabs and Explorer rows alike.
-    #[cfg_attr(not(test), allow(dead_code))]
     Worktrees,
 }
 
@@ -37,8 +35,7 @@ pub(crate) enum ListId {
 pub(crate) enum ListClick {
     /// A repository row.
     OpenRepository,
-    /// A sidebar worktree row (Task 8 gives it its own message).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// A sidebar worktree row (`Message::SidebarWorktreeClicked`).
     OpenWorktree { repository: String },
     /// A tab.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -52,15 +49,10 @@ pub(crate) enum ListClick {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SidebarFold {
     Repositories,
-    #[cfg_attr(not(test), allow(dead_code))]
     Worktrees,
-    #[cfg_attr(not(test), allow(dead_code))]
     Pinned,
-    #[cfg_attr(not(test), allow(dead_code))]
     Open,
-    #[cfg_attr(not(test), allow(dead_code))]
     Other,
-    #[cfg_attr(not(test), allow(dead_code))]
     Hidden,
 }
 
@@ -165,14 +157,12 @@ pub(crate) struct SidebarModel {
 }
 
 impl SidebarModel {
-    /// Shown, with a tab, not pinned. The sidebar's Open group draws it (Task 7).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Shown, with a tab, not pinned. The sidebar's Open group draws it.
     pub(crate) fn open(&self) -> impl Iterator<Item = &WorktreeRow> {
         self.shown.iter().filter(|row| row.has_tab && !row.pinned)
     }
 
-    /// Shown, without a tab, not pinned. The sidebar's Other group draws it (Task 7).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Shown, without a tab, not pinned. The sidebar's Other group draws it.
     pub(crate) fn other(&self) -> impl Iterator<Item = &WorktreeRow> {
         self.shown.iter().filter(|row| !row.has_tab && !row.pinned)
     }
@@ -388,24 +378,7 @@ pub(crate) fn build(source: &ModelSource) -> SidebarModel {
         .map(|pin| {
             let own = source.repository.is_some_and(|repository| same_repository_path(&pin.repository, repository));
             if !own {
-                // Another repository: what it looks like waits for a read of that repository.
-                return WorktreeRow {
-                    path: pin.path.clone(),
-                    name: folder_name(&pin.path).to_string(),
-                    branch: String::new(),
-                    colour: None,
-                    repository: pin.repository.clone(),
-                    badge: badge_letters(folder_name(&pin.repository)),
-                    is_default: false,
-                    locked: false,
-                    has_tab: false,
-                    in_front: false,
-                    pinned: true,
-                    foreign: true,
-                    missing: false,
-                    ahead: 0,
-                    behind: 0,
-                };
+                return foreign_pin(source, pin);
             }
             match source.catalogue.iter().find(|entry| same_path(&entry.path, &pin.path)) {
                 Some(entry) => WorktreeRow { repository: pin.repository.clone(), ..listed(entry, true) },
@@ -445,6 +418,58 @@ pub(crate) fn build(source: &ModelSource) -> SidebarModel {
 
     let repositories = repository_rows(source);
     SidebarModel { repositories, pinned, shown, hidden, tabs, inks }
+}
+
+/// What was read of the repository at `repository`, if a read has found anything.
+pub(crate) fn glance_in<'a>(
+    glances: &'a [(String, Option<RepositoryGlance>)],
+    repository: &str,
+) -> Option<&'a RepositoryGlance> {
+    let key = repository_key(repository);
+    glances.iter().find(|(kept, _)| *kept == key).and_then(|(_, glance)| glance.as_ref())
+}
+
+fn head_text(head: &GlanceHead) -> String {
+    match head {
+        GlanceHead::Branch(name) => name.clone(),
+        GlanceHead::Detached => DETACHED.to_string(),
+        GlanceHead::Unknown => String::new(),
+    }
+}
+
+/// A pin of a repository that is not open, as far as a read of its `.git` folder tells: nothing
+/// is known before a read, the folder is missing when a read lists neither it nor a linked
+/// worktree there, and the branch comes from that read.
+fn foreign_pin(source: &ModelSource, pin: &core_domain::PinnedWorktree) -> WorktreeRow {
+    let mut row = WorktreeRow {
+        path: pin.path.clone(),
+        name: folder_name(&pin.path).to_string(),
+        branch: String::new(),
+        colour: None,
+        repository: pin.repository.clone(),
+        badge: badge_letters(folder_name(&pin.repository)),
+        is_default: false,
+        locked: false,
+        has_tab: false,
+        in_front: false,
+        pinned: true,
+        foreign: true,
+        missing: false,
+        ahead: 0,
+        behind: 0,
+    };
+    let Some(glance) = glance_in(source.glances, &pin.repository) else {
+        return row;
+    };
+    if same_repository_path(&pin.repository, &pin.path) {
+        row.branch = head_text(&glance.head);
+        row.is_default = true;
+    } else if let Some(entry) = glance.linked.iter().find(|entry| same_repository_path(&entry.path, &pin.path)) {
+        row.branch = head_text(&entry.head);
+    } else {
+        row.missing = true;
+    }
+    row
 }
 
 /// The Repositories list as rows: the saved order, or by name ignoring case. The open repository
@@ -1288,5 +1313,274 @@ mod tests {
         assert!(landing_side(&order, &drag("a", Some("c")), "b").is_none(), "only the row under the pointer");
         assert!(landing_side(&order, &drag("a", Some("a")), "a").is_none(), "not on its own row");
         assert!(landing_side(&order, &drag("a", None), "c").is_none());
+    }
+
+    // ---- The Worktrees section ----
+
+    use crate::app::tests::{open_failure, opened, populated_repo};
+    use core_domain::{GlanceHead, WorktreeGlance};
+
+    const ELSEWHERE: &str = r"D:\elsewhere";
+    const ELSEWHERE_WT: &str = r"D:\elsewhere\wt";
+
+    fn pin_toggled(app: &mut GitApp, repository: &str, path: &str) {
+        let _ = app.update(Message::WorktreePinToggled { repository: repository.to_string(), path: path.to_string() });
+    }
+
+    fn hidden_toggled(app: &mut GitApp, path: &str) {
+        let _ = app.update(Message::WorktreeHiddenToggled { path: path.to_string() });
+    }
+
+    fn clicked(app: &mut GitApp, repository: &str, path: &str) {
+        let _ = app.update(Message::SidebarWorktreeClicked { repository: repository.to_string(), path: path.to_string() });
+    }
+
+    #[test]
+    fn pinning_moves_a_row_to_pinned_and_unpinning_puts_it_back() {
+        let mut app = catalogued_app();
+        let saved = counting_saves(&mut app);
+        app.rebuild_sidebar();
+        assert_eq!(row_paths(app.sidebar.other()), vec![THIRD]);
+
+        pin_toggled(&mut app, FIRST, THIRD);
+        assert_eq!(row_paths(app.sidebar.pinned.iter()), vec![THIRD]);
+        assert_eq!(row_paths(app.sidebar.other()), Vec::<&str>::new(), "a pin leaves Other");
+        assert!(row(&app, THIRD).pinned);
+        assert_eq!(saves(&saved, 1), 1);
+
+        pin_toggled(&mut app, FIRST, THIRD);
+        assert!(app.sidebar.pinned.is_empty());
+        assert_eq!(row_paths(app.sidebar.other()), vec![THIRD]);
+        assert_eq!(saves(&saved, 2), 2);
+
+        // A tab's row moves from Open to Pinned the same way.
+        pin_toggled(&mut app, FIRST, SECOND);
+        assert_eq!(row_paths(app.sidebar.open()), vec![FIRST]);
+        assert_eq!(row_paths(app.sidebar.pinned.iter()), vec![SECOND]);
+    }
+
+    #[test]
+    fn hiding_moves_a_row_to_hidden_and_closes_no_tab() {
+        let mut app = catalogued_app();
+        let saved = counting_saves(&mut app);
+        app.rebuild_sidebar();
+        let tabs = paths(&app).len();
+
+        hidden_toggled(&mut app, SECOND);
+        assert_eq!(row_paths(app.sidebar.hidden.iter()), vec![SECOND]);
+        assert!(!app.sidebar.shown.iter().any(|row| row.path == SECOND));
+        assert_eq!(paths(&app).len(), tabs, "the tab stays open");
+        assert!(app.sidebar.hidden[0].has_tab);
+        assert_eq!(saves(&saved, 1), 1);
+
+        hidden_toggled(&mut app, THIRD);
+        assert_eq!(row_paths(app.sidebar.hidden.iter()), vec![SECOND, THIRD]);
+
+        hidden_toggled(&mut app, SECOND);
+        assert_eq!(row_paths(app.sidebar.hidden.iter()), vec![THIRD]);
+        assert_eq!(row_paths(app.sidebar.open()), vec![FIRST, SECOND]);
+        assert_eq!(saves(&saved, 3), 3);
+    }
+
+    #[test]
+    fn hiding_a_pinned_worktree_unpins_it() {
+        let mut app = catalogued_app();
+        pin_toggled(&mut app, FIRST, THIRD);
+        let saved = counting_saves(&mut app);
+
+        hidden_toggled(&mut app, THIRD);
+
+        assert!(app.sidebar.pinned.is_empty());
+        assert_eq!(row_paths(app.sidebar.hidden.iter()), vec![THIRD]);
+        assert!(!app.settings.sidebar.is_pinned(THIRD));
+        assert_eq!(saves(&saved, 1), 1);
+    }
+
+    #[test]
+    fn a_click_on_a_worktree_of_this_repository_opens_or_fronts_its_tab() {
+        let mut app = app_opened_from(FIRST);
+        push_session(&mut app, SECOND);
+        arrange(&mut app, &[THIRD, FIRST, SECOND]);
+        load_catalogue_list(&mut app, all_three());
+        assert_eq!(app.active, 0);
+
+        // A tab behind: it comes to the front and nothing else changes.
+        let catalogue = app.worktree_catalogue.clone();
+        clicked(&mut app, FIRST, SECOND);
+        assert_eq!(app.sessions[app.active].path, SECOND);
+        assert_eq!(paths(&app), vec![FIRST, SECOND]);
+        assert!(app.worktree_opening.is_none());
+        assert_eq!(app.worktree_catalogue, catalogue);
+
+        // No tab: one opens at its worktree's place, in front.
+        clicked(&mut app, FIRST, THIRD);
+        assert_eq!(app.worktree_opening.as_deref(), Some(THIRD));
+        land(&mut app, THIRD);
+        assert_eq!(paths(&app), vec![THIRD, FIRST, SECOND]);
+        assert_eq!(app.sessions[app.active].path, THIRD);
+        assert!(app.front_after_open.is_none());
+
+        // A row git does not list does nothing.
+        clicked(&mut app, FIRST, r"D:\gone");
+        assert!(app.worktree_opening.is_none());
+        assert_eq!(app.sessions.len(), 3);
+    }
+
+    /// `FIRST` open with its three worktrees and a tab on `SECOND` behind, as when another
+    /// repository's pin is about to be clicked.
+    fn first_open_with_a_pin_of_elsewhere() -> GitApp {
+        let mut app = app_opened_from(FIRST);
+        push_session(&mut app, SECOND);
+        load_catalogue_list(&mut app, all_three());
+        app.settings.recent_repositories = vec![FIRST.to_string(), ELSEWHERE.to_string()];
+        app.settings.sidebar.pin(ELSEWHERE, ELSEWHERE_WT);
+        app
+    }
+
+    fn elsewhere_list() -> Vec<core_domain::Worktree> {
+        vec![linked(ELSEWHERE, "trunk", true), linked(ELSEWHERE_WT, "topic", false)]
+    }
+
+    fn open_elsewhere(app: &mut GitApp) {
+        let _ = app.update(Message::RepositoryOpened(ELSEWHERE.to_string(), Ok(opened(Arc::new(populated_repo())))));
+    }
+
+    #[test]
+    fn a_click_on_a_pin_of_another_repository_opens_it_with_that_tab_in_front() {
+        // A repository never opened this run, whose remembered tabs lack the pin's.
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        app.settings.remember_tabs(ELSEWHERE, &[ELSEWHERE.to_string()], ELSEWHERE);
+
+        clicked(&mut app, ELSEWHERE, ELSEWHERE_WT);
+        assert!(app.opening);
+        assert_eq!(app.front_after_open, Some((ELSEWHERE.to_string(), ELSEWHERE_WT.to_string())));
+        open_elsewhere(&mut app);
+        assert!(app.is_current_repository(ELSEWHERE));
+        load_catalogue_list(&mut app, elsewhere_list());
+        assert_eq!(app.worktree_opening.as_deref(), Some(ELSEWHERE_WT), "added to the tabs to restore");
+        assert!(app.front_after_open.is_none(), "consumed");
+        land(&mut app, ELSEWHERE_WT);
+        assert_eq!(app.sessions[app.active].path, ELSEWHERE_WT);
+        assert_eq!(app.sessions.len(), 2);
+
+        // The same with no tabs remembered for it at all.
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        clicked(&mut app, ELSEWHERE, ELSEWHERE_WT);
+        open_elsewhere(&mut app);
+        load_catalogue_list(&mut app, elsewhere_list());
+        land(&mut app, ELSEWHERE_WT);
+        assert_eq!(app.sessions[app.active].path, ELSEWHERE_WT);
+
+        // A repository parked earlier comes back with the pin's tab in front.
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        open_elsewhere(&mut app);
+        load_catalogue_list(&mut app, elsewhere_list());
+        land(&mut app, ELSEWHERE_WT);
+        let _ = app.update(Message::SelectWorktreeTab(0));
+        app.settings.sidebar.pin(ELSEWHERE, ELSEWHERE_WT);
+        // Back to FIRST: its tabs are parked, with SECOND behind.
+        let _ = app.update(Message::RepositoryOpened(FIRST.to_string(), Ok(opened(Arc::new(populated_repo())))));
+        load_catalogue_list(&mut app, all_three());
+        assert!(app.is_current_repository(FIRST));
+        let front = app.sessions[app.active].path.clone();
+        app.settings.sidebar.pin(FIRST, SECOND);
+        app.settings.sidebar.pin(FIRST, THIRD);
+        assert_ne!(front, SECOND, "SECOND is behind");
+
+        // Park FIRST again (its catalogue is kept with it) and click its pin from ELSEWHERE.
+        open_elsewhere(&mut app);
+        assert!(app.is_current_repository(ELSEWHERE));
+        clicked(&mut app, FIRST, SECOND);
+        assert_eq!(app.front_after_open, Some((FIRST.to_string(), SECOND.to_string())));
+        let _ = app.update(Message::RepositoryOpened(FIRST.to_string(), Ok(opened(Arc::new(populated_repo())))));
+        assert!(app.front_after_open.is_none(), "consumed by the return");
+        assert_eq!(app.sessions[app.active].path, SECOND);
+
+        // A parked repository whose pin has no tab opens one.
+        open_elsewhere(&mut app);
+        clicked(&mut app, FIRST, THIRD);
+        let _ = app.update(Message::RepositoryOpened(FIRST.to_string(), Ok(opened(Arc::new(populated_repo())))));
+        assert!(app.front_after_open.is_none());
+        assert_eq!(app.worktree_opening.as_deref(), Some(THIRD));
+    }
+
+    #[test]
+    fn a_pin_of_another_repository_shows_its_branch_from_the_glance() {
+        let mut app = catalogued_app();
+        app.settings.sidebar.pin(ELSEWHERE, ELSEWHERE_WT);
+        app.settings.sidebar.pin(ELSEWHERE, ELSEWHERE);
+        app.settings.sidebar.pin(ELSEWHERE, r"D:\elsewhere\gone");
+        app.rebuild_sidebar();
+        let pin = |app: &GitApp, path: &str| app.sidebar.pinned.iter().find(|row| row.path == path).expect("pinned").clone();
+
+        // No glance at all: nothing is known, so nothing is missing.
+        for path in [ELSEWHERE_WT, ELSEWHERE, r"D:\elsewhere\gone"] {
+            let row = pin(&app, path);
+            assert!(row.foreign && !row.missing, "{path}");
+            assert_eq!(row.branch, "");
+        }
+
+        // A read that found nothing says the same.
+        glanced(&mut app, ELSEWHERE, None);
+        assert!(!pin(&app, ELSEWHERE_WT).missing);
+
+        // The glance arriving fills the rows in.
+        glanced(
+            &mut app,
+            ELSEWHERE,
+            Some(core_domain::RepositoryGlance {
+                head: GlanceHead::Branch("main".to_string()),
+                linked: vec![WorktreeGlance { path: ELSEWHERE_WT.to_string(), head: GlanceHead::Branch("topic".to_string()) }],
+            }),
+        );
+        let linked_row = pin(&app, ELSEWHERE_WT);
+        assert_eq!((linked_row.branch.as_str(), linked_row.is_default, linked_row.missing), ("topic", false, false));
+        assert_eq!(linked_row.colour, None);
+        assert!(linked_row.foreign && linked_row.pinned && !linked_row.has_tab && !linked_row.in_front);
+        assert_eq!((linked_row.ahead, linked_row.behind), (0, 0));
+        assert_eq!(linked_row.name, "wt");
+        let own = pin(&app, ELSEWHERE);
+        assert_eq!((own.branch.as_str(), own.is_default, own.missing), ("main", true, false));
+        let gone = pin(&app, r"D:\elsewhere\gone");
+        assert!(gone.missing, "the glance has neither");
+
+        // A detached head reads so, and an unknown one reads empty.
+        glanced(
+            &mut app,
+            ELSEWHERE,
+            Some(core_domain::RepositoryGlance {
+                head: GlanceHead::Detached,
+                linked: vec![WorktreeGlance { path: ELSEWHERE_WT.to_string(), head: GlanceHead::Unknown }],
+            }),
+        );
+        assert_eq!(pin(&app, ELSEWHERE).branch, DETACHED);
+        assert_eq!(pin(&app, ELSEWHERE_WT).branch, "");
+    }
+
+    #[test]
+    fn a_pin_that_cannot_be_opened_leaves_nothing_pending() {
+        // Another open is in flight: the click is ignored.
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        app.opening = true;
+        clicked(&mut app, ELSEWHERE, ELSEWHERE_WT);
+        assert!(app.front_after_open.is_none());
+        assert!(app.opening);
+
+        // The repository no longer has the worktree: it opens, no tab is forced.
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        clicked(&mut app, ELSEWHERE, ELSEWHERE_WT);
+        open_elsewhere(&mut app);
+        load_catalogue_list(&mut app, vec![linked(ELSEWHERE, "trunk", true)]);
+        assert!(app.worktree_opening.is_none(), "no tab was forced");
+        assert!(app.front_after_open.is_none());
+        assert_eq!(app.sessions.len(), 1);
+        assert!(app.sidebar.pinned[0].missing);
+
+        // The open fails: nothing is left to hit a later, unrelated open.
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        clicked(&mut app, ELSEWHERE, ELSEWHERE_WT);
+        let _ = app.update(Message::RepositoryOpened(ELSEWHERE.to_string(), Err(open_failure(ELSEWHERE, "no"))));
+        assert!(app.front_after_open.is_none());
+        assert!(!app.opening);
     }
 }

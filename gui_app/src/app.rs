@@ -149,6 +149,10 @@ pub(crate) struct GitApp {
     pub(crate) worktree_busy: bool,
     /// The path being opened into a tab; further opens are ignored until it lands.
     pub(crate) worktree_opening: Option<String>,
+    /// A click on a pin of another repository, while that repository opens: (repository,
+    /// worktree). Set by `SidebarWorktreeClicked`, consumed once when the repository's tabs are
+    /// put back (`begin_tab_restore`) or taken back (`take_back`), cleared when the open fails.
+    pub(crate) front_after_open: Option<(String, String)>,
     /// The folder this repository was opened from. Its open tabs are remembered under it,
     /// whichever tab is first now.
     workspace_path: Option<String>,
@@ -625,9 +629,15 @@ pub(crate) enum Message {
     RepositorySortToggled,
     /// Fold or unfold a part of the sidebar. Saved.
     SidebarFoldToggled(crate::sidebar::SidebarFold),
-    /// Switch the open repository's worktrees between the user's order and A–Z (Task 7).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Switch the open repository's worktrees between the user's order and A–Z.
     WorktreeSortToggled,
+    /// The star of a sidebar row: pin the worktree of `repository`, or unpin it.
+    WorktreePinToggled { repository: String, path: String },
+    /// The eye of a sidebar row of the open repository: hide the worktree, or show it again.
+    WorktreeHiddenToggled { path: String },
+    /// A click on a sidebar worktree row. Another repository's worktree opens that repository
+    /// first and puts the worktree's tab in front.
+    SidebarWorktreeClicked { repository: String, path: String },
     /// Settings: how the header draws the app name.
     HeaderMarkChosen(core_domain::HeaderMark),
     /// Open the Compare window: a file (else the selected or first changed file), and
@@ -1398,6 +1408,7 @@ impl GitApp {
             worktree_prompt: None,
             worktree_busy: false,
             worktree_opening: None,
+            front_after_open: None,
             workspace_path,
             tab_restore,
             held_since: None,
@@ -3570,6 +3581,9 @@ impl GitApp {
                 let settings_unsaved = self.settings_unsaved;
                 let agent_models = std::mem::take(&mut self.agent_models);
                 let agent_models_loading = self.agent_models_loading;
+                // A pin clicked for this very repository survives the switch; any other is stale.
+                let front_after_open =
+                    self.front_after_open.take().filter(|(repository, _)| core_domain::same_repository_path(repository, &path));
                 *self = Self::new(
                     Some(Arc::clone(&repo)),
                     Some(path),
@@ -3582,6 +3596,7 @@ impl GitApp {
                 );
                 self.window_width = window.width;
                 self.window_height = window.height;
+                self.front_after_open = front_after_open;
                 self.settings_panel = settings_panel;
                 self.settings_unsaved = settings_unsaved;
                 self.agent_models = agent_models;
@@ -3619,6 +3634,7 @@ impl GitApp {
             }
             Message::RepositoryOpened(_, Err(mut failure)) => {
                 self.opening = false;
+                self.front_after_open = None;
                 self.open_progress = None;
                 failure.last_completed = self.activity.last_finished_title();
                 self.open_failure = Some(failure);
@@ -4109,6 +4125,48 @@ impl GitApp {
                 };
                 self.arrange_worktrees();
                 self.persist_settings(self.settings.clone())
+            }
+            Message::WorktreePinToggled { repository, path } => {
+                let sidebar = &mut self.settings.sidebar;
+                if sidebar.is_pinned(&path) {
+                    sidebar.unpin(&path);
+                } else {
+                    sidebar.pin(&repository, &path);
+                }
+                self.persist_settings(self.settings.clone())
+            }
+            Message::WorktreeHiddenToggled { path } => {
+                let Some(root) = self.repository_root() else {
+                    return Task::none();
+                };
+                let sidebar = &mut self.settings.sidebar;
+                if sidebar.is_hidden(&root, &path) {
+                    sidebar.show(&root, &path);
+                } else {
+                    sidebar.hide(&root, &path);
+                }
+                // The model is rebuilt after this message; the list and the tabs keep their order.
+                self.arrange_worktrees();
+                self.persist_settings(self.settings.clone())
+            }
+            Message::SidebarWorktreeClicked { repository, path } => {
+                if self.is_current_repository(&repository) {
+                    // A worktree git no longer lists has no tab to open.
+                    if !self.worktree_catalogue.iter().any(|entry| same_path(&entry.path, &path)) {
+                        return Task::none();
+                    }
+                    return self.update(Message::OpenWorktree(path));
+                }
+                if self.opening {
+                    return Task::none();
+                }
+                self.front_after_open = Some((repository.clone(), path));
+                let opening = self.update(Message::OpenRepository(repository));
+                if !self.opening {
+                    // The open never started (an empty folder): nothing may stay pending.
+                    self.front_after_open = None;
+                }
+                opening
             }
             Message::ToggleRepositoriesPinned => {
                 self.settings.repositories_pinned = !self.settings.repositories_pinned;
@@ -5008,7 +5066,13 @@ impl GitApp {
                         return Task::batch([restore, self.probe_unopened_worktrees(), self.glance_sidebar()]);
                     }
                     // Keep the last good catalogue; the explorer shows why it is stale.
-                    Err(error) => self.catalogue_error = Some(error_message(&error)),
+                    Err(error) => {
+                        self.catalogue_error = Some(error_message(&error));
+                        // Without the list a pin's tab cannot be found: nothing stays pending.
+                        if self.front_after_open.as_ref().is_some_and(|(repository, _)| self.is_current_repository(repository)) {
+                            self.front_after_open = None;
+                        }
+                    }
                 }
                 Task::none()
             }
@@ -5357,7 +5421,9 @@ impl GitApp {
                     }
                 }
                 // Task 8 gives this row its own message.
-                ListClick::OpenWorktree { .. } => self.update(Message::OpenWorktree(drag.item)),
+                ListClick::OpenWorktree { repository } => {
+                    self.update(Message::SidebarWorktreeClicked { repository, path: drag.item })
+                }
                 ListClick::SelectTab => {
                     match self.sessions.iter().position(|session| same_path(&session.path, &drag.item)) {
                         Some(index) => self.update(Message::SelectWorktreeTab(index)),
@@ -5453,7 +5519,7 @@ impl GitApp {
 
     /// What was last read of the repository at `repository`; `None` when nothing was readable
     /// or it has not been read yet.
-    #[allow(dead_code)] // The model reads `glances` itself; Task 8 draws pins from this.
+    #[allow(dead_code)] // The model reads `glances` itself (`sidebar::glance_in`); kept for callers with a `GitApp`.
     pub(crate) fn glance_of(&self, repository: &str) -> Option<&RepositoryGlance> {
         let key = core_domain::repository_key(repository);
         self.glances.iter().find(|(kept, _)| *kept == key).and_then(|(_, glance)| glance.as_ref())
@@ -5825,20 +5891,47 @@ impl GitApp {
             .as_deref()
             .and_then(|root| self.settings.tabs_of(root))
             .cloned();
-        let Some(remembered) = remembered else {
-            self.tab_restore = TabRestore::Done;
-            return Task::none();
+        // A pin of this repository was clicked: its tab is put back too, and ends in front.
+        let wanted = self.take_front_after_open();
+        let (mut queue, mut active): (Vec<String>, String) = match remembered {
+            Some(remembered) => (
+                remembered
+                    .tabs
+                    .into_iter()
+                    .filter(|path| self.worktree_catalogue.iter().any(|entry| same_path(&entry.path, path)))
+                    .collect(),
+                remembered.active,
+            ),
+            None => match &wanted {
+                Some(_) => (Vec::new(), String::new()),
+                None => {
+                    self.tab_restore = TabRestore::Done;
+                    return Task::none();
+                }
+            },
         };
-        let queue = remembered
-            .tabs
-            .into_iter()
-            .filter(|path| self.worktree_catalogue.iter().any(|entry| same_path(&entry.path, path)))
-            .collect();
-        self.tab_restore = TabRestore::Opening { queue, active: remembered.active };
+        if let Some(wanted) = wanted {
+            if !queue.iter().any(|path| same_path(path, &wanted)) {
+                queue.push(wanted.clone());
+            }
+            active = wanted;
+        }
+        self.tab_restore = TabRestore::Opening { queue, active };
         if let TabRestore::Opening { queue, .. } = &self.tab_restore {
             crate::perf::mark("tab-restore-start", format_args!("{} tabs", queue.len()));
         }
         self.continue_tab_restore()
+    }
+
+    /// The worktree of a pin clicked for the repository now open, when the list has it. The
+    /// pair is consumed here exactly once; one that names another repository stays for its own.
+    fn take_front_after_open(&mut self) -> Option<String> {
+        let (repository, _) = self.front_after_open.as_ref()?;
+        if !self.is_current_repository(repository) {
+            return None;
+        }
+        let (_, path) = self.front_after_open.take()?;
+        self.worktree_catalogue.iter().find(|entry| same_path(&entry.path, &path)).map(|entry| entry.path.clone())
     }
 
     /// Open the next remembered tab, or finish: put the remembered tab in front.
@@ -6754,6 +6847,10 @@ impl GitApp {
             self.history_scroll = session.history_offset;
         }
         self.scroll_restore = true;
+        // A pin of this repository was clicked: its tab comes forward, or opens if it has none.
+        if let Some(path) = self.take_front_after_open() {
+            tasks.push(self.open_worktree_tab(path));
+        }
         tasks.push(self.load_catalogue());
         Task::batch(tasks)
     }
@@ -8979,7 +9076,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn populated_repo() -> FakeGitRepository {
+    pub(crate) fn populated_repo() -> FakeGitRepository {
         FakeGitRepository {
             log_result: Ok(vec![commit("aaaaaaa1"), commit("bbbbbbb2")]),
             branches_result: Ok(vec![branch("main", true), branch("feature/x", false)]),
@@ -9119,12 +9216,12 @@ pub(crate) mod tests {
     }
 
     /// A successful background open of `repo`, with the first load it would have read.
-    fn opened(repo: SharedRepository) -> crate::opening::OpenedWorkspace {
+    pub(crate) fn opened(repo: SharedRepository) -> crate::opening::OpenedWorkspace {
         let events = load_repository(repo.as_ref());
         crate::opening::OpenedWorkspace { repo, events }
     }
 
-    fn open_failure(path: &str, message: &str) -> crate::opening::OpenFailure {
+    pub(crate) fn open_failure(path: &str, message: &str) -> crate::opening::OpenFailure {
         crate::opening::OpenFailure::new(
             path,
             crate::opening::OpenStage::Opening,

@@ -446,7 +446,7 @@ fn worktree_row<'a>(
     )
 }
 
-fn wt_tag<'a>(label: &'static str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+pub(super) fn wt_tag<'a>(label: &'static str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     use iced::widget::Theme;
     let size = crate::appearance::step_down(reading.size, 3.0, 10.0);
     container(one_line(

@@ -1,0 +1,407 @@
+//! The Worktrees section of the left column: the worktrees of every repository the user pinned,
+//! and the open repository's own, in four foldable groups: Pinned, Open in the repository,
+//! Other and Hidden. It only draws `app.sidebar` (ADR 0007): no row walks the tabs, the
+//! worktree list or the pins to learn about itself.
+
+use crate::app::{GitApp, Message};
+use crate::icons::Icon;
+use crate::session::same_path;
+use crate::sidebar::{landing_side, Landing, ListClick, ListDrag, ListId, SidebarFold, WorktreeRow};
+use crate::theme::DesignTokens;
+use core_domain::{folder_name, ListSort};
+use iced::widget::{button, column, container, horizontal_space, mouse_area, row, scrollable, stack, text, Column, Space};
+use iced::{alignment, Alignment, Background, Border, Color, Element, Length, Shadow, Theme};
+
+use super::chrome::{glyph, icon_button, one_line, quiet_button, section_header_band_style, Reading};
+use super::explorer::wt_tag;
+use super::hover_row::hover_row;
+use super::repositories::{badge, drop_rule, fold_toggle, grip_slot, tipped, DIMMED, GRIP_WIDTH, INSET, ROW_HEIGHT};
+
+/// The slot of the star, so names line up whether or not a row is pinned.
+const STAR_WIDTH: f32 = 20.0;
+/// The gap between rows, as in the Repositories list.
+const ROW_GAP: f32 = 2.0;
+
+/// The four groups. A row's press and tips depend on which it is in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Group {
+    Pinned,
+    Open,
+    Other,
+    Hidden,
+}
+
+/// The section: its header (the open repository's worktree count, "New worktree…", the sort),
+/// then the groups in a scroll of their own. With no repository open only Pinned is drawn.
+pub(super) fn worktrees_section<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let model = &app.sidebar;
+    let folds = &app.settings.sidebar.folds;
+    let has_repository = !app.sessions.is_empty();
+
+    let header: Option<Element<'a, Message>> = has_repository.then(|| {
+        let toggle = fold_toggle(
+            "WORKTREES".to_string(),
+            (model.shown.len() + model.hidden.len()).to_string(),
+            folds.worktrees_folded,
+            SidebarFold::Worktrees,
+            tokens,
+            reading,
+        );
+        let by_name = app.settings.sidebar.worktree_sort == ListSort::Name;
+        let band = container(
+            row![
+                toggle,
+                icon_button(
+                    Icon::Add,
+                    "New worktree…",
+                    "worktree-new",
+                    app.tip_ready("worktree-new"),
+                    Message::AskCreateWorktree,
+                    !app.worktree_busy,
+                    false,
+                    tokens,
+                    reading,
+                ),
+                quiet_button(if by_name { "A–Z" } else { "Manual" }, Message::WorktreeSortToggled, true, tokens, reading),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        )
+        .style(move |_theme| section_header_band_style(tokens));
+        container(band).padding(iced::Padding { top: 6.0, right: INSET, bottom: 0.0, left: INSET }).into()
+    });
+    let mut section = column![].spacing(6).width(Length::Fill);
+    if let Some(header) = header {
+        section = section.push(header);
+    }
+    if has_repository && folds.worktrees_folded {
+        return section.into();
+    }
+
+    // A drag counts in a list only while that list can reorder.
+    let pin_drag = app.list_drag.as_ref().filter(|drag| drag.list == ListId::Pinned && app.can_drag(ListId::Pinned));
+    let tree_drag =
+        app.list_drag.as_ref().filter(|drag| drag.list == ListId::Worktrees && app.can_drag(ListId::Worktrees));
+    // The landing line needs the whole order, and is worked out only while a drag is on.
+    let pin_order: Vec<&str> =
+        if pin_drag.is_some() { model.pinned.iter().map(|row| row.path.as_str()).collect() } else { Vec::new() };
+    let tree_order: Vec<&str> = if tree_drag.is_some() {
+        app.worktree_catalogue.iter().map(|entry| entry.path.as_str()).collect()
+    } else {
+        Vec::new()
+    };
+
+    let mut content = column![].spacing(ROW_GAP).width(Length::Fill).padding(iced::Padding {
+        top: 4.0,
+        right: INSET,
+        bottom: 4.0,
+        left: INSET,
+    });
+    let pinned: Vec<&WorktreeRow> = model.pinned.iter().collect();
+    content = group(
+        app,
+        content,
+        "Pinned".to_string(),
+        &pinned,
+        folds.pinned_folded,
+        SidebarFold::Pinned,
+        Group::Pinned,
+        (pin_drag, &pin_order),
+        tokens,
+        reading,
+    );
+    if has_repository {
+        let root = app.repository_root().unwrap_or_default();
+        let open: Vec<&WorktreeRow> = model.open().collect();
+        content = group(
+            app,
+            content,
+            format!("Open in {}", folder_name(&root)),
+            &open,
+            folds.open_folded,
+            SidebarFold::Open,
+            Group::Open,
+            (tree_drag, &tree_order),
+            tokens,
+            reading,
+        );
+        let other: Vec<&WorktreeRow> = model.other().collect();
+        content = group(
+            app,
+            content,
+            "Other".to_string(),
+            &other,
+            !folds.other_open,
+            SidebarFold::Other,
+            Group::Other,
+            (tree_drag, &tree_order),
+            tokens,
+            reading,
+        );
+        let hidden: Vec<&WorktreeRow> = model.hidden.iter().collect();
+        content = group(
+            app,
+            content,
+            "Hidden".to_string(),
+            &hidden,
+            !folds.hidden_open,
+            SidebarFold::Hidden,
+            Group::Hidden,
+            (tree_drag, &tree_order),
+            tokens,
+            reading,
+        );
+    }
+    section.push(scrollable(content).height(Length::Fill)).into()
+}
+
+/// One group: its band header with the count after the title, and its rows unless it is
+/// folded. A group with no rows is not drawn.
+#[allow(clippy::too_many_arguments)]
+fn group<'a>(
+    app: &'a GitApp,
+    content: Column<'a, Message>,
+    title: String,
+    rows: &[&'a WorktreeRow],
+    folded: bool,
+    fold: SidebarFold,
+    which: Group,
+    (drag, order): (Option<&ListDrag>, &[&str]),
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Column<'a, Message> {
+    if rows.is_empty() {
+        return content;
+    }
+    let header = container(fold_toggle(title, rows.len().to_string(), folded, fold, tokens, reading))
+        .width(Length::Fill)
+        .style(move |_theme| section_header_band_style(tokens));
+    let mut content = content.push(header);
+    if folded {
+        return content;
+    }
+    let list = if which == Group::Pinned { ListId::Pinned } else { ListId::Worktrees };
+    let draggable = app.can_drag(list);
+    let mut list_rows = column![].spacing(ROW_GAP).width(Length::Fill);
+    for row in rows {
+        let landing = drag.and_then(|drag| landing_side(order, drag, &row.path));
+        list_rows = list_rows.push(worktree_row(app, row, which, drag, landing, draggable, tokens, reading));
+    }
+    // Leaving the group while dragging means "not here": letting go then drops nothing.
+    let list_rows: Element<'a, Message> = if drag.is_some() {
+        mouse_area(list_rows).on_exit(Message::ListDragLeft).interaction(iced::mouse::Interaction::Grabbing).into()
+    } else {
+        list_rows.into()
+    };
+    content = content.push(list_rows);
+    content
+}
+
+/// A flat control for the hover layer: clear at rest, raised under the pointer.
+fn layer_button<'a>(
+    icon: Icon,
+    ink: Color,
+    size: f32,
+    message: Message,
+    tokens: DesignTokens,
+    reading: &Reading,
+) -> Element<'a, Message> {
+    button(glyph(icon, size, ink, reading))
+        .padding([2, 3])
+        .on_press(message)
+        .style(move |_theme, status| {
+            let hot = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: Some(Background::Color(if hot { tokens.border } else { Color::TRANSPARENT })),
+                text_color: ink,
+                border: Border { radius: tokens.radius.control.into(), ..Border::default() },
+                shadow: Shadow::default(),
+            }
+        })
+        .into()
+}
+
+/// One worktree: a grip, a star, (the repository's badge in Pinned), its name over its branch,
+/// and the eye under the pointer. Press anywhere to open it, or to drag it when the list can
+/// reorder.
+#[allow(clippy::too_many_arguments)]
+fn worktree_row<'a>(
+    app: &'a GitApp,
+    entry: &'a WorktreeRow,
+    which: Group,
+    drag: Option<&ListDrag>,
+    landing: Option<Landing>,
+    draggable: bool,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
+    let small = crate::appearance::step_down(reading.size, 2.0, 10.0);
+    let dragging = drag.is_some();
+    let carried = drag.is_some_and(|drag| same_path(&drag.item, &entry.path));
+    let front = entry.in_front;
+    let name_ink = if carried || entry.missing {
+        tokens.text_muted
+    } else if entry.has_tab || front {
+        tokens.text_primary
+    } else {
+        tokens.text_secondary
+    };
+    let branch_ink = if carried || entry.missing {
+        tokens.text_muted
+    } else {
+        entry.colour.unwrap_or(tokens.text_secondary)
+    };
+
+    // The name line: a dot when the worktree has a tab, the name, "Default".
+    let mut name_line = row![].spacing(4).align_y(Alignment::Center);
+    if entry.has_tab {
+        name_line = name_line.push(glyph(Icon::CircleFilled, small - 3.0, tokens.text_muted, &reading));
+    }
+    name_line = name_line.push(one_line(
+        text(entry.name.as_str())
+            .font(reading.font)
+            .size(reading.size)
+            .wrapping(iced::widget::text::Wrapping::None)
+            .style(move |_| text::Style { color: Some(name_ink) }),
+        reading.size,
+        Length::Fill,
+    ));
+    if entry.is_default {
+        name_line = name_line.push(wt_tag("Default", tokens, reading));
+    }
+    let branch_text = if entry.missing { "missing" } else { entry.branch.as_str() };
+    let branch_line = one_line(
+        text(branch_text)
+            .font(reading.font)
+            .size(small)
+            .wrapping(iced::widget::text::Wrapping::None)
+            .style(move |_| text::Style { color: Some(branch_ink) }),
+        small,
+        Length::Fill,
+    );
+    // One tip for the labels: the whole folder and branch. No other tip is inside it.
+    let tip = if entry.branch.is_empty() { entry.path.clone() } else { format!("{}\n{}", entry.path, entry.branch) };
+    let labels = tipped(app, column![name_line, branch_line].width(Length::Fill).into(), tip, tokens, reading);
+
+    let grip_tip = if draggable { "Drag to reorder" } else { "Sorted A–Z: switch to Manual to reorder" };
+    let grip_ink = if draggable {
+        tokens.text_muted
+    } else {
+        Color { a: tokens.text_muted.a * DIMMED, ..tokens.text_muted }
+    };
+    let grip = tipped(app, grip_slot(grip_ink, small, &reading), grip_tip.to_string(), tokens, reading);
+
+    // The star's slot: filled at rest when pinned; empty space otherwise (the outline appears in
+    // the hover layer).
+    let star: Element<'a, Message> = if entry.pinned {
+        container(glyph(Icon::StarFull, small + 2.0, tokens.accent_primary, &reading))
+            .width(Length::Fixed(STAR_WIDTH))
+            .height(Length::Fill)
+            .center_x(Length::Fixed(STAR_WIDTH))
+            .center_y(Length::Fill)
+            .into()
+    } else {
+        Space::new(Length::Fixed(STAR_WIDTH), Length::Shrink).into()
+    };
+
+    let mut rest = row![].spacing(8).width(Length::Fill).height(Length::Fill).align_y(Alignment::Center);
+    if which == Group::Pinned {
+        rest = rest.push(tipped(app, badge(&entry.badge, false, carried, tokens, reading), entry.repository.clone(), tokens, reading));
+    }
+    rest = rest.push(labels);
+    let base = container(row![grip, star, rest].spacing(6).height(Length::Fill).align_y(Alignment::Center))
+        .width(Length::Fill)
+        .height(Length::Fixed(ROW_HEIGHT))
+        .padding([0, 6])
+        .style(move |_theme: &Theme| container::Style {
+            background: front.then_some(Background::Color(tokens.bg_raised)),
+            border: Border {
+                color: if front { tokens.accent_primary } else { Color::TRANSPARENT },
+                width: if front { 1.0 } else { 0.0 },
+                radius: tokens.radius.item.into(),
+            },
+            ..container::Style::default()
+        });
+
+    // Under the pointer: a brighter grip over the one at rest, the star as a button in the
+    // slot the base's star holds, and the eye at the right.
+    let mut layer = row![].width(Length::Fill).height(Length::Fill).padding([0, 6]).spacing(6).align_y(Alignment::Center);
+    layer = layer.push(if draggable {
+        grip_slot(tokens.text_secondary, small, &reading)
+    } else {
+        Space::new(Length::Fixed(GRIP_WIDTH), Length::Shrink).into()
+    });
+    let star_button = layer_button(
+        if entry.pinned { Icon::StarFull } else { Icon::StarEmpty },
+        if entry.pinned { tokens.accent_primary } else { tokens.text_muted },
+        small + 2.0,
+        Message::WorktreePinToggled { repository: entry.repository.clone(), path: entry.path.clone() },
+        tokens,
+        &reading,
+    );
+    layer = layer.push(
+        container(tipped(app, star_button, if entry.pinned { "Unpin" } else { "Pin" }.to_string(), tokens, reading))
+            .width(Length::Fixed(STAR_WIDTH))
+            .center_x(Length::Fixed(STAR_WIDTH)),
+    );
+    layer = layer.push(horizontal_space());
+    // Hiding is per repository, and the open one's is the only one that can be changed here.
+    if !entry.foreign {
+        let hidden = which == Group::Hidden;
+        let eye = layer_button(
+            if hidden { Icon::Eye } else { Icon::EyeClosed },
+            tokens.text_muted,
+            small + 1.0,
+            Message::WorktreeHiddenToggled { path: entry.path.clone() },
+            tokens,
+            &reading,
+        );
+        layer = layer.push(tipped(app, eye, if hidden { "Show" } else { "Hide" }.to_string(), tokens, reading));
+    }
+    let mut lit = hover_row(base).hover(layer).still(dragging);
+    if !front {
+        lit = lit.fill(tokens.bg_raised, tokens.radius.item);
+    }
+
+    // The whole row is the handle. A list that cannot reorder presses straight to a click.
+    let mut area = mouse_area(lit);
+    if which == Group::Pinned {
+        area = area.on_press(Message::ListPressed {
+            list: ListId::Pinned,
+            item: entry.path.clone(),
+            click: ListClick::OpenWorktree { repository: entry.repository.clone() },
+        });
+    } else if draggable {
+        area = area.on_press(Message::ListPressed {
+            list: ListId::Worktrees,
+            item: entry.path.clone(),
+            click: ListClick::OpenWorktree { repository: entry.repository.clone() },
+        });
+    } else {
+        area = area.on_press(Message::SidebarWorktreeClicked {
+            repository: entry.repository.clone(),
+            path: entry.path.clone(),
+        });
+    }
+    // Rows report the pointer entering only while a drag is on: never a message per move.
+    if dragging {
+        area = area.on_enter(Message::ListDragOver(entry.path.clone()));
+    } else if draggable {
+        area = area.interaction(iced::mouse::Interaction::Grab);
+    } else {
+        area = area.interaction(iced::mouse::Interaction::Pointer);
+    }
+
+    match landing {
+        // Over the row, not between rows, so the rows never move under the pointer.
+        Some(side) => stack![
+            area,
+            container(drop_rule(tokens))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_y(if side == Landing::Before { alignment::Vertical::Top } else { alignment::Vertical::Bottom }),
+        ]
+        .into(),
+        None => area.into(),
+    }
+}

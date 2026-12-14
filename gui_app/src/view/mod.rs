@@ -26,6 +26,7 @@ mod patch;
 mod refs;
 mod settings;
 mod shortcuts;
+mod sidebar_worktrees;
 mod status_bar;
 mod tabs;
 mod terminal;

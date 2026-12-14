@@ -18,22 +18,30 @@ use super::chrome::{
     Reading,
 };
 use super::history::hover_tip_at;
+use super::sidebar_worktrees;
 use super::hover_row::hover_row;
 
 /// Width of the pinned column and of the flyout.
 pub(super) const COLUMN_WIDTH: f32 = 236.0;
 /// Width of the folded rail.
 pub(super) const RAIL_WIDTH: f32 = 40.0;
-const TILE_SIZE: f32 = 24.0;
-const ROW_HEIGHT: f32 = 40.0;
+pub(super) const TILE_SIZE: f32 = 24.0;
+pub(super) const ROW_HEIGHT: f32 = 40.0;
 /// The one left (and right) inset of the header, the filter and the rows.
-const INSET: f32 = 8.0;
+pub(super) const INSET: f32 = 8.0;
 /// The slot the grip sits in, so the badges line up.
-const GRIP_WIDTH: f32 = 12.0;
+pub(super) const GRIP_WIDTH: f32 = 12.0;
 /// How much of its strength the grip keeps while the list cannot reorder.
-const DIMMED: f32 = 0.4;
+pub(super) const DIMMED: f32 = 0.4;
 /// The landing line's height; its ends are round.
 const LANDING_HEIGHT: f32 = 6.0;
+/// The status bar under the column, and the rows' gap, for sizing the two sections.
+const STATUS_BAR: f32 = 24.0;
+const ROW_GAP: f32 = 2.0;
+/// The Repositories list never shows fewer rows than this while the Worktrees section is open.
+const MIN_LIST_ROWS: f32 = 4.0;
+/// What the Repositories header and filter take above the list.
+const SECTION_CHROME: f32 = 82.0;
 
 pub(super) fn repositories_column<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let body = if app.settings.repositories_pinned {
@@ -89,30 +97,89 @@ pub(super) fn repositories_flyout<'a>(
     )
 }
 
+/// How the Repositories list is sized against the Worktrees section below it.
+#[derive(Clone, Copy)]
+enum Share {
+    /// Only the header shows.
+    Header,
+    /// All the height there is.
+    Fill,
+    /// As tall as its rows, at least four and at most this much.
+    Rows { most: f32 },
+}
+
 fn panel<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    let pinned = app.settings.repositories_pinned;
+    let folds = &app.settings.sidebar.folds;
+    let share = if folds.repositories_folded {
+        Share::Header
+    } else if folds.worktrees_folded {
+        Share::Fill
+    } else {
+        // Half of the column: the window less the header above it and the status bar under it.
+        let column = app.window_size().height - super::HEADER_HEIGHT - STATUS_BAR;
+        Share::Rows { most: if column > 0.0 { column / 2.0 - SECTION_CHROME } else { f32::MAX } }
+    };
+    let repositories = repositories_section(app, share, tokens, reading);
+    let worktrees = sidebar_worktrees::worktrees_section(app, tokens, reading);
+    // Each section scrolls on its own: the one that is not sized by its rows takes the rest.
+    let (top, bottom) = match share {
+        Share::Header => (Length::Shrink, Length::Fill),
+        Share::Fill => (Length::Fill, Length::Shrink),
+        Share::Rows { .. } => (Length::Shrink, Length::Fill),
+    };
+    column![container(repositories).width(Length::Fill).height(top), container(worktrees).width(Length::Fill).height(bottom)]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+/// A section's or a group's header: the chevron, `title` and `count` in muted. A press folds it.
+pub(super) fn fold_toggle<'a>(
+    title: String,
+    count: String,
+    folded: bool,
+    fold: SidebarFold,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
     let small = crate::appearance::step_down(reading.size, 2.0, 10.0);
-    let folded = app.settings.sidebar.folds.repositories_folded;
-    // The band folds the list; the buttons beside it keep their own presses.
-    let toggle = button(
+    button(
         row![
             glyph(Icon::fold(!folded), reading.size, tokens.text_muted, &reading),
-            text("REPOSITORIES")
-                .font(crate::appearance::weighted(reading.font, iced::font::Weight::Semibold))
-                .size(small)
-                .style(move |_| text::Style { color: Some(tokens.text_muted) }),
-            text(app.settings.recent_repositories.len().to_string())
-                .font(reading.font)
-                .size(small)
-                .style(move |_| text::Style { color: Some(tokens.text_muted) }),
+            container(
+                text(title)
+                    .font(crate::appearance::weighted(reading.font, iced::font::Weight::Semibold))
+                    .size(small)
+                    .wrapping(iced::widget::text::Wrapping::None)
+                    .style(move |_| text::Style { color: Some(tokens.text_muted) }),
+            )
+            .max_width(COLUMN_WIDTH - 90.0)
+            .clip(true),
+            text(count).font(reading.font).size(small).style(move |_| text::Style { color: Some(tokens.text_muted) }),
         ]
         .spacing(6)
         .align_y(Alignment::Center),
     )
     .padding([3, 8])
     .width(Length::Fill)
-    .on_press(Message::SidebarFoldToggled(SidebarFold::Repositories))
-    .style(move |_theme, status| section_header_style(tokens, status));
+    .on_press(Message::SidebarFoldToggled(fold))
+    .style(move |_theme, status| section_header_style(tokens, status))
+    .into()
+}
+
+fn repositories_section<'a>(app: &'a GitApp, share: Share, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let pinned = app.settings.repositories_pinned;
+    let small = crate::appearance::step_down(reading.size, 2.0, 10.0);
+    let folded = app.settings.sidebar.folds.repositories_folded;
+    // The band folds the list; the buttons beside it keep their own presses.
+    let toggle = fold_toggle(
+        "REPOSITORIES".to_string(),
+        app.settings.recent_repositories.len().to_string(),
+        folded,
+        SidebarFold::Repositories,
+        tokens,
+        reading,
+    );
     let band = container(
         row![
             toggle,
@@ -145,7 +212,7 @@ fn panel<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element
     .style(move |_theme| section_header_band_style(tokens));
     let header = container(band).padding(iced::Padding { top: 6.0, right: INSET, bottom: 0.0, left: INSET });
     if folded {
-        return column![header].width(Length::Fill).height(Length::Fill).into();
+        return column![header].width(Length::Fill).into();
     }
 
     let filter = container(
@@ -182,6 +249,7 @@ fn panel<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element
     .align_y(Alignment::Center);
 
     let shown = visible_repositories(&app.sidebar.repositories, &app.repository_filter);
+    let rows_shown = shown.len();
     let mut list = column![].spacing(2).padding(iced::Padding { top: 4.0, right: INSET, bottom: 4.0, left: INSET });
     if shown.is_empty() {
         list = list.push(
@@ -219,19 +287,27 @@ fn panel<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element
         list.into()
     };
 
+    let height = match share {
+        Share::Rows { most } => {
+            let rows = rows_shown as f32;
+            let natural = rows * ROW_HEIGHT + (rows - 1.0).max(0.0) * ROW_GAP + 8.0;
+            let least = MIN_LIST_ROWS * ROW_HEIGHT + (MIN_LIST_ROWS - 1.0) * ROW_GAP + 8.0;
+            Length::Fixed(natural.max(least).min(most))
+        }
+        Share::Fill | Share::Header => Length::Fill,
+    };
     column![
         header,
         container(controls).padding(iced::Padding { top: 0.0, right: INSET, bottom: 0.0, left: INSET }),
-        scrollable(list).height(Length::Fill),
+        scrollable(list).height(height),
     ]
     .spacing(6)
     .width(Length::Fill)
-    .height(Length::Fill)
     .into()
 }
 
 /// `content` with `tip` under it on hover, unless a drag or a menu is on.
-fn tipped<'a>(
+pub(super) fn tipped<'a>(
     app: &GitApp,
     content: Element<'a, Message>,
     tip: String,
@@ -416,7 +492,7 @@ fn repository_row<'a>(
 }
 
 /// The grip's place at the left of a row: a fixed slot, so the badges line up.
-fn grip_slot<'a>(ink: Color, size: f32, reading: &Reading) -> Element<'a, Message> {
+pub(super) fn grip_slot<'a>(ink: Color, size: f32, reading: &Reading) -> Element<'a, Message> {
     container(glyph(Icon::Gripper, size + 1.0, ink, reading))
         .width(Length::Fixed(GRIP_WIDTH))
         .height(Length::Fill)
@@ -426,7 +502,7 @@ fn grip_slot<'a>(ink: Color, size: f32, reading: &Reading) -> Element<'a, Messag
 }
 
 /// The line drawn where a dropped repository will go: 6 px high, round ended.
-fn drop_rule<'a>(tokens: DesignTokens) -> Element<'a, Message> {
+pub(super) fn drop_rule<'a>(tokens: DesignTokens) -> Element<'a, Message> {
     container(Space::new(Length::Fill, Length::Fixed(LANDING_HEIGHT)))
         .style(move |_theme: &Theme| container::Style {
             background: Some(Background::Color(tokens.accent_primary)),
@@ -466,7 +542,7 @@ fn rail<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<
 
 /// A square with the repository's two letters. The open one is filled with the accent, in dark
 /// letters; the one being carried is all muted.
-fn badge<'a>(letters: &str, current: bool, carried: bool, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+pub(super) fn badge<'a>(letters: &str, current: bool, carried: bool, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let ink = if carried {
         tokens.text_muted
     } else if current {
