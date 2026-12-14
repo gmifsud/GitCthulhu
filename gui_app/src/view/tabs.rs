@@ -4,11 +4,10 @@
 //! `+` lists the catalogue entries that are not open yet.
 
 use crate::app::{GitApp, Message};
-use crate::session::{basename, same_path, WorktreeSession};
+use crate::session::{basename, WorktreeSession};
 use crate::icons::Icon;
+use crate::sidebar::{TabFacts, DETACHED};
 use crate::theme::DesignTokens;
-use crate::worktree_ink::WorktreeInks;
-use core_domain::Worktree;
 use iced::widget::button::Status;
 use iced::widget::text::Wrapping;
 use iced::widget::scrollable::{Direction, Scrollbar};
@@ -18,7 +17,6 @@ use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Theme}
 use super::chrome::{glyph, hairline, Reading};
 
 const PICKER_MAX_HEIGHT: f32 = 200.0;
-const DETACHED: &str = "(detached)";
 
 pub(super) fn tab_strip<'a>(
     app: &'a GitApp,
@@ -26,9 +24,9 @@ pub(super) fn tab_strip<'a>(
     reading: Reading,
 ) -> Element<'a, Message> {
     let mut strip = row![].align_y(Alignment::Center).spacing(4);
-    let inks = WorktreeInks::for_catalogue(&app.worktree_catalogue);
-    for (index, session) in app.sessions.iter().enumerate() {
-        strip = strip.push(tab(app, index, session, inks.colour(&session.path), tokens, reading));
+    // What each tab shows besides its name is worked out once per message, in the model.
+    for (index, (session, facts)) in app.sessions.iter().zip(&app.sidebar.tabs).enumerate() {
+        strip = strip.push(tab(app, index, session, facts, tokens, reading));
     }
     strip = strip.push(add_button(app.tab_picker_open, tokens, reading));
 
@@ -67,14 +65,15 @@ fn tab<'a>(
     app: &'a GitApp,
     index: usize,
     session: &'a WorktreeSession,
-    colour: Color,
+    facts: &'a TabFacts,
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
     let active = index == app.active;
+    let colour = facts.colour;
     // The last tab stays, and a tab with a job running has nowhere to land its finish.
     let can_close = app.sessions.len() > 1 && !session.state.loading;
-    let branch = session_branch(app, session);
+    let branch = facts.branch.clone();
     let ink = if active {
         tokens.text_primary
     } else {
@@ -166,18 +165,14 @@ fn tab<'a>(
     // Right-click: the worktree's menu (copy its path or branch, open its folder…).
     let target = crate::context_menu::ContextTarget::Worktree {
         path: session.path.clone(),
-        branch: Some(session_branch(app, session)).filter(|name| name != DETACHED).unwrap_or_default(),
-        is_main: app
-            .worktree_catalogue
-            .iter()
-            .find(|entry| same_path(&entry.path, &session.path))
-            .is_some_and(|entry| entry.is_main),
+        branch: Some(facts.branch.clone()).filter(|name| name != DETACHED).unwrap_or_default(),
+        is_main: facts.is_default,
     };
     let cell = iced::widget::mouse_area(cell).on_right_press(Message::OpenContextMenu { target });
     tooltip(
         cell,
         container(
-            text(tooltip_text(app, session))
+            text(tooltip_text(session, facts))
                 .font(reading.mono)
                 .size(crate::appearance::step_down(reading.size, 1.0, 10.0)),
         )
@@ -226,26 +221,9 @@ fn busy_chip<'a>(label: String, tokens: DesignTokens, reading: Reading) -> Eleme
     .into()
 }
 
-fn session_branch(app: &GitApp, session: &WorktreeSession) -> String {
-    session
-        .state
-        .branches
-        .iter()
-        .find(|branch| !branch.is_remote && branch.is_head)
-        .map(|branch| branch.name.clone())
-        .or_else(|| {
-            app.worktree_catalogue
-                .iter()
-                .find(|entry| same_path(&entry.path, &session.path))
-                .map(|entry| entry.branch.clone())
-        })
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| DETACHED.to_string())
-}
-
 /// Full path, then the branch checked out there.
-fn tooltip_text(app: &GitApp, session: &WorktreeSession) -> String {
-    format!("{}\n{}", session.path, session_branch(app, session))
+fn tooltip_text(session: &WorktreeSession, facts: &TabFacts) -> String {
+    format!("{}\n{}", session.path, facts.branch)
 }
 
 fn add_button<'a>(open: bool, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
@@ -285,23 +263,11 @@ fn add_button<'a>(open: bool, tokens: DesignTokens, reading: Reading) -> Element
     .into()
 }
 
-/// The catalogue entries that have no tab yet.
-fn unopened(app: &GitApp) -> Vec<&Worktree> {
-    app.worktree_catalogue
-        .iter()
-        .filter(|entry| {
-            !app.sessions
-                .iter()
-                .any(|session| same_path(&session.path, &entry.path))
-        })
-        .collect()
-}
-
+/// The `+` list: the worktrees the sidebar shows that have no tab yet.
 fn picker<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let mut list = column![].spacing(2).padding([6, 12]);
-    let closed = unopened(app);
-    let inks = WorktreeInks::for_catalogue(&app.worktree_catalogue);
-    if closed.is_empty() {
+    let mut closed = app.sidebar.unopened().peekable();
+    if closed.peek().is_none() {
         let note = match &app.catalogue_error {
             Some(error) => format!("Could not list worktrees: {error}"),
             None => "Every worktree is already open.".to_string(),
@@ -316,12 +282,8 @@ fn picker<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Elemen
         );
     }
     for entry in closed {
-        let branch = if entry.branch.is_empty() {
-            DETACHED.to_string()
-        } else {
-            entry.branch.clone()
-        };
-        let colour = inks.colour(&entry.path);
+        let branch = entry.branch.clone();
+        let colour = entry.colour.unwrap_or(tokens.text_secondary);
         list = list.push(
             button(
                 row![

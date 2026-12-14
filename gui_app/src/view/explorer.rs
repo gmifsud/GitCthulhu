@@ -10,9 +10,10 @@ use crate::context_menu::ContextTarget;
 use crate::ref_tree::{ref_rows, RefRow};
 use crate::selection::Selection;
 use crate::session::{same_path, ExplorerSection};
+use crate::sidebar::WorktreeRow;
 use crate::theme::DesignTokens;
 use crate::worktree_ink::WorktreeInks;
-use core_domain::{Branch, Worktree};
+use core_domain::Branch;
 use iced::widget::button::Status;
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::text::Wrapping;
@@ -43,7 +44,8 @@ pub(super) fn explorer_pane<'a>(app: &'a GitApp, tokens: DesignTokens, reading: 
         .iter()
         .map(|branch| ((branch.is_remote, branch.name.as_str()), branch))
         .collect();
-    let inks = WorktreeInks::for_catalogue(&app.worktree_catalogue);
+    // The worktree colours were worked out once for this message, in the model.
+    let inks = &app.sidebar.inks;
     let selected = session.selection.as_ref();
 
     let mut tree = column![].spacing(0).width(Length::Fill);
@@ -71,7 +73,7 @@ pub(super) fn explorer_pane<'a>(app: &'a GitApp, tokens: DesignTokens, reading: 
     if !collapsed.local {
         let rows = ref_rows("local", locals.iter().map(|branch| branch.name.as_str()), filter, |key| session.ref_folder_open(key));
         for row_data in rows {
-            tree = tree.push(branch_tree_row(app, &row_data, false, &by_name, &inks, selected, tokens, reading));
+            tree = tree.push(branch_tree_row(app, &row_data, false, &by_name, inks, selected, tokens, reading));
         }
         if locals.is_empty() {
             tree = tree.push(hint_row("No local branches", tokens, reading));
@@ -83,7 +85,7 @@ pub(super) fn explorer_pane<'a>(app: &'a GitApp, tokens: DesignTokens, reading: 
     if !collapsed.remote {
         let rows = ref_rows("remote", remotes.iter().map(|branch| branch.name.as_str()), filter, |key| session.ref_folder_open(key));
         for row_data in rows {
-            tree = tree.push(branch_tree_row(app, &row_data, true, &by_name, &inks, selected, tokens, reading));
+            tree = tree.push(branch_tree_row(app, &row_data, true, &by_name, inks, selected, tokens, reading));
         }
         if remotes.is_empty() {
             tree = tree.push(hint_row("No remote branches", tokens, reading));
@@ -91,7 +93,7 @@ pub(super) fn explorer_pane<'a>(app: &'a GitApp, tokens: DesignTokens, reading: 
     }
 
     // Worktrees
-    let worktrees = &app.worktree_catalogue;
+    let worktrees = &app.sidebar.shown;
     let new_worktree = icon_button(
         Icon::Add,
         "New worktree…",
@@ -103,10 +105,14 @@ pub(super) fn explorer_pane<'a>(app: &'a GitApp, tokens: DesignTokens, reading: 
         tokens,
         reading,
     );
-    tree = tree.push(group_header("Worktrees", worktrees.len(), ExplorerSection::Worktrees, collapsed.worktrees, Some(new_worktree), tokens, reading));
+    // Hidden worktrees are not in the group; the header says how many are.
+    let hidden = app.sidebar.hidden.len();
+    let count = if hidden == 0 { worktrees.len().to_string() } else { format!("{} · {hidden} hidden", worktrees.len()) };
+    tree = tree.push(group_header("Worktrees", count, ExplorerSection::Worktrees, collapsed.worktrees, Some(new_worktree), tokens, reading));
     if !collapsed.worktrees {
+        let inspected = app.inspected_path();
         for entry in worktrees.iter().filter(|entry| matches_filter(filter, &[&entry.path, &entry.branch])) {
-            tree = tree.push(worktree_row(app, entry, inks.colour(&entry.path), tokens, reading));
+            tree = tree.push(worktree_row(app, entry, inspected, tokens, reading));
         }
         if worktrees.is_empty() {
             tree = tree.push(hint_row("No worktrees loaded", tokens, reading));
@@ -204,7 +210,7 @@ fn matches_filter(filter: &str, fields: &[&str]) -> bool {
 
 fn group_header<'a>(
     title: &'static str,
-    count: usize,
+    count: impl std::fmt::Display,
     section: ExplorerSection,
     collapsed: bool,
     trailing: Option<Element<'a, Message>>,
@@ -385,39 +391,40 @@ fn hint_row<'a>(label: &'static str, tokens: DesignTokens, reading: Reading) -> 
         .into()
 }
 
-/// One line per worktree: folder name, its branch, main/locked tags. A click inspects it
+/// One line per worktree: folder name, its branch, default/locked tags. A click inspects it
 /// (the active tab and the terminal stay where they are), a double-click opens its tab;
 /// right-click offers open, new, folder, copy and remove. Its mark and branch are in the
-/// worktree's colour, as its tab, pill and graph line are.
+/// worktree's colour, as its tab, pill and graph line are. Everything it shows about itself
+/// is in the model's row; `inspected` is the one thing the window holds apart.
 fn worktree_row<'a>(
     app: &'a GitApp,
-    entry: &'a Worktree,
-    colour: Color,
+    entry: &'a WorktreeRow,
+    inspected: Option<&str>,
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
-    let open = app.sessions.iter().any(|session| same_path(&session.path, &entry.path));
-    let active = app.sessions.get(app.active).is_some_and(|session| same_path(&session.path, &entry.path));
-    let inspected = app.inspected_path().is_some_and(|path| same_path(path, &entry.path));
-    let branch = if entry.branch.is_empty() { DETACHED.to_string() } else { entry.branch.clone() };
+    let open = entry.has_tab;
+    let active = entry.in_front;
+    let inspected = inspected.is_some_and(|path| same_path(path, &entry.path));
+    let colour = entry.colour.unwrap_or(tokens.text_secondary);
     let (ahead, behind) = tracking_for_worktree(app, entry);
     // The folder, then its branch, each whole: a long one wraps and the row grows.
     let small = crate::appearance::step_down(reading.size, 1.0, 10.0);
     let folder = container(super::chrome::full_text(
         // Two worktrees in folders of the same name read apart (`a/wt`, `b/wt`).
-        app.worktree_folder(&entry.path),
+        entry.name.clone(),
         reading.font,
         reading.size,
         if open { tokens.text_primary } else { tokens.text_secondary },
     ))
     .width(Length::Fill)
     .align_y(Alignment::Center);
-    let branch_line = container(super::chrome::full_text(branch.clone(), reading.font, small, colour))
+    let branch_line = container(super::chrome::full_text(entry.branch.clone(), reading.font, small, colour))
         .width(Length::Fill)
         .align_y(Alignment::Center);
     let mut content = row![folder].spacing(6).align_y(Alignment::Center);
-    if entry.is_main {
-        content = content.push(wt_tag("main", tokens, reading));
+    if entry.is_default {
+        content = content.push(wt_tag("Default", tokens, reading));
     }
     if entry.locked {
         content = content.push(wt_tag("locked", tokens, reading));
@@ -433,8 +440,8 @@ fn worktree_row<'a>(
         Message::WorktreeClicked(entry.path.clone()),
         Some(ContextTarget::Worktree {
             path: entry.path.clone(),
-            branch: entry.branch.clone(),
-            is_main: entry.is_main,
+            branch: Some(entry.branch.clone()).filter(|name| name != DETACHED).unwrap_or_default(),
+            is_main: entry.is_default,
         }),
         tokens,
     )
@@ -467,7 +474,7 @@ fn wt_tag<'a>(label: &'static str, tokens: DesignTokens, reading: Reading) -> El
     .into()
 }
 
-fn tracking_for_worktree(app: &GitApp, entry: &Worktree) -> (usize, usize) {
+fn tracking_for_worktree(app: &GitApp, entry: &WorktreeRow) -> (usize, usize) {
     if let Some(session) = app
         .sessions
         .iter()
@@ -482,7 +489,7 @@ fn tracking_for_worktree(app: &GitApp, entry: &Worktree) -> (usize, usize) {
             return session.branch_counts(branch);
         }
     }
-    if entry.branch.is_empty() {
+    if entry.branch.is_empty() || entry.branch == DETACHED {
         return (0, 0);
     }
     for session in &app.sessions {

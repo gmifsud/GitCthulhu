@@ -306,6 +306,8 @@ mod perf_harness {
                 locked: false,
             })
             .collect();
+        // The views draw the model, which `update` rebuilds; this scene set the catalogue by hand.
+        app.rebuild_sidebar();
         app
     }
 
@@ -352,6 +354,32 @@ mod perf_harness {
         let _ = app.update(Message::OpenSettings);
         let with_settings = per_run(|| app.view());
 
+        // The sidebar model is rebuilt after every message, so it must stay far below a frame:
+        // 51 worktrees and 8 tabs, timed on its own after the view figures (which keep their scene).
+        app.worktree_catalogue = (0..51)
+            .map(|index| Worktree {
+                path: format!("D:/Repos/wt-{index}"),
+                branch: format!("feature/area-{}/topic-{index}", index % 20),
+                is_main: index == 0,
+                locked: false,
+            })
+            .collect();
+        for index in 1..8 {
+            app.sessions.push(crate::session::WorktreeSession::new(
+                format!("D:/Repos/wt-{index}"),
+                Arc::new(FakeGitRepository::ok()),
+                app.settings.clone(),
+            ));
+        }
+        // Moving the front tab changes what the model is built from, so each run builds it.
+        let mut front = 0;
+        let sidebar_rebuilt = per_run(|| {
+            front ^= 1;
+            app.active = front;
+            app.rebuild_sidebar();
+        });
+        let sidebar_unchanged = per_run(|| app.rebuild_sidebar());
+
         eprintln!("perf_harness: {BRANCHES} branches, {COMMITS} commits, {WORKTREES} worktrees");
         eprintln!("  whole window (history pane excluded, it lays out lazily): {whole:.2} ms");
         eprintln!("  the same, Settings open with 400 models loaded:          {with_settings:.2} ms");
@@ -359,5 +387,8 @@ mod perf_harness {
         eprintln!("  history table, index built cold:                         {history_first:.2} ms");
         eprintln!("  history table, index cached:                             {history_cached:.2} ms");
         eprintln!("  history table, index rebuilt (text cache warm):          {history_rebuilt:.2} ms");
+        eprintln!(
+            "  sidebar model, 51 worktrees and 8 tabs: built {sidebar_rebuilt:.3} ms, nothing changed {sidebar_unchanged:.3} ms"
+        );
     }
 }

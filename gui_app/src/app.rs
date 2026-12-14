@@ -133,6 +133,12 @@ pub(crate) struct GitApp {
     pub(crate) active: usize,
     /// Every worktree of the open repository, from `git worktree list`.
     pub(crate) worktree_catalogue: Vec<Worktree>,
+    /// What the tab strip, the `+` list and the Explorer's Worktrees group draw, rebuilt after
+    /// every message (`rebuild_sidebar`). Views read it and scan nothing.
+    pub(crate) sidebar: crate::sidebar::SidebarModel,
+    /// What `sidebar` was last built from (`sidebar::fingerprint`), so a message that changed
+    /// none of it does not build it again.
+    sidebar_inputs: Option<u64>,
     pub(crate) catalogue_error: Option<String>,
     /// Worktrees without a tab, read through a transient adapter for their Working changes row.
     pub(crate) worktree_probes: Vec<WorktreeProbe>,
@@ -1331,9 +1337,12 @@ impl GitApp {
         open_worktree: WorktreeOpener,
         initialise: RepositoryInitialiser,
         clone_repository: RepositoryCloner,
-        settings: AppSettings,
+        mut settings: AppSettings,
         save_settings: SettingsSaver,
     ) -> Self {
+        // A settings file edited by hand loads; its stray entries do nothing, and the next
+        // ordinary save writes the sidebar tidy.
+        settings.sidebar.tidy(&settings.recent_repositories);
         let workspace_path = repository_path.clone().filter(|path| adapter.is_some() && !path.trim().is_empty());
         let tab_restore = if workspace_path.is_some() { TabRestore::Waiting } else { TabRestore::Done };
         let sessions = match (adapter, repository_path) {
@@ -1357,10 +1366,12 @@ impl GitApp {
         // The Diff window is off until something starts it: see `start_saved_diff_window`.
         let panes = layout::new_panes(layout, &ratios[layout.index()], files_rail_open, inspector_open, true);
         let split_slots = layout::split_slots(&panes);
-        Self {
+        let mut app = Self {
             sessions,
             active: 0,
             worktree_catalogue: Vec::new(),
+            sidebar: crate::sidebar::SidebarModel::default(),
+            sidebar_inputs: None,
             catalogue_error: None,
             worktree_probes: Vec::new(),
             probe_generation: 0,
@@ -1477,7 +1488,9 @@ impl GitApp {
             initialise,
             clone_repository,
             save_settings,
-        }
+        };
+        app.rebuild_sidebar();
+        app
     }
 
     /// The tab bound to the window. Panics on the welcome screen; call sites that can run
@@ -2575,6 +2588,7 @@ impl GitApp {
         if self.settings_panel.menu.is_some() && self.drawn_over_settings() {
             self.settings_panel.shut_menu();
         }
+        self.rebuild_sidebar();
         let remembered = self.remember_open_tabs();
         let previewed = self.sync_merge_preview();
         // Before the hold is judged, so a tab brought forward unloaded is covered at once.
@@ -4920,6 +4934,8 @@ impl GitApp {
                         crate::perf::mark("worktrees-loaded", format_args!("{} worktrees", list.len()));
                         self.worktree_catalogue = list;
                         self.catalogue_error = None;
+                        // In his order, before any tab is put back or opened.
+                        self.arrange_worktrees();
                         let restore = self.begin_tab_restore();
                         return Task::batch([restore, self.probe_unopened_worktrees()]);
                     }
@@ -5732,9 +5748,14 @@ impl GitApp {
                     _ => false,
                 };
                 session.load_on_show = behind;
+                let landed = session.id;
                 self.sessions.push(session);
+                // At its worktree's place in the list, not at the end.
+                self.order_tabs();
                 if !matches!(self.tab_restore, TabRestore::Opening { .. }) {
-                    self.activate(self.sessions.len() - 1);
+                    if let Some(index) = self.sessions.iter().position(|session| session.id == landed) {
+                        self.activate(index);
+                    }
                 }
                 if behind {
                     crate::perf::mark("tab-restore-lazy", &key.path);
@@ -6283,6 +6304,70 @@ impl GitApp {
         self.sessions.iter().position(|session| core_domain::same_repository_path(&session.path, root))
     }
 
+    /// Put the worktree list in the order the sidebar settings give it, forget the order and
+    /// hidden marks of worktrees git no longer lists, and make the tabs follow. Pins stay.
+    pub(crate) fn arrange_worktrees(&mut self) {
+        if let Some(root) = self.repository_root() {
+            // An empty list is "not loaded", never "every worktree is gone".
+            if !self.worktree_catalogue.is_empty() {
+                self.settings.sidebar.prune(&root, &self.worktree_catalogue);
+            }
+            self.worktree_catalogue = self.settings.sidebar.arranged(&root, &self.worktree_catalogue);
+        }
+        self.order_tabs();
+    }
+
+    /// Sort the tabs by their worktree's place in the list (a stable sort: folders the list
+    /// does not have keep their order, after the others). The tab in front stays in front.
+    pub(crate) fn order_tabs(&mut self) {
+        if self.sessions.len() < 2 {
+            return;
+        }
+        let front = self.sessions.get(self.active).map(|session| session.id);
+        let catalogue = &self.worktree_catalogue;
+        self.sessions.sort_by_cached_key(|session| {
+            catalogue
+                .iter()
+                .position(|entry| same_path(&entry.path, &session.path))
+                .unwrap_or(usize::MAX)
+        });
+        if let Some(index) = front.and_then(|id| self.sessions.iter().position(|session| session.id == id)) {
+            self.active = index;
+        }
+    }
+
+    /// Work out what the tab strip, the `+` list and the Explorer's Worktrees group draw. Called
+    /// after every message, so views only read it.
+    pub(crate) fn rebuild_sidebar(&mut self) {
+        // The labels that tell same-named folders apart are the dear part, so they are worked
+        // out only if the model is rebuilt, and then once for all its rows.
+        let known = self.known_worktree_paths();
+        let labels = std::cell::OnceCell::new();
+        let folder = |path: &str| {
+            let labels = labels.get_or_init(|| crate::wip::folder_labels(&known));
+            known
+                .iter()
+                .position(|candidate| same_path(candidate, path))
+                .map_or_else(|| basename(path).to_string(), |index| labels[index].clone())
+        };
+        let source = crate::sidebar::ModelSource {
+            repository: self.repository_root_path(),
+            settings: &self.settings.sidebar,
+            catalogue: &self.worktree_catalogue,
+            sessions: &self.sessions,
+            active: self.active,
+            folder: &folder,
+        };
+        // Most messages change nothing the model is built from: then it stands as it is.
+        let inputs = crate::sidebar::fingerprint(&source);
+        if self.sidebar_inputs == Some(inputs) {
+            return;
+        }
+        let model = crate::sidebar::build(&source);
+        self.sidebar = model;
+        self.sidebar_inputs = Some(inputs);
+    }
+
     /// True when `path` is the folder of the repository the window has open.
     pub(crate) fn is_current_repository(&self, path: &str) -> bool {
         self.repository_root_path().is_some_and(|root| core_domain::same_repository_path(root, path))
@@ -6468,6 +6553,8 @@ impl GitApp {
                 session.load_on_show = true;
             }
         }
+        // The repository's own tab may have just been made: it goes where its worktree is.
+        self.order_tabs();
         if let Some(session) = self.sessions.get_mut(self.active) {
             session.diff_restore_pending = true;
             self.history_scroll = session.history_offset;
@@ -8671,7 +8758,7 @@ fn unavailable_cloner() -> RepositoryCloner {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::jobs::load_repository;
     use core_domain::{Branch, Commit, DomainError};
@@ -11618,11 +11705,11 @@ mod tests {
         assert_eq!(app.sessions.len(), 1);
     }
 
-    const FIRST: &str = r"D:\first";
-    const SECOND: &str = r"D:\second";
+    pub(crate) const FIRST: &str = r"D:\first";
+    pub(crate) const SECOND: &str = r"D:\second";
 
     /// Two sessions with the first active, so finishes for `SECOND` are background finishes.
-    fn two_session_app() -> GitApp {
+    pub(crate) fn two_session_app() -> GitApp {
         let mut app = GitApp::with_repo(std::sync::Arc::new(FakeGitRepository::ok()));
         app.sessions[0].path = FIRST.to_string();
         app.sessions.push(WorktreeSession::new(
@@ -11635,7 +11722,12 @@ mod tests {
     }
 
     /// A window opened on the repository at `path`, with its own tab as the only one.
-    fn app_opened_from(path: &str) -> GitApp {
+    pub(crate) fn app_opened_from(path: &str) -> GitApp {
+        app_opened_with(path, AppSettings::default())
+    }
+
+    /// [`app_opened_from`] with the settings the window starts from.
+    pub(crate) fn app_opened_with(path: &str, settings: AppSettings) -> GitApp {
         GitApp::with_repo_opener(
             std::sync::Arc::new(FakeGitRepository::ok()),
             Some(path.to_string()),
@@ -11643,7 +11735,7 @@ mod tests {
             unavailable_opener(),
             unavailable_initialiser(),
             unavailable_cloner(),
-            AppSettings::default(),
+            settings,
             ignore_settings(),
         )
     }
@@ -11982,9 +12074,9 @@ mod tests {
         assert!(app.sessions[0].commit_message.is_empty());
     }
 
-    const THIRD: &str = r"D:\third";
+    pub(crate) const THIRD: &str = r"D:\third";
 
-    fn linked(path: &str, branch: &str, is_main: bool) -> Worktree {
+    pub(crate) fn linked(path: &str, branch: &str, is_main: bool) -> Worktree {
         Worktree {
             path: path.to_string(),
             branch: branch.to_string(),
@@ -11994,7 +12086,7 @@ mod tests {
     }
 
     /// `two_session_app` plus a catalogue where `FIRST` is main and `THIRD` has no tab.
-    fn catalogued_app() -> GitApp {
+    pub(crate) fn catalogued_app() -> GitApp {
         let mut app = two_session_app();
         app.worktree_catalogue = vec![
             linked(FIRST, "main", true),
@@ -12004,7 +12096,7 @@ mod tests {
         app
     }
 
-    fn push_session(app: &mut GitApp, path: &str) {
+    pub(crate) fn push_session(app: &mut GitApp, path: &str) {
         app.sessions.push(WorktreeSession::new(
             path.to_string(),
             std::sync::Arc::new(FakeGitRepository::ok()),
@@ -12013,7 +12105,7 @@ mod tests {
     }
 
     /// A repository opened from `FIRST` whose settings remember `tabs` with `active` in front.
-    fn app_remembering(tabs: &[&str], active: &str) -> GitApp {
+    pub(crate) fn app_remembering(tabs: &[&str], active: &str) -> GitApp {
         let mut settings = AppSettings::default();
         let tabs: Vec<String> = tabs.iter().map(|tab| tab.to_string()).collect();
         settings.remember_tabs(FIRST, &tabs, active);
@@ -12029,14 +12121,14 @@ mod tests {
         )
     }
 
-    fn land(app: &mut GitApp, path: &str) {
+    pub(crate) fn land(app: &mut GitApp, path: &str) {
         let _ = app.update(Message::WorktreeOpened(
             path.to_string(),
             Ok(OpenedRepository(std::sync::Arc::new(populated_repo()))),
         ));
     }
 
-    fn all_three() -> Vec<Worktree> {
+    pub(crate) fn all_three() -> Vec<Worktree> {
         vec![linked(FIRST, "main", true), linked(SECOND, "feature", false), linked(THIRD, "other", false)]
     }
 
@@ -12909,7 +13001,7 @@ mod tests {
     }
 
     /// Hand the app its catalogue as a load would, and return the probe generation per path.
-    fn load_catalogue_list(app: &mut GitApp, list: Vec<Worktree>) -> Vec<(String, u64)> {
+    pub(crate) fn load_catalogue_list(app: &mut GitApp, list: Vec<Worktree>) -> Vec<(String, u64)> {
         let key = app.active_key();
         let _ = app.update(Message::WorktreesLoaded(key, Ok(list)));
         app.worktree_probes

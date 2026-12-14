@@ -139,7 +139,7 @@ pub(super) fn history_table<'a>(
     }
 
     let inspecting = app.inspected_path().is_some();
-    let worktree_inks = WorktreeInks::for_catalogue(&app.worktree_catalogue);
+    let worktree_inks = &app.sidebar.inks;
     for wip in &wip_rows {
         // The inspected worktree is always drawn, so inspecting never needs a filter cleared.
         // Otherwise working changes belong to a worktree's HEAD: hide other worktrees under
@@ -203,7 +203,7 @@ pub(super) fn history_table<'a>(
         let line = row.inks.dot.unwrap_or_else(|| lane_colour(row.graph.lane));
         let leader = (!row.pills.is_empty()).then_some(Color { a: LEADER_ALPHA, ..tokens.text_muted });
         let label = history_row(
-            refs_cell(app, row, line, leader, &worktree_inks, columns.refs, tokens, reading),
+            refs_cell(app, row, line, leader, worktree_inks, columns.refs, tokens, reading),
             canvas(GraphCell { row: row.graph.clone(), mark, inks: row.inks.clone(), leader })
                 .width(Length::Fixed(graph_w))
                 .height(Length::Fixed(row.height))
@@ -472,7 +472,7 @@ fn build_index(
         top += height;
     }
     // Each worktree's colour from its tip down its lane, worked out once with the rest.
-    let inks = WorktreeInks::for_catalogue(&app.worktree_catalogue);
+    let inks = &app.sidebar.inks;
     let tip_colours: Vec<Option<Color>> = out
         .iter()
         .map(|row| tip_worktree(&row.pills).map(|path| inks.colour(path)))

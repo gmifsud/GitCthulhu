@@ -32,6 +32,7 @@ mod ref_pills;
 mod selection;
 mod session;
 mod settings_panel;
+mod sidebar;
 mod suggestion;
 mod terminal;
 mod theme;

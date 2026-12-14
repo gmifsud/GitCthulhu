@@ -1,0 +1,490 @@
+//! What the sidebar, the tab strip, the `+` list and the Explorer's Worktrees group show, worked
+//! out once after every message. A view draws these rows and scans nothing: no row walks
+//! `sessions` or `worktree_catalogue` to learn about itself, and the worktree colours are
+//! built here, never inside `view` (ADR 0007).
+
+use core_domain::{folder_name, same_repository_path, SidebarSettings, Worktree};
+use iced::Color;
+
+use crate::session::{same_path, WorktreeSession};
+use crate::worktree_ink::WorktreeInks;
+
+/// What a worktree on a detached HEAD reads as.
+pub(crate) const DETACHED: &str = "(detached)";
+
+/// One worktree as a row shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct WorktreeRow {
+    pub path: String,
+    /// `GitApp::worktree_folder`'s label for the open repository; `folder_name` otherwise.
+    pub name: String,
+    /// `(detached)` when there is none; empty when unknown.
+    pub branch: String,
+    /// `None` for a worktree of another repository.
+    pub colour: Option<Color>,
+    /// The repository it belongs to.
+    pub repository: String,
+    /// That repository's badge letters.
+    pub badge: String,
+    /// `Worktree::is_main`.
+    pub is_default: bool,
+    pub locked: bool,
+    pub has_tab: bool,
+    pub in_front: bool,
+    pub pinned: bool,
+    /// Belongs to a repository that is not open.
+    pub foreign: bool,
+    pub missing: bool,
+}
+
+/// What a tab shows besides its folder name.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct TabFacts {
+    pub branch: String,
+    pub colour: Color,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct SidebarModel {
+    /// Every pin, any repository, in pin order.
+    pub pinned: Vec<WorktreeRow>,
+    /// The open repository's worktrees that are not hidden, in order.
+    pub shown: Vec<WorktreeRow>,
+    /// The open repository's hidden worktrees, in order.
+    pub hidden: Vec<WorktreeRow>,
+    /// One per session, at the same index.
+    pub tabs: Vec<TabFacts>,
+    pub inks: WorktreeInks,
+}
+
+impl SidebarModel {
+    /// Shown, with a tab, not pinned. The sidebar's Open group draws it (Task 7).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn open(&self) -> impl Iterator<Item = &WorktreeRow> {
+        self.shown.iter().filter(|row| row.has_tab && !row.pinned)
+    }
+
+    /// Shown, without a tab, not pinned. The sidebar's Other group draws it (Task 7).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn other(&self) -> impl Iterator<Item = &WorktreeRow> {
+        self.shown.iter().filter(|row| !row.has_tab && !row.pinned)
+    }
+
+    /// Shown, without a tab: the `+` list.
+    pub(crate) fn unopened(&self) -> impl Iterator<Item = &WorktreeRow> {
+        self.shown.iter().filter(|row| !row.has_tab)
+    }
+}
+
+/// Everything the model is worked out from, so the rules need no `GitApp`.
+pub(crate) struct ModelSource<'a> {
+    /// The folder of the open repository; `None` on the welcome screen.
+    pub repository: Option<&'a str>,
+    pub settings: &'a SidebarSettings,
+    /// The open repository's worktrees, in order.
+    pub catalogue: &'a [Worktree],
+    pub sessions: &'a [WorktreeSession],
+    pub active: usize,
+    /// The label that tells two worktrees in same-named folders apart.
+    pub folder: &'a dyn Fn(&str) -> String,
+}
+
+/// Two letters that stand for a repository: the first letters of the first two parts of its
+/// name (split at anything that is not a letter or digit), or the first two letters of a
+/// one-part name.
+pub(crate) fn badge_letters(name: &str) -> String {
+    let parts: Vec<&str> = name.split(|c: char| !c.is_alphanumeric()).filter(|part| !part.is_empty()).collect();
+    let letters: String = match parts.as_slice() {
+        [] => String::new(),
+        [only] => only.chars().take(2).collect(),
+        [first, second, ..] => first.chars().take(1).chain(second.chars().take(1)).collect(),
+    };
+    letters.to_uppercase()
+}
+
+/// A number that changes whenever anything [`build`] reads changes, and costs a single pass
+/// over those inputs with no allocation: the window asks it after every message and rebuilds
+/// the model only when it moved. Hashing what the model is built from, rather than a flag set
+/// wherever those inputs might change, means a new way to change them cannot leave it stale.
+pub(crate) fn fingerprint(source: &ModelSource) -> u64 {
+    struct Fnv(u64);
+    impl Fnv {
+        fn bytes(&mut self, bytes: &[u8]) {
+            for byte in bytes {
+                self.0 ^= u64::from(*byte);
+                self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+        /// A separator follows, so `["ab", "c"]` and `["a", "bc"]` differ.
+        fn text(&mut self, text: &str) {
+            self.bytes(text.as_bytes());
+            self.bytes(&[0xff]);
+        }
+        fn number(&mut self, number: usize) {
+            self.bytes(&number.to_le_bytes());
+        }
+    }
+    let mut hash = Fnv(0xcbf2_9ce4_8422_2325);
+    hash.text(source.repository.unwrap_or_default());
+    hash.number(source.active);
+    hash.number(source.settings.repository_sort as usize);
+    hash.number(source.settings.worktree_sort as usize);
+    for pin in &source.settings.pinned {
+        hash.text(&pin.repository);
+        hash.text(&pin.path);
+    }
+    for arrangement in &source.settings.arrangements {
+        hash.text(&arrangement.repository);
+        hash.number(arrangement.order.len());
+        for path in &arrangement.order {
+            hash.text(path);
+        }
+        hash.number(arrangement.hidden.len());
+        for path in &arrangement.hidden {
+            hash.text(path);
+        }
+    }
+    hash.number(source.catalogue.len());
+    for entry in source.catalogue {
+        hash.text(&entry.path);
+        hash.text(&entry.branch);
+        hash.number(usize::from(entry.is_main) + 2 * usize::from(entry.locked));
+    }
+    hash.number(source.sessions.len());
+    for session in source.sessions {
+        hash.text(&session.path);
+        let head = session.state.branches.iter().find(|branch| !branch.is_remote && branch.is_head);
+        hash.text(head.map_or("", |branch| branch.name.as_str()));
+    }
+    hash.0
+}
+
+pub(crate) fn build(source: &ModelSource) -> SidebarModel {
+    let inks = WorktreeInks::for_catalogue(source.catalogue);
+    let tabs = source
+        .sessions
+        .iter()
+        .map(|session| {
+            let entry = source.catalogue.iter().find(|entry| same_path(&entry.path, &session.path));
+            let branch = session
+                .state
+                .branches
+                .iter()
+                .find(|branch| !branch.is_remote && branch.is_head)
+                .map(|branch| branch.name.clone())
+                .or_else(|| entry.map(|entry| entry.branch.clone()))
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| DETACHED.to_string());
+            TabFacts {
+                branch,
+                colour: inks.colour(&session.path),
+                is_default: entry.is_some_and(|entry| entry.is_main),
+            }
+        })
+        .collect();
+
+    let front = source.sessions.get(source.active).map(|session| session.path.as_str());
+    let has_tab = |path: &str| source.sessions.iter().any(|session| same_path(&session.path, path));
+    let in_front = |path: &str| front.is_some_and(|front| same_path(front, path));
+    let own_badge = source.repository.map(|repository| badge_letters(folder_name(repository))).unwrap_or_default();
+
+    let listed = |entry: &Worktree, pinned: bool| WorktreeRow {
+        path: entry.path.clone(),
+        name: (source.folder)(&entry.path),
+        branch: if entry.branch.is_empty() { DETACHED.to_string() } else { entry.branch.clone() },
+        colour: Some(inks.colour(&entry.path)),
+        repository: source.repository.unwrap_or_default().to_string(),
+        badge: own_badge.clone(),
+        is_default: entry.is_main,
+        locked: entry.locked,
+        has_tab: has_tab(&entry.path),
+        in_front: in_front(&entry.path),
+        pinned,
+        foreign: false,
+        missing: false,
+    };
+
+    let pinned = source
+        .settings
+        .pinned
+        .iter()
+        .map(|pin| {
+            let own = source.repository.is_some_and(|repository| same_repository_path(&pin.repository, repository));
+            if !own {
+                // Another repository: what it looks like waits for a read of that repository.
+                return WorktreeRow {
+                    path: pin.path.clone(),
+                    name: folder_name(&pin.path).to_string(),
+                    branch: String::new(),
+                    colour: None,
+                    repository: pin.repository.clone(),
+                    badge: badge_letters(folder_name(&pin.repository)),
+                    is_default: false,
+                    locked: false,
+                    has_tab: false,
+                    in_front: false,
+                    pinned: true,
+                    foreign: true,
+                    missing: false,
+                };
+            }
+            match source.catalogue.iter().find(|entry| same_path(&entry.path, &pin.path)) {
+                Some(entry) => WorktreeRow { repository: pin.repository.clone(), ..listed(entry, true) },
+                None => WorktreeRow {
+                    path: pin.path.clone(),
+                    name: folder_name(&pin.path).to_string(),
+                    branch: String::new(),
+                    colour: None,
+                    repository: pin.repository.clone(),
+                    badge: own_badge.clone(),
+                    is_default: false,
+                    locked: false,
+                    has_tab: has_tab(&pin.path),
+                    in_front: in_front(&pin.path),
+                    pinned: true,
+                    foreign: false,
+                    // Only once the list is here: before that nothing is known to be gone.
+                    missing: !source.catalogue.is_empty(),
+                },
+            }
+        })
+        .collect();
+
+    let mut shown = Vec::with_capacity(source.catalogue.len());
+    let mut hidden = Vec::new();
+    for entry in source.catalogue {
+        let hide = source.repository.is_some_and(|repository| source.settings.is_hidden(repository, &entry.path));
+        let row = listed(entry, source.settings.is_pinned(&entry.path));
+        if hide {
+            hidden.push(row);
+        } else {
+            shown.push(row);
+        }
+    }
+
+    SidebarModel { pinned, shown, hidden, tabs, inks }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::tests::{
+        all_three, app_opened_from, app_opened_with, app_remembering, catalogued_app, land, linked,
+        load_catalogue_list, push_session, FIRST, SECOND, THIRD,
+    };
+    use crate::app::{GitApp, Message};
+    use core_domain::{AppSettings, PinnedWorktree, WorktreeArrangement};
+
+    const FOURTH: &str = r"D:\fourth";
+
+    fn arrange(app: &mut GitApp, order: &[&str]) {
+        app.settings.sidebar.arrangements.push(WorktreeArrangement {
+            repository: FIRST.to_string(),
+            order: order.iter().map(|path| path.to_string()).collect(),
+            hidden: Vec::new(),
+        });
+    }
+
+    fn paths(app: &GitApp) -> Vec<&str> {
+        app.sessions.iter().map(|session| session.path.as_str()).collect()
+    }
+
+    fn row_paths<'a>(rows: impl Iterator<Item = &'a WorktreeRow>) -> Vec<&'a str> {
+        rows.map(|row| row.path.as_str()).collect()
+    }
+
+    #[test]
+    fn badges_take_two_letters_from_the_names_parts() {
+        assert_eq!(badge_letters("ISL-Backend"), "IB");
+        assert_eq!(badge_letters("gd-forkbridge"), "GF");
+        assert_eq!(badge_letters("ISL.Azure.Infrastructure"), "IA");
+        assert_eq!(badge_letters("Backend"), "BA");
+        assert_eq!(badge_letters("t3code"), "T3");
+        assert_eq!(badge_letters("gd-obsidian-codespace"), "GO");
+        assert_eq!(badge_letters("x"), "X");
+        assert_eq!(badge_letters(""), "");
+        assert_eq!(badge_letters("--"), "");
+    }
+
+    #[test]
+    fn the_worktree_list_arrives_in_his_order() {
+        let mut app = catalogued_app();
+        arrange(&mut app, &[THIRD, FIRST]);
+
+        load_catalogue_list(&mut app, all_three());
+
+        let listed: Vec<&str> = app.worktree_catalogue.iter().map(|entry| entry.path.as_str()).collect();
+        assert_eq!(listed, vec![THIRD, FIRST, SECOND]);
+    }
+
+    #[test]
+    fn tabs_follow_the_order_and_the_front_tab_stays_in_front() {
+        let mut app = app_opened_from(FIRST);
+        push_session(&mut app, SECOND);
+        app.active = 1;
+        arrange(&mut app, &[SECOND, FIRST]);
+
+        load_catalogue_list(&mut app, all_three());
+
+        assert_eq!(paths(&app), vec![SECOND, FIRST]);
+        assert_eq!(app.active, 0, "SECOND was in front and still is");
+        assert_eq!(app.repository_root().as_deref(), Some(FIRST));
+    }
+
+    #[test]
+    fn tabs_for_folders_git_does_not_list_keep_their_order_after_the_listed_ones() {
+        let mut app = app_opened_from(FIRST);
+        push_session(&mut app, FOURTH);
+        push_session(&mut app, SECOND);
+        push_session(&mut app, r"D:\fifth");
+        arrange(&mut app, &[SECOND, FIRST]);
+
+        load_catalogue_list(&mut app, all_three());
+
+        assert_eq!(paths(&app), vec![SECOND, FIRST, FOURTH, r"D:\fifth"]);
+    }
+
+    #[test]
+    fn a_newly_opened_tab_lands_at_its_worktrees_place() {
+        let mut app = app_opened_from(FIRST);
+        push_session(&mut app, SECOND);
+        arrange(&mut app, &[THIRD, FIRST, SECOND]);
+        load_catalogue_list(&mut app, all_three());
+
+        let _ = app.update(Message::OpenWorktree(THIRD.to_string()));
+        land(&mut app, THIRD);
+
+        assert_eq!(paths(&app), vec![THIRD, FIRST, SECOND]);
+        assert_eq!(app.sessions[app.active].path, THIRD, "the new tab is in front");
+    }
+
+    #[test]
+    fn restored_tabs_end_in_the_order_not_the_order_saved_with_them() {
+        let mut app = app_remembering(&[FIRST, THIRD, SECOND], SECOND);
+        arrange(&mut app, &[SECOND, THIRD, FIRST]);
+
+        load_catalogue_list(&mut app, all_three());
+        land(&mut app, THIRD);
+        land(&mut app, SECOND);
+
+        assert_eq!(paths(&app), vec![SECOND, THIRD, FIRST]);
+        assert_eq!(app.sessions[app.active].path, SECOND, "the remembered tab is in front");
+    }
+
+    #[test]
+    fn the_model_sorts_worktrees_into_groups() {
+        let mut app = catalogued_app();
+        app.worktree_catalogue.push(linked(FOURTH, "spare", false));
+        app.settings.sidebar.pin(FIRST, THIRD);
+        app.settings.sidebar.hide(FIRST, FOURTH);
+
+        app.rebuild_sidebar();
+
+        let model = &app.sidebar;
+        assert_eq!(row_paths(model.pinned.iter()), vec![THIRD]);
+        let pin = &model.pinned[0];
+        assert!(pin.pinned && !pin.has_tab && !pin.foreign && !pin.missing);
+        assert_eq!(row_paths(model.open()), vec![FIRST, SECOND]);
+        assert_eq!(row_paths(model.other()), Vec::<&str>::new());
+        assert_eq!(row_paths(model.unopened()), vec![THIRD]);
+        assert_eq!(row_paths(model.hidden.iter()), vec![FOURTH]);
+        assert!(!model.shown.iter().any(|row| row.path == FOURTH));
+        let first = &model.shown[0];
+        assert!(first.is_default && first.in_front && first.has_tab);
+        assert_eq!(first.name, "first");
+        assert_eq!(first.branch, "main");
+        assert_eq!(first.badge, "FI");
+        assert_eq!(first.repository, FIRST);
+        assert_eq!(model.tabs.len(), app.sessions.len());
+        assert!(model.tabs[0].is_default);
+        assert!(!model.tabs[1].is_default);
+    }
+
+    #[test]
+    fn a_pin_of_another_repository_is_a_row_without_a_read() {
+        let mut app = catalogued_app();
+        app.settings.sidebar.pinned.push(PinnedWorktree {
+            repository: r"D:\elsewhere".to_string(),
+            path: r"D:\elsewhere\wt".to_string(),
+        });
+
+        app.rebuild_sidebar();
+
+        let pin = &app.sidebar.pinned[0];
+        assert!(pin.foreign && pin.pinned && !pin.missing && !pin.has_tab && !pin.in_front && !pin.is_default);
+        assert_eq!(pin.branch, "");
+        assert_eq!(pin.colour, None);
+        assert_eq!(pin.repository, r"D:\elsewhere");
+        assert_eq!(pin.badge, "EL");
+        assert_eq!(pin.name, "wt");
+    }
+
+    #[test]
+    fn a_worktree_git_no_longer_lists_is_pruned_but_its_pin_stays() {
+        let mut app = catalogued_app();
+        let gone = r"D:\gone";
+        arrange(&mut app, &[gone, THIRD]);
+        app.settings.sidebar.arrangements[0].hidden.push(gone.to_string());
+        app.settings.sidebar.pinned.push(PinnedWorktree {
+            repository: FIRST.to_string(),
+            path: gone.to_string(),
+        });
+
+        load_catalogue_list(&mut app, all_three());
+
+        let arrangement = &app.settings.sidebar.arrangements[0];
+        assert_eq!(arrangement.order, vec![THIRD]);
+        assert!(arrangement.hidden.is_empty());
+        let pin = &app.sidebar.pinned[0];
+        assert_eq!(pin.path, gone);
+        assert!(pin.missing && pin.pinned && !pin.foreign);
+    }
+
+    #[test]
+    fn the_model_is_rebuilt_only_when_what_it_is_built_from_changes() {
+        let mut app = catalogued_app();
+        app.rebuild_sidebar();
+        let built = app.sidebar.clone();
+
+        // Nothing changed: the model is left as it stands (the marker would be rebuilt away).
+        app.sidebar.shown.clear();
+        app.rebuild_sidebar();
+        assert!(app.sidebar.shown.is_empty(), "no input moved, so nothing was built again");
+        app.sidebar = built;
+
+        let mut seen = vec![app.sidebar.clone()];
+        let mut moved = |app: &mut GitApp, what: &str| {
+            app.rebuild_sidebar();
+            assert!(!seen.contains(&app.sidebar), "{what} did not reach the model");
+            seen.push(app.sidebar.clone());
+        };
+        app.settings.sidebar.pin(FIRST, SECOND);
+        moved(&mut app, "a pin");
+        app.settings.sidebar.hide(FIRST, THIRD);
+        moved(&mut app, "a hidden worktree");
+        app.worktree_catalogue[0].branch = "renamed".to_string();
+        moved(&mut app, "a branch in the list");
+        app.active = 1;
+        moved(&mut app, "the front tab");
+        push_session(&mut app, THIRD);
+        moved(&mut app, "a new tab");
+    }
+
+    #[test]
+    fn a_hand_edited_sidebar_is_tidy_in_the_window() {
+        let mut settings = AppSettings::default();
+        settings.recent_repositories = vec![FIRST.to_string()];
+        settings.sidebar.pinned = vec![
+            PinnedWorktree { repository: FIRST.to_string(), path: SECOND.to_string() },
+            PinnedWorktree { repository: r"D:\unlisted".to_string(), path: r"D:\unlisted\wt".to_string() },
+        ];
+
+        let app = app_opened_with(FIRST, settings);
+
+        assert_eq!(
+            app.settings.sidebar.pinned,
+            vec![PinnedWorktree { repository: FIRST.to_string(), path: SECOND.to_string() }]
+        );
+    }
+}

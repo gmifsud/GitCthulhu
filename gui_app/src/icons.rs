@@ -24,6 +24,8 @@ pub(crate) enum Icon {
     ChevronDown,
     ChevronLeft,
     ChevronRight,
+    // Part of the icon set (and its design export); no row draws it since the old worktree list went.
+    #[allow(dead_code)]
     CircleFilled,
     ClearAll,
     Close,
