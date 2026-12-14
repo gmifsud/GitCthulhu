@@ -184,7 +184,16 @@ pub(super) fn history_table<'a>(
         let line: Element<'a, Message> = match app.worktree_catalogue.iter().find(|entry| same_path(&entry.path, &wip.path)) {
             Some(entry) => mouse_area(line)
                 .on_right_press(Message::OpenContextMenu {
-                    target: ContextTarget::Worktree { path: entry.path.clone(), branch: entry.branch.clone(), is_main: entry.is_main },
+                    target: ContextTarget::Worktree {
+                        path: entry.path.clone(),
+                        branch: entry.branch.clone(),
+                        is_main: entry.is_main,
+                        repository: app.repository_root().unwrap_or_default(),
+                        marks: crate::context_menu::WorktreeMarks {
+                            pinned: app.settings.sidebar.is_pinned(&entry.path),
+                            ..Default::default()
+                        },
+                    },
                 })
                 .into(),
             None => line.into(),

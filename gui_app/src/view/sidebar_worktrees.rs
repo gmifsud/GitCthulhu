@@ -365,7 +365,21 @@ fn worktree_row<'a>(
     }
 
     // The whole row is the handle. A list that cannot reorder presses straight to a click.
-    let mut area = mouse_area(lit);
+    let marks = crate::context_menu::WorktreeMarks {
+        pinned: entry.pinned,
+        hidden: which == Group::Hidden,
+        in_pinned_list: which == Group::Pinned,
+        foreign: entry.foreign,
+    };
+    let mut area = mouse_area(lit).on_right_press(Message::OpenContextMenu {
+        target: crate::context_menu::ContextTarget::Worktree {
+            path: entry.path.clone(),
+            branch: if entry.branch == crate::sidebar::DETACHED { String::new() } else { entry.branch.clone() },
+            is_main: entry.is_default,
+            repository: entry.repository.clone(),
+            marks,
+        },
+    });
     if which == Group::Pinned {
         area = area.on_press(Message::ListPressed {
             list: ListId::Pinned,

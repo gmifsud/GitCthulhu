@@ -3,6 +3,7 @@
 //! of initials, and the rail's top button shows the full list over the window.
 
 use crate::app::{GitApp, Message, REPOSITORY_FILTER_ID};
+use crate::context_menu::ContextTarget;
 use crate::icons::Icon;
 use crate::session::same_path;
 use crate::sidebar::{landing_side, Landing, ListClick, ListDrag, ListId, RepositoryRow, SidebarFold};
@@ -458,7 +459,9 @@ fn repository_row<'a>(
 
     // The whole row is the handle: press to open, or to drag when the list can reorder. The
     // open repository's row still starts a drag, but a click on it does nothing.
-    let mut area = mouse_area(lit);
+    let mut area = mouse_area(lit).on_right_press(Message::OpenContextMenu {
+        target: ContextTarget::Repository { path: repository.path.clone(), current },
+    });
     if draggable {
         area = area.on_press(Message::ListPressed {
             list: ListId::Repositories,

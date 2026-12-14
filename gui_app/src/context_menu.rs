@@ -18,7 +18,11 @@ pub(crate) enum ContextTarget {
     RemoteBranch { name: String, tip: String },
     Tag { name: String, commit_id: String },
     Stash { index: usize, message: String },
-    Worktree { path: String, branch: String, is_main: bool },
+    /// A worktree: a tab, an Explorer row, a sidebar row or the history graph's working-copy row.
+    /// `repository` is the folder of the repository it belongs to.
+    Worktree { path: String, branch: String, is_main: bool, repository: String, marks: WorktreeMarks },
+    /// A repository row of the sidebar's Repositories list.
+    Repository { path: String, current: bool },
     /// A file or folder row in the working-tree changes list.
     ChangePath {
         path: String,
@@ -29,6 +33,25 @@ pub(crate) enum ContextTarget {
     Changes { files: Vec<crate::changes::MarkedFile> },
     /// A file with unresolved conflicts.
     Conflict { path: String },
+}
+
+/// What the row a worktree menu opened on is, besides the worktree itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct WorktreeMarks {
+    pub pinned: bool,
+    pub hidden: bool,
+    /// The row is in the sidebar's Pinned list, so its moves act on the pins.
+    pub in_pinned_list: bool,
+    /// A pin of a repository that is not open: only what needs no open repository is offered.
+    pub foreign: bool,
+}
+
+/// Whether the lists a menu can move rows in are in the user's own order. Sorted A–Z there is
+/// no order to change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct ListFacts {
+    pub repositories_manual: bool,
+    pub worktrees_manual: bool,
 }
 
 /// One row in the context menu.
@@ -99,6 +122,16 @@ pub(crate) enum ContextActionKind {
     OpenWorktreeTab { path: String },
     NewWorktree,
     RemoveWorktree { path: String },
+    /// Pin a worktree of `repository` to the sidebar (which shows it if it was hidden).
+    PinWorktree { repository: String, path: String },
+    UnpinWorktree { path: String },
+    /// Hide a worktree of the open repository from its lists (which unpins it).
+    HideWorktree { path: String },
+    ShowWorktree { path: String },
+    /// Move a row one step, or to the top, in the list it was right-clicked in.
+    MoveInList { list: crate::sidebar::ListId, item: String, to: core_domain::ListMove },
+    /// Take a repository off the Repositories list (asks first when it has an arrangement).
+    ForgetRepository { path: String },
     /// Reveal an absolute folder (a worktree) in the OS file manager.
     OpenFolder { path: String },
     StashApply { index: usize, message: String },
@@ -163,6 +196,7 @@ pub(crate) fn context_actions(
     head_is_merge: bool,
     loading: bool,
     current_lacks_upstream: bool,
+    lists: ListFacts,
 ) -> Vec<ContextAction> {
     let idle = !loading;
     match target {
@@ -345,18 +379,55 @@ pub(crate) fn context_actions(
             // The name git commands take: `git stash show stash@{2}`.
             action(format!("Copy name (stash@{{{index}}})"), true, ContextActionKind::CopyText { text: format!("stash@{{{index}}}") }),
         ],
-        ContextTarget::Worktree { path, branch, is_main } => vec![
-            action("Open in tab", idle, ContextActionKind::OpenWorktreeTab { path: path.clone() }),
-            action("New worktree…", idle, ContextActionKind::NewWorktree),
-            action("Open folder", true, ContextActionKind::OpenFolder { path: path.clone() }),
-            action("Copy path", true, ContextActionKind::CopyText { text: path.clone() }),
-            action(
-                if branch.is_empty() { "Copy branch".to_string() } else { format!("Copy branch '{branch}'") },
-                !branch.is_empty(),
-                ContextActionKind::CopyText { text: branch.clone() },
-            ),
-            action("Remove worktree…", idle && !is_main, ContextActionKind::RemoveWorktree { path: path.clone() }),
-        ],
+        ContextTarget::Worktree { path, branch, is_main, repository, marks } => {
+            // A row in the Pinned list moves the pins; any other moves the repository's order.
+            let (list, movable) = if marks.in_pinned_list {
+                (crate::sidebar::ListId::Pinned, true)
+            } else {
+                (crate::sidebar::ListId::Worktrees, lists.worktrees_manual)
+            };
+            let moves = move_actions(list, path, movable);
+            let pin = if marks.pinned {
+                action("Unpin", true, ContextActionKind::UnpinWorktree { path: path.clone() })
+            } else {
+                action("Pin", true, ContextActionKind::PinWorktree { repository: repository.clone(), path: path.clone() })
+            };
+            let open_folder = action("Open folder", true, ContextActionKind::OpenFolder { path: path.clone() });
+            let copy_path = action("Copy path", true, ContextActionKind::CopyText { text: path.clone() });
+            if marks.foreign {
+                // Nothing here can reach into a repository that is not open.
+                let mut actions = vec![pin];
+                actions.extend(moves);
+                actions.extend([open_folder, copy_path]);
+                return actions;
+            }
+            let hide = if marks.hidden {
+                action("Show", true, ContextActionKind::ShowWorktree { path: path.clone() })
+            } else {
+                action("Hide", true, ContextActionKind::HideWorktree { path: path.clone() })
+            };
+            let mut actions = vec![
+                action("Open in tab", idle, ContextActionKind::OpenWorktreeTab { path: path.clone() }),
+                action("New worktree…", idle, ContextActionKind::NewWorktree),
+                open_folder,
+                copy_path,
+                action(
+                    if branch.is_empty() { "Copy branch".to_string() } else { format!("Copy branch '{branch}'") },
+                    !branch.is_empty(),
+                    ContextActionKind::CopyText { text: branch.clone() },
+                ),
+                action("Remove worktree…", idle && !is_main, ContextActionKind::RemoveWorktree { path: path.clone() }),
+                pin,
+                hide,
+            ];
+            actions.extend(moves);
+            actions
+        }
+        ContextTarget::Repository { path, current } => {
+            let mut actions = move_actions(crate::sidebar::ListId::Repositories, path, lists.repositories_manual);
+            actions.push(action("Forget", !current, ContextActionKind::ForgetRepository { path: path.clone() }));
+            actions
+        }
         ContextTarget::ChangePath {
             path,
             place,
@@ -365,6 +436,15 @@ pub(crate) fn context_actions(
         ContextTarget::Changes { files } => selection_actions(files, loading),
         ContextTarget::Conflict { path } => conflict_actions(path, loading),
     }
+}
+
+/// "Move up", "Move down" and "Move to top" for `item` in `list`: the way to reorder without a drag.
+fn move_actions(list: crate::sidebar::ListId, item: &str, enabled: bool) -> Vec<ContextAction> {
+    use core_domain::ListMove;
+    [("Move up", ListMove::Up), ("Move down", ListMove::Down), ("Move to top", ListMove::Top)]
+        .into_iter()
+        .map(|(label, to)| action(label, enabled, ContextActionKind::MoveInList { list, item: item.to_string(), to }))
+        .collect()
 }
 
 fn files_label(verb: &str, count: usize) -> String {
@@ -566,6 +646,119 @@ pub(crate) fn catalogue_row_is_self(catalogue_path: &str, session_path: &str) ->
 mod tests {
     use super::*;
     use core_domain::Worktree;
+    use core_domain::ListMove;
+    use crate::sidebar::ListId;
+
+    /// The menus that do not depend on the sidebar's lists.
+    fn context_actions(
+        target: &ContextTarget,
+        catalogue: &[Worktree],
+        branches: &[Branch],
+        active_head: Option<&str>,
+        head_is_merge: bool,
+        loading: bool,
+        current_lacks_upstream: bool,
+    ) -> Vec<ContextAction> {
+        super::context_actions(target, catalogue, branches, active_head, head_is_merge, loading, current_lacks_upstream, ListFacts::default())
+    }
+
+    fn with_lists(target: &ContextTarget, lists: ListFacts) -> Vec<ContextAction> {
+        super::context_actions(target, &[], &[], None, false, false, false, lists)
+    }
+
+    fn manual() -> ListFacts {
+        ListFacts { repositories_manual: true, worktrees_manual: true }
+    }
+
+    fn sorted() -> ListFacts {
+        ListFacts::default()
+    }
+
+    fn worktree_target(marks: WorktreeMarks) -> ContextTarget {
+        ContextTarget::Worktree {
+            path: "/r/wt".into(),
+            branch: "feature".into(),
+            is_main: false,
+            repository: "/r".into(),
+            marks,
+        }
+    }
+
+    fn labels(actions: &[ContextAction]) -> Vec<&str> {
+        actions.iter().map(|action| action.label.as_str()).collect()
+    }
+
+    fn the_moves(actions: &[ContextAction]) -> Vec<&ContextAction> {
+        actions.iter().filter(|action| matches!(action.kind, ContextActionKind::MoveInList { .. })).collect()
+    }
+
+    #[test]
+    fn a_worktrees_menu_offers_pin_hide_and_moves() {
+        let actions = with_lists(&worktree_target(WorktreeMarks::default()), manual());
+        let names = labels(&actions);
+        assert_eq!(names[..6], ["Open in tab", "New worktree…", "Open folder", "Copy path", "Copy branch 'feature'", "Remove worktree…"]);
+        assert_eq!(names[6..], ["Pin", "Hide", "Move up", "Move down", "Move to top"]);
+        assert_eq!(actions[6].kind, ContextActionKind::PinWorktree { repository: "/r".into(), path: "/r/wt".into() });
+        assert_eq!(actions[7].kind, ContextActionKind::HideWorktree { path: "/r/wt".into() });
+        assert_eq!(
+            actions[8].kind,
+            ContextActionKind::MoveInList { list: ListId::Worktrees, item: "/r/wt".into(), to: ListMove::Up }
+        );
+        assert_eq!(
+            actions[10].kind,
+            ContextActionKind::MoveInList { list: ListId::Worktrees, item: "/r/wt".into(), to: ListMove::Top }
+        );
+        assert!(actions[6..].iter().all(|action| action.enabled));
+
+        // Pinned reads "Unpin", hidden reads "Show".
+        let pinned = with_lists(&worktree_target(WorktreeMarks { pinned: true, ..WorktreeMarks::default() }), manual());
+        assert_eq!(labels(&pinned)[6], "Unpin");
+        assert_eq!(pinned[6].kind, ContextActionKind::UnpinWorktree { path: "/r/wt".into() });
+        let hidden = with_lists(&worktree_target(WorktreeMarks { hidden: true, ..WorktreeMarks::default() }), manual());
+        assert_eq!(labels(&hidden)[7], "Show");
+        assert_eq!(hidden[7].kind, ContextActionKind::ShowWorktree { path: "/r/wt".into() });
+
+        // Sorted A–Z there is no order to change; the pinned list is always the user's own.
+        let by_name = with_lists(&worktree_target(WorktreeMarks::default()), sorted());
+        assert!(the_moves(&by_name).iter().all(|action| !action.enabled));
+        assert!(by_name[6].enabled && by_name[7].enabled, "pin and hide still work");
+        let in_pinned = with_lists(&worktree_target(WorktreeMarks { pinned: true, in_pinned_list: true, ..WorktreeMarks::default() }), sorted());
+        let moves = the_moves(&in_pinned);
+        assert_eq!(moves.len(), 3);
+        assert!(moves.iter().all(|action| action.enabled));
+        assert!(moves.iter().all(|action| matches!(action.kind, ContextActionKind::MoveInList { list: ListId::Pinned, .. })));
+    }
+
+    #[test]
+    fn a_pin_of_another_repository_offers_only_what_can_be_done_from_here() {
+        let marks = WorktreeMarks { pinned: true, in_pinned_list: true, foreign: true, ..WorktreeMarks::default() };
+        let actions = with_lists(&worktree_target(marks), sorted());
+        assert_eq!(labels(&actions), ["Unpin", "Move up", "Move down", "Move to top", "Open folder", "Copy path"]);
+        assert!(actions.iter().all(|action| action.enabled));
+        assert!(matches!(actions[1].kind, ContextActionKind::MoveInList { list: ListId::Pinned, to: ListMove::Up, .. }));
+    }
+
+    #[test]
+    fn a_repositorys_menu_moves_and_forgets() {
+        let other = ContextTarget::Repository { path: "/r/other".into(), current: false };
+        let actions = with_lists(&other, manual());
+        assert_eq!(labels(&actions), ["Move up", "Move down", "Move to top", "Forget"]);
+        assert!(actions.iter().all(|action| action.enabled));
+        assert_eq!(
+            actions[2].kind,
+            ContextActionKind::MoveInList { list: ListId::Repositories, item: "/r/other".into(), to: ListMove::Top }
+        );
+        assert_eq!(actions[3].kind, ContextActionKind::ForgetRepository { path: "/r/other".into() });
+
+        let current = ContextTarget::Repository { path: "/r/open".into(), current: true };
+        let actions = with_lists(&current, manual());
+        assert!(!actions[3].enabled, "the open repository is never forgotten");
+        assert!(actions[..3].iter().all(|action| action.enabled));
+
+        let by_name = with_lists(&other, ListFacts { repositories_manual: false, worktrees_manual: true });
+        assert!(by_name[..3].iter().all(|action| !action.enabled), "sorted A–Z: no order to change");
+        assert!(by_name[3].enabled);
+    }
 
     fn wt(path: &str, branch: &str) -> Worktree {
         Worktree {
@@ -788,11 +981,15 @@ mod tests {
             path: "/r/main".into(),
             branch: "main".into(),
             is_main: true,
+            repository: "/r".into(),
+            marks: WorktreeMarks::default(),
         };
         let linked = ContextTarget::Worktree {
             path: "/r/wt".into(),
             branch: "feature".into(),
             is_main: false,
+            repository: "/r".into(),
+            marks: WorktreeMarks::default(),
         };
         assert!(!find(&context_actions(&main, &[], &[], None, false, false, false), "Remove worktree").enabled);
         assert!(find(&context_actions(&linked, &[], &[], None, false, false, false), "Remove worktree").enabled);

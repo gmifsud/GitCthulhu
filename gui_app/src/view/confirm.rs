@@ -50,6 +50,28 @@ pub(super) fn confirm_drop_stash<'a>(
     )
 }
 
+/// The Forget question: `title` and `body` are `sidebar::forget_question`'s, `path` is the
+/// repository's folder. Nothing on disk is touched either way.
+pub(super) fn confirm_forget_repository<'a>(
+    title: &str,
+    path: &str,
+    body: &str,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
+    dialog(
+        title,
+        path,
+        body,
+        true,
+        "Forget",
+        Message::ConfirmForgetRepository,
+        Message::CancelForgetRepository,
+        tokens,
+        reading,
+    )
+}
+
 pub(super) fn confirm_detach<'a>(
     commit_id: &str,
     tokens: DesignTokens,
@@ -247,9 +269,9 @@ fn reset_dialog<'a>(id: &str, tokens: DesignTokens, reading: Reading) -> Element
 
 #[allow(clippy::too_many_arguments)]
 fn dialog<'a>(
-    title: &'static str,
+    title: &str,
     detail: &str,
-    body: &'static str,
+    body: &str,
     detail_mono: bool,
     confirm_label: &'static str,
     confirm: Message,
@@ -263,7 +285,7 @@ fn dialog<'a>(
         reading.font
     };
     let card = column![
-        text(title)
+        text(title.to_string())
             .font(reading.font)
             .size(reading.size + 2.0)
             .style(move |_| text::Style {
@@ -275,7 +297,7 @@ fn dialog<'a>(
             .style(move |_| text::Style {
                 color: Some(tokens.accent_primary),
             }),
-        text(body)
+        text(body.to_string())
             .font(reading.font)
             .size(reading.size)
             .style(move |_| text::Style {

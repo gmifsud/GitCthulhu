@@ -53,7 +53,7 @@ use iced::{Background, Border, Element, Length, Rectangle, Shadow, Size, Theme};
 use branch::branch_prompt;
 use chrome::{compact, hairline, reading, Reading};
 use crate::theme::DesignTokens;
-use confirm::{confirm_detach, confirm_discard, confirm_drop_stash, history_prompt, stash_dialog};
+use confirm::{confirm_detach, confirm_discard, confirm_drop_stash, confirm_forget_repository, history_prompt, stash_dialog};
 use context_overlay::context_menu_overlay;
 use gate::gate;
 use palette::palette_overlay;
@@ -212,6 +212,9 @@ impl GitApp {
         }
         if let Some(stash) = &self.confirm_drop {
             return Some(confirm_drop_stash(&stash.message, tokens, reading));
+        }
+        if let (Some(path), Some((title, body))) = (&self.confirm_forget, self.forget_prompt()) {
+            return Some(confirm_forget_repository(&title, path, &body, tokens, reading));
         }
         if let Some(prompt) = &self.branch_prompt {
             let current = refs::current_branch_name(&self.session().state.branches);

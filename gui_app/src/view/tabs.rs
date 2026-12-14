@@ -191,6 +191,8 @@ fn tab<'a>(
         path: session.path.clone(),
         branch: Some(facts.branch.clone()).filter(|name| name != DETACHED).unwrap_or_default(),
         is_main: facts.is_default,
+        repository: app.repository_root().unwrap_or_default(),
+        marks: crate::context_menu::WorktreeMarks { pinned: facts.pinned, hidden: facts.hidden, ..Default::default() },
     };
     let draggable = app.can_drag(ListId::Worktrees);
     let mut area = mouse_area(cell).on_right_press(Message::OpenContextMenu { target });
@@ -427,6 +429,8 @@ mod tests {
                 path: SECOND.to_string(),
                 branch: String::new(),
                 is_main: false,
+                repository: FIRST.to_string(),
+                marks: Default::default(),
             },
         });
         assert!(app.context_menu.is_some());

@@ -137,6 +137,35 @@ pub(crate) struct TabFacts {
     pub branch: String,
     pub colour: Color,
     pub is_default: bool,
+    /// Its worktree is pinned; the tab's menu offers "Unpin".
+    pub pinned: bool,
+    /// Its worktree is hidden from the lists; the tab's menu offers "Show".
+    pub hidden: bool,
+}
+
+/// The Forget question for the repository folder `name`: its title and what goes with it. Only
+/// the parts that exist are named, singular for one.
+pub(crate) fn forget_question(name: &str, arranged: core_domain::Arranged) -> (String, String) {
+    let plural = |count: usize, one: &str, many: &str| format!("{count} {}", if count == 1 { one } else { many });
+    let mut parts = Vec::new();
+    if arranged.ordered {
+        parts.push("worktree order".to_string());
+    }
+    if arranged.hidden > 0 {
+        parts.push(plural(arranged.hidden, "hidden mark", "hidden marks"));
+    }
+    if arranged.pinned > 0 {
+        parts.push(plural(arranged.pinned, "pin", "pins"));
+    }
+    let named = match parts.as_slice() {
+        [] => String::new(),
+        [only] => only.clone(),
+        [init @ .., last] => format!("{} and {last}", init.join(", ")),
+    };
+    // One singular thing "goes"; anything else "go".
+    let lone_singular = parts.len() == 1 && (arranged.ordered || arranged.hidden == 1 || arranged.pinned == 1);
+    let verb = if lone_singular { "goes" } else { "go" };
+    (format!("Forget {name}?"), format!("Its {named} {verb} with it. Nothing on disk changes."))
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -332,6 +361,8 @@ pub(crate) fn build(source: &ModelSource) -> SidebarModel {
                 branch,
                 colour: inks.colour(&session.path),
                 is_default: entry.is_some_and(|entry| entry.is_main),
+                pinned: source.settings.is_pinned(&session.path),
+                hidden: source.repository.is_some_and(|repository| source.settings.is_hidden(repository, &session.path)),
             }
         })
         .collect();
@@ -1653,5 +1684,158 @@ mod tests {
         // Only its path differs: the pin's folder is no longer there.
         glanced(&mut app, ELSEWHERE, Some(answer(r"D:\elsewhere\renamed", "two")));
         assert!(app.sidebar.pinned[0].missing);
+    }
+
+    // ---- The menus and the Forget question ----
+
+    /// `D:\a` with an order, two hidden marks and a pin: something to lose.
+    fn arranged_repository(app: &mut GitApp) {
+        app.settings.sidebar.arrangements.push(WorktreeArrangement {
+            repository: r"D:\a".to_string(),
+            order: vec![r"D:\a\x".to_string(), r"D:\a\y".to_string()],
+            hidden: vec![r"D:\a\h1".to_string(), r"D:\a\h2".to_string()],
+        });
+        app.settings.sidebar.pin(r"D:\a", r"D:\a\x");
+    }
+
+    #[test]
+    fn forget_asks_only_when_there_is_something_to_lose() {
+        let mut app = repositories_app();
+        arranged_repository(&mut app);
+        let saved = counting_saves(&mut app);
+
+        let _ = app.update(Message::ForgetRepository(r"D:\a".to_string()));
+        assert_eq!(app.confirm_forget.as_deref(), Some(r"D:\a"), "it asks");
+        assert!(listed(&app).contains(&r"D:\a"), "and forgets nothing yet");
+        assert!(app.settings.sidebar.arranged_summary(r"D:\a").is_some());
+        assert_eq!(saves(&saved, 0), 0);
+
+        let _ = app.update(Message::CancelForgetRepository);
+        assert_eq!(app.confirm_forget, None);
+        assert!(listed(&app).contains(&r"D:\a"));
+        assert!(app.settings.sidebar.arranged_summary(r"D:\a").is_some(), "Cancel changes nothing");
+        assert_eq!(saves(&saved, 0), 0);
+
+        let _ = app.update(Message::ForgetRepository(r"D:\a".to_string()));
+        let _ = app.update(Message::ConfirmForgetRepository);
+        assert_eq!(app.confirm_forget, None);
+        assert!(!listed(&app).contains(&r"D:\a"));
+        assert_eq!(app.settings.sidebar.arranged_summary(r"D:\a"), None, "its arrangement goes too");
+        assert!(!app.settings.sidebar.is_pinned(r"D:\a\x"), "and its pins");
+        assert_eq!(saves(&saved, 1), 1);
+
+        // Nothing arranged: forgotten at once, as before.
+        let _ = app.update(Message::ForgetRepository(r"D:\b".to_string()));
+        assert_eq!(app.confirm_forget, None);
+        assert!(!listed(&app).contains(&r"D:\b"));
+        assert_eq!(saves(&saved, 2), 2);
+    }
+
+    #[test]
+    fn the_open_repository_is_never_forgotten() {
+        let mut app = repositories_app();
+        let open = app.repository_root().expect("a repository is open");
+        app.settings.remember_recent(&open);
+        let _ = app.update(Message::ForgetRepository(open.clone()));
+        assert!(app.settings.recent_repositories.iter().any(|path| same_repository_path(path, &open)));
+        assert_eq!(app.confirm_forget, None);
+    }
+
+    #[test]
+    fn a_confirm_with_nothing_asked_forgets_nothing() {
+        let mut app = repositories_app();
+        let _ = app.update(Message::ConfirmForgetRepository);
+        assert_eq!(listed(&app).len(), 3);
+    }
+
+    #[test]
+    fn escape_closes_the_forget_question() {
+        let mut app = repositories_app();
+        arranged_repository(&mut app);
+        let _ = app.update(Message::ForgetRepository(r"D:\a".to_string()));
+        assert!(app.confirm_forget.is_some());
+        let _ = app.update(Message::Escape);
+        assert_eq!(app.confirm_forget, None);
+        assert!(listed(&app).contains(&r"D:\a"), "Escape forgets nothing");
+        assert!(app.settings.sidebar.arranged_summary(r"D:\a").is_some());
+    }
+
+    #[test]
+    fn the_forget_question_says_what_goes() {
+        let ask = |ordered, hidden, pinned| forget_question("ISL-Backend", core_domain::Arranged { ordered, hidden, pinned });
+        assert_eq!(
+            ask(true, 2, 1),
+            (
+                "Forget ISL-Backend?".to_string(),
+                "Its worktree order, 2 hidden marks and 1 pin go with it. Nothing on disk changes.".to_string()
+            )
+        );
+        assert_eq!(ask(false, 0, 1).1, "Its 1 pin goes with it. Nothing on disk changes.");
+        assert_eq!(ask(true, 0, 0).1, "Its worktree order goes with it. Nothing on disk changes.");
+        assert_eq!(ask(false, 0, 2).1, "Its 2 pins go with it. Nothing on disk changes.");
+        assert_eq!(ask(false, 1, 0).1, "Its 1 hidden mark goes with it. Nothing on disk changes.");
+        assert_eq!(ask(true, 1, 0).1, "Its worktree order and 1 hidden mark go with it. Nothing on disk changes.");
+        assert_eq!(ask(false, 2, 1).1, "Its 2 hidden marks and 1 pin go with it. Nothing on disk changes.");
+    }
+
+    #[test]
+    fn the_forget_question_names_the_repositorys_folder() {
+        let mut app = repositories_app();
+        arranged_repository(&mut app);
+        let _ = app.update(Message::ForgetRepository(r"D:\a".to_string()));
+        let (title, body) = app.forget_prompt().expect("it is asked");
+        assert_eq!(title, "Forget a?");
+        assert_eq!(body, "Its worktree order, 2 hidden marks and 1 pin go with it. Nothing on disk changes.");
+    }
+
+    #[test]
+    fn the_menus_run_the_sidebar_rules() {
+        use crate::context_menu::ContextActionKind as Kind;
+        let run = |app: &mut GitApp, kind| {
+            let _ = app.update(Message::ContextMenuAction(kind));
+        };
+        let mut app = catalogued_app();
+        let saved = counting_saves(&mut app);
+        app.rebuild_sidebar();
+
+        run(&mut app, Kind::PinWorktree { repository: FIRST.to_string(), path: THIRD.to_string() });
+        assert!(app.settings.sidebar.is_pinned(THIRD));
+        assert_eq!(row_paths(app.sidebar.pinned.iter()), vec![THIRD]);
+        assert!(app.sidebar.tabs.iter().all(|tab| !tab.pinned), "the third worktree has no tab");
+        assert_eq!(saves(&saved, 1), 1);
+        run(&mut app, Kind::PinWorktree { repository: FIRST.to_string(), path: THIRD.to_string() });
+        assert_eq!(saves(&saved, 1), 1, "pinning what is pinned changes and saves nothing");
+
+        run(&mut app, Kind::HideWorktree { path: THIRD.to_string() });
+        assert!(app.sidebar.pinned.is_empty(), "hiding unpins");
+        assert_eq!(row_paths(app.sidebar.hidden.iter()), vec![THIRD]);
+        assert_eq!(saves(&saved, 2), 2);
+
+        run(&mut app, Kind::ShowWorktree { path: THIRD.to_string() });
+        assert!(app.sidebar.hidden.is_empty());
+        assert_eq!(saves(&saved, 3), 3);
+
+        run(&mut app, Kind::PinWorktree { repository: FIRST.to_string(), path: SECOND.to_string() });
+        assert!(app.sidebar.tabs[1].pinned, "a tab knows its worktree is pinned");
+        run(&mut app, Kind::UnpinWorktree { path: SECOND.to_string() });
+        assert!(!app.sidebar.tabs[1].pinned);
+        run(&mut app, Kind::HideWorktree { path: SECOND.to_string() });
+        assert!(app.sidebar.tabs[1].hidden, "and whether it is hidden");
+    }
+
+    #[test]
+    fn the_menus_moves_and_forget_run_the_messages_a_drag_and_a_cross_would() {
+        use crate::context_menu::ContextActionKind as Kind;
+        let mut app = repositories_app();
+        let _ = app.update(Message::ContextMenuAction(Kind::MoveInList {
+            list: ListId::Repositories,
+            item: r"D:\c".to_string(),
+            to: core_domain::ListMove::Top,
+        }));
+        assert_eq!(listed(&app), vec![r"D:\c", r"D:\a", r"D:\b"]);
+
+        arranged_repository(&mut app);
+        let _ = app.update(Message::ContextMenuAction(Kind::ForgetRepository { path: r"D:\a".to_string() }));
+        assert_eq!(app.confirm_forget.as_deref(), Some(r"D:\a"), "the menu's Forget asks too");
     }
 }

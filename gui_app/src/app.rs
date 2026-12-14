@@ -334,6 +334,9 @@ pub(crate) struct GitApp {
     /// Paths to discard after the confirm dialog (one file, or every match under a folder).
     pub(crate) confirm_discard: Option<Vec<MarkedFile>>,
     pub(crate) confirm_drop: Option<Stash>,
+    /// The repository whose Forget is being asked about: it has an order, hidden marks or pins
+    /// that would go with it. Not carried across a repository switch.
+    pub(crate) confirm_forget: Option<String>,
     pub(crate) branch_prompt: Option<BranchPrompt>,
     pub(crate) history_prompt: Option<HistoryPrompt>,
     /// What the merge being asked about would do: the name it was worked out for, and the
@@ -615,6 +618,10 @@ pub(crate) enum Message {
     RepositoryFilterChanged(String),
     /// Take a repository off the Repositories list. The folder is left alone.
     ForgetRepository(String),
+    /// Forget the repository the question is about, with what was arranged for it.
+    ConfirmForgetRepository,
+    /// Leave the repository listed, and everything arranged for it as it was.
+    CancelForgetRepository,
     /// The pointer went down on a row of a list that reorders: a drag, or a click if it never
     /// leaves the row.
     ListPressed { list: crate::sidebar::ListId, item: String, click: crate::sidebar::ListClick },
@@ -622,8 +629,7 @@ pub(crate) enum Message {
     ListDragOver(String),
     /// While a drag is on, the pointer left the list: letting go now drops nothing.
     ListDragLeft,
-    /// A menu's "Move up", "Move down" or "Move to top" (Tasks 7 to 9 draw the menus).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// A menu's "Move up", "Move down" or "Move to top".
     ListMoved { list: crate::sidebar::ListId, item: String, to: core_domain::ListMove },
     /// Switch the Repositories list between the user's order and A–Z.
     RepositorySortToggled,
@@ -1506,6 +1512,7 @@ impl GitApp {
             settings_panel,
             confirm_discard: None,
             confirm_drop: None,
+            confirm_forget: None,
             branch_prompt: None,
             history_prompt: None,
             merge_preview: None,
@@ -4190,11 +4197,24 @@ impl GitApp {
                 Task::none()
             }
             Message::ForgetRepository(path) => {
-                if self.settings.forget_recent(&path) {
-                    self.persist_settings(self.settings.clone())
-                } else {
-                    Task::none()
+                // The open repository is never forgotten.
+                if self.is_current_repository(&path) {
+                    return Task::none();
                 }
+                // What he arranged for it would go too: ask first, and change nothing yet.
+                if self.settings.sidebar.arranged_summary(&path).is_some() {
+                    self.confirm_forget = Some(path);
+                    return Task::none();
+                }
+                self.forget_repository(&path)
+            }
+            Message::ConfirmForgetRepository => match self.confirm_forget.take() {
+                Some(path) => self.forget_repository(&path),
+                None => Task::none(),
+            },
+            Message::CancelForgetRepository => {
+                self.confirm_forget = None;
+                Task::none()
             }
             Message::HeaderMarkChosen(mark) => {
                 self.settings.header_mark = mark;
@@ -5460,6 +5480,44 @@ impl GitApp {
     /// A menu's one step, or move to the top. Does nothing while the list is sorted A–Z. A filter
     /// typed in the Repositories box does not stop it: the filter rule exists because a drag in a
     /// filtered list lands where the user cannot see, which a step does not suffer from.
+    /// Take a repository off the Repositories list, with its order, hidden marks and pins, and
+    /// save. The folder is left alone.
+    fn forget_repository(&mut self, path: &str) -> Task<Message> {
+        if self.settings.forget_recent(path) {
+            self.persist_settings(self.settings.clone())
+        } else {
+            Task::none()
+        }
+    }
+
+    /// The Forget question's title and body, while one is asked.
+    pub(crate) fn forget_prompt(&self) -> Option<(String, String)> {
+        let path = self.confirm_forget.as_deref()?;
+        let arranged = self.settings.sidebar.arranged_summary(path)?;
+        Some(crate::sidebar::forget_question(core_domain::folder_name(path), arranged))
+    }
+
+    /// Run a pin, unpin, hide or show chosen from a menu. The rules change settings only; the
+    /// lists and the tabs are put back in order, and the settings saved when something changed.
+    fn edit_pins_and_hidden(&mut self, kind: crate::context_menu::ContextActionKind) -> Task<Message> {
+        use crate::context_menu::ContextActionKind as Kind;
+        let open = self.repository_root();
+        let sidebar = &mut self.settings.sidebar;
+        let changed = match kind {
+            Kind::PinWorktree { repository, path } => sidebar.pin(&repository, &path),
+            Kind::UnpinWorktree { path } => sidebar.unpin(&path),
+            Kind::HideWorktree { path } => open.is_some_and(|root| sidebar.hide(&root, &path)),
+            Kind::ShowWorktree { path } => open.is_some_and(|root| sidebar.show(&root, &path)),
+            _ => false,
+        };
+        self.arrange_worktrees();
+        if changed {
+            self.persist_settings(self.settings.clone())
+        } else {
+            Task::none()
+        }
+    }
+
     fn move_listed(&mut self, list: crate::sidebar::ListId, item: &str, to: core_domain::ListMove) -> Task<Message> {
         use crate::sidebar::ListId;
         let sorted = |sort: core_domain::ListSort| sort != core_domain::ListSort::Manual;
@@ -6854,6 +6912,7 @@ impl GitApp {
     fn modal_open(&self) -> bool {
         self.confirm_discard.is_some()
             || self.confirm_drop.is_some()
+            || self.confirm_forget.is_some()
             || self.branch_prompt.is_some()
             || self.history_prompt.is_some()
             || self.stash_prompt.is_some()
@@ -8104,6 +8163,11 @@ impl GitApp {
                 open_in_file_manager(std::path::Path::new(&path));
                 Task::none()
             }
+            Kind::PinWorktree { .. } | Kind::UnpinWorktree { .. } | Kind::HideWorktree { .. } | Kind::ShowWorktree { .. } => {
+                self.edit_pins_and_hidden(kind)
+            }
+            Kind::MoveInList { list, item, to } => self.update(Message::ListMoved { list, item, to }),
+            Kind::ForgetRepository { path } => self.update(Message::ForgetRepository(path)),
             Kind::StashApply { index, message } => {
                 select(self, Selection::Stash { index, message });
                 self.update(Message::StashApply(index))
@@ -8436,6 +8500,9 @@ impl GitApp {
         }
         if self.confirm_drop.is_some() {
             return Some(self.update(Message::CancelDropStash));
+        }
+        if self.confirm_forget.is_some() {
+            return Some(self.update(Message::CancelForgetRepository));
         }
         if self.branch_prompt.is_some() {
             return Some(self.update(Message::CancelBranch));

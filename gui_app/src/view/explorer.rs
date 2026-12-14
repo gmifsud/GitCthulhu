@@ -500,6 +500,8 @@ fn worktree_row<'a>(
             path: entry.path.clone(),
             branch: Some(entry.branch.clone()).filter(|name| name != DETACHED).unwrap_or_default(),
             is_main: entry.is_default,
+            repository: entry.repository.clone(),
+            marks: crate::context_menu::WorktreeMarks { pinned: entry.pinned, ..Default::default() },
         },
     });
     area = if draggable {

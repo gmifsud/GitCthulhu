@@ -1,7 +1,7 @@
 //! Floating context menu for commits, local branches, and WIP change rows.
 
 use crate::app::{GitApp, Message};
-use crate::context_menu::context_actions;
+use crate::context_menu::{context_actions, ListFacts};
 use crate::reachability::session_head_tip;
 use crate::theme::DesignTokens;
 use iced::widget::{button, column, container, mouse_area, opaque, text};
@@ -54,6 +54,10 @@ pub(super) fn context_menu_overlay<'a>(
         session.head_is_merge(),
         session.state.loading,
         session.state.current_status.as_ref().is_some_and(|status| status.tracking.is_none()),
+        ListFacts {
+            repositories_manual: app.settings.sidebar.repository_sort == core_domain::ListSort::Manual,
+            worktrees_manual: app.settings.sidebar.worktree_sort == core_domain::ListSort::Manual,
+        },
     );
     let items = actions.len();
     let mut list = column![].spacing(ITEM_SPACING).padding(tokens.space.popup_inset);
