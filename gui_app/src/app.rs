@@ -5232,10 +5232,7 @@ impl GitApp {
     /// click on its name would.
     fn drop_repository(&mut self, drag: RepositoryDrag) -> Task<Message> {
         if !drag.moved {
-            let current = self
-                .sessions
-                .first()
-                .is_some_and(|session| core_domain::same_repository_path(&session.path, &drag.path));
+            let current = self.is_current_repository(&drag.path);
             return if current || self.opening {
                 Task::none()
             } else {
@@ -5784,6 +5781,7 @@ impl GitApp {
 
     /// True when `path` is the only open session, so removing it would leave no tab.
     fn only_session_is(&self, path: &str) -> bool {
+        // `sessions[0]` is the only tab here, whichever it is: the length is checked first.
         self.sessions.len() == 1 && same_path(&self.sessions[0].path, path)
     }
 
@@ -6262,10 +6260,32 @@ impl GitApp {
         Task::none()
     }
 
-    /// The repository the window has open: its first tab's folder. Worktree tabs belong to it,
-    /// so their actions go in the same log.
+    /// The folder of the repository the window has open. Worktree tabs belong to it, so their
+    /// actions go in the same log. It is the folder the repository was opened from, not where
+    /// its own tab sits or whether that tab is still open. Only the test constructors have no
+    /// such folder while tabs exist; there the first tab stands in for it.
     pub(crate) fn repository_root(&self) -> Option<String> {
-        self.sessions.first().map(|session| session.path.clone())
+        self.repository_root_path().map(str::to_string)
+    }
+
+    /// [`Self::repository_root`] without a copy, for code that runs per row in `view`.
+    fn repository_root_path(&self) -> Option<&str> {
+        if self.sessions.is_empty() {
+            return None;
+        }
+        // Position is right only here, as the test constructors' stand-in: see above.
+        self.workspace_path.as_deref().or_else(|| self.sessions.first().map(|session| session.path.as_str()))
+    }
+
+    /// The index of the tab that opened the repository's own folder, if that tab is open.
+    pub(crate) fn root_index(&self) -> Option<usize> {
+        let root = self.repository_root_path()?;
+        self.sessions.iter().position(|session| core_domain::same_repository_path(&session.path, root))
+    }
+
+    /// True when `path` is the folder of the repository the window has open.
+    pub(crate) fn is_current_repository(&self, path: &str) -> bool {
+        self.repository_root_path().is_some_and(|root| core_domain::same_repository_path(root, path))
     }
 
     /// Record that `action` started in the worktree at `worktree`.
@@ -6401,9 +6421,10 @@ impl GitApp {
         })
     }
 
-    /// Put a parked repository back on screen. Its first tab gets the adapter just opened and
-    /// the status just read; every other tab reloads when it is next shown, so what was
-    /// remembered is checked against git before it is seen: a gone commit or file drops its
+    /// Put a parked repository back on screen. The tab on the repository's own folder gets the
+    /// adapter just opened and the status just read (and is made again, in front of the others,
+    /// if it was closed while parked); every other tab reloads when it is next shown, so what
+    /// was remembered is checked against git before it is seen: a gone commit or file drops its
     /// selection, and nothing is checked out.
     fn take_back(
         &mut self,
@@ -6411,6 +6432,9 @@ impl GitApp {
         repo: SharedRepository,
         events: Vec<ViewEvent>,
     ) -> Task<Message> {
+        // `Self::new` made one tab on the folder just opened. It is only used when the
+        // parked tabs have none of their own: the repository's tab was closed while parked.
+        let fresh = std::mem::take(&mut self.sessions).into_iter().next();
         self.sessions = workspace.sessions;
         // Its tabs are here as they were left: there is nothing to put back.
         self.tab_restore = TabRestore::Done;
@@ -6418,18 +6442,31 @@ impl GitApp {
         self.worktree_catalogue = workspace.worktree_catalogue;
         self.ref_filter = workspace.ref_filter;
         self.history_query = workspace.history_query;
+        let mut root = self.root_index();
+        if root.is_none() {
+            if let Some(session) = fresh {
+                // In front of the others, as the repository's own tab was; what was in front stays.
+                self.sessions.insert(0, session);
+                if self.sessions.len() > 1 {
+                    self.active += 1;
+                }
+                root = Some(0);
+            }
+        }
         let mut tasks = Vec::new();
-        if let Some(first) = self.sessions.first_mut() {
-            first.adapter = repo;
-            first.state.loading = false;
-            let key = first.key();
+        if let Some(own) = root.and_then(|index| self.sessions.get_mut(index)) {
+            own.adapter = repo;
+            own.state.loading = false;
+            let key = own.key();
             tasks.push(self.update(Message::RepositoryLoaded(key, events)));
         }
         // The other tabs are checked against git when each is next shown; the one in front
         // is, at once, by the load-on-show in `update`.
-        for session in self.sessions.iter_mut().skip(1) {
-            session.state.loading = false;
-            session.load_on_show = true;
+        for (index, session) in self.sessions.iter_mut().enumerate() {
+            if Some(index) != root {
+                session.state.loading = false;
+                session.load_on_show = true;
+            }
         }
         if let Some(session) = self.sessions.get_mut(self.active) {
             session.diff_restore_pending = true;
@@ -11595,6 +11632,109 @@ mod tests {
         ));
         assert_eq!(app.active, 0);
         app
+    }
+
+    /// A window opened on the repository at `path`, with its own tab as the only one.
+    fn app_opened_from(path: &str) -> GitApp {
+        GitApp::with_repo_opener(
+            std::sync::Arc::new(FakeGitRepository::ok()),
+            Some(path.to_string()),
+            unavailable_opener(),
+            unavailable_opener(),
+            unavailable_initialiser(),
+            unavailable_cloner(),
+            AppSettings::default(),
+            ignore_settings(),
+        )
+    }
+
+    #[test]
+    fn the_repository_is_its_folder_not_the_first_tab() {
+        let mut app = app_opened_from(FIRST);
+        push_session(&mut app, SECOND);
+        app.sessions.swap(0, 1);
+        assert_eq!(app.sessions[0].path, SECOND, "the repository's own tab is no longer first");
+
+        assert_eq!(app.repository_root().as_deref(), Some(FIRST));
+        assert_eq!(app.root_index(), Some(1));
+        assert!(app.is_current_repository(FIRST));
+        assert!(app.is_current_repository("d:/first/"), "one folder, spelt another way");
+        assert!(!app.is_current_repository(SECOND));
+    }
+
+    #[test]
+    fn a_parked_repository_comes_back_with_each_tab_on_its_own_adapter() {
+        const A: &str = r"D:\Repos\A";
+        const A_LINKED: &str = r"D:\Repos\A-linked";
+        const B: &str = r"D:\Repos\B";
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        let _ = app.update(Message::RepositoryOpened(A.to_string(), Ok(opened(Arc::new(populated_repo())))));
+        // The linked worktree's tab sits before the repository's own.
+        let linked_adapter: SharedRepository = Arc::new(populated_repo());
+        app.sessions.insert(
+            0,
+            WorktreeSession::new(A_LINKED.to_string(), Arc::clone(&linked_adapter), AppSettings::default()),
+        );
+        app.active = 1;
+        assert_eq!(app.sessions[1].path, A);
+
+        let _ = app.update(Message::RepositoryOpened(B.to_string(), Ok(opened(Arc::new(populated_repo())))));
+        assert_eq!(app.repository_root().as_deref(), Some(B));
+
+        let reopened: SharedRepository = Arc::new(populated_repo());
+        let _ = app.update(Message::RepositoryOpened(A.to_string(), Ok(opened(Arc::clone(&reopened)))));
+
+        assert_eq!(app.repository_root().as_deref(), Some(A));
+        let own = app.root_index().expect("A's own tab is back");
+        assert!(Arc::ptr_eq(&app.sessions[own].adapter, &reopened), "its own tab holds the adapter just opened");
+        assert!(!app.sessions[own].load_on_show, "it was loaded from the events just read");
+        let linked = app
+            .sessions
+            .iter()
+            .find(|session| session.path == A_LINKED)
+            .expect("the linked tab came back too");
+        assert!(Arc::ptr_eq(&linked.adapter, &linked_adapter), "the linked tab keeps its own adapter");
+        assert!(linked.load_on_show, "and is checked against git when next shown");
+    }
+
+    #[test]
+    fn a_parked_repository_whose_own_tab_was_closed_gets_it_back() {
+        const A: &str = r"D:\Repos\A";
+        const A_LINKED: &str = r"D:\Repos\A-linked";
+        const B: &str = r"D:\Repos\B";
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        let _ = app.update(Message::RepositoryOpened(A.to_string(), Ok(opened(Arc::new(populated_repo())))));
+        app.sessions.insert(
+            0,
+            WorktreeSession::new(A_LINKED.to_string(), Arc::new(populated_repo()), AppSettings::default()),
+        );
+        app.active = 0;
+        let _ = app.update(Message::CloseWorktreeTab(1));
+        assert_eq!(app.sessions.len(), 1, "A's own tab is closed");
+        assert_eq!(app.repository_root().as_deref(), Some(A), "and A is still the repository");
+
+        let _ = app.update(Message::RepositoryOpened(B.to_string(), Ok(opened(Arc::new(populated_repo())))));
+        let reopened: SharedRepository = Arc::new(populated_repo());
+        let _ = app.update(Message::RepositoryOpened(A.to_string(), Ok(opened(Arc::clone(&reopened)))));
+
+        assert_eq!(app.repository_root().as_deref(), Some(A));
+        let own = app.root_index().expect("a session on A's folder exists again");
+        assert!(Arc::ptr_eq(&app.sessions[own].adapter, &reopened), "and it holds the new adapter");
+        assert!(app.sessions.iter().any(|session| session.path == A_LINKED), "the linked tab is kept");
+        assert!(app.active < app.sessions.len());
+    }
+
+    #[test]
+    fn closing_the_repositorys_own_tab_keeps_the_activity_key() {
+        let mut app = app_opened_from(FIRST);
+        push_session(&mut app, SECOND);
+
+        let _ = app.update(Message::CloseWorktreeTab(0));
+
+        assert_eq!(app.sessions.len(), 1);
+        assert_eq!(app.sessions[0].path, SECOND);
+        assert_eq!(app.repository_root().as_deref(), Some(FIRST), "the log still belongs to the repository");
+        assert_eq!(app.root_index(), None, "though its own tab is gone");
     }
 
     #[test]

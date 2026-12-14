@@ -137,7 +137,6 @@ fn panel<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element
         ..container::Style::default()
     });
 
-    let current = app.sessions.first().map(|session| session.path.as_str());
     let shown = visible_repositories(&app.settings.recent_repositories, &app.repository_filter);
     let mut list = column![].spacing(2).padding([4, 6]);
     if shown.is_empty() {
@@ -154,7 +153,7 @@ fn panel<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element
     }
     let drag = app.repository_drag.as_ref();
     for path in shown {
-        let is_current = current.is_some_and(|current| same_path(current, path));
+        let is_current = app.is_current_repository(path);
         let landing = drag.and_then(|drag| landing_side(&app.settings.recent_repositories, drag, path));
         if landing == Some(Landing::Before) {
             list = list.push(drop_rule(tokens));
@@ -324,7 +323,6 @@ fn drop_rule<'a>(tokens: DesignTokens) -> Element<'a, Message> {
 
 /// The folded rail: a button that shows the list, then one initial per repository.
 fn rail<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    let current = app.sessions.first().map(|session| session.path.as_str());
     let mut tiles = column![icon_button(
         Icon::Repo,
         "Repositories",
@@ -341,7 +339,7 @@ fn rail<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<
     .align_x(Alignment::Center)
     .width(Length::Fill);
     for path in &app.settings.recent_repositories {
-        let is_current = current.is_some_and(|current| same_path(current, path));
+        let is_current = app.is_current_repository(path);
         let name = basename(path).to_string();
         tiles = tiles.push(
             button(tile(&name, is_current, tokens, reading))
