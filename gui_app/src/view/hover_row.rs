@@ -14,7 +14,7 @@
 use iced::advanced::widget::{tree, Operation, Tree};
 use iced::advanced::{layout, overlay, renderer, Clipboard, Layout, Shell, Widget};
 use iced::widget::Space;
-use iced::{event, mouse, touch, Background, Border, Color, Element, Event, Length, Rectangle, Size, Vector};
+use iced::{event, mouse, Background, Border, Color, Element, Event, Length, Rectangle, Size, Vector};
 
 /// The layers, by place in `layers` and in the widget tree.
 const BASE: usize = 0;
@@ -72,16 +72,6 @@ impl<'a, Message, Theme, Renderer> HoverRow<'a, Message, Theme, Renderer> {
     fn lit(&self, layout: Layout<'_>, cursor: mouse::Cursor) -> bool {
         !self.still && cursor.is_over(layout.bounds())
     }
-}
-
-/// An event that ends a press. The hover layer is told of it even when the pointer is not over
-/// the row, so a button pressed there and released elsewhere lets go instead of staying down.
-fn ends_a_press(event: &Event) -> bool {
-    matches!(
-        event,
-        Event::Mouse(mouse::Event::ButtonReleased(_))
-            | Event::Touch(touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. })
-    )
 }
 
 impl<Message, Theme, Renderer: renderer::Renderer> Widget<Message, Theme, Renderer>
@@ -161,8 +151,10 @@ impl<Message, Theme, Renderer: renderer::Renderer> Widget<Message, Theme, Render
             if status == event::Status::Captured {
                 return status;
             }
-        } else if ends_a_press(&event) {
-            // With no pointer, so that nothing in the hover layer can take this as a click.
+        } else {
+            // Hidden, the hover layer still hears everything, with no pointer: a tip it was
+            // showing goes, a button pressed there lets go, and none can take this as a click.
+            // Its answer is not the base's concern.
             hover.as_widget_mut().on_event(
                 &mut hover_tree[0],
                 event.clone(),
@@ -260,7 +252,7 @@ where
 mod tests {
     use iced::advanced::clipboard;
     use iced::keyboard::{self, key};
-    use iced::widget::{mouse_area, text_input};
+    use iced::widget::{button, mouse_area, text_input, tooltip};
     use iced::{Point, Theme};
 
     use super::*;
@@ -318,6 +310,14 @@ mod tests {
             (said, status)
         }
 
+        fn has_overlay(&mut self, view: impl Into<Null<'static>>) -> bool {
+            let mut view = view.into();
+            self.0.diff(&view);
+            let node = view.as_widget().layout(&mut self.0, &(), &layout::Limits::new(Size::ZERO, ROOM));
+            let open = view.as_widget_mut().overlay(&mut self.0, Layout::new(&node), &(), Vector::ZERO).is_some();
+            open
+        }
+
         fn moved(&mut self, view: impl Into<Null<'static>>, at: Point) -> Vec<Said> {
             self.send(view, at, Event::Mouse(mouse::Event::CursorMoved { position: at })).0
         }
@@ -337,6 +337,48 @@ mod tests {
             modifiers: keyboard::Modifiers::empty(),
             text: Some(text.into()),
         })
+    }
+
+    fn release() -> Event {
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+    }
+
+    #[test]
+    fn a_tooltip_in_the_hover_layer_goes_when_the_pointer_leaves() {
+        let tipped = || {
+            let tip = tooltip(
+                button(Space::new(Length::Fill, Length::Fill)).on_press(Said::Hover).width(Length::Fill),
+                "a tip",
+                tooltip::Position::Top,
+            );
+            HoverRow::new(base()).hover(tip)
+        };
+        let mut window = Window::new(&tipped().into());
+        window.moved(tipped(), ON_THE_ROW);
+        assert!(window.has_overlay(tipped()), "the tip shows over the hover button");
+        window.moved(tipped(), OFF_THE_ROW);
+        assert!(!window.has_overlay(tipped()), "the pointer left the row, so the tip goes");
+
+        window.moved(tipped(), ON_THE_ROW);
+        assert!(window.has_overlay(tipped()));
+        window.moved(tipped().still(true), ON_THE_ROW);
+        assert!(!window.has_overlay(tipped().still(true)), "a drag begins with the pointer still over the button");
+    }
+
+    #[test]
+    fn a_hover_button_pressed_then_released_off_the_row_does_nothing() {
+        let pair = || {
+            HoverRow::new(button(Space::new(ROW.width, ROW.height)).on_press(Said::Base))
+                .hover(button(Space::new(Length::Fill, Length::Fill)).on_press(Said::Hover).width(Length::Fill).height(Length::Fill))
+        };
+        let mut window = Window::new(&pair().into());
+        assert_eq!(window.send(pair(), ON_THE_ROW, press()).0, [], "a button publishes on release");
+        window.moved(pair(), OFF_THE_ROW);
+        assert_eq!(window.send(pair(), OFF_THE_ROW, release()).0, [], "released away from the button: no click");
+
+        // A drag is on, so the hover layer is hidden: the base's button is clicked once.
+        assert_eq!(window.send(pair().still(true), ON_THE_ROW, press()).0, []);
+        assert_eq!(window.send(pair().still(true), ON_THE_ROW, release()).0, [Said::Base]);
     }
 
     #[test]
