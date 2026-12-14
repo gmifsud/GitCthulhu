@@ -6,6 +6,7 @@ mod graph_layout;
 pub mod links;
 mod model;
 mod ports;
+mod sidebar;
 mod state;
 
 pub use diff_window::*;
@@ -13,4 +14,5 @@ pub use editor::*;
 pub use graph_layout::build_dag;
 pub use model::*;
 pub use ports::*;
+pub use sidebar::*;
 pub use state::*;

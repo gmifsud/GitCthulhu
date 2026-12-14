@@ -62,6 +62,7 @@ pub fn merge_window_settings(stored: &mut AppSettings, incoming: AppSettings) {
     stored.git = incoming.git;
     stored.diff_window_font_size = incoming.diff_window_font_size;
     stored.editor_command = incoming.editor_command;
+    stored.sidebar = incoming.sidebar;
 }
 
 #[cfg(test)]
@@ -137,6 +138,7 @@ mod tests {
             git: Default::default(),
             diff_window_font_size: AppSettings::DEFAULT_DIFF_WINDOW_FONT_SIZE,
             editor_command: String::new(),
+            sidebar: Default::default(),
         }
     }
 
@@ -187,6 +189,19 @@ mod tests {
         assert_eq!(stored.diff_window_font_size, 20, "the diff window's text size is kept");
         assert_eq!(stored.editor_command, "zed {file}:{line}", "the editor is kept");
         assert_eq!(stored.recent_repositories, vec![r"D:\last".to_string()]);
+    }
+
+    #[test]
+    fn the_windows_sidebar_reaches_the_disk() {
+        let mut stored = settings_with(Some(r"D:\last"));
+        let mut incoming = settings_with(Some(r"D:\last"));
+        incoming.sidebar.worktree_sort = core_domain::ListSort::Name;
+        incoming.sidebar.pin(r"D:\last", r"D:\wt\x");
+        incoming.sidebar.hide(r"D:\last", r"D:\wt\y");
+
+        merge_window_settings(&mut stored, incoming.clone());
+
+        assert_eq!(stored.sidebar, incoming.sidebar);
     }
 
     #[test]

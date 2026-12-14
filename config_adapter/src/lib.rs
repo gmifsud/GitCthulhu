@@ -1,7 +1,7 @@
 //! config_adapter
 //! Implements the ConfigStore port for persisting user-defined settings using confy.
 
-use core_domain::{AppSettings, ConfigStore, DomainError, GitBehaviour, HeaderMark, HistoryColumnWidths, WindowLayout, WindowPlacement, WorkspaceTabs, WorktreeTabRetention};
+use core_domain::{AppSettings, ConfigStore, DomainError, GitBehaviour, HeaderMark, HistoryColumnWidths, WindowLayout, SidebarSettings, WindowPlacement, WorkspaceTabs, WorktreeTabRetention};
 
 mod activity;
 pub use activity::JsonlActivityStore;
@@ -68,6 +68,9 @@ struct AppSettingsDto {
     /// Absent in settings written before an editor could be chosen.
     #[serde(default)]
     pub editor_command: String,
+    /// Absent in settings written before the sidebar kept its own order.
+    #[serde(default)]
+    pub sidebar: SidebarSettings,
 }
 
 fn default_diff_window_font_size() -> u8 {
@@ -123,6 +126,7 @@ impl Default for AppSettingsDto {
             git: GitBehaviour::default(),
             diff_window_font_size: default_diff_window_font_size(),
             editor_command: String::new(),
+            sidebar: SidebarSettings::default(),
         }
     }
 }
@@ -152,6 +156,7 @@ impl From<AppSettingsDto> for AppSettings {
             git: dto.git,
             diff_window_font_size: dto.diff_window_font_size,
             editor_command: dto.editor_command,
+            sidebar: dto.sidebar,
         }
     }
 }
@@ -181,6 +186,7 @@ impl From<&AppSettings> for AppSettingsDto {
             git: domain.git,
             diff_window_font_size: domain.diff_window_font_size,
             editor_command: domain.editor_command.clone(),
+            sidebar: domain.sidebar.clone(),
         }
     }
 }
@@ -268,6 +274,7 @@ impl ConfigStore for ConfyConfigStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core_domain::{ListSort, PinnedWorktree, SidebarFolds, SidebarSettings, WorktreeArrangement};
 
     /// A store in a temporary folder, removed when the test ends, passed or failed. Never the
     /// real settings folder: a test must leave nothing in `%APPDATA%`.
@@ -369,6 +376,42 @@ mod tests {
             settings.editor_command = r#""C:\Program Files\X\x.exe" --line {line} "{file}""#.to_string();
             store.save_settings(&settings).expect("save");
             assert_eq!(store.load_settings().expect("reload"), settings);
+        });
+    }
+
+    #[test]
+    fn the_sidebar_survives_save_and_load() {
+        with_store("sidebar", |store| {
+            let mut settings = store.load_settings().expect("default");
+            settings.sidebar = SidebarSettings {
+                repository_sort: ListSort::Name,
+                worktree_sort: ListSort::Manual,
+                pinned: vec![
+                    PinnedWorktree { repository: r"D:\Repos\a".into(), path: r"D:\Repos\wt\x".into() },
+                    PinnedWorktree { repository: r"D:\Repos\b".into(), path: r"D:\Repos\wt\y".into() },
+                ],
+                arrangements: vec![WorktreeArrangement {
+                    repository: r"D:\Repos\a".into(),
+                    order: vec![r"D:\Repos\wt\x".into(), r"D:\Repos\a".into()],
+                    hidden: vec![r"D:\Repos\wt\old".into()],
+                }],
+                folds: SidebarFolds { pinned_folded: true, hidden_open: true, ..SidebarFolds::default() },
+            };
+            store.save_settings(&settings).expect("save");
+            assert_eq!(store.load_settings().expect("reload").sidebar, settings.sidebar);
+        });
+    }
+
+    #[test]
+    fn a_settings_file_from_before_the_sidebar_loads() {
+        with_store("no_sidebar", |store| {
+            let path = store.path().expect("config path");
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("config dir");
+            }
+            std::fs::write(&path, "theme = \"DeepFocus\"\nrepository_shortcuts = []\n").expect("write old settings");
+            let settings = store.load_settings().expect("load old settings");
+            assert_eq!(settings.sidebar, SidebarSettings::default());
         });
     }
 

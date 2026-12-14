@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
+use crate::{ListMove, SidebarSettings};
+
 /// Represents a Git commit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Commit {
@@ -609,6 +611,8 @@ pub struct AppSettings {
     /// [`crate::editor_invocation`]). Empty: the system's default program, for plain text and
     /// source files only. Under Settings → Git.
     pub editor_command: String,
+    /// The sidebar's own order, pins and hidden worktrees, and which of its parts are folded.
+    pub sidebar: SidebarSettings,
 }
 
 impl AppSettings {
@@ -669,14 +673,39 @@ impl AppSettings {
         true
     }
 
-    /// Drop `path` from [`Self::recent_repositories`], and the tabs remembered for it.
-    /// Returns true when it was listed.
+    /// Move the repository at `path` one step up or down, or to the top, without a drag.
+    /// Returns true when the order changed; an unknown folder, or one already as far as it
+    /// goes, changes nothing.
+    pub fn move_repository_to(&mut self, path: &str, to: ListMove) -> bool {
+        let Some(index) = self
+            .recent_repositories
+            .iter()
+            .position(|known| same_repository_path(known, path))
+        else {
+            return false;
+        };
+        let last = self.recent_repositories.len() - 1;
+        match to {
+            ListMove::Up if index > 0 => self.recent_repositories.swap(index, index - 1),
+            ListMove::Down if index < last => self.recent_repositories.swap(index, index + 1),
+            ListMove::Top if index > 0 => {
+                let moving = self.recent_repositories.remove(index);
+                self.recent_repositories.insert(0, moving);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Drop `path` from [`Self::recent_repositories`], and the tabs and sidebar arrangement
+    /// remembered for it. Returns true when it was listed.
     pub fn forget_recent(&mut self, path: &str) -> bool {
         let before = self.recent_repositories.len();
         self.recent_repositories
             .retain(|known| !same_repository_path(known, path));
         self.workspace_tabs
             .retain(|known| !same_repository_path(&known.repository, path));
+        self.sidebar.forget(path);
         before != self.recent_repositories.len()
     }
 
@@ -794,6 +823,7 @@ impl Default for AppSettings {
             git: GitBehaviour::default(),
             diff_window_font_size: Self::DEFAULT_DIFF_WINDOW_FONT_SIZE,
             editor_command: String::new(),
+            sidebar: SidebarSettings::default(),
         }
     }
 }
@@ -889,6 +919,39 @@ mod tests {
         settings.remember_tabs("/r/a", &["/r/a".to_string(), "/r/wt/x".to_string()], "/r/a");
         assert!(settings.forget_recent("/r/a"));
         assert!(settings.tabs_of("/r/a").is_none());
+    }
+
+    #[test]
+    fn forget_recent_forgets_the_arrangement() {
+        let mut settings = AppSettings::default();
+        settings.remember_recent("/r/a");
+        settings.remember_recent("/r/b");
+        settings.sidebar.hide("/r/a", "/r/wt/x");
+        settings.sidebar.pin("/r/a", "/r/wt/y");
+        settings.sidebar.pin("/r/b", "/r/wt/z");
+
+        assert!(settings.forget_recent("/r/a/"));
+
+        assert_eq!(settings.sidebar.arranged_summary("/r/a"), None);
+        assert!(!settings.sidebar.is_pinned("/r/wt/y"));
+        assert!(settings.sidebar.is_pinned("/r/wt/z"), "another repository's pin stays");
+    }
+
+    #[test]
+    fn move_repository_to_top_up_and_down() {
+        let mut settings = AppSettings::default();
+        for path in ["/r/a", "/r/b", "/r/c"] {
+            settings.remember_recent(path);
+        }
+        assert!(settings.move_repository_to("/r/c", ListMove::Top));
+        assert_eq!(settings.recent_repositories, vec!["/r/c", "/r/a", "/r/b"]);
+        assert!(settings.move_repository_to("/r/a/", ListMove::Down));
+        assert_eq!(settings.recent_repositories, vec!["/r/c", "/r/b", "/r/a"]);
+        assert!(settings.move_repository_to("/r/b", ListMove::Up));
+        assert_eq!(settings.recent_repositories, vec!["/r/b", "/r/c", "/r/a"]);
+        assert!(!settings.move_repository_to("/r/b", ListMove::Up), "already first");
+        assert!(!settings.move_repository_to("/r/a", ListMove::Down), "already last");
+        assert!(!settings.move_repository_to("/r/zzz", ListMove::Top));
     }
 
     #[test]
