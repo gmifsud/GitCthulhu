@@ -59,9 +59,12 @@ impl GlanceDisk for RealDisk {
 
     fn read_capped(&self, path: &Path, cap: usize) -> Option<Vec<u8>> {
         // On Windows the file is opened without following a reparse point, then the handle
-        // itself is checked, so a link swapped in after a look cannot be followed. On Unix
-        // `O_NOFOLLOW` needs `libc`, which this crate does not use: the file is looked at and
-        // then opened, and a swap between the two is not guarded against there.
+        // itself is checked, so a link swapped in for the file after a look cannot be followed.
+        // That holds for the file only: a parent folder (`.git`, `.git/worktrees`, an entry)
+        // swapped for a link after its own check is still followed. On Unix `O_NOFOLLOW` needs
+        // `libc`, which this crate does not use: the file is looked at (it must be a plain file,
+        // so a named pipe, whose open would wait for a writer, is never opened) and then opened,
+        // and a swap between the two is not guarded against there.
         #[cfg(windows)]
         let file = {
             use std::os::windows::fs::OpenOptionsExt;
@@ -71,7 +74,7 @@ impl GlanceDisk for RealDisk {
         #[cfg(not(windows))]
         let file = {
             let meta = path.symlink_metadata().ok()?;
-            if is_link_of_any_kind(&meta) {
+            if !meta.is_file() || is_link_of_any_kind(&meta) {
                 return None;
             }
             std::fs::File::open(path).ok()?

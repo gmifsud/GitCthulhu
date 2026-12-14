@@ -235,3 +235,52 @@ fn a_head_that_is_a_link_reads_as_unknown() {
     }
     assert_eq!(glance(fixture.workdir()).expect("a repository").head, GlanceHead::Unknown);
 }
+
+#[test]
+fn nothing_is_read_when_the_disk_refuses_the_folders() {
+    let git = PathBuf::from("R").join(".git");
+    let worktrees = git.join("worktrees");
+
+    // `.git` itself is refused (a link, say): the files in it are never asked for.
+    let mut disk = RecordingDisk { dirs: vec![], entries: 3, ..RecordingDisk::default() };
+    disk.files.insert(git.join("HEAD"), b"ref: refs/heads/main\n".to_vec());
+    assert_eq!(glance_in(Path::new("R"), &disk), None);
+    assert_eq!(*disk.reads.borrow(), 0, "read_capped was asked about {:?}", disk.asked);
+
+    // `.git/worktrees` is refused: its entries are not listed, so none of their files are read
+    // (only HEAD is).
+    let mut disk = RecordingDisk { dirs: vec![git.clone()], entries: 3, ..RecordingDisk::default() };
+    disk.files.insert(git.join("HEAD"), b"ref: refs/heads/main\n".to_vec());
+    disk.files.insert(worktrees.join("entry0").join("gitdir"), b"C:\\x\\.git\n".to_vec());
+    let found = glance_in(Path::new("R"), &disk).expect("a repository");
+    assert!(found.linked.is_empty());
+    assert_eq!(*disk.reads.borrow(), 1, "only HEAD is read, not {:?}", disk.asked);
+}
+
+/// Never run on the machine this was written on (Windows): `mkfifo` is Unix only.
+#[cfg(unix)]
+#[test]
+fn a_head_that_is_a_named_pipe_reads_as_unknown_at_once() {
+    let fixture = TestRepo::with_feature_branch();
+    let head = fixture.workdir().join(".git").join("HEAD");
+    std::fs::remove_file(&head).expect("remove HEAD");
+    match std::process::Command::new("mkfifo").arg(&head).status() {
+        Ok(status) if status.success() => {}
+        other => {
+            eprintln!("skipped: mkfifo is not available ({other:?})");
+            return;
+        }
+    }
+    // On a thread, so a regression (an open that waits for a writer for ever) fails the test
+    // instead of hanging the suite.
+    let path = fixture.workdir().to_path_buf();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(glance(&path));
+    });
+    let found = receiver
+        .recv_timeout(std::time::Duration::from_secs(1))
+        .expect("the glance returned within a second")
+        .expect("a repository");
+    assert_eq!(found.head, GlanceHead::Unknown);
+}
