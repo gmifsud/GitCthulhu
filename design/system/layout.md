@@ -1,6 +1,6 @@
 # Layout
 
-The window is a column: header (two chrome rows and a hairline), then a row of the Repositories column beside the tab strip, banners, workspace and terminal, then the status bar. The root is always one stack of three: that column, the Settings layer, and a layer for dialogs, menus and popups. A layer with nothing in it is still there, so scroll offsets and text cursors survive anything opening.
+The window is a column: header (two chrome rows and a hairline), then a row of the left column (Repositories and Worktrees) beside the tab strip, banners, workspace and terminal, then the status bar. The root is always one stack of three: that column, the Settings layer, and a layer for dialogs, menus and popups. A layer with nothing in it is still there, so scroll offsets and text cursors survive anything opening.
 
 ## The workspace
 
@@ -26,8 +26,9 @@ The Diff has three hunk modes. `Beside` is the default; `Wide` clamps `graph` to
 ## Fixed chrome
 
 - Header: `title-row` 36 over `branch-row` 34, both `bg-chrome`, `bar-inset` 12 horizontal, clusters `cluster-gap` apart, commands `control-gap` apart. A 1 × 16 px `border` separator sits between the mark and the repository name.
-- Repositories: `repositories-column` 236 pinned, or a 40 px rail with 24 px initial tiles; rows are `repository-row` 40.
-- Tab strip: content-sized tabs on the left, `pane-gap` apart, in a full-width `bg-chrome` bar padded `6px 8px`, a hairline under it.
+- Left column (see Sidebar): `repositories-column` 236 pinned, or a 40 px rail of 24 px two-letter badges; it does not resize. Two sections, each scrolling on its own: Repositories, then Worktrees in four foldable groups (Pinned, Open in ‹repository›, Other, Hidden). Rows are `repository-row` 40 with a 12 px grip, an 8 px inset and, while dragging, a 6 px landing line.
+- Tab strip: content-sized tabs on the left in the repository's worktree order, `pane-gap` apart, in a full-width `bg-chrome` bar padded `6px 8px`, a hairline under it; inactive tabs are filled `bg-sidebar`; the sideways scroll bar shows only when the tabs overflow. Tabs drag (see Tab).
+- Explorer worktree rows: in the Worktrees group, in the repository's worktree order, hidden worktrees left out and counted in the header (`{shown} · {n} hidden`). A row is a dot in a fixed slot (a `circle-filled` in `text-muted` when the worktree has a tab), the `worktree` glyph and name in its colour, the branch under the name, a `Default` tag on the repository's main worktree, then the ahead and behind counts. The worktree in front, or the one being inspected, sits on `bg-raised`; the one in front also has the `accent-primary` outline. A press inspects, a double press opens; rows drag.
 - Terminal: `terminal-height` 240 by default, dragged between 110 and 900 by a 4 px grip.
 - Status bar: 24, or 72 with an error open; `bar-inset` horizontal, items `tree-indent` 14 apart.
 - Floating: the branch popup is 420 wide, 44 px from the top, list 460 tall; the command palette 640 wide, 56 px from the top, list 380 tall, rows 22; both carry the `popup` shadow at `radius-popup`. Dialogs are a 460 card centred on the scrim, at `radius-dialog` with the same shadow. Settings is a 720 × 520 panel with no scrim, dragged by its title bar and always inside the window (see SettingsPanel).

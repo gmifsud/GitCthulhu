@@ -1,0 +1,78 @@
+# Sidebar
+
+The left column: the repositories the user has opened, and the worktrees he cares about, each in his own order. Hand-written from `gui_app/src/view/repositories.rs`, `gui_app/src/view/sidebar_worktrees.rs`, `gui_app/src/view/hover_row.rs` and the model in `gui_app/src/sidebar.rs`.
+
+**Anatomy.** A column `repositories-column` 236 wide on `bg-sidebar` with a `hairline` `border` edge, full height, two sections one above the other, each with its own scroll: **Repositories**, then **Worktrees**. While Worktrees is open the Repositories list is as tall as its rows, at least four and at most half the column; folded, either section is its header alone and the other takes the height. Rows, header and filter share one `8px` inset. Unpinned, the column folds to a 40 px rail of badges (24 px, no grips, no counts, a press opens) and the rail's button shows the same column over the window with the `drawer` shadow and an `accent-primary` edge. The column does not resize.
+
+**Section header.** A band of `bg-chrome` at `radius-row`: a fold button (`chevron-right` closed, `chevron-down` open, then the title in semibold and its count, all `text-muted`, title and count at body − 2, floor 10), then the section's buttons `4px` apart. The whole band folds the section; hover fills the fold button with `bg-raised`. Repositories has `add` (Open a repository…) and `pin` or `pinned` (Pin as a column, Unpin: fold to a rail). Worktrees has `add` (New worktree…) and the sort control. The Worktrees count is the open repository's shown and hidden worktrees together. With no repository open, Worktrees has no header and shows Pinned alone.
+
+## Repositories
+
+A filter field under the header (`bg-app` fill, `chip-border` edge, `radius-control`, a `search` glyph in `text-muted`) with the sort control beside it, then the rows `2px` apart.
+
+**A repository row.** `repository-row` 40 tall, `radius-item`, padded `6px`; left to right, `6px` apart:
+
+- the grip: `gripper` in a 12 px slot, `text-muted`, `text-secondary` while the pointer is on the row; tip `Drag to reorder`;
+- the badge, 24 px (`repository-tile`), `radius-tile`, `chip` fill, `chip-border` edge, two letters in bold at body − 2 (floor 9), `text-primary`. The letters are the first letters of the first two parts of the name, a part being a run of letters and digits (`ISL-Backend` is IB, `gd-forkbridge` GF, `ISL.Azure.Infrastructure` IA); a one-part name gives its first two letters (`Backend` is BA, `t3code` T3). Capitals. Two names may give the same letters: they are told apart by their names;
+- the labels, `8px` after the badge. The name at `body`, one line, `text-primary`. Under it the second line in `mono` at body − 2 (floor 10), `text-muted`: the branch checked out in the repository's own folder, `(detached)`, or, when its branch cannot be read (not yet read, missing folder, a `.git` that is a file), the folder it lives in. The whole path is the tip on the badge and the name;
+- the worktree count at the right of the second line: `worktree` glyph and a number, `text-muted`, body − 2. Shown only above one; tip `8 worktrees`.
+
+**The open repository** has a `bg-raised` fill and an `accent-primary` edge, its badge filled `accent-primary` with `on-accent` letters, its name semibold in `accent-primary`. It has no `×`, and a click on it does nothing.
+
+**Hover** fills any other row with `bg-raised`, brightens the grip, and shows `×` (`close`, body − 2 at least 10, `text-muted`, `2px 4px`; its own hover fills it with `border`) at the right of the name line. A press on `×` forgets the repository, after a question when something would be lost (see below). Nothing on disk changes either way. A press anywhere else on the row opens the repository.
+
+**Tips.** Every tip is the Tooltip, under its target. None is drawn while a menu or a drag is on.
+
+**The sort control.** A quiet button, `Manual` or `A–Z`, saved. In A–Z the rows are drawn by name, ignoring case, and the saved manual order is kept for when he switches back. Rows drag in Manual only, and only while the filter is empty; otherwise the grips are drawn at 40 % and their tip says why: `Sorted A–Z: switch to Manual to reorder` or `Clear the filter to reorder`. A press on a row then only opens it. An empty list says `Repositories you open appear here.`; a filter with no match says `No repository matches.` The filter matches every typed term anywhere in the path, ignoring case.
+
+## Worktrees
+
+Four groups under the Repositories list, each a fold header on the same `bg-chrome` band (title in semibold, the group's count after it), drawn only when it has rows:
+
+| Group | Holds | Starts |
+|---|---|---|
+| `Pinned` | Worktrees he starred, from any repository, in his order | open |
+| `Open in ‹repository›` | The open repository's worktrees that have a tab and are not pinned | open |
+| `Other` | The open repository's worktrees with no tab, not pinned, not hidden | folded |
+| `Hidden` | The open repository's hidden worktrees | folded |
+
+Folding is saved, and a fold never moves the scroll offset.
+
+**A worktree row.** `repository-row` 40 tall, `radius-item`, padded `6px`; left to right, `6px` apart:
+
+- the grip, as on a repository row;
+- the star's 20 px slot: `star-full` in `accent-primary` when pinned; empty otherwise, with `star-empty` in `text-muted` under the pointer. A press pins or unpins (tips `Pin`, `Unpin`);
+- in Pinned only, the badge of the worktree's repository, as on its repository row, with that repository's folder as its tip;
+- the labels. The name line: a `circle-filled` dot in `text-muted` when the worktree has a tab (so open does not rest on a shade), the folder's name at `body` (`text-primary` with a tab or in front, `text-secondary` without), and a `Default` tag at the right (body − 3, floor 10, `text-muted` on a `chip-border` edge, `radius-tag`) on a repository's main worktree, the one git calls main, which is not always the folder the repository was opened from. Under it the branch at body − 2 (floor 10). For a worktree of the open repository the branch takes the worktree's own colour (`worktree-0` to `worktree-9`, the same as its tab and Explorer row); for a pinned worktree of another repository it is `text-secondary`, because the colours tell one repository's worktrees apart and mean nothing across repositories. The tip is the whole folder and the branch;
+- the eye, under the pointer, at the right: `eye-closed` hides the worktree (tip `Hide`); in Hidden it is `eye` and shows it again (tip `Show`). A pinned worktree of another repository has no eye: hiding belongs to the open repository.
+
+**The worktree in front** (the one whose tab is selected) has the `bg-raised` fill and the `accent-primary` edge, as the open repository has; hover fills any other row with `bg-raised`. A pinned worktree whose folder is gone is drawn with name and branch line `text-muted`, `missing` in place of the branch; its star still unpins it.
+
+**A press** on a row opens that worktree's tab, or brings it to the front; for a pinned worktree of another repository it opens that repository first, with that tab in front. The star and the eye take their own presses. Pinned and hidden exclude each other: pinning shows, hiding unpins. Hiding closes no tab and changes nothing on disk, and a hidden worktree is left out of Other, the Explorer's Worktrees group and the tab picker, but stays in the history graph. A worktree sort control (`Manual` or `A–Z`) sits in the header beside `add` and sorts the open repository's three groups; Pinned is always manual. In A–Z their grips are drawn at 40 % with the tip `Sorted A–Z: switch to Manual to reorder`.
+
+## Dragging
+
+The grip says a row can be dragged; the whole row is the handle. A press anywhere but the star, the eye or `×` takes the row. The pointer is a hand at rest over a row that can drag, a grabbing hand over its list for the length of a drag.
+
+- **The carried row** dims: badge fill and letters, name and second line all go to `text-muted`. It stays where it is; nothing follows the pointer.
+- **The landing line** is `accent-primary`, 6 px high with round ends, drawn over the edge of the row under the pointer: its bottom edge when the pointer came from above, its top edge when it came from below. In the tab strip it is upright, 6 px wide, on the tab's left or right edge. Rows never move during a drag.
+- **Drop** by letting go on a row: the carried row takes that row's place and the order is saved. Letting go outside the list, or on its own place, moves nothing. A press and release without leaving the row is a click and does what a click does.
+- **What a list is.** Three lists drag: the repositories; Pinned; and a repository's worktrees, which one order serves in Open, Other and Hidden, the tab strip and the Explorer's Worktrees group. A row lands within its own group: leaving the group drops nothing. While a drag is on, no row lights, shows its hover layer or its tip.
+- **Long lists.** The list does not scroll itself during a drag; the wheel works, and `Move up`, `Move down` and `Move to top` in the right-click menu cover the long hauls.
+
+## Right-click menus
+
+- A **repository** row: `Move up`, `Move down`, `Move to top` (greyed unless the list can reorder), `Forget` (greyed on the open repository).
+- A **worktree** row, in the sidebar, a tab or the Explorer: `Open in tab`, `New worktree…`, `Open folder`, `Copy path`, `Copy branch '‹name›'`, `Remove worktree…` (greyed on the main worktree), `Pin` or `Unpin`, `Hide` or `Show`, then the three moves. The moves reorder the pins on a Pinned row and the repository's order anywhere else. A pinned worktree of another repository gets only `Pin`/`Unpin`, the moves, `Open folder` and `Copy path`: nothing in the menu can reach into a repository that is not open.
+
+## Forget
+
+Forgetting a repository also drops the order, hidden marks and pins he arranged for it, so a row with something to lose asks first, in a Dialog: heading `Forget ‹name›?`, the repository's folder in `mono` under it, a note naming only the parts that exist, then the accent `Forget` and `Cancel`. The note is `Its worktree order, 2 hidden marks and 1 pin go with it. Nothing on disk changes.`: parts in the order worktree order, hidden marks, pins; a count with its noun (`1 pin`, `2 pins`); a comma between parts and `and` before the last; the verb `goes` only for one singular part, `go` otherwise. With nothing arranged it forgets at once.
+
+## Tokens
+
+Grounds `bg-sidebar` (column), `bg-chrome` (section and group bands), `bg-raised` (hover, the open row, the worktree in front), `bg-app` (the filter field); edges `border`, `chip-border`, `accent-primary` (open, in front); text `text-primary`, `text-secondary`, `text-muted`, `on-accent`; fills `chip` (badge), `accent-primary` (open badge, star, landing line); radii `radius-item` (rows), `radius-tile` (badge), `radius-row` (bands), `radius-tag` (`Default`), `radius-control` (field, `×`, star, eye); sizes `repositories-column` 236, `repository-row` 40, `repository-tile` 24, grip 12, inset 8, landing line 6; glyphs `gripper`, `star-full`, `star-empty`, `eye`, `eye-closed`, `worktree`, `circle-filled`, `close`, `chevron-right`, `chevron-down`; `drawer` for the rail's flyout.
+
+**What the consumer provides.** The model in `sidebar.rs` (repository rows with badge, second line and count; worktree rows with their group facts), already ordered and grouped: the view only draws it, and no row walks the tabs or the worktree list to learn about itself.
+
+**Don't** end a long name with an ellipsis: names and branches are clipped and the tip has the whole text. Don't float a copy of the row under the pointer during a drag. Don't let the column resize, or let a drag move a worktree between groups (the star pins). Don't colour a pinned worktree of another repository with the open repository's worktree colours.
