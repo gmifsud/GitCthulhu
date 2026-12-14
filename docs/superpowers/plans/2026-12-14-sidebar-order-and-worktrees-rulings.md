@@ -33,8 +33,8 @@ tabs, and the check that skips the build when nothing changed costs 0.013 ms per
 - **An inspected Explorer worktree row** now has the same fill as a hovered row; only the row of the tab in front
   has the orange outline.
 - **The tab strip is about 6 px shorter** than before, so the workspace sits 6 px higher.
-- **After a wheel scroll with the pointer at rest, a tip can name another row** until the pointer moves a pixel.
-  Seen in the off-screen harness; not known in the real window.
+- **After a wheel scroll with the pointer at rest** the off-screen harness showed a tip naming another row; in the
+  real window the right row lit but no tip showed at all (see the hand check below).
 - **One listed repository on an unreachable share** delays every row's branch and count until it answers.
 - **A drag from a tab or an Explorer row can be dropped on a sidebar row**, and the reverse: they are one order.
 - **Not looked at:** history ref pills and working-copy rows in worktree colours on the history's selected-row fill
@@ -50,7 +50,36 @@ tabs, and the check that skips the build when nothing changed costs 0.013 ms per
 - The `#[cfg(unix)]` test for a `HEAD` that is a named pipe: written, never run (the build machine is Windows).
 - The window losing focus mid-drag: the handler is tested, the real window delivering the event is not.
 - The grab and grabbing-hand cursors: not visible in off-screen renders.
-- Nothing was tried by hand in the real window, and not on `D:\Repos\Backend` (51 worktrees).
+- Not tried on `D:\Repos\Backend` (51 worktrees), nor on any of grego's own repositories.
+
+## Checked by hand, 2026-12-14
+
+With grego's leave, in the real window on four scratch repositories, his settings backed up and put back byte for
+byte (12 files, SHA-256 compared; the line was read in the Terminal panel). Input only ever went to GitCthulhu's
+own window; the window was moved to the right-hand monitor (150%) when Teams covered it. The full account is
+`2026-12-14-sidebar-hand-check.md`. Sixteen of eighteen things worked, none failed: the rows and counts at start;
+a drag by the name and a short drag that stays a click; switching repository by a click; opening worktrees from
+Other; pin, unpin and a drag among pins; hide and show with the tab staying open; a drag in Open and a drag of a
+tab, with every list following; a pin of another repository switching to it with its tab in front; the menus and
+Move to top; Forget at once and Forget with its question (Cancel and Forget), the folders untouched on disk; A–Z
+and the filter; folding; losing focus mid-drag (the drag ends, the release does nothing, twice); and a restart
+keeping the order, pins, hidden marks, tabs, folds and sort.
+
+Faults it found, most serious first, none fixed yet:
+
+1. On hover the eye is drawn over the end of a long name and branch, in Other and in Pinned.
+2. Folding the Worktrees section sends its header to the bottom of the column, so a second click in the same
+   place does not unfold it; with few repositories the Repositories box leaves an empty band instead.
+3. There is no grab hand on Windows: the four-way move arrow shows at rest and while dragging.
+4. A repository row's tip appears only over the name line, not over the branch line.
+5. The Forget question breaks the path badly ("C:" alone on one line, "web" alone on the last).
+6. At 150% the 6 px landing line covers the bottom of the branch text of the row above.
+7. Long names are cut with no ellipsis: 26 characters readable in Pinned, 31 in Other (the tip has all of it).
+8. The title bar and tips mix forward slashes (linked worktrees) and backslashes (repositories).
+
+Also seen: after a wheel scroll the right row lit but no tip showed, not even after a 1 px move. The line of a
+drag was at the new row within the first screenshot (0 to 100 ms) and gone 50 ms after the release; whether a
+grey row and a line feel right in the hand is still grego's to say.
 
 ## Rulings, in the order they were made
 
