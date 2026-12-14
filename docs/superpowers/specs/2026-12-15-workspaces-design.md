@@ -34,7 +34,8 @@ corrected.)
 
 - He can name a set of places, mixing whole repositories and single worktrees, and see only those.
 - One click switches from one set to another, or back to everything.
-- Until he makes a workspace, the window looks and works as it does today, apart from one new button.
+- Until he makes a workspace, the window looks and works as it does today, apart from one new button, one new
+  menu entry ("Add to workspace…") and a window title that says what is open.
 - Nothing he has arranged (list order, pins, worktree orders, hidden marks, tabs) is changed or lost.
 
 ## Non-goals
@@ -50,8 +51,8 @@ corrected.)
 
 - Deleting a workspace, or taking a row out of one, touches a repository, a worktree, a tab or a pin.
 - A settings file this version cannot fully understand fails to load because of a workspace in it.
-- Switching workspace loses a half-written commit message, or opens a repository he did not ask for beyond the
-  one rule under "Picking a workspace".
+- Switching workspace loses more than the same switch of repository or tab does today, or opens a repository he
+  did not ask for beyond the one rule under "Picking a workspace".
 - The window gets slower to draw (ADR 0007).
 
 ## What grego sees
@@ -70,8 +71,9 @@ With at least one:
 GitCthulhu | [▦ All] [⚡ CIM Wolt] [★ Core Backend] [▾] [+]               Recent  Clone…  Open…  Settings
 ```
 
-- The chips replace the repository's name and its grey folder path. The name is in the sidebar, the tab and the
-  window's title; the folder is in the tips of the row and the tab, as today.
+- The chips replace what is there today: the folder name of the tab in front and its grey path, which tell him
+  which worktree the window is working in. The window's title and the tab now say that, and the whole folder is in
+  the tips of the row and the tab, as today.
 - **"All" is always first.** It is not a workspace: it cannot be renamed, moved or deleted.
 - **A chip** has the workspace's icon in the workspace's colour and its name in `text-primary`, on the `chip` fill
   with a `chip-border` edge. The picked one has the `bg-raised` fill and the `accent-primary` edge, as the open
@@ -89,8 +91,8 @@ GitCthulhu | [▦ All] [⚡ CIM Wolt] [★ Core Backend] [▾] [+]              
 
 ### The window's title
 
-`GitCthulhu | CIM Wolt | CIM ISL Backend`: the picked workspace, then the place in front, by its name in that
-workspace when it is one of its rows, else by its folder's name. Under All there is no middle part. On the
+`GitCthulhu | CIM Wolt | CIM ISL Backend`: the picked workspace, then the tab in front, by his name
+for it when its folder is one of the workspace's rows, else by its folder's name. Under All there is no middle part. On the
 welcome screen it is `GitCthulhu`, as today.
 
 ### Making and editing one
@@ -109,8 +111,10 @@ Icon    ⚡ ★ ▢ ☁ …
   case. The dialog says which rule is broken, and Create (Save when editing) waits until it is right.
 - A fixed set of seven colours and about ten icons from the icon font the app already carries. A new workspace
   starts with the first colour and icon no other workspace uses.
-- Creating one picks it. It is empty, and its list says "Nothing here yet. Add a repository or a worktree with +."
-  Creating one from "Add to workspace…" puts that row in it first.
+- Creating one with the + or the arrow picks it. It is empty, and its list says "Nothing here yet. Add a
+  repository or a worktree with +."
+- Creating one from "Add to workspace…" puts that row in it and changes nothing else: it is not picked and nothing
+  opens, because he was filing a row away, not going there. Its chip appears.
 - **Delete** asks when the workspace has rows: "Delete CIM Wolt? Its list of 3 goes with it. Nothing on disk
   changes, and the repositories stay under All." An empty one goes at once. Deleting the picked one picks All.
 
@@ -143,14 +147,20 @@ A row stands for one of two things:
 | Second line | the branch of the repository's own folder | the worktree's branch |
 | Worktree count | as today, above one | none |
 | Badge | the repository's two letters | the letters of the repository it belongs to |
-| Outlined when | its repository is open and no worktree row is the one in front | its worktree's tab is in front |
+| Outlined when | its repository is open, and the tab in front is not another row of this workspace | its worktree's tab is in front |
 | A click | opens the repository with the tab that was last in front, as today | opens the repository with that worktree's tab in front, as a click on a pin does |
 
+- At most one row is outlined. A whole repository stands for all its worktrees that have no row of their own here.
+- **When a workspace holds a repository and also one of its worktrees**, a click on the repository's row brings the
+  repository's own folder to the front, open or closed, so that it never lands on the other row.
 - A repository's own folder is always added as the whole repository, so there is one way to say it.
+- **A folder is in a workspace once**, whichever repository it was added through; the folder alone decides. This
+  matters for a linked worktree that was also opened as a repository of its own: it is listed under All, and also
+  belongs to its main repository. The row keeps the repository it was added through, and that is what a click
+  opens. The Add window lists such a folder once, as a worktree of its main repository when that one is listed.
 - The badge comes from the repository, not from his name for the row: "CIM ISL Backend" and "CIM ISL Frontend"
   would both give CI.
-- A click on the outlined row does nothing. A whole repository that is open but not outlined, because one of its
-  worktrees has the outline, brings the repository's own folder's tab to the front.
+- A click on the outlined row does nothing.
 - **Order:** his own, per workspace, dragged or moved by menu as the repositories are. The Manual / A–Z choice is
   the one the Repositories list has, shared by All and every workspace; A–Z goes by the names shown. The same
   rules stop a drag while sorted or filtered.
@@ -161,7 +171,9 @@ A row stands for one of two things:
 - **Rename** asks for a name in a one-field dialog. Left empty, the row goes back to its folder's name. Nothing on
   disk is renamed, and the name is used in this workspace only.
 - **A worktree that is gone** is drawn muted with "missing" in place of its branch, as a pin is, and stays until he
-  takes it out. A click on it does nothing.
+  takes it out. A click on it does nothing. One limit, the same as for pins: for a repository that is not open,
+  only what its `.git` folder says is known, so a worktree whose folder was deleted by hand still looks present. A
+  click then opens the repository with its own folder in front, and the row turns missing.
 - The filter matches the name shown, the branch and the folder.
 
 ### Adding to a workspace
@@ -179,18 +191,20 @@ A row stands for one of two things:
 
 ### Picking a workspace
 
-- If what is in front is already one of its rows, nothing opens.
+- If one of its rows is already the outlined one by the rule above, nothing opens.
 - Otherwise the row he last had in front in that workspace opens, or the first row if there was none. When that
   row is missing, or the workspace is empty, nothing opens.
 - Picking All opens nothing. It shows every repository in the order he has kept.
-- Half-written messages, tabs and selections are kept as on any switch of repository (`ParkedWorkspace`: the last
-  eight repositories left).
+- Half-written messages, tabs and selections are kept exactly as on the same switch today: the last eight
+  repositories left are kept (`ParkedWorkspace`), and between two worktrees of one repository his "what a tab
+  keeps" setting decides.
 - The chips are greyed while a repository is opening. If it fails to open, the workspace stays picked and the
   error is shown as today.
-- **Opening something that is not in the workspace** (a pin, Recent, Open…, Clone…, Ctrl+P, a tab) is allowed. The
-  workspace stays picked, no row is outlined, and nothing is added.
+- **Going somewhere no row stands for** (by a pin, Recent, Open…, Clone…, Ctrl+P, or a tab of a repository that is
+  here only by another of its worktrees) is allowed. The workspace stays picked, no row is outlined, and nothing
+  is added.
 - The filter box is cleared on a switch. Ctrl+P lists "Switch to workspace: CIM Wolt" among its commands, and one
-  for All: that is the way without a mouse.
+  for All, once there is a workspace: that is the way without a mouse.
 - The picked workspace is saved. At start the window opens the last repository as today and shows the workspace
   that was picked; it opens nothing more.
 
@@ -234,8 +248,8 @@ is always "workspace". Nothing existing is renamed.
   is. A drag adds no message per pointer move. Which chips fit is worked out from cached text widths
   (`text_measure`), never by scanning rows.
 - What is shown of a closed repository comes from the existing read (`glances`: branch and linked worktrees, no
-  git started). The Add window uses the same answers. A listed repository not read yet, or whose `.git` is a file,
-  offers only itself.
+  git started). That read skips the open repository, whose worktrees come from `worktree_catalogue`. The Add window
+  uses both. A listed repository not read yet, or whose `.git` is a file, offers only itself.
 - `RepositoryOpened` rebuilds the window with `Self::new` and carries state across by hand. The settings cross
   already; anything new that is not in them (an open dialog, a row waiting to be added once its repository has
   opened) must be carried or dropped on purpose.
@@ -278,8 +292,10 @@ New in this document, for him to check:
 
 - **With no workspace made, the title row keeps the repository's name and folder** and gains one button.
 - **A new workspace, or one where nothing was ever in front, opens its first row when picked.**
-- **Opening something outside the workspace keeps the workspace picked**, with no row outlined, rather than
-  jumping to All.
+- **Going somewhere outside the workspace keeps the workspace picked**, with no row outlined, rather than jumping
+  to All.
+- **Making a workspace from a row's menu does not switch to it**; making one with the + does.
+- **With a repository and one of its worktrees in the same workspace**, the repository's row means its own folder.
 - **Deleting a workspace that has rows asks first.**
 - **Forgetting a repository takes its rows out of every workspace**, and the question says so.
 - **One Manual / A–Z choice** for All and every workspace.
@@ -305,7 +321,8 @@ New in this document, for him to check:
   - Settings: workspaces survive save, load and `merge_window_settings`; a file from before them loads; an unknown
     colour, an unknown icon and a picked workspace that does not exist all load.
   - `gui_app`: the rows for an open repository, a closed one, a worktree and a missing one; which row is outlined,
-    with a repository and its own worktree both listed; a click on each kind; a failed open leaves the workspace
+    with a repository and its own worktree both listed, and with a tab in front that has no row; a click on each
+    kind, with the repository open and closed; a folder deleted by hand in a closed repository; a failed open leaves the workspace
     picked; a drag in a workspace leaves the order under All alone; opening a pin from outside keeps the
     workspace; the Add window leaves out what is there; "Open another folder…" adds only after the open succeeds;
     a half-written message survives a switch there and back; the window's title in each case; which chips fit at a
