@@ -19,7 +19,8 @@ His calls, 2026-12-13:
 - **The crossed-out eye hides a worktree from the lists only.** It stays in the history graph.
 
 He was shown a sketch of the sidebar and the list of proposals in "Calls made while writing" and answered only
-the eye question; those proposals are ours until he approves this document.
+the eye question. **He approved this document on 2026-12-14 ("Approve, plan it"), including the calls listed
+near the end.**
 
 ## Why
 
@@ -343,7 +344,7 @@ Both stay. Changes:
 - Whether the two-letter badge rule needs a tie-break when two names give the same letters (they stay readable
   by name either way).
 
-## Calls made while writing, to be approved with the document
+## Calls made while writing, approved with the document
 
 - Two-letter badges.
 - The branch on a repository's second line, with the folder in the tip; the count shown only above one.
