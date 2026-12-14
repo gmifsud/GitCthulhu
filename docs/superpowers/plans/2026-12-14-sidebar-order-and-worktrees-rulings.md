@@ -20,10 +20,11 @@ tabs, and the check that skips the build when nothing changed costs 0.013 ms per
 
 ## For grego to decide or try
 
-- **Long names are cut off without an ellipsis** in the 236 px column, worst in Pinned (grip, star and badge leave
-  about 115 px for text). iced 0.13 cannot draw an ellipsis. The tip has the whole text. A wider or resizable
-  column, wrapping, or no badge in Pinned are the ways out. At text size 18 the "WORKTREES" header and the filter's
-  placeholder are cut too.
+- **How wide the column should be.** Long names now end in "…" and the tip has the whole text, but in the 236 px
+  column a pinned row still has room for about 20 characters (grip, star and badge take the rest). A column he can
+  drag wider, names that wrap, or no badge in Pinned are the ways out. At text size 18 the "WORKTREES" header and
+  the filter's placeholder are still cut. (This file said iced could not draw an ellipsis: the app already had a
+  helper for it, `text_measure::ellipsize`.)
 - **The feel of the drag.** Nothing follows the pointer: the carried row goes grey and an orange line shows where it
   will land. If it feels dead in the hand, the spec's approach 2 (follow the pointer while dragging) is the next
   step.
@@ -65,17 +66,20 @@ Move to top; Forget at once and Forget with its question (Cancel and Forget), th
 and the filter; folding; losing focus mid-drag (the drag ends, the release does nothing, twice); and a restart
 keeping the order, pins, hidden marks, tabs, folds and sort.
 
-Faults it found, most serious first, none fixed yet:
+Faults it found, most serious first, with what became of each (fixed 2026-12-14 in `bb357f2`, on grego's yes; reviewed
+twice by a fresh reviewer, and rendered off-screen at text size 12, 14 and 18, but not tried again by hand):
 
-1. On hover the eye is drawn over the end of a long name and branch, in Other and in Pinned.
-2. Folding the Worktrees section sends its header to the bottom of the column, so a second click in the same
-   place does not unfold it; with few repositories the Repositories box leaves an empty band instead.
-3. There is no grab hand on Windows: the four-way move arrow shows at rest and while dragging.
-4. A repository row's tip appears only over the name line, not over the branch line.
-5. The Forget question breaks the path badly ("C:" alone on one line, "web" alone on the last).
-6. At 150% the 6 px landing line covers the bottom of the branch text of the row above.
-7. Long names are cut with no ellipsis: 26 characters readable in Pinned, 31 in Other (the tip has all of it).
-8. The title bar and tips mix forward slashes (linked worktrees) and backslashes (repositories).
+1. On hover the eye was drawn over the end of a long name and branch. Fixed: it sits on a patch, on the branch line.
+2. Folding the Worktrees section sent its header away, so a second click in the same place missed it. Fixed: the
+   layout holds until the pointer leaves the header, then the repositories take the room their rows need. No empty
+   band is left under a short list.
+3. No grab hand on Windows. Fixed at rest and on a press: the pointing hand. While a row is carried Windows still
+   shows the four-way arrow, the only drag cursor the windowing library gives there.
+4. A repository row's tip appeared only over the name. Fixed: over both lines, with the branch in it.
+5. The Forget question broke the path badly. Fixed: it breaks between folders, as the Remove worktree question does.
+6. At 150% the landing line covered the branch text above. Fixed: it is drawn on the gap between rows.
+7. Long names were cut with no ellipsis. They now end in "…"; the column's width is still grego's to choose.
+8. Mixed slashes. Fixed wherever the window shows a path; the filters and Ctrl+P take either kind.
 
 Also seen: after a wheel scroll the right row lit but no tip showed, not even after a 1 px move. The line of a
 drag was at the new row within the first screenshot (0 to 100 ms) and gone 50 ms after the release; whether a
