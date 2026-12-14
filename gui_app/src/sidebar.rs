@@ -911,8 +911,7 @@ mod tests {
 
     #[test]
     fn a_hand_edited_sidebar_is_tidy_in_the_window() {
-        let mut settings = AppSettings::default();
-        settings.recent_repositories = vec![FIRST.to_string()];
+        let mut settings = AppSettings { recent_repositories: vec![FIRST.to_string()], ..AppSettings::default() };
         settings.sidebar.pinned = vec![
             PinnedWorktree { repository: FIRST.to_string(), path: SECOND.to_string() },
             PinnedWorktree { repository: r"D:\unlisted".to_string(), path: r"D:\unlisted\wt".to_string() },
@@ -923,6 +922,29 @@ mod tests {
         assert_eq!(
             app.settings.sidebar.pinned,
             vec![PinnedWorktree { repository: FIRST.to_string(), path: SECOND.to_string() }]
+        );
+    }
+
+    #[test]
+    fn the_open_repositorys_arrangement_survives_even_if_it_is_not_listed() {
+        // The open folder is missing from the saved list; its pins and order must still stand.
+        let mut settings = AppSettings::default();
+        settings.sidebar.pinned = vec![PinnedWorktree { repository: FIRST.to_string(), path: SECOND.to_string() }];
+        settings.sidebar.arrangements = vec![WorktreeArrangement {
+            repository: FIRST.to_string(),
+            order: vec![THIRD.to_string(), SECOND.to_string()],
+            hidden: vec![],
+        }];
+        let before = settings.sidebar.clone();
+        assert!(settings.recent_repositories.is_empty());
+
+        let app = app_opened_with(FIRST, settings);
+
+        assert_eq!(app.settings.sidebar, before, "nothing of the open repository was tidied away");
+        assert!(
+            app.settings.recent_repositories.is_empty(),
+            "tidying must not list the repository: {:?}",
+            app.settings.recent_repositories
         );
     }
 
@@ -1119,6 +1141,25 @@ mod tests {
         for path in [SECOND, THIRD, FOURTH] {
             app.settings.sidebar.pin(FIRST, path);
         }
+    }
+
+    #[test]
+    fn losing_the_window_mid_drag_drops_nothing_and_clicks_nothing() {
+        let mut app = repositories_app();
+        let order = app.settings.recent_repositories.clone();
+        let tabs = app.sessions.len();
+        press(&mut app, ListId::Repositories, r"D:\a", ListClick::OpenRepository);
+        over(&mut app, r"D:\c");
+        assert!(app.list_drag.is_some());
+
+        let _ = app.update(Message::ListDragCancelled);
+        assert!(app.list_drag.is_none());
+
+        // The release that was never heard arrives with the next one, anywhere.
+        release(&mut app);
+        assert_eq!(app.settings.recent_repositories, order, "nothing was dropped");
+        assert_eq!(app.sessions.len(), tabs, "nothing was opened");
+        assert!(app.list_drag.is_none());
     }
 
     #[test]

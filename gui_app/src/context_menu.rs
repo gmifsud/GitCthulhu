@@ -188,6 +188,7 @@ pub(crate) fn gitignore_pattern(path: &str, is_dir: bool) -> String {
 /// Build menu rows for `target`. Pure; unit-tested. `head_is_merge`: the HEAD commit has more
 /// than one parent. `current_lacks_upstream`: the current branch's status is read and it
 /// tracks nothing, so its menu offers "Set upstream…".
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn context_actions(
     target: &ContextTarget,
     catalogue: &[Worktree],

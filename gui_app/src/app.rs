@@ -611,6 +611,9 @@ pub(crate) enum Message {
     TerminalDragStart,
     /// The mouse button went up anywhere.
     PointerReleased,
+    /// The window lost focus while a list row was held: the release will never be heard, so the
+    /// drag ends here without dropping or clicking anything.
+    ListDragCancelled,
     /// Pin or unpin the Repositories column.
     ToggleRepositoriesPinned,
     /// Show or hide the Repositories list over the window while the column is unpinned.
@@ -1373,8 +1376,13 @@ impl GitApp {
         save_settings: SettingsSaver,
     ) -> Self {
         // A settings file edited by hand loads; its stray entries do nothing, and the next
-        // ordinary save writes the sidebar tidy.
-        settings.sidebar.tidy(&settings.recent_repositories);
+        // ordinary save writes the sidebar tidy. The repository being opened counts as listed
+        // whether or not the saved list has it, and is not added to that list by this.
+        let mut known = settings.recent_repositories.clone();
+        if let Some(open) = repository_path.as_deref().filter(|path| !path.trim().is_empty()) {
+            known.push(open.to_string());
+        }
+        settings.sidebar.tidy(&known);
         let workspace_path = repository_path.clone().filter(|path| adapter.is_some() && !path.trim().is_empty());
         let tab_restore = if workspace_path.is_some() { TabRestore::Waiting } else { TabRestore::Done };
         let sessions = match (adapter, repository_path) {
@@ -4042,6 +4050,10 @@ impl GitApp {
                 };
                 Task::batch([laid_out, sized, dropped])
             }
+            Message::ListDragCancelled => {
+                self.list_drag = None;
+                Task::none()
+            }
             Message::HistoryColumnPressed { column, drawn } => {
                 let now = std::time::Instant::now();
                 let double = self
@@ -5477,9 +5489,6 @@ impl GitApp {
         }
     }
 
-    /// A menu's one step, or move to the top. Does nothing while the list is sorted A–Z. A filter
-    /// typed in the Repositories box does not stop it: the filter rule exists because a drag in a
-    /// filtered list lands where the user cannot see, which a step does not suffer from.
     /// Take a repository off the Repositories list, with its order, hidden marks and pins, and
     /// save. The folder is left alone.
     fn forget_repository(&mut self, path: &str) -> Task<Message> {
@@ -5518,6 +5527,9 @@ impl GitApp {
         }
     }
 
+    /// A menu's one step, or move to the top. Does nothing while the list is sorted A–Z. A filter
+    /// typed in the Repositories box does not stop it: the filter rule exists because a drag in a
+    /// filtered list lands where the user cannot see, which a step does not suffer from.
     fn move_listed(&mut self, list: crate::sidebar::ListId, item: &str, to: core_domain::ListMove) -> Task<Message> {
         use crate::sidebar::ListId;
         let sorted = |sort: core_domain::ListSort| sort != core_domain::ListSort::Manual;
@@ -8381,6 +8393,14 @@ impl GitApp {
         // that row's menu. A press no row takes lands here and closes the menu.
         if self.context_menu.is_some() {
             subscriptions.push(iced::event::listen_with(|event, status, _id| close_on_unclaimed_right_press(event, status)));
+        }
+        // A row held when the window loses focus (Alt+Tab, a system prompt): the release is never
+        // heard, so the drag ends there. Listened for only while a row is held.
+        if self.list_drag.is_some() {
+            subscriptions.push(iced::event::listen_with(|event, _status, _id| match event {
+                iced::Event::Window(iced::window::Event::Unfocused) => Some(Message::ListDragCancelled),
+                _ => None,
+            }));
         }
         // The one time a move must reach `update`: the terminal edge follows the pointer.
         if self.terminal_drag.is_some() {

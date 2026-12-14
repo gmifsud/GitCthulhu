@@ -189,9 +189,22 @@ pub(super) fn history_table<'a>(
                         branch: entry.branch.clone(),
                         is_main: entry.is_main,
                         repository: app.repository_root().unwrap_or_default(),
-                        marks: crate::context_menu::WorktreeMarks {
-                            pinned: app.settings.sidebar.is_pinned(&entry.path),
-                            ..Default::default()
+                        // From the model, which already knows both: a tab's facts by its index.
+                        // A worktree read through a probe has no tab, so its row is looked up
+                        // in the model's lists (one row at most).
+                        marks: {
+                            let (pinned, hidden) = match wip.session.and_then(|index| app.sidebar.tabs.get(index)) {
+                                Some(tab) => (tab.pinned, tab.hidden),
+                                None => app
+                                    .sidebar
+                                    .shown
+                                    .iter()
+                                    .map(|row| (row, false))
+                                    .chain(app.sidebar.hidden.iter().map(|row| (row, true)))
+                                    .find(|(row, _)| same_path(&row.path, &entry.path))
+                                    .map_or((false, false), |(row, hidden)| (row.pinned, hidden)),
+                            };
+                            crate::context_menu::WorktreeMarks { pinned, hidden, ..Default::default() }
                         },
                     },
                 })

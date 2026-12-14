@@ -672,7 +672,7 @@ mod tests {
             ..SidebarSettings::default()
         };
 
-        assert!(sidebar.tidy(&[repository.clone()]));
+        assert!(sidebar.tidy(std::slice::from_ref(&repository)));
         assert_eq!(sidebar.arrangements.len(), 1);
         assert_eq!(sidebar.arrangements[0].order, strings(&["/w/a", "/w/b", "/w/c"]));
         assert_eq!(sidebar.arrangements[0].hidden, strings(&["/w/c"]));
