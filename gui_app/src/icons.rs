@@ -63,13 +63,28 @@ pub(crate) enum Icon {
     Worktree,
     /// A person in a circle: the author's avatar in the history.
     Account,
+    // The grip a row is dragged by: the sidebar rows (Task 7), the tabs and the Explorer (Task 9).
+    #[allow(dead_code)]
+    Gripper,
+    // A pinned worktree's star, filled: the Worktrees section (Task 8).
+    #[allow(dead_code)]
+    StarFull,
+    // An unpinned worktree's star, empty: the Worktrees section (Task 8).
+    #[allow(dead_code)]
+    StarEmpty,
+    // Hide a worktree: the Worktrees section (Task 8).
+    #[allow(dead_code)]
+    Eye,
+    // Show a hidden worktree: the Worktrees section (Task 8).
+    #[allow(dead_code)]
+    EyeClosed,
 }
 
 impl Icon {
     /// Every icon, in declaration order: the font test and the design system walk this.
     /// Only those two builds have it, so the window build stays free of dead-code warnings.
     #[cfg(any(test, feature = "design-export"))]
-    pub(crate) const ALL: [Icon; 45] = [
+    pub(crate) const ALL: [Icon; 50] = [
         Icon::Add,
         Icon::ArrowSmallDown, Icon::ArrowSmallUp, Icon::Branch, Icon::Check, Icon::CheckAll, Icon::ChevronDown,
         Icon::ChevronLeft, Icon::ChevronRight, Icon::CircleFilled, Icon::ClearAll, Icon::Close, Icon::Cloud,
@@ -79,6 +94,7 @@ impl Icon {
         Icon::Repo, Icon::Search, Icon::Stop, Icon::Terminal,
         Icon::Sparkle, Icon::StashApply, Icon::StashPop, Icon::Stash, Icon::SplitView, Icon::SwitchBranch,
         Icon::Tag, Icon::Target, Icon::Trash, Icon::Worktree, Icon::Account,
+        Icon::Gripper, Icon::StarFull, Icon::StarEmpty, Icon::Eye, Icon::EyeClosed,
     ];
 
     pub(crate) fn codepoint(self) -> char {
@@ -128,6 +144,11 @@ impl Icon {
             Icon::Trash => '\u{EA81}',
             Icon::Worktree => '\u{EA63}',
             Icon::Account => '\u{EB99}',
+            Icon::Gripper => '\u{EB04}',
+            Icon::StarFull => '\u{EB59}',
+            Icon::StarEmpty => '\u{EA6A}',
+            Icon::Eye => '\u{EA70}',
+            Icon::EyeClosed => '\u{EAE7}',
         }
     }
 

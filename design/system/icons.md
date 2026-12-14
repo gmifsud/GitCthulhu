@@ -1,6 +1,6 @@
 # Icons
 
-All 45 icons come from Codicons 0.0.45 (`fonts/codicon.ttf`, © Microsoft, CC BY 4.0), compiled into the binary. Set them as text in the `icon` family at a `glyph` style; colour them with the text token of the row they sit in. A test checks that every codepoint below is in the font's cmap, so an icon never draws as a box.
+All 50 icons come from Codicons 0.0.45 (`fonts/codicon.ttf`, © Microsoft, CC BY 4.0), compiled into the binary. Set them as text in the `icon` family at a `glyph` style; colour them with the text token of the row they sit in. A test checks that every codepoint below is in the font's cmap, so an icon never draws as a box.
 
 | Icon | Codepoint | Where |
 |---|---|---|
@@ -22,10 +22,13 @@ All 45 icons come from Codicons 0.0.45 (`fonts/codicon.ttf`, © Microsoft, CC BY
 | compare | U+EAFD | Compare two refs |
 | discard | U+EAE2 | Discard changes |
 | edit | U+EA73 | Rename, edit message |
+| eye | U+EA70 | Hide a worktree |
+| eye-closed | U+EAE7 | Show a hidden worktree |
 | fetch | U+EC1D | Fetch |
 | file | U+EA7B | A file row |
 | folder | U+EA83 | A closed folder row |
 | folder-opened | U+EAF7 | An open folder row |
+| gripper | U+EB04 | The grip a row is dragged by |
 | list-flat | U+EB84 | Flat file list |
 | list-tree | U+EB86 | Tree file list |
 | merge | U+EAFE | Merge |
@@ -44,6 +47,8 @@ All 45 icons come from Codicons 0.0.45 (`fonts/codicon.ttf`, © Microsoft, CC BY
 | stash-pop | U+EC28 | Pop a stash |
 | stash | U+EC26 | Stash |
 | split-view | U+EB56 | Side-by-side diff |
+| star-empty | U+EA6A | Pin a worktree |
+| star-full | U+EB59 | A pinned worktree; unpin it |
 | switch-branch | U+EBCB | Switch branch |
 | tag | U+EA66 | Tag ref pills; new tag |
 | target | U+EBF8 | Jump to HEAD |

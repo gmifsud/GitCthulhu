@@ -16,6 +16,7 @@ mod filter_bar;
 mod gate;
 mod history;
 mod history_scrollbar;
+mod hover_row;
 mod inspect;
 mod opening;
 mod lost_stashes;
