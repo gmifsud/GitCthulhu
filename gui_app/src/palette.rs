@@ -234,11 +234,11 @@ pub(crate) fn palette_items(source: &PaletteSource<'_>) -> Vec<PaletteItem> {
         items.push(PaletteItem {
             kind: PaletteKind::Worktree,
             label: if worktree.branch.is_empty() {
-                worktree.path.clone()
+                crate::session::shown_path(&worktree.path)
             } else {
                 worktree.branch.clone()
             },
-            detail: worktree.path.clone(),
+            detail: crate::session::shown_path(&worktree.path),
             target: PaletteTarget::Worktree {
                 path: worktree.path.clone(),
             },
@@ -321,7 +321,7 @@ pub(crate) fn palette_items(source: &PaletteSource<'_>) -> Vec<PaletteItem> {
         items.push(PaletteItem {
             kind: PaletteKind::Repository,
             label: repository_name(path).to_string(),
-            detail: path.clone(),
+            detail: crate::session::shown_path(path),
             target: PaletteTarget::Repository { path: path.clone() },
         });
     }
@@ -533,12 +533,15 @@ pub(crate) fn rank_all(items: &[PaletteItem], query: &str) -> Vec<usize> {
 /// the `Ext` in `feature/…-ExternalServices` rather than stopping at `featur(e)`.
 /// O(n·m) for haystack length n and needle length m.
 pub(crate) fn fuzzy_score(haystack: &str, needle: &str) -> Option<i64> {
-    let original: Vec<char> = haystack.chars().collect();
-    let hay: Vec<char> = haystack.chars().flat_map(char::to_lowercase).collect();
+    // Paths are shown with backslashes on Windows and typed with either separator.
+    let plain = |c: char| if c == '\\' { '/' } else { c };
+    let original: Vec<char> = haystack.chars().map(plain).collect();
+    let hay: Vec<char> = original.iter().copied().flat_map(char::to_lowercase).collect();
     // Lower-casing can change length (rare non-ASCII); then camel-case starts are skipped.
     let camel = original.len() == hay.len();
     let wanted: Vec<char> = needle
         .chars()
+        .map(plain)
         .flat_map(char::to_lowercase)
         .filter(|c| !c.is_whitespace())
         .collect();
@@ -726,6 +729,15 @@ mod tests {
         assert_eq!(ranked.len(), 2);
         let repos = rank(&items, "r:");
         assert_eq!(repos.len(), 1);
+    }
+
+    #[test]
+    fn a_path_matches_with_either_separator() {
+        for path in [r"D:\Repos\wt\docs", "D:/Repos/wt/docs"] {
+            let found = fuzzy_score(path, "repos/wt");
+            assert!(found.is_some(), "{path}");
+            assert_eq!(found, fuzzy_score(path, r"repos\wt"), "{path}");
+        }
     }
 
     #[test]

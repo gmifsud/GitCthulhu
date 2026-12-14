@@ -10,17 +10,17 @@ use crate::sidebar::{landing_side, Landing, ListClick, ListDrag, ListId, Reposit
 use crate::theme::DesignTokens;
 use core_domain::ListSort;
 use iced::widget::{
-    button, column, container, horizontal_space, mouse_area, row, scrollable, stack, text, text_input, Space,
+    button, column, container, horizontal_space, mouse_area, row, scrollable, text, text_input, Space,
 };
-use iced::{alignment, Alignment, Background, Border, Color, Element, Length, Shadow, Theme};
+use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Theme};
 
 use super::chrome::{
-    embedded_field_style, glyph, icon_button, one_line, quiet_button, section_header_band_style, section_header_style,
+    embedded_field_style, glyph, icon_button, one_line, one_line_height, quiet_button, section_header_band_style, section_header_style,
     Reading,
 };
 use super::history::hover_tip_at;
 use super::sidebar_worktrees;
-use super::hover_row::hover_row;
+use super::hover_row::{hover_row, LANDING_HEIGHT};
 
 /// Width of the pinned column and of the flyout.
 pub(super) const COLUMN_WIDTH: f32 = 236.0;
@@ -30,19 +30,24 @@ pub(super) const TILE_SIZE: f32 = 24.0;
 pub(super) const ROW_HEIGHT: f32 = 40.0;
 /// The one left (and right) inset of the header, the filter and the rows.
 pub(super) const INSET: f32 = 8.0;
+/// The width inside a row's own padding.
+pub(super) const ROW_INNER: f32 = COLUMN_WIDTH - INSET * 2.0 - 12.0;
 /// The slot the grip sits in, so the badges line up.
 pub(super) const GRIP_WIDTH: f32 = 12.0;
 /// How much of its strength the grip keeps while the list cannot reorder.
 pub(super) const DIMMED: f32 = 0.4;
-/// The landing line's height; its ends are round.
-const LANDING_HEIGHT: f32 = 6.0;
-/// The status bar under the column, and the rows' gap, for sizing the two sections.
-const STATUS_BAR: f32 = 24.0;
-const ROW_GAP: f32 = 2.0;
-/// The Repositories list never shows fewer rows than this while the Worktrees section is open.
-const MIN_LIST_ROWS: f32 = 4.0;
+/// The gap between rows, here and in the Worktrees section.
+pub(super) const ROW_GAP: f32 = 2.0;
+/// The padding over and under the rows of a list.
+const LIST_PAD: f32 = 4.0;
+/// The Repositories list is never squeezed below this many rows.
+const MIN_LIST_ROWS: usize = 4;
 /// What the Repositories header and filter take above the list.
 const SECTION_CHROME: f32 = 82.0;
+/// What the Worktrees section takes when only its header shows.
+const FOLDED_WORKTREES: f32 = 40.0;
+/// What an open Worktrees section is never squeezed below: its header, a group's and one row.
+const OPEN_WORKTREES: f32 = FOLDED_WORKTREES + 26.0 + ROW_HEIGHT + ROW_GAP;
 
 pub(super) fn repositories_column<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let body = if app.settings.repositories_pinned {
@@ -99,39 +104,81 @@ pub(super) fn repositories_flyout<'a>(
 }
 
 /// How the Repositories list is sized against the Worktrees section below it.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Share {
     /// Only the header shows.
     Header,
-    /// All the height there is.
-    Fill,
-    /// As tall as its rows, at least four and at most this much.
-    Rows { most: f32 },
+    /// This high, and the Worktrees section has the rest.
+    Rows { height: f32 },
+}
+
+/// The height of a list of `rows` rows (at least one: an empty list says why it is empty).
+fn list_height(rows: usize) -> f32 {
+    let rows = rows.max(1) as f32;
+    rows * ROW_HEIGHT + (rows - 1.0) * ROW_GAP + LIST_PAD * 2.0
+}
+
+/// The list is as high as its rows, so no empty band is left under a short one. Beside an open
+/// Worktrees section it is held to half the `column`, or to four rows where half is less. When
+/// that section makes room, the list grows, but only as far as its rows need. Either way the
+/// Worktrees header stays in the column, where it can be pressed.
+fn share(repositories_folded: bool, worktrees_make_room: bool, rows: usize, column: f32) -> Share {
+    if repositories_folded {
+        return Share::Header;
+    }
+    // The window has not said how high it is yet.
+    if column <= 0.0 {
+        return Share::Rows { height: list_height(rows) };
+    }
+    let most = if worktrees_make_room {
+        column - SECTION_CHROME - FOLDED_WORKTREES
+    } else {
+        (column / 2.0 - SECTION_CHROME)
+            .max(list_height(MIN_LIST_ROWS))
+            .min(column - SECTION_CHROME - OPEN_WORKTREES)
+    };
+    Share::Rows { height: list_height(rows).min(most.max(0.0)) }
+}
+
+/// Whether the layout waits for the pointer to leave a Worktrees header that was just pressed
+/// (`held`). Not when the section was opened and a long list would leave it no row to show:
+/// the press would seem to have done nothing.
+fn waits(held: bool, worktrees_folded: bool, rows: usize, column: f32) -> bool {
+    held && (worktrees_folded || list_height(rows) + SECTION_CHROME + OPEN_WORKTREES <= column)
 }
 
 fn panel<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let folds = &app.settings.sidebar.folds;
-    let share = if folds.repositories_folded {
-        Share::Header
-    } else if folds.worktrees_folded {
-        Share::Fill
+    // The window less the header above the column and the status bar under it.
+    let column = app.window_size().height - super::HEADER_HEIGHT - super::status_bar::height(app);
+    // Every repository counts, not those the filter lets through: typing moves nothing below.
+    let rows = app.sidebar.repositories.len();
+    let make_room = if waits(app.worktrees_header_held(), folds.worktrees_folded, rows, column) {
+        app.worktrees_make_room()
     } else {
-        // Half of the column: the window less the header above it and the status bar under it.
-        let column = app.window_size().height - super::HEADER_HEIGHT - STATUS_BAR;
-        Share::Rows { most: if column > 0.0 { column / 2.0 - SECTION_CHROME } else { f32::MAX } }
+        folds.worktrees_folded
     };
+    let share = share(folds.repositories_folded, make_room, rows, column);
     let repositories = repositories_section(app, share, tokens, reading);
     let worktrees = sidebar_worktrees::worktrees_section(app, tokens, reading);
-    // Each section scrolls on its own: the one that is not sized by its rows takes the rest.
-    let (top, bottom) = match share {
-        Share::Header => (Length::Shrink, Length::Fill),
-        Share::Fill => (Length::Fill, Length::Shrink),
-        Share::Rows { .. } => (Length::Shrink, Length::Fill),
-    };
-    column![container(repositories).width(Length::Fill).height(top), container(worktrees).width(Length::Fill).height(bottom)]
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    // Each section scrolls on its own: the repositories are sized, the worktrees take the rest.
+    column![
+        container(repositories).width(Length::Fill),
+        container(worktrees).width(Length::Fill).height(Length::Fill),
+    ]
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
+}
+
+/// The pointer over a list while a row is held: the grabbing hand once the row is carried off
+/// its place. Until then it is a press like any other, and most end as a click.
+pub(super) fn drag_pointer(drag: Option<&ListDrag>) -> iced::mouse::Interaction {
+    if drag.is_some_and(|drag| drag.moved) {
+        iced::mouse::Interaction::Grabbing
+    } else {
+        iced::mouse::Interaction::Pointer
+    }
 }
 
 /// A section's or a group's header: the chevron, `title` and `count` in muted. A press folds it.
@@ -250,8 +297,8 @@ fn repositories_section<'a>(app: &'a GitApp, share: Share, tokens: DesignTokens,
     .align_y(Alignment::Center);
 
     let shown = visible_repositories(&app.sidebar.repositories, &app.repository_filter);
-    let rows_shown = shown.len();
-    let mut list = column![].spacing(2).padding(iced::Padding { top: 4.0, right: INSET, bottom: 4.0, left: INSET });
+    let mut list =
+        column![].spacing(ROW_GAP).padding(iced::Padding { top: LIST_PAD, right: INSET, bottom: LIST_PAD, left: INSET });
     if shown.is_empty() {
         list = list.push(
             text(if app.settings.recent_repositories.is_empty() {
@@ -282,20 +329,15 @@ fn repositories_section<'a>(app: &'a GitApp, share: Share, tokens: DesignTokens,
     let list: Element<'a, Message> = if drag.is_some() {
         mouse_area(list)
             .on_exit(Message::ListDragLeft)
-            .interaction(iced::mouse::Interaction::Grabbing)
+            .interaction(drag_pointer(drag))
             .into()
     } else {
         list.into()
     };
 
     let height = match share {
-        Share::Rows { most } => {
-            let rows = rows_shown as f32;
-            let natural = rows * ROW_HEIGHT + (rows - 1.0).max(0.0) * ROW_GAP + 8.0;
-            let least = MIN_LIST_ROWS * ROW_HEIGHT + (MIN_LIST_ROWS - 1.0) * ROW_GAP + 8.0;
-            Length::Fixed(natural.max(least).min(most))
-        }
-        Share::Fill | Share::Header => Length::Fill,
+        Share::Rows { height } => Length::Fixed(height),
+        Share::Header => Length::Shrink,
     };
     column![
         header,
@@ -345,17 +387,17 @@ fn repository_row<'a>(
         tokens.text_primary
     };
 
-    let mut second = row![one_line(
-        text(repository.second_line.as_str())
-            .font(reading.mono)
-            .size(small)
-            .wrapping(iced::widget::text::Wrapping::None)
-            .style(move |_| text::Style { color: Some(tokens.text_muted) }),
-        small,
-        Length::Fill,
-    )]
-    .spacing(4)
-    .align_y(Alignment::Center);
+    let path = repository.tip.clone();
+    // What the grip, the badge and the gaps leave for the two lines of text.
+    let room = ROW_INNER - GRIP_WIDTH - 6.0 - TILE_SIZE - 8.0;
+    let count_room = if repository.worktrees > 1 {
+        4.0 + small + 2.0 + crate::text_measure::width(&repository.worktrees.to_string(), reading.font, small)
+    } else {
+        0.0
+    };
+    let second_line = cut_line(&repository.second_line, reading.mono, small, tokens.text_muted, room - count_room);
+    let mut second =
+        row![tipped(app, second_line, path.clone(), tokens, reading)].spacing(4).align_y(Alignment::Center);
     if repository.worktrees > 1 {
         let count = row![
             glyph(Icon::Worktree, small, tokens.text_muted, &reading),
@@ -367,22 +409,12 @@ fn repository_row<'a>(
         .align_y(Alignment::Center);
         second = second.push(tipped(app, count.into(), format!("{} worktrees", repository.worktrees), tokens, reading));
     }
-    // The path tip covers the badge and the name line only: the count has a tip of its own, and
-    // a tip is never nested inside another.
-    let name_line = one_line(
-            text(repository.name.as_str())
-                .font(if current {
-                    crate::appearance::weighted(reading.font, iced::font::Weight::Semibold)
-                } else {
-                    reading.font
-                })
-                .size(reading.size)
-                .wrapping(iced::widget::text::Wrapping::None)
-                .style(move |_| text::Style { color: Some(name_ink) }),
-            reading.size,
-            Length::Fill,
-        );
-    let labels = column![tipped(app, name_line, repository.path.clone(), tokens, reading), second].width(Length::Fill);
+    // The path tip is on the badge and on each line, one beside the other: the count has a tip of
+    // its own, and a tip is never nested inside another.
+    let name_font =
+        if current { crate::appearance::weighted(reading.font, iced::font::Weight::Semibold) } else { reading.font };
+    let name_line = cut_line(&repository.name, name_font, reading.size, name_ink, room);
+    let labels = column![tipped(app, name_line, path.clone(), tokens, reading), second].width(Length::Fill);
 
     // What the grip says when it cannot be used: the sort's reason wins over the filter's.
     let grip_tip = if draggable {
@@ -400,7 +432,7 @@ fn repository_row<'a>(
     let grip = tipped(app, grip_slot(grip_ink, small, &reading), grip_tip.to_string(), tokens, reading);
 
     let rest = row![
-        tipped(app, badge(&repository.badge, current, carried, tokens, reading), repository.path.clone(), tokens, reading),
+        tipped(app, badge(&repository.badge, current, carried, tokens, reading), path, tokens, reading),
         labels
     ]
     .spacing(8)
@@ -430,29 +462,29 @@ fn repository_row<'a>(
     });
     layer = layer.push(horizontal_space());
     if !current {
-        layer = layer.push(
-            container(
-                button(glyph(Icon::Close, small, tokens.text_muted, &reading))
-                    .padding([2, 4])
-                    .on_press(Message::ForgetRepository(repository.path.clone()))
-                    .style(move |_theme, status| {
-                        let hot = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                        button::Style {
-                            background: Some(Background::Color(if hot { tokens.border } else { Color::TRANSPARENT })),
-                            text_color: tokens.text_muted,
-                            border: Border {
-                                radius: tokens.radius.control.into(),
-                                ..Border::default()
-                            },
-                            shadow: Shadow::default(),
-                        }
-                    }),
-            )
-            // On the name's line: the count is at the right of the line below.
-            .padding(iced::Padding { top: 4.0, ..iced::Padding::ZERO }),
-        );
+        // On the name's line: the count is at the right of the line below.
+        layer = layer.push(over_text(
+            Line::Name,
+            button(glyph(Icon::Close, small, tokens.text_muted, &reading))
+                .padding([2, 4])
+                .on_press(Message::ForgetRepository(repository.path.clone()))
+                .style(move |_theme, status| {
+                    let hot = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                    button::Style {
+                        background: Some(Background::Color(if hot { tokens.border } else { Color::TRANSPARENT })),
+                        text_color: tokens.text_muted,
+                        border: Border {
+                            radius: tokens.radius.control.into(),
+                            ..Border::default()
+                        },
+                        shadow: Shadow::default(),
+                    }
+                }),
+            tokens,
+            reading,
+        ));
     }
-    let mut lit = hover_row(base).hover(layer).still(dragging);
+    let mut lit = hover_row(base).hover(layer).still(dragging).landing(landing, tokens.accent_primary, ROW_GAP, LANDING_HEIGHT);
     if !current {
         lit = lit.fill(tokens.bg_raised, tokens.radius.item);
     }
@@ -474,24 +506,59 @@ fn repository_row<'a>(
     // Rows report the pointer entering only while a drag is on: never a message per move.
     if dragging {
         area = area.on_enter(Message::ListDragOver(repository.path.clone()));
-    } else if draggable {
-        area = area.interaction(iced::mouse::Interaction::Grab);
     } else if !current && !app.opening {
+        // A click opens it. Not the grab hand, which Windows shows as a move arrow.
         area = area.interaction(iced::mouse::Interaction::Pointer);
     }
+    area.into()
+}
 
-    match landing {
-        // Over the row, not between rows, so the rows never move under the pointer.
-        Some(side) => stack![
-            area,
-            container(drop_rule(tokens))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_y(if side == Landing::Before { alignment::Vertical::Top } else { alignment::Vertical::Bottom }),
-        ]
-        .into(),
-        None => area.into(),
-    }
+/// One line of a row's text, `room` wide: whole when it fits, else ended with "…" (its tip has
+/// the whole). The cell still clips, for a font whose measure is a little out.
+pub(super) fn cut_line<'a>(value: &str, font: iced::Font, size: f32, ink: Color, room: f32) -> Element<'a, Message> {
+    one_line(
+        text(crate::text_measure::ellipsize(value, font, size, room))
+            .font(font)
+            .size(size)
+            .wrapping(iced::widget::text::Wrapping::None)
+            .style(move |_| text::Style { color: Some(ink) }),
+        size,
+        Length::Fill,
+    )
+}
+
+/// Which of a row's two lines a button of its hover layer sits on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Line {
+    Name,
+    Second,
+}
+
+/// A button of a row's hover layer, at the right of one of the row's two lines, on a patch of
+/// the row's own fill: the end of a long text under it is covered, not written over.
+pub(super) fn over_text<'a>(
+    line: Line,
+    content: impl Into<Element<'a, Message>>,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
+    let name = one_line_height(reading.size);
+    let second = one_line_height(crate::appearance::step_down(reading.size, 2.0, 10.0));
+    // The two lines are centred in the row, so what is over the first is also under the second.
+    let edge = ((ROW_HEIGHT - name - second) / 2.0).max(0.0);
+    let patch = container(content).padding(iced::Padding { left: 4.0, ..iced::Padding::ZERO }).style(
+        move |_theme: &Theme| container::Style {
+            background: Some(Background::Color(tokens.bg_raised)),
+            ..container::Style::default()
+        },
+    );
+    // Held to a line by its place, not by a height: an icon given a hair less than it needs is
+    // not drawn at all.
+    let (side, padding) = match line {
+        Line::Name => (Alignment::Start, iced::Padding { top: edge + 2.0, ..iced::Padding::ZERO }),
+        Line::Second => (Alignment::End, iced::Padding { bottom: edge.max(1.0), ..iced::Padding::ZERO }),
+    };
+    container(patch).height(Length::Fill).align_y(side).padding(padding).into()
 }
 
 /// The grip's place at the left of a row: a fixed slot, so the badges line up.
@@ -501,17 +568,6 @@ pub(super) fn grip_slot<'a>(ink: Color, size: f32, reading: &Reading) -> Element
         .height(Length::Fill)
         .center_x(Length::Fixed(GRIP_WIDTH))
         .center_y(Length::Fill)
-        .into()
-}
-
-/// The line drawn where a dropped repository will go: 6 px high, round ended.
-pub(super) fn drop_rule<'a>(tokens: DesignTokens) -> Element<'a, Message> {
-    container(Space::new(Length::Fill, Length::Fixed(LANDING_HEIGHT)))
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(tokens.accent_primary)),
-            border: Border { radius: (LANDING_HEIGHT / 2.0).into(), ..Border::default() },
-            ..container::Style::default()
-        })
         .into()
 }
 
@@ -584,13 +640,13 @@ pub(super) fn badge<'a>(letters: &str, current: bool, carried: bool, tokens: Des
 
 /// The rows whose path contains every typed term, ignoring case.
 pub(super) fn visible_repositories<'a>(rows: &'a [RepositoryRow], filter: &str) -> Vec<&'a RepositoryRow> {
-    let terms: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
+    let terms: Vec<String> = filter.split_whitespace().map(|term| term.to_lowercase().replace('\\', "/")).collect();
     if terms.is_empty() {
         return rows.iter().collect();
     }
     rows.iter()
         .filter(|row| {
-            let lower = row.path.to_lowercase();
+            let lower = row.path.to_lowercase().replace('\\', "/");
             terms.iter().all(|term| lower.contains(term.as_str()))
         })
         .collect()
@@ -608,6 +664,7 @@ mod tests {
                 name: String::new(),
                 badge: String::new(),
                 second_line: String::new(),
+                tip: String::new(),
                 worktrees: 0,
                 current: false,
             })
@@ -616,6 +673,66 @@ mod tests {
 
     fn paths<'a>(found: &[&'a RepositoryRow]) -> Vec<&'a str> {
         found.iter().map(|row| row.path.as_str()).collect()
+    }
+
+    #[test]
+    fn the_worktrees_header_stays_put_when_folded_if_the_repositories_fit() {
+        // Two rows, four, then as many as half the column holds: folding changes nothing above.
+        for rows in [2, 4, 6] {
+            assert_eq!(share(false, true, rows, 776.0), share(false, false, rows, 776.0), "{rows} rows");
+        }
+    }
+
+    #[test]
+    fn a_short_list_leaves_no_empty_band() {
+        assert_eq!(share(false, false, 2, 776.0), Share::Rows { height: 2.0 * 40.0 + 2.0 + 8.0 });
+        assert_eq!(share(false, false, 0, 776.0), Share::Rows { height: 40.0 + 8.0 }, "room for the note in an empty list");
+    }
+
+    #[test]
+    fn a_long_list_is_held_to_half_the_column_until_the_worktrees_make_room() {
+        let half = 776.0 / 2.0 - SECTION_CHROME;
+        assert_eq!(share(false, false, 11, 776.0), Share::Rows { height: half });
+        // Making room, the list takes what its rows need and the header follows them.
+        assert_eq!(share(false, true, 11, 776.0), Share::Rows { height: 11.0 * 40.0 + 10.0 * 2.0 + 8.0 });
+        // More rows than the column holds: the header is still there to press.
+        assert_eq!(share(false, true, 40, 776.0), Share::Rows { height: 776.0 - SECTION_CHROME - FOLDED_WORKTREES });
+    }
+
+    #[test]
+    fn four_repositories_show_in_a_low_window_but_never_at_the_cost_of_the_worktrees_header() {
+        let four = 4.0 * 40.0 + 3.0 * 2.0 + 8.0;
+        assert_eq!(share(false, false, 11, 480.0), Share::Rows { height: four });
+        for column in [300.0, 200.0, 100.0, 1.0] {
+            for room in [false, true] {
+                let Share::Rows { height } = share(false, room, 11, column) else { panic!("rows") };
+                assert!(height >= 0.0 && (height == 0.0 || height + SECTION_CHROME + FOLDED_WORKTREES <= column), "{column}");
+            }
+        }
+        assert_eq!(share(true, false, 11, 776.0), Share::Header);
+    }
+
+    #[test]
+    fn an_unfolded_section_is_never_left_without_a_row() {
+        // Pressed open again, the section waits for the pointer to leave before the list gives
+        // way, but only while that leaves it a row: otherwise the press seems to do nothing.
+        assert!(waits(true, false, 11, 776.0));
+        assert!(!waits(true, false, 14, 776.0));
+        // A folded section needs no row, and one that is not held does not wait.
+        assert!(waits(true, true, 14, 776.0));
+        assert!(!waits(false, false, 2, 776.0));
+    }
+
+    #[test]
+    fn the_list_has_its_height_before_the_window_says_how_high_it_is() {
+        assert_eq!(share(false, false, 3, -95.0), Share::Rows { height: list_height(3) });
+    }
+
+    #[test]
+    fn the_filter_takes_either_separator() {
+        let listed = rows(&[r"D:\Repos\ISL\ISL-Backend", "D:/Repos/wt/docs"]);
+        assert_eq!(paths(&visible_repositories(&listed, r"wt\docs")), ["D:/Repos/wt/docs"]);
+        assert_eq!(paths(&visible_repositories(&listed, "repos/isl")), [r"D:\Repos\ISL\ISL-Backend"]);
     }
 
     #[test]

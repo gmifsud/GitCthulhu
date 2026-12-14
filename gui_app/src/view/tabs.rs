@@ -4,7 +4,7 @@
 //! `+` lists the catalogue entries that are not open yet.
 
 use crate::app::{GitApp, Message};
-use crate::session::{basename, same_path, WorktreeSession};
+use crate::session::{basename, same_path, shown_path, WorktreeSession};
 use crate::icons::Icon;
 use crate::sidebar::{landing_side, Landing, ListClick, ListDrag, ListId, TabFacts, DETACHED};
 use crate::theme::DesignTokens;
@@ -45,7 +45,7 @@ pub(super) fn tab_strip<'a>(
     strip = strip.push(add_button(app.tab_picker_open, tokens, reading));
     // Leaving the strip while dragging means "not here": letting go then drops nothing.
     let strip: Element<'a, Message> = if drag.is_some() {
-        mouse_area(strip).on_exit(Message::ListDragLeft).interaction(iced::mouse::Interaction::Grabbing).into()
+        mouse_area(strip).on_exit(Message::ListDragLeft).interaction(super::repositories::drag_pointer(drag)).into()
     } else {
         strip.into()
     };
@@ -208,9 +208,9 @@ fn tab<'a>(
     // Tabs report the pointer entering only while a drag is on: never a message per move.
     if dragging {
         area = area.on_enter(Message::ListDragOver(session.path.clone()));
-    } else if draggable {
-        area = area.interaction(iced::mouse::Interaction::Grab);
     } else {
+        // A click selects it. Windows has no open hand: the grab cursor shows there as the
+        // four-way move arrow.
         area = area.interaction(iced::mouse::Interaction::Pointer);
     }
 
@@ -303,7 +303,7 @@ fn busy_chip<'a>(label: String, tokens: DesignTokens, reading: Reading) -> Eleme
 
 /// Full path, then the branch checked out there.
 fn tooltip_text(session: &WorktreeSession, facts: &TabFacts) -> String {
-    format!("{}\n{}", session.path, facts.branch)
+    format!("{}\n{}", shown_path(&session.path), facts.branch)
 }
 
 fn add_button<'a>(open: bool, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
@@ -378,7 +378,7 @@ fn picker<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Elemen
                         .font(reading.font)
                         .size(reading.size)
                         .style(move |_| text::Style { color: Some(colour) }),
-                    text(entry.path.clone())
+                    text(shown_path(&entry.path))
                         .font(reading.mono)
                         .size(crate::appearance::step_down(reading.size, 2.0, 11.0))
                         .wrapping(Wrapping::None)

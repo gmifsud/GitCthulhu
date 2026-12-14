@@ -98,7 +98,7 @@ fn recent_list<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> E
                     color: Some(tokens.text_primary),
                 }),
             container(
-                text(path.clone())
+                text(crate::session::shown_path(path))
                     .font(reading.mono)
                     .size(crate::appearance::step_down(reading.size, 2.0, 10.0))
                     .wrapping(Wrapping::None)

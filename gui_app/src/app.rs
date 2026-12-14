@@ -250,6 +250,9 @@ pub(crate) struct GitApp {
     /// A row held by the pointer, in any of the lists that reorder by a drag. Transient: a
     /// repository switch ends it.
     pub(crate) list_drag: Option<crate::sidebar::ListDrag>,
+    /// Whether the Worktrees section made room when its header was pressed, kept while the
+    /// pointer is still on that header: see [`Self::worktrees_make_room`].
+    worktrees_room_held: Option<bool>,
     /// Draft line for the interactive terminal.
     pub(crate) shell_input: String,
     /// A shell command is running in the active worktree.
@@ -638,6 +641,8 @@ pub(crate) enum Message {
     RepositorySortToggled,
     /// Fold or unfold a part of the sidebar. Saved.
     SidebarFoldToggled(crate::sidebar::SidebarFold),
+    /// The pointer left the Worktrees header after a press on it. Sent once per press.
+    WorktreesHeaderLeft,
     /// Switch the open repository's worktrees between the user's order and A–Z.
     WorktreeSortToggled,
     /// The star of a sidebar row: pin the worktree of `repository`, or unpin it.
@@ -1477,6 +1482,7 @@ impl GitApp {
             last_column_press: None,
             last_file_click: None,
             list_drag: None,
+            worktrees_room_held: None,
             shell_input: String::new(),
             shell_busy: false,
             shell_cwd: None,
@@ -4124,6 +4130,9 @@ impl GitApp {
             }
             Message::SidebarFoldToggled(fold) => {
                 use crate::sidebar::SidebarFold;
+                if fold == SidebarFold::Worktrees {
+                    self.worktrees_room_held = Some(self.worktrees_make_room());
+                }
                 let folds = &mut self.settings.sidebar.folds;
                 let flag = match fold {
                     SidebarFold::Repositories => &mut folds.repositories_folded,
@@ -4135,6 +4144,10 @@ impl GitApp {
                 };
                 *flag = !*flag;
                 self.persist_settings(self.settings.clone())
+            }
+            Message::WorktreesHeaderLeft => {
+                self.worktrees_room_held = None;
+                Task::none()
             }
             Message::WorktreeSortToggled => {
                 let sidebar = &mut self.settings.sidebar;
@@ -4190,12 +4203,14 @@ impl GitApp {
             Message::ToggleRepositoriesPinned => {
                 self.settings.repositories_pinned = !self.settings.repositories_pinned;
                 self.repositories_flyout = false;
+                self.worktrees_room_held = None;
                 // The grid just got wider or narrower; keep the Explorer's pixel width.
                 self.keep_files_width();
                 self.persist_settings(self.settings.clone())
             }
             Message::ToggleRepositoriesFlyout => {
                 self.repositories_flyout = !self.repositories_flyout;
+                self.worktrees_room_held = None;
                 if self.repositories_flyout {
                     iced::widget::text_input::focus(iced::widget::text_input::Id::new(
                         REPOSITORY_FILTER_ID,
@@ -5497,6 +5512,19 @@ impl GitApp {
         } else {
             Task::none()
         }
+    }
+
+    /// Whether the repositories take the room a folded Worktrees section leaves. A long list
+    /// then grows and moves the Worktrees header down, so this waits until the pointer is off
+    /// that header: a second press in the same place must unfold the section, not open the
+    /// repository that slid under the pointer.
+    pub(crate) fn worktrees_make_room(&self) -> bool {
+        self.worktrees_room_held.unwrap_or(self.settings.sidebar.folds.worktrees_folded)
+    }
+
+    /// The pointer is on the Worktrees header after a press there, and the layout is held.
+    pub(crate) fn worktrees_header_held(&self) -> bool {
+        self.worktrees_room_held.is_some()
     }
 
     /// The Forget question's title and body, while one is asked.
@@ -8507,6 +8535,7 @@ impl GitApp {
         }
         if self.repositories_flyout {
             self.repositories_flyout = false;
+            self.worktrees_room_held = None;
             return Some(Task::none());
         }
         if self.confirm_detach.is_some() {

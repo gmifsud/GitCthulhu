@@ -17,18 +17,20 @@ use core_domain::Branch;
 use iced::widget::button::Status;
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, mouse_area, row, scrollable, stack, text, text_input, Space};
-use iced::{alignment, Alignment, Background, Border, Color, Element, Length, Padding, Shadow};
+use iced::widget::{button, column, container, mouse_area, row, scrollable, text, text_input, Space};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shadow};
 
 use super::chrome::{field_style, glyph, icon_button, one_line, Reading};
 use super::hover_row::hover_row;
-use super::repositories::drop_rule;
+use super::repositories::drag_pointer;
 use crate::icons::Icon;
 
 /// Text-input id of the branch-tree filter.
 pub(crate) const REF_FILTER_ID: &str = "ref-filter";
 const INDENT: f32 = 14.0;
 const ROW_PAD_X: f32 = 6.0;
+/// Over and under a worktree row's text.
+const WORKTREE_PAD_Y: f32 = 2.0;
 /// The room a worktree row keeps before its name for the "has a tab" dot.
 const DOT_SLOT: f32 = 8.0;
 const DETACHED: &str = "(detached)";
@@ -132,7 +134,7 @@ pub(super) fn explorer_pane<'a>(app: &'a GitApp, tokens: DesignTokens, reading: 
         }
         // Leaving the group while dragging means "not here": letting go then drops nothing.
         tree = tree.push(if drag.is_some() {
-            Element::from(mouse_area(rows).on_exit(Message::ListDragLeft).interaction(iced::mouse::Interaction::Grabbing))
+            Element::from(mouse_area(rows).on_exit(Message::ListDragLeft).interaction(drag_pointer(drag)))
         } else {
             rows.into()
         });
@@ -226,8 +228,10 @@ pub(super) fn explorer_pane<'a>(app: &'a GitApp, tokens: DesignTokens, reading: 
 
 /// Every whitespace-separated term appears (case-insensitive) in one of `fields`.
 fn matches_filter(filter: &str, fields: &[&str]) -> bool {
-    let haystack = fields.join("\n").to_lowercase();
-    filter.split_whitespace().all(|term| haystack.contains(&term.to_lowercase()))
+    // Paths are shown with one separator and kept with either: both are taken.
+    let plain = |text: &str| text.to_lowercase().replace('\\', "/");
+    let haystack = plain(&fields.join("\n"));
+    filter.split_whitespace().all(|term| haystack.contains(&plain(term)))
 }
 
 fn group_header<'a>(
@@ -485,7 +489,7 @@ fn worktree_row<'a>(
     line = line.push(container(Space::with_width(0)).width(Length::Fixed(10.0)));
     line = line.push(glyph(Icon::Worktree, crate::appearance::step_down(reading.size, 2.0, 9.0), colour, &reading));
     line = line.push(container(content).width(Length::Fill).clip(true));
-    let base = container(line).padding([2.0, ROW_PAD_X]).width(Length::Fill).style(move |_theme| container::Style {
+    let base = container(line).padding([WORKTREE_PAD_Y, ROW_PAD_X]).width(Length::Fill).style(move |_theme| container::Style {
         background: selected.then_some(Background::Color(crate::worktree_ink::explorer_selected_fill(&tokens))),
         // The row whose tab is in front has the accent outline, as the sidebar's front row has; a
         // row only inspected has the fill alone.
@@ -496,7 +500,9 @@ fn worktree_row<'a>(
         },
         ..container::Style::default()
     });
-    let mut lit = hover_row(base).still(dragging);
+    // These rows touch, so the line has only their padding: thinner than the sidebar's.
+    let mut lit =
+        hover_row(base).still(dragging).landing(landing, tokens.accent_primary, 0.0, WORKTREE_PAD_Y * 2.0);
     if !selected {
         lit = lit.fill(tokens.bg_raised, tokens.radius.row);
     }
@@ -522,27 +528,17 @@ fn worktree_row<'a>(
     // Rows report the pointer entering only while a drag is on: never a message per move.
     if dragging {
         area = area.on_enter(Message::ListDragOver(entry.path.clone()));
-    } else if draggable {
-        area = area.interaction(iced::mouse::Interaction::Grab);
     } else {
+        // A click inspects it. Not the grab hand, which Windows shows as a move arrow.
         area = area.interaction(iced::mouse::Interaction::Pointer);
     }
+    area.into()
+}
 
-    match landing {
-        // Over the row's edge, not between rows, so no row moves under the pointer. Rows differ
-        // in height, so the stack takes the row's own.
-        Some(side) => stack![
-            area,
-            container(drop_rule(tokens))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_y(if side == Landing::Before { alignment::Vertical::Top } else { alignment::Vertical::Bottom }),
-        ]
-        .width(Length::Fill)
-        .height(Length::Shrink)
-        .into(),
-        None => area.into(),
-    }
+/// How wide [`wt_tag`] draws `label`, for a row that must know what is left beside it.
+pub(super) fn wt_tag_width(label: &str, reading: Reading) -> f32 {
+    let size = crate::appearance::step_down(reading.size, 3.0, 10.0);
+    crate::text_measure::width(label, reading.font, size) + 8.0
 }
 
 pub(super) fn wt_tag<'a>(label: &'static str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {

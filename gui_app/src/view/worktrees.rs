@@ -175,6 +175,8 @@ fn create_card<'a>(
     )
 }
 
+const REMOVE_WIDTH: f32 = 460.0;
+
 fn remove_card<'a>(
     path: &'a str,
     branch: &'a str,
@@ -184,9 +186,11 @@ fn remove_card<'a>(
     reading: Reading,
 ) -> iced::widget::Column<'a, Message> {
     let branch = if branch.is_empty() { DETACHED } else { branch };
+    let room = REMOVE_WIDTH - tokens.space.dialog_inset * 2.0;
+    let path = crate::text_measure::break_at_folders(&crate::session::shown_path(path), reading.mono, reading.size, room);
     column![
         heading("Remove this worktree?", tokens, reading),
-        text(path.to_string())
+        text(path)
             .font(reading.mono)
             .size(reading.size)
             .style(move |_| text::Style {
@@ -215,7 +219,7 @@ fn remove_card<'a>(
     ]
     .spacing(12)
     .padding(tokens.space.dialog_inset)
-    .width(Length::Fixed(460.0))
+    .width(Length::Fixed(REMOVE_WIDTH))
 }
 
 fn modal<'a>(

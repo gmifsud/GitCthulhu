@@ -126,6 +126,8 @@ pub(crate) struct RepositoryRow {
     pub badge: String,
     /// The branch, `(detached)`, or the parent folder when nothing is known of its branch.
     pub second_line: String,
+    /// The whole path and, when it is known, the whole branch: the row may cut either line.
+    pub tip: String,
     /// `0` when unknown; drawn only above 1.
     pub worktrees: usize,
     /// It is the repository the window has open.
@@ -267,11 +269,11 @@ impl<'a> Sessions<'a> {
     }
 }
 
-/// The folder a repository sits in, for the second line of its row.
+/// The folder a repository sits in, as it is shown on the second line of its row.
 pub(crate) fn parent_folder(path: &str) -> String {
     let trimmed = path.trim_end_matches(['/', '\\']);
     match trimmed.rfind(['/', '\\']) {
-        Some(at) => trimmed[..at].to_string(),
+        Some(at) => crate::session::shown_path(&trimmed[..at]),
         None => String::new(),
     }
 }
@@ -617,8 +619,10 @@ fn repository_rows(source: &ModelSource) -> Vec<RepositoryRow> {
                     None => (None, 0),
                 }
             };
+            let shown = crate::session::shown_path(path);
             RepositoryRow {
                 path: path.clone(),
+                tip: branch.as_ref().map_or_else(|| shown.clone(), |branch| format!("{shown}\n{branch}")),
                 badge: badge_letters(&name),
                 name,
                 second_line: branch.unwrap_or_else(|| parent_folder(path)),
@@ -953,8 +957,10 @@ mod tests {
     #[test]
     fn the_parent_folder_drops_the_last_name() {
         assert_eq!(parent_folder(r"D:\Repos\ISL\ISL-Backend\"), r"D:\Repos\ISL");
-        assert_eq!(parent_folder("/home/me/repo"), "/home/me");
+        assert_eq!(parent_folder("/home/me/repo"), crate::session::shown_path("/home/me"));
         assert_eq!(parent_folder("repo"), "");
+        let mixed = parent_folder("C:/Users/me\\wt/docs");
+        assert_eq!(mixed, if cfg!(windows) { r"C:\Users\me\wt" } else { "C:/Users/me\\wt" }, "as paths are shown");
     }
 
     fn glanced(app: &mut GitApp, repository: &str, glance: Option<core_domain::RepositoryGlance>) {
@@ -985,6 +991,7 @@ mod tests {
                 name: "first".to_string(),
                 badge: "FI".to_string(),
                 second_line: "trunk".to_string(),
+                tip: format!("{}\ntrunk", crate::session::shown_path(FIRST)),
                 worktrees: 3,
                 current: true,
             }]
@@ -1008,6 +1015,9 @@ mod tests {
         assert_eq!((rows[1].name.as_str(), rows[1].badge.as_str()), ("one", "ON"));
         assert_eq!((rows[2].second_line.as_str(), rows[2].worktrees), ("(detached)", 1));
         assert_eq!((rows[3].second_line.as_str(), rows[3].worktrees), (r"D:\closed", 0), "no glance: where it lives");
+        // The tip has the whole of both lines: the row may cut either.
+        assert_eq!(rows[1].tip, "D:\\closed\\one\nfeature-ui");
+        assert_eq!(rows[3].tip, r"D:\closed\three", "the folder is in the path already");
     }
 
     #[test]
@@ -1044,6 +1054,37 @@ mod tests {
 
         let _ = app.update(Message::RepositorySortToggled);
         assert_eq!(names(&app), vec!["charlie", "Alpha", "bravo"]);
+    }
+
+    #[test]
+    fn the_layout_holds_still_until_the_pointer_leaves_the_worktrees_header() {
+        let mut app = catalogued_app();
+        assert!(!app.worktrees_make_room());
+
+        // Folded and opened again without moving: nothing above the header has moved, so the
+        // second press landed on the header and not on a repository.
+        let _ = app.update(Message::SidebarFoldToggled(SidebarFold::Worktrees));
+        assert!(app.settings.sidebar.folds.worktrees_folded && !app.worktrees_make_room());
+        let _ = app.update(Message::SidebarFoldToggled(SidebarFold::Worktrees));
+        assert!(!app.settings.sidebar.folds.worktrees_folded && !app.worktrees_make_room());
+
+        let _ = app.update(Message::SidebarFoldToggled(SidebarFold::Worktrees));
+        let _ = app.update(Message::WorktreesHeaderLeft);
+        assert!(app.worktrees_make_room(), "the pointer is away: the repositories take the room");
+
+        // The rail's flyout takes the header away with it, so closing it ends the wait.
+        let _ = app.update(Message::SidebarFoldToggled(SidebarFold::Worktrees));
+        assert!(app.worktrees_header_held());
+        let _ = app.update(Message::ToggleRepositoriesFlyout);
+        assert!(!app.worktrees_header_held());
+        let _ = app.update(Message::SidebarFoldToggled(SidebarFold::Worktrees));
+        let _ = app.update(Message::WorktreesHeaderLeft);
+
+        // The same on the way back.
+        let _ = app.update(Message::SidebarFoldToggled(SidebarFold::Worktrees));
+        assert!(app.worktrees_make_room());
+        let _ = app.update(Message::WorktreesHeaderLeft);
+        assert!(!app.worktrees_make_room());
     }
 
     #[test]

@@ -75,7 +75,7 @@ impl OpenFailure {
             .map(str::trim)
             .find(|line| !line.is_empty())
             .unwrap_or("unknown error");
-        format!("Could not open {} while {}: {first}", self.path, self.stage.label())
+        format!("Could not open {} while {}: {first}", crate::session::shown_path(&self.path), self.stage.label())
     }
 
     /// Plain text to paste into a bug report. Paths and git's message only; URL credentials

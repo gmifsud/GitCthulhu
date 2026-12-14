@@ -16,21 +16,26 @@ use iced::advanced::{layout, overlay, renderer, Clipboard, Layout, Shell, Widget
 use iced::widget::Space;
 use iced::{event, mouse, Background, Border, Color, Element, Event, Length, Rectangle, Size, Vector};
 
+use crate::sidebar::Landing;
+
 /// The layers, by place in `layers` and in the widget tree.
 const BASE: usize = 0;
 const HOVER: usize = 1;
+
+/// The landing line's height between the sidebar's rows; its ends are round.
+pub(super) const LANDING_HEIGHT: f32 = 6.0;
 
 pub(super) struct HoverRow<'a, Message, Theme = iced::Theme, Renderer = iced::Renderer> {
     /// `[base, hover]`.
     layers: [Element<'a, Message, Theme, Renderer>; 2],
     fill: Option<(Color, f32)>,
     still: bool,
+    /// The side, the colour, the gap between rows and the line's height.
+    landing: Option<(Landing, Color, f32, f32)>,
 }
 
 /// A row holding `base`, which lights and shows nothing else until [`HoverRow::hover`] and
 /// [`HoverRow::fill`] say so.
-// Used by the sidebar, tab and Explorer rows (Tasks 7 to 9).
-#[allow(dead_code)]
 pub(super) fn hover_row<'a, Message: 'a>(base: impl Into<Element<'a, Message>>) -> HoverRow<'a, Message> {
     HoverRow::new(base)
 }
@@ -38,33 +43,35 @@ pub(super) fn hover_row<'a, Message: 'a>(base: impl Into<Element<'a, Message>>) 
 impl<'a, Message: 'a, Theme: 'a, Renderer: renderer::Renderer + 'a> HoverRow<'a, Message, Theme, Renderer> {
     /// The same as [`hover_row`], for any theme and renderer (the tests' headless one).
     fn new(base: impl Into<Element<'a, Message, Theme, Renderer>>) -> Self {
-        Self { layers: [base.into(), Space::new(0, 0).into()], fill: None, still: false }
+        Self { layers: [base.into(), Space::new(0, 0).into()], fill: None, still: false, landing: None }
     }
 }
 
 impl<'a, Message, Theme, Renderer> HoverRow<'a, Message, Theme, Renderer> {
     /// What is shown over `base` while the pointer is over the row, laid out over the same
     /// bounds: it may be smaller and align itself, never larger. It hears events first.
-    // Used by the sidebar, tab and Explorer rows (Tasks 7 to 9).
-    #[allow(dead_code)]
     pub(super) fn hover(mut self, layer: impl Into<Element<'a, Message, Theme, Renderer>>) -> Self {
         self.layers[HOVER] = layer.into();
         self
     }
 
     /// The row's background while the pointer is over it.
-    // Used by the sidebar, tab and Explorer rows (Tasks 7 to 9).
-    #[allow(dead_code)]
     pub(super) fn fill(mut self, colour: Color, radius: f32) -> Self {
         self.fill = Some((colour, radius));
         self
     }
 
     /// Never lights or shows `hover`: for every row while a drag is on.
-    // Used by the sidebar, tab and Explorer rows (Tasks 7 to 9).
-    #[allow(dead_code)]
     pub(super) fn still(mut self, still: bool) -> Self {
         self.still = still;
+        self
+    }
+
+    /// The line where a dragged row would land, on the edge this row shares with its neighbour.
+    /// Rows are `gap` apart and the line is centred on that gap, so it lies over the rows' bare
+    /// edges, clear of their text at every size but the largest. It is drawn past the row's own bounds; nothing moves.
+    pub(super) fn landing(mut self, side: Option<Landing>, colour: Color, gap: f32, height: f32) -> Self {
+        self.landing = side.map(|side| (side, colour, gap, height));
         self
     }
 
@@ -219,9 +226,36 @@ impl<Message, Theme, Renderer: renderer::Renderer> Widget<Message, Theme, Render
         }
         self.layers[BASE].as_widget().draw(&tree.children[BASE], renderer, theme, style, base_place, cursor, viewport);
         if lit {
-            self.layers[HOVER]
-                .as_widget()
-                .draw(&tree.children[HOVER], renderer, theme, style, hover_place, cursor, viewport);
+            // In a layer of its own: within one layer every quad is drawn under every text, and a
+            // button's background must cover the end of a long name.
+            if let Some(shown) = layout.bounds().intersection(viewport) {
+                renderer.with_layer(shown, |renderer| {
+                    self.layers[HOVER]
+                        .as_widget()
+                        .draw(&tree.children[HOVER], renderer, theme, style, hover_place, cursor, viewport);
+                });
+            }
+        }
+        if let Some((side, colour, gap, height)) = self.landing {
+            let row = layout.bounds();
+            let middle = match side {
+                Landing::Before => row.y - gap / 2.0,
+                Landing::After => row.y + row.height + gap / 2.0,
+            };
+            let line = Rectangle { y: middle - height / 2.0, height, ..row };
+            // Over the neighbour's background too, and cut where the list is.
+            if let Some(shown) = line.expand(1.0).intersection(viewport) {
+                renderer.with_layer(shown, |renderer| {
+                    renderer.fill_quad(
+                        renderer::Quad {
+                            bounds: line,
+                            border: Border { radius: (height / 2.0).into(), ..Border::default() },
+                            ..renderer::Quad::default()
+                        },
+                        Background::Color(colour),
+                    );
+                });
+            }
         }
     }
 
@@ -252,7 +286,7 @@ where
 mod tests {
     use iced::advanced::clipboard;
     use iced::keyboard::{self, key};
-    use iced::widget::{button, mouse_area, text_input, tooltip};
+    use iced::widget::{button, container, mouse_area, text_input, tooltip};
     use iced::{Point, Theme};
 
     use super::*;
@@ -437,16 +471,25 @@ mod tests {
         );
     }
 
-    /// A renderer that remembers the quads it was asked to fill, which `()` throws away.
+    /// A renderer that remembers the quads it was asked to fill, which `()` throws away, and how
+    /// many layers deep each one was.
     #[derive(Default)]
     struct Recorder {
         quads: Vec<Rectangle>,
+        depths: Vec<usize>,
+        depth: usize,
+        layers: Vec<Rectangle>,
     }
 
     impl renderer::Renderer for Recorder {
-        fn start_layer(&mut self, _bounds: Rectangle) {}
+        fn start_layer(&mut self, bounds: Rectangle) {
+            self.depth += 1;
+            self.layers.push(bounds);
+        }
 
-        fn end_layer(&mut self) {}
+        fn end_layer(&mut self) {
+            self.depth -= 1;
+        }
 
         fn start_transformation(&mut self, _transformation: iced::Transformation) {}
 
@@ -456,15 +499,24 @@ mod tests {
 
         fn fill_quad(&mut self, quad: renderer::Quad, _background: impl Into<Background>) {
             self.quads.push(quad.bounds);
+            self.depths.push(self.depth);
         }
     }
 
     fn quads_drawn(still: bool, cursor: mouse::Cursor) -> Vec<Rectangle> {
-        let element: Element<'_, Said, Theme, Recorder> = HoverRow::new(Space::new(ROW.width, ROW.height))
+        let row = HoverRow::new(Space::new(ROW.width, ROW.height))
             .hover(Space::new(Length::Fill, Length::Fill))
             .fill(Color::WHITE, 4.0)
-            .still(still)
-            .into();
+            .still(still);
+        drawn(row, cursor).quads
+    }
+
+    fn drawn(row: HoverRow<'_, Said, Theme, Recorder>, cursor: mouse::Cursor) -> Recorder {
+        drawn_in(row, cursor, Rectangle::with_size(ROOM))
+    }
+
+    fn drawn_in(row: HoverRow<'_, Said, Theme, Recorder>, cursor: mouse::Cursor, viewport: Rectangle) -> Recorder {
+        let element: Element<'_, Said, Theme, Recorder> = row.into();
         let mut tree = Tree::new(&element);
         let mut recorder = Recorder::default();
         let node = element.as_widget().layout(&mut tree, &recorder, &layout::Limits::new(Size::ZERO, ROOM));
@@ -476,9 +528,52 @@ mod tests {
             &style,
             Layout::new(&node),
             cursor,
-            &Rectangle::with_size(ROOM),
+            &viewport,
         );
-        recorder.quads
+        recorder
+    }
+
+    #[test]
+    fn the_hover_layer_is_drawn_over_the_bases_text() {
+        // iced draws a layer's quads under all of that layer's text, so a button's background
+        // hides the end of a long name only from a layer above the base's.
+        let patch = container(Space::new(Length::Fill, Length::Fill)).style(|_| container::background(Color::WHITE));
+        let seen = drawn(
+            HoverRow::new(Space::new(ROW.width, ROW.height)).hover(patch),
+            mouse::Cursor::Available(ON_THE_ROW),
+        );
+        assert_eq!(seen.quads, [Rectangle::with_size(ROW)]);
+        assert_eq!(seen.depths, [1]);
+    }
+
+    #[test]
+    fn nothing_is_drawn_outside_the_list_a_row_is_scrolled_out_of() {
+        // iced does not cut a layer to the one around it, so each must be cut to the list here.
+        let bare = || HoverRow::new(Space::new(ROW.width, ROW.height));
+        let lower_half = Rectangle { x: 0.0, y: 20.0, width: ROOM.width, height: 100.0 };
+        let hovered = drawn_in(bare().hover(Space::new(1, 1)), mouse::Cursor::Available(Point::new(20.0, 30.0)), lower_half);
+        assert_eq!(hovered.layers, [Rectangle { x: 0.0, y: 20.0, width: ROW.width, height: 20.0 }]);
+
+        let above = bare().landing(Some(Landing::Before), Color::WHITE, 2.0, 6.0);
+        assert!(drawn_in(above, mouse::Cursor::Unavailable, lower_half).layers.is_empty(), "its line is out of the list");
+        let below = bare().landing(Some(Landing::After), Color::WHITE, 2.0, 6.0);
+        for layer in drawn_in(below, mouse::Cursor::Unavailable, Rectangle { height: 20.0, ..lower_half }).layers {
+            assert!(layer.y >= 20.0 && layer.y + layer.height <= 40.0, "{layer:?}");
+        }
+    }
+
+    #[test]
+    fn the_landing_line_lies_on_the_gap_between_rows() {
+        let line = |side| {
+            let row = HoverRow::new(Space::new(ROW.width, ROW.height)).still(true).landing(Some(side), Color::WHITE, 2.0, 6.0);
+            drawn(row, mouse::Cursor::Unavailable).quads
+        };
+        // Rows are 2 px apart, so the 6 px line takes the gap and 2 px of each row's edge, which
+        // hold no text.
+        assert_eq!(line(Landing::Before), [Rectangle { x: 0.0, y: -4.0, width: ROW.width, height: 6.0 }]);
+        assert_eq!(line(Landing::After), [Rectangle { x: 0.0, y: 38.0, width: ROW.width, height: 6.0 }]);
+        let none = HoverRow::new(Space::new(ROW.width, ROW.height)).landing(None, Color::WHITE, 2.0, 6.0);
+        assert!(drawn(none, mouse::Cursor::Unavailable).quads.is_empty());
     }
 
     #[test]

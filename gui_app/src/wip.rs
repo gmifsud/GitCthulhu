@@ -99,6 +99,7 @@ pub(crate) fn wip_tooltip(
     } else {
         "Click to inspect · double-click to open in a tab"
     };
+    let path = crate::session::shown_path(path);
     format!("{path}\nBranch: {branch}\nHEAD: {head}\n{role}")
 }
 
@@ -182,6 +183,12 @@ pub(crate) struct WipRow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tip_shows_the_path_as_the_rest_of_the_window_does() {
+        let tip = wip_tooltip("D:/Repos/wt/docs", Some("docs"), None, true);
+        assert!(tip.starts_with(&format!("{}\n", crate::session::shown_path("D:/Repos/wt/docs"))), "{tip}");
+    }
 
     #[test]
     fn the_label_names_wip_then_branch_then_folder() {

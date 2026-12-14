@@ -6,6 +6,8 @@ use iced::{Alignment, Background, Border, Element, Length, Shadow, Theme};
 
 use super::chrome::{accent_button, command_button, field_style, pick_menu_style, pick_style, tick_box, Reading};
 
+const DIALOG_WIDTH: f32 = 420.0;
+
 pub(super) fn confirm_discard<'a>(
     paths: &[String],
     tokens: DesignTokens,
@@ -61,7 +63,7 @@ pub(super) fn confirm_forget_repository<'a>(
 ) -> Element<'a, Message> {
     dialog(
         title,
-        path,
+        &crate::session::shown_path(path),
         body,
         true,
         "Forget",
@@ -284,6 +286,13 @@ fn dialog<'a>(
     } else {
         reading.font
     };
+    // A detail in mono is a path or a hash: a path breaks between its folders.
+    let detail = if detail_mono {
+        let room = DIALOG_WIDTH - tokens.space.dialog_inset * 2.0;
+        crate::text_measure::break_at_folders(detail, detail_font, reading.size, room)
+    } else {
+        detail.to_string()
+    };
     let card = column![
         text(title.to_string())
             .font(reading.font)
@@ -291,7 +300,7 @@ fn dialog<'a>(
             .style(move |_| text::Style {
                 color: Some(tokens.text_primary),
             }),
-        text(detail.to_string())
+        text(detail)
             .font(detail_font)
             .size(reading.size)
             .style(move |_| text::Style {
@@ -312,7 +321,7 @@ fn dialog<'a>(
     ]
     .spacing(12)
     .padding(tokens.space.dialog_inset)
-    .width(Length::Fixed(420.0));
+    .width(Length::Fixed(DIALOG_WIDTH));
 
     container(
         container(card).style(move |_theme: &Theme| container::Style {

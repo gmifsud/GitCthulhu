@@ -131,6 +131,20 @@ fn measure_unwrapped(text: &str, font: Font, size: f32) -> f32 {
     measure(text, font, size, f32::MAX / 4.0).width
 }
 
+/// `path` with line breaks after its separators, so that it fits `width` with each folder's name
+/// whole. Left to wrap by itself it breaks between words, which leaves `C:` alone on a line and
+/// cuts `beta-web` at its hyphen. A name wider than `width` gets a line to itself.
+pub(crate) fn break_at_folders(path: &str, font: Font, size: f32, width: f32) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for piece in path.split_inclusive(['/', '\\']) {
+        match lines.last_mut() {
+            Some(line) if measure_unwrapped(&format!("{line}{piece}"), font, size) <= width => line.push_str(piece),
+            _ => lines.push(piece.to_string()),
+        }
+    }
+    lines.join("\n")
+}
+
 /// `text` on one line `width` wide: whole when it fits, else cut and ended with "…".
 ///
 /// Called for every row in view on every frame, so plain-ASCII text is cut with the advance
@@ -190,6 +204,23 @@ thread_local! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_breaks_after_its_separators_and_never_inside_a_short_name() {
+        let path = r"C:\Users\someone\AppData\Local\Temp\beta-web";
+        let font = Font::MONOSPACE;
+        assert_eq!(break_at_folders(path, font, 14.0, 10_000.0), path, "a path that fits is left whole");
+
+        let room = width(r"C:\Users\someone\App", font, 14.0);
+        let broken = break_at_folders(path, font, 14.0, room);
+        assert_eq!(broken.replace('\n', ""), path, "nothing is added but the breaks");
+        let lines: Vec<&str> = broken.lines().collect();
+        assert_eq!(lines.first(), Some(&r"C:\Users\someone\"), "the drive is not left on a line of its own");
+        assert!(lines.last().is_some_and(|line| line.ends_with("beta-web")), "the last name is whole: {lines:?}");
+
+        // A name wider than the room has a line to itself, where the text wraps it.
+        assert_eq!(break_at_folders(r"a\a-very-long-folder-name\b", font, 14.0, width("aaaa", font, 14.0)), "a\\\na-very-long-folder-name\\\nb");
+    }
 
     #[test]
     fn longer_text_is_wider_and_a_narrow_width_wraps_it_onto_more_lines() {

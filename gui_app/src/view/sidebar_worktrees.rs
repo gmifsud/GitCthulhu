@@ -5,22 +5,23 @@
 
 use crate::app::{GitApp, Message};
 use crate::icons::Icon;
-use crate::session::same_path;
+use crate::session::{same_path, shown_path};
 use crate::sidebar::{landing_side, Landing, ListClick, ListDrag, ListId, SidebarFold, WorktreeRow};
 use crate::theme::DesignTokens;
 use core_domain::{folder_name, ListSort};
-use iced::widget::{button, column, container, horizontal_space, mouse_area, row, scrollable, stack, text, Column, Space};
-use iced::{alignment, Alignment, Background, Border, Color, Element, Length, Shadow, Theme};
+use iced::widget::{button, column, container, horizontal_space, mouse_area, row, scrollable, Column, Space};
+use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Theme};
 
-use super::chrome::{glyph, icon_button, one_line, quiet_button, section_header_band_style, Reading};
-use super::explorer::wt_tag;
-use super::hover_row::hover_row;
-use super::repositories::{badge, drop_rule, fold_toggle, grip_slot, tipped, DIMMED, GRIP_WIDTH, INSET, ROW_HEIGHT};
+use super::chrome::{glyph, icon_button, quiet_button, section_header_band_style, Reading};
+use super::explorer::{wt_tag, wt_tag_width};
+use super::hover_row::{hover_row, LANDING_HEIGHT};
+use super::repositories::{
+    badge, cut_line, drag_pointer, fold_toggle, grip_slot, over_text, tipped, Line, DIMMED, GRIP_WIDTH, INSET, ROW_GAP, ROW_HEIGHT,
+    ROW_INNER, TILE_SIZE,
+};
 
 /// The slot of the star, so names line up whether or not a row is pinned.
 const STAR_WIDTH: f32 = 20.0;
-/// The gap between rows, as in the Repositories list.
-const ROW_GAP: f32 = 2.0;
 
 /// The four groups. A row's press and tips depend on which it is in.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -68,7 +69,13 @@ pub(super) fn worktrees_section<'a>(app: &'a GitApp, tokens: DesignTokens, readi
             .align_y(Alignment::Center),
         )
         .style(move |_theme| section_header_band_style(tokens));
-        container(band).padding(iced::Padding { top: 6.0, right: INSET, bottom: 0.0, left: INSET }).into()
+        let band = container(band).padding(iced::Padding { top: 6.0, right: INSET, bottom: 0.0, left: INSET });
+        // After a press the layout waits for the pointer to leave: see `worktrees_make_room`.
+        let mut area = mouse_area(band);
+        if app.worktrees_header_held() {
+            area = area.on_exit(Message::WorktreesHeaderLeft);
+        }
+        area.into()
     });
     let mut section = column![].spacing(6).width(Length::Fill);
     if let Some(header) = header {
@@ -190,7 +197,7 @@ fn group<'a>(
     }
     // Leaving the group while dragging means "not here": letting go then drops nothing.
     let list_rows: Element<'a, Message> = if drag.is_some() {
-        mouse_area(list_rows).on_exit(Message::ListDragLeft).interaction(iced::mouse::Interaction::Grabbing).into()
+        mouse_area(list_rows).on_exit(Message::ListDragLeft).interaction(drag_pointer(drag)).into()
     } else {
         list_rows.into()
     };
@@ -253,35 +260,28 @@ fn worktree_row<'a>(
         entry.colour.unwrap_or(tokens.text_secondary)
     };
 
+    // What the grip, the star, the badge and the gaps leave for the two lines of text.
+    let badge_room = if which == Group::Pinned { TILE_SIZE + 8.0 } else { 0.0 };
+    let room = ROW_INNER - GRIP_WIDTH - 6.0 - STAR_WIDTH - 6.0 - badge_room;
     // The name line: a dot when the worktree has a tab, the name, "Default".
     let mut name_line = row![].spacing(4).align_y(Alignment::Center);
+    let mut name_room = room;
     if entry.has_tab {
         name_line = name_line.push(glyph(Icon::CircleFilled, small - 3.0, tokens.text_muted, &reading));
+        name_room -= small - 3.0 + 4.0;
     }
-    name_line = name_line.push(one_line(
-        text(entry.name.as_str())
-            .font(reading.font)
-            .size(reading.size)
-            .wrapping(iced::widget::text::Wrapping::None)
-            .style(move |_| text::Style { color: Some(name_ink) }),
-        reading.size,
-        Length::Fill,
-    ));
+    if entry.is_default {
+        name_room -= wt_tag_width("Default", reading) + 4.0;
+    }
+    name_line = name_line.push(cut_line(&entry.name, reading.font, reading.size, name_ink, name_room));
     if entry.is_default {
         name_line = name_line.push(wt_tag("Default", tokens, reading));
     }
     let branch_text = if entry.missing { "missing" } else { entry.branch.as_str() };
-    let branch_line = one_line(
-        text(branch_text)
-            .font(reading.font)
-            .size(small)
-            .wrapping(iced::widget::text::Wrapping::None)
-            .style(move |_| text::Style { color: Some(branch_ink) }),
-        small,
-        Length::Fill,
-    );
+    let branch_line = cut_line(branch_text, reading.font, small, branch_ink, room);
     // One tip for the labels: the whole folder and branch. No other tip is inside it.
-    let tip = if entry.branch.is_empty() { entry.path.clone() } else { format!("{}\n{}", entry.path, entry.branch) };
+    let path = shown_path(&entry.path);
+    let tip = if entry.branch.is_empty() { path } else { format!("{path}\n{}", entry.branch) };
     let labels = tipped(app, column![name_line, branch_line].width(Length::Fill).into(), tip, tokens, reading);
 
     let grip_tip = if draggable { "Drag to reorder" } else { "Sorted A–Z: switch to Manual to reorder" };
@@ -307,7 +307,7 @@ fn worktree_row<'a>(
 
     let mut rest = row![].spacing(8).width(Length::Fill).height(Length::Fill).align_y(Alignment::Center);
     if which == Group::Pinned {
-        rest = rest.push(tipped(app, badge(&entry.badge, false, carried, tokens, reading), entry.repository.clone(), tokens, reading));
+        rest = rest.push(tipped(app, badge(&entry.badge, false, carried, tokens, reading), shown_path(&entry.repository), tokens, reading));
     }
     rest = rest.push(labels);
     let base = container(row![grip, star, rest].spacing(6).height(Length::Fill).align_y(Alignment::Center))
@@ -325,7 +325,7 @@ fn worktree_row<'a>(
         });
 
     // Under the pointer: a brighter grip over the one at rest, the star as a button in the
-    // slot the base's star holds, and the eye at the right.
+    // slot the base's star holds, and the eye at the right of the branch, clear of "Default".
     let mut layer = row![].width(Length::Fill).height(Length::Fill).padding([0, 6]).spacing(6).align_y(Alignment::Center);
     layer = layer.push(if draggable {
         grip_slot(tokens.text_secondary, small, &reading)
@@ -357,9 +357,10 @@ fn worktree_row<'a>(
             tokens,
             &reading,
         );
-        layer = layer.push(tipped(app, eye, if hidden { "Show" } else { "Hide" }.to_string(), tokens, reading));
+        let eye = tipped(app, eye, if hidden { "Show" } else { "Hide" }.to_string(), tokens, reading);
+        layer = layer.push(over_text(Line::Second, eye, tokens, reading));
     }
-    let mut lit = hover_row(base).hover(layer).still(dragging);
+    let mut lit = hover_row(base).hover(layer).still(dragging).landing(landing, tokens.accent_primary, ROW_GAP, LANDING_HEIGHT);
     if !front {
         lit = lit.fill(tokens.bg_raised, tokens.radius.item);
     }
@@ -401,22 +402,9 @@ fn worktree_row<'a>(
     // Rows report the pointer entering only while a drag is on: never a message per move.
     if dragging {
         area = area.on_enter(Message::ListDragOver(entry.path.clone()));
-    } else if draggable {
-        area = area.interaction(iced::mouse::Interaction::Grab);
     } else {
+        // A click opens it. Not the grab hand, which Windows shows as a move arrow.
         area = area.interaction(iced::mouse::Interaction::Pointer);
     }
-
-    match landing {
-        // Over the row, not between rows, so the rows never move under the pointer.
-        Some(side) => stack![
-            area,
-            container(drop_rule(tokens))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_y(if side == Landing::Before { alignment::Vertical::Top } else { alignment::Vertical::Bottom }),
-        ]
-        .into(),
-        None => area.into(),
-    }
+    area.into()
 }

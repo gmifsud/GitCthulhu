@@ -18,6 +18,15 @@ const DOT_SIZE: f32 = 7.0;
 const NO_UPSTREAM: &str = "No upstream";
 const ENCODING: &str = "UTF-8";
 
+/// How high the bar is: more while an error is unfolded in it.
+pub(super) fn height(app: &GitApp) -> f32 {
+    if app.error.is_some() && app.error_expanded {
+        STATUS_BAR_EXPANDED
+    } else {
+        STATUS_BAR_HEIGHT
+    }
+}
+
 pub(super) fn status_bar<'a>(
     app: &'a GitApp,
     tokens: DesignTokens,
@@ -25,11 +34,7 @@ pub(super) fn status_bar<'a>(
 ) -> Element<'a, Message> {
     let quiet = crate::appearance::step_down(reading.size, 2.0, 11.0);
     let expanded = app.error.is_some() && app.error_expanded;
-    let height = if expanded {
-        STATUS_BAR_EXPANDED
-    } else {
-        STATUS_BAR_HEIGHT
-    };
+    let height = height(app);
     let busy = app.activity_busy();
     let mut bar = row![loading_dot(busy, tokens)]
         .spacing(STATUS_GAP)

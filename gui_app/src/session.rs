@@ -54,6 +54,17 @@ pub(crate) fn same_path(a: &str, b: &str) -> bool {
     normal(a) == normal(b)
 }
 
+/// `path` as it is shown: on Windows with backslashes throughout. Git names linked worktrees
+/// `D:/a/b` and the folder dialog gives `D:\a\b`, and the two read as different places side by
+/// side. For the screen only: paths are kept, and compared, as they came.
+pub(crate) fn shown_path(path: &str) -> String {
+    if cfg!(windows) {
+        path.replace('/', "\\")
+    } else {
+        path.to_string()
+    }
+}
+
 /// Next session number. Process-wide, because opening a repository rebuilds `GitApp` and a
 /// counter kept there would start again and hand an old number to a new session.
 static NEXT_SESSION_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -699,6 +710,13 @@ mod tests {
     use crate::changes::{ChangeChip, ChangeFilter, MarkedFile};
     use crate::selection::Selection;
     use core_domain::{FileDisposition, WorktreeTabRetention};
+
+    #[test]
+    fn a_path_is_shown_with_one_kind_of_separator() {
+        let mixed = "C:/Repos/wt\\docs";
+        assert_eq!(shown_path(mixed), if cfg!(windows) { "C:\\Repos\\wt\\docs" } else { mixed });
+        assert_eq!(shown_path(""), "");
+    }
 
     #[test]
     fn a_head_is_on_a_remote_only_when_the_repository_has_one() {
