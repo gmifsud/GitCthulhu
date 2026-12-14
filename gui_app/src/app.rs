@@ -5517,14 +5517,6 @@ impl GitApp {
         Task::perform(glance_in_background(Arc::clone(&self.glancer), targets), Message::SidebarGlanced)
     }
 
-    /// What was last read of the repository at `repository`; `None` when nothing was readable
-    /// or it has not been read yet.
-    #[allow(dead_code)] // The model reads `glances` itself (`sidebar::glance_in`); kept for callers with a `GitApp`.
-    pub(crate) fn glance_of(&self, repository: &str) -> Option<&RepositoryGlance> {
-        let key = core_domain::repository_key(repository);
-        self.glances.iter().find(|(kept, _)| *kept == key).and_then(|(_, glance)| glance.as_ref())
-    }
-
     /// Reload the catalogue through the session at `path`. An unknown path is dropped.
     fn load_catalogue_for(&mut self, key: &SessionKey) -> Task<Message> {
         let Some(session) = self.session_mut_for(key) else {
@@ -17404,10 +17396,10 @@ mod glance_tests {
         let key = core_domain::repository_key(CLOSED_ONE);
         let first = RepositoryGlance { head: GlanceHead::Detached, linked: Vec::new() };
         let _ = app.update(Message::SidebarGlanced(vec![(key.clone(), Some(first.clone()))]));
-        assert_eq!(app.glance_of(CLOSED_ONE), Some(&first));
+        assert_eq!(crate::sidebar::glance_in(&app.glances, CLOSED_ONE), Some(&first));
 
         let _ = app.update(Message::SidebarGlanced(vec![(key.clone(), None)]));
-        assert_eq!(app.glance_of(CLOSED_ONE), None);
+        assert_eq!(crate::sidebar::glance_in(&app.glances, CLOSED_ONE), None);
         assert_eq!(app.glances.iter().filter(|(kept, _)| *kept == key).count(), 1);
     }
 
@@ -17450,7 +17442,7 @@ mod glance_tests {
         ));
 
         assert_eq!(app.repository_root().as_deref(), Some(CLOSED_TWO));
-        assert_eq!(app.glance_of(CLOSED_ONE), Some(&answer));
+        assert_eq!(crate::sidebar::glance_in(&app.glances, CLOSED_ONE), Some(&answer));
         assert!(Arc::ptr_eq(&(Arc::clone(&glancer) as crate::GlanceKeeper), &app.glancer));
         // And the switch asked again, for every repository but the one now open.
         let asked = glancer.asked_after(1);

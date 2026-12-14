@@ -273,6 +273,17 @@ pub(crate) fn fingerprint(source: &ModelSource) -> u64 {
                     GlanceHead::Unknown => hash.number(3),
                 }
                 hash.number(glance.linked.len());
+                for entry in &glance.linked {
+                    hash.text(&entry.path);
+                    match &entry.head {
+                        GlanceHead::Branch(name) => {
+                            hash.number(1);
+                            hash.text(name);
+                        }
+                        GlanceHead::Detached => hash.number(2),
+                        GlanceHead::Unknown => hash.number(3),
+                    }
+                }
             }
         }
     }
@@ -1582,5 +1593,25 @@ mod tests {
         let _ = app.update(Message::RepositoryOpened(ELSEWHERE.to_string(), Err(open_failure(ELSEWHERE, "no"))));
         assert!(app.front_after_open.is_none());
         assert!(!app.opening);
+    }
+
+    #[test]
+    fn a_linked_worktrees_branch_changing_redraws_its_pin() {
+        let mut app = catalogued_app();
+        app.settings.sidebar.pin(ELSEWHERE, ELSEWHERE_WT);
+        let answer = |path: &str, head: &str| core_domain::RepositoryGlance {
+            head: GlanceHead::Branch("main".to_string()),
+            linked: vec![WorktreeGlance { path: path.to_string(), head: GlanceHead::Branch(head.to_string()) }],
+        };
+        glanced(&mut app, ELSEWHERE, Some(answer(ELSEWHERE_WT, "one")));
+        assert_eq!(app.sidebar.pinned[0].branch, "one");
+
+        // Only the linked entry's head differs: same count, same main head.
+        glanced(&mut app, ELSEWHERE, Some(answer(ELSEWHERE_WT, "two")));
+        assert_eq!(app.sidebar.pinned[0].branch, "two");
+
+        // Only its path differs: the pin's folder is no longer there.
+        glanced(&mut app, ELSEWHERE, Some(answer(r"D:\elsewhere\renamed", "two")));
+        assert!(app.sidebar.pinned[0].missing);
     }
 }

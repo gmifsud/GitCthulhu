@@ -74,7 +74,8 @@ pub(super) fn worktrees_section<'a>(app: &'a GitApp, tokens: DesignTokens, readi
     if let Some(header) = header {
         section = section.push(header);
     }
-    if has_repository && folds.worktrees_folded {
+    // Folded: the header only, with a repository open or not.
+    if folds.worktrees_folded {
         return section.into();
     }
 
