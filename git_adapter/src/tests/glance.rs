@@ -81,11 +81,14 @@ struct RecordingDisk {
     caps: RefCell<Vec<usize>>,
     most: RefCell<Vec<usize>>,
     reads: RefCell<usize>,
+    /// Every `is_real_dir` and `subdirs` question, in the order asked.
+    order: RefCell<Vec<(&'static str, PathBuf)>>,
 }
 
 impl GlanceDisk for RecordingDisk {
     fn is_real_dir(&self, path: &Path) -> bool {
         self.asked.borrow_mut().push(path.to_path_buf());
+        self.order.borrow_mut().push(("dir", path.to_path_buf()));
         self.dirs.iter().any(|dir| dir == path)
     }
 
@@ -103,6 +106,7 @@ impl GlanceDisk for RecordingDisk {
     fn subdirs(&self, path: &Path, most: usize) -> Vec<PathBuf> {
         self.asked.borrow_mut().push(path.to_path_buf());
         self.most.borrow_mut().push(most);
+        self.order.borrow_mut().push(("subdirs", path.to_path_buf()));
         (0..self.entries.min(most)).map(|number| path.join(format!("entry{number}"))).collect()
     }
 }
@@ -112,7 +116,8 @@ fn a_hostile_git_folder_is_read_within_bounds() {
     let repository = PathBuf::from("R");
     let git = repository.join(".git");
     let worktrees = git.join("worktrees");
-    let mut disk = RecordingDisk { dirs: vec![git.clone()], entries: 5_000, ..RecordingDisk::default() };
+    let mut disk =
+        RecordingDisk { dirs: vec![git.clone(), worktrees.clone()], entries: 5_000, ..RecordingDisk::default() };
 
     // A HEAD of 50 MB is unknown, and no more than 4,096 bytes of it were asked for.
     disk.huge.push(git.join("HEAD"));
@@ -130,7 +135,7 @@ fn a_hostile_git_folder_is_read_within_bounds() {
     assert_eq!(glance_in(&repository, &disk).expect("a repository").head, GlanceHead::Unknown);
 
     // A worktree whose gitdir names a share is listed with that text, and nothing looks at it.
-    let mut disk = RecordingDisk { dirs: vec![git.clone()], entries: 1, ..RecordingDisk::default() };
+    let mut disk = RecordingDisk { dirs: vec![git.clone(), worktrees.clone()], entries: 1, ..RecordingDisk::default() };
     disk.files.insert(git.join("HEAD"), b"ref: refs/heads/main\n".to_vec());
     disk.files.insert(worktrees.join("entry0").join("gitdir"), b"\\\\server\\share\\x\\.git\n".to_vec());
     disk.files.insert(worktrees.join("entry0").join("HEAD"), b"ref: refs/heads/feature/one\n".to_vec());
@@ -167,11 +172,66 @@ fn a_head_is_read_as_git_writes_it() {
 #[test]
 fn a_worktree_entry_with_no_readable_gitdir_is_skipped() {
     let git = PathBuf::from("R").join(".git");
-    let mut disk = RecordingDisk { dirs: vec![git.clone()], entries: 3, ..RecordingDisk::default() };
+    let mut disk = RecordingDisk {
+        dirs: vec![git.clone(), git.join("worktrees")],
+        entries: 3,
+        ..RecordingDisk::default()
+    };
     disk.files.insert(git.join("HEAD"), b"ref: refs/heads/main\n".to_vec());
     // entry0 has no gitdir; entry1's is empty; entry2's is not text.
     disk.files.insert(git.join("worktrees").join("entry1").join("gitdir"), b"  \n".to_vec());
     disk.files.insert(git.join("worktrees").join("entry2").join("gitdir"), vec![0xff, 0xfe]);
     let found = glance_in(Path::new("R"), &disk).expect("a repository");
     assert!(found.linked.is_empty(), "{:?}", found.linked);
+}
+
+#[test]
+fn the_worktrees_folder_is_checked_before_it_is_listed() {
+    let git = PathBuf::from("R").join(".git");
+    let worktrees = git.join("worktrees");
+
+    // Not a real folder (a link, say): never listed, though entries would be there.
+    let disk = RecordingDisk { dirs: vec![git.clone()], entries: 3, ..RecordingDisk::default() };
+    let found = glance_in(Path::new("R"), &disk).expect("a repository");
+    assert!(found.linked.is_empty());
+    assert!(disk.most.borrow().is_empty(), "subdirs was asked about a folder that failed is_real_dir");
+
+    // A real one: asked about first, then listed.
+    let disk = RecordingDisk { dirs: vec![git.clone(), worktrees.clone()], entries: 1, ..RecordingDisk::default() };
+    let _ = glance_in(Path::new("R"), &disk);
+    let order = disk.order.borrow();
+    let checked = order.iter().position(|(kind, path)| *kind == "dir" && *path == worktrees).expect("checked");
+    let listed = order.iter().position(|(kind, path)| *kind == "subdirs" && *path == worktrees).expect("listed");
+    assert!(checked < listed);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_worktrees_folder_that_is_a_link_lists_nothing() {
+    // `other` has a real linked worktree; `closed` has none, but its `.git/worktrees` is a
+    // junction to other's.
+    let other = TestRepo::with_feature_branch();
+    let parent = tempfile::tempdir().expect("temp dir");
+    other.adapter().add_worktree(&linked_path(&parent, "wt"), "feature", false, None).expect("add worktree");
+    assert_eq!(glance(other.workdir()).expect("a repository").linked.len(), 1);
+
+    let closed = TestRepo::with_feature_branch();
+    links::junction(&closed.workdir().join(".git").join("worktrees"), &other.workdir().join(".git").join("worktrees"));
+    let found = glance(closed.workdir()).expect("a repository");
+    assert_eq!(found.head, GlanceHead::Branch(closed.head_branch()));
+    assert!(found.linked.is_empty(), "{:?}", found.linked);
+}
+
+#[test]
+fn a_head_that_is_a_link_reads_as_unknown() {
+    let fixture = TestRepo::with_feature_branch();
+    let elsewhere = tempfile::tempdir().expect("temp dir");
+    let target = elsewhere.path().join("HEAD");
+    std::fs::write(&target, "ref: refs/heads/evil\n").expect("a file");
+    let head = fixture.workdir().join(".git").join("HEAD");
+    std::fs::remove_file(&head).expect("remove HEAD");
+    if !links::symlink(&head, target.to_str().expect("utf-8"), false) {
+        return;
+    }
+    assert_eq!(glance(fixture.workdir()).expect("a repository").head, GlanceHead::Unknown);
 }

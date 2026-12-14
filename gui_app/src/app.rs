@@ -322,6 +322,11 @@ pub(crate) struct GitApp {
     /// What was last read of each listed repository, by `repository_key`. `None` is "asked,
     /// nothing readable". A later answer for the same repository replaces the earlier one.
     pub(crate) glances: Vec<(String, Option<RepositoryGlance>)>,
+    /// A sidebar read is running on its thread. A second is not started beside it: a listed
+    /// repository on an unreachable share could hold its thread for long.
+    pub(crate) glance_in_flight: bool,
+    /// A read was asked for while one ran; one more starts when that one answers.
+    pub(crate) glance_again: bool,
     /// Where a finished launch leaves the window's ends: see [`Message::DiffWindowStarted`].
     pub(crate) diff_window_handoff: crate::diff_window::Handoff,
     /// Numbers the Diff window's text reads: bumped each time it follows the selection, so a
@@ -1479,6 +1484,8 @@ impl GitApp {
             editor: Arc::new(crate::diff_window::NoEditor),
             glancer: Arc::new(crate::sidebar::NoGlancer),
             glances: Vec::new(),
+            glance_in_flight: false,
+            glance_again: false,
             diff_window_handoff: Default::default(),
             diff_texts_generation: 0,
             error: None,
@@ -3533,6 +3540,8 @@ impl GitApp {
                 let editor = Arc::clone(&self.editor);
                 let glancer = Arc::clone(&self.glancer);
                 let glances = std::mem::take(&mut self.glances);
+                // A read still running answers after the switch.
+                let (glance_in_flight, glance_again) = (self.glance_in_flight, self.glance_again);
                 let terminal = self.take_terminal();
                 // This repository's tabs are parked, not dropped, and the one being opened is
                 // taken back if it was parked earlier: A → B → A finds A as it was left.
@@ -3583,6 +3592,8 @@ impl GitApp {
                 self.editor = editor;
                 self.glancer = glancer;
                 self.glances = glances;
+                self.glance_in_flight = glance_in_flight;
+                self.glance_again = glance_again;
                 self.install_layout();
                 self.list_models = list_models;
                 self.suggest_commit = suggest_commit;
@@ -4972,6 +4983,11 @@ impl GitApp {
                         None => self.glances.push((key, glance)),
                     }
                 }
+                self.glance_in_flight = false;
+                // Asked for while this one ran: exactly one more.
+                if std::mem::take(&mut self.glance_again) {
+                    return self.glance_sidebar();
+                }
                 Task::none()
             }
             Message::AskCreateWorktree => {
@@ -5302,7 +5318,12 @@ impl GitApp {
 
     /// Read, off the window's thread, the branch and worktrees of every listed repository but the
     /// open one; one [`Message::SidebarGlanced`] answers.
-    fn glance_sidebar(&self) -> Task<Message> {
+    /// Only one runs at a time: one asked for meanwhile is remembered and started on the answer.
+    fn glance_sidebar(&mut self) -> Task<Message> {
+        if self.glance_in_flight {
+            self.glance_again = true;
+            return Task::none();
+        }
         let targets: Vec<String> = self
             .settings
             .recent_repositories
@@ -5313,6 +5334,7 @@ impl GitApp {
         if targets.is_empty() {
             return Task::none();
         }
+        self.glance_in_flight = true;
         Task::perform(glance_in_background(Arc::clone(&self.glancer), targets), Message::SidebarGlanced)
     }
 
@@ -17190,7 +17212,8 @@ mod glance_tests {
         let _ = app.update(Message::GlanceSidebar);
         assert_eq!(sorted(glancer.asked_after(2)), wanted, "every listed repository but the open one");
 
-        // After the worktrees load.
+        // After the worktrees load (once the first read has answered).
+        let _ = app.update(Message::SidebarGlanced(Vec::new()));
         let key = app.active_key();
         let _ = app.update(Message::WorktreesLoaded(key, Ok(Vec::new())));
         assert_eq!(sorted(glancer.asked_after(4)).len(), 4);
@@ -17219,6 +17242,29 @@ mod glance_tests {
         let _ = app.update(Message::SidebarGlanced(vec![(key.clone(), None)]));
         assert_eq!(app.glance_of(CLOSED_ONE), None);
         assert_eq!(app.glances.iter().filter(|(kept, _)| *kept == key).count(), 1);
+    }
+
+    #[test]
+    fn only_one_sidebar_read_runs_at_a_time() {
+        let glancer = FakeGlancer::new(0);
+        let mut app = listing(&glancer);
+        for _ in 0..3 {
+            let _ = app.update(Message::GlanceSidebar);
+        }
+        assert_eq!(sorted(glancer.asked_after(2)).len(), 2, "one batch: the two closed repositories");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(glancer.asked().len(), 2, "no second batch while one is in flight");
+
+        // The answer lands: exactly one more read starts, for what was asked meanwhile.
+        let _ = app.update(Message::SidebarGlanced(Vec::new()));
+        assert_eq!(glancer.asked_after(4).len(), 4);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+
+        // And its answer starts none.
+        let _ = app.update(Message::SidebarGlanced(Vec::new()));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(glancer.asked().len(), 4);
+        assert!(!app.glance_in_flight && !app.glance_again);
     }
 
     #[test]

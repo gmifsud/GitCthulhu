@@ -8,6 +8,9 @@
 //!
 //! The count of worktrees may include one whose folder has gone, which `git worktree list` would
 //! leave out: nothing looks at the folder, so nothing can tell. That is accepted.
+//!
+//! A `.git`, or anything under it, that carries any reparse point (a link, a junction, a cloud
+//! placeholder such as OneDrive's) reads as nothing, on purpose.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -26,7 +29,8 @@ pub(crate) trait GlanceDisk {
     fn is_real_dir(&self, path: &Path) -> bool;
     /// The first `cap` bytes of a plain file (not a link), or `None` when there is none.
     fn read_capped(&self, path: &Path, cap: usize) -> Option<Vec<u8>>;
-    /// Real folders directly under `path`, at most `most` of them, in name order.
+    /// Real folders directly under `path` (none when `path` is not one itself): of its first
+    /// `most` entries in listing order, those that are real folders, sorted by name.
     fn subdirs(&self, path: &Path, most: usize) -> Vec<PathBuf>;
 }
 
@@ -54,16 +58,38 @@ impl GlanceDisk for RealDisk {
     }
 
     fn read_capped(&self, path: &Path, cap: usize) -> Option<Vec<u8>> {
-        let meta = path.symlink_metadata().ok()?;
+        // On Windows the file is opened without following a reparse point, then the handle
+        // itself is checked, so a link swapped in after a look cannot be followed. On Unix
+        // `O_NOFOLLOW` needs `libc`, which this crate does not use: the file is looked at and
+        // then opened, and a swap between the two is not guarded against there.
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            std::fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path).ok()?
+        };
+        #[cfg(not(windows))]
+        let file = {
+            let meta = path.symlink_metadata().ok()?;
+            if is_link_of_any_kind(&meta) {
+                return None;
+            }
+            std::fs::File::open(path).ok()?
+        };
+        let meta = file.metadata().ok()?;
         if !meta.is_file() || is_link_of_any_kind(&meta) {
             return None;
         }
         let mut bytes = Vec::new();
-        std::fs::File::open(path).ok()?.take(cap as u64).read_to_end(&mut bytes).ok()?;
+        file.take(cap as u64).read_to_end(&mut bytes).ok()?;
         Some(bytes)
     }
 
     fn subdirs(&self, path: &Path, most: usize) -> Vec<PathBuf> {
+        // `read_dir` follows a link, so a link is refused before it is listed.
+        if !self.is_real_dir(path) {
+            return Vec::new();
+        }
         let Ok(entries) = std::fs::read_dir(path) else {
             return Vec::new();
         };
@@ -94,7 +120,10 @@ pub(crate) fn glance_in(repository: &Path, disk: &dyn GlanceDisk) -> Option<Repo
     }
     let head = read_head(disk, &git.join("HEAD"));
     let mut linked = Vec::new();
-    for entry in disk.subdirs(&git.join("worktrees"), MOST_WORKTREES).into_iter().take(MOST_WORKTREES) {
+    // `worktrees` is checked itself: a link there would lead the listing out of `.git`.
+    let worktrees = git.join("worktrees");
+    let entries = if disk.is_real_dir(&worktrees) { disk.subdirs(&worktrees, MOST_WORKTREES) } else { Vec::new() };
+    for entry in entries.into_iter().take(MOST_WORKTREES) {
         let Some(path) = read_text(disk, &entry.join("gitdir")).and_then(|text| worktree_folder(&text)) else {
             continue;
         };
