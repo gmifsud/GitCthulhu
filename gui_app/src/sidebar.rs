@@ -4,11 +4,12 @@
 //! built here, never inside `view` (ADR 0007).
 
 use core_domain::{
-    folder_name, repository_key, same_repository_path, GlanceHead, ListSort, RepositoryGlance, SidebarSettings, Worktree,
+    folder_name, repository_key, same_repository_path, Branch, GlanceHead, ListSort, PinnedWorktree, RepositoryGlance,
+    SidebarSettings, Worktree, WorktreeArrangement, WorktreeGlance,
 };
 use iced::Color;
 
-use crate::session::{same_path, WorktreeSession};
+use crate::session::{branch_counts_with, same_path, WorktreeSession};
 use crate::worktree_ink::WorktreeInks;
 
 /// Used until the composition root hands over the real glancer, and in tests: nothing is readable.
@@ -207,7 +208,7 @@ pub(crate) struct ModelSource<'a> {
     pub settings: &'a SidebarSettings,
     /// The open repository's worktrees, in order.
     pub catalogue: &'a [Worktree],
-    pub sessions: &'a [WorktreeSession],
+    pub sessions: Sessions<'a>,
     pub active: usize,
     /// The label that tells two worktrees in same-named folders apart.
     pub folder: &'a dyn Fn(&str) -> String,
@@ -215,6 +216,55 @@ pub(crate) struct ModelSource<'a> {
     pub repositories: &'a [String],
     /// What was read of the closed repositories, by `repository_key`.
     pub glances: &'a [(String, Option<RepositoryGlance>)],
+}
+
+/// What [`build`] and [`fingerprint`] may know of a tab: its folder and its branches. They can
+/// reach nothing else of a session, so an input the hash does not see cannot slip into `build`.
+/// Borrowed from the session: making one costs nothing.
+pub(crate) struct SessionFacts<'a> {
+    pub path: &'a str,
+    /// Every branch of the tab; the local ones are read.
+    pub branches: &'a [Branch],
+    /// The status header's counts for the checked-out branch, when it has them.
+    pub tracking: Option<(usize, usize)>,
+}
+
+impl<'a> SessionFacts<'a> {
+    fn of(session: &'a WorktreeSession) -> Self {
+        SessionFacts { path: &session.path, branches: &session.state.branches, tracking: session.tracking_counts() }
+    }
+
+    /// The local branch that is checked out.
+    fn head(&self) -> Option<&'a Branch> {
+        self.branches.iter().find(|branch| !branch.is_remote && branch.is_head)
+    }
+
+    /// Outgoing and incoming counts for one of its branches, as the Explorer's badges read them.
+    fn counts(&self, branch: &Branch) -> (usize, usize) {
+        branch_counts_with(self.tracking, branch)
+    }
+}
+
+/// The tabs, seen only through [`SessionFacts`].
+#[derive(Clone, Copy)]
+pub(crate) struct Sessions<'a>(&'a [WorktreeSession]);
+
+impl<'a> Sessions<'a> {
+    pub(crate) fn new(sessions: &'a [WorktreeSession]) -> Self {
+        Sessions(sessions)
+    }
+
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn get(&self, index: usize) -> Option<SessionFacts<'a>> {
+        self.0.get(index).map(SessionFacts::of)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = SessionFacts<'a>> {
+        self.0.iter().map(SessionFacts::of)
+    }
 }
 
 /// The folder a repository sits in, for the second line of its row.
@@ -260,81 +310,113 @@ pub(crate) fn fingerprint(source: &ModelSource) -> u64 {
         fn number(&mut self, number: usize) {
             self.bytes(&number.to_le_bytes());
         }
+        fn head(&mut self, head: &GlanceHead) {
+            match head {
+                GlanceHead::Branch(name) => {
+                    self.number(1);
+                    self.text(name);
+                }
+                GlanceHead::Detached => self.number(2),
+                GlanceHead::Unknown => self.number(3),
+            }
+        }
     }
+    // Every type walked is destructured with no `..`: a field added to any of them stops this
+    // compiling until the hash has decided about it. A field is named `_` only with the reason
+    // it is not an input of `build`.
+    let ModelSource {
+        repository,
+        settings,
+        catalogue,
+        sessions,
+        active,
+        // Derived from paths that are all hashed below, and costly to work out.
+        folder: _,
+        repositories,
+        glances,
+    } = source;
+    let SidebarSettings {
+        repository_sort,
+        worktree_sort,
+        pinned,
+        arrangements,
+        // Which parts are folded: the views read it, `build` does not.
+        folds: _,
+    } = settings;
     let mut hash = Fnv(0xcbf2_9ce4_8422_2325);
-    hash.text(source.repository.unwrap_or_default());
-    hash.number(source.active);
-    hash.number(source.settings.repository_sort as usize);
-    hash.number(source.settings.worktree_sort as usize);
-    for pin in &source.settings.pinned {
-        hash.text(&pin.repository);
-        hash.text(&pin.path);
-    }
-    for arrangement in &source.settings.arrangements {
-        hash.text(&arrangement.repository);
-        hash.number(arrangement.order.len());
-        for path in &arrangement.order {
-            hash.text(path);
-        }
-        hash.number(arrangement.hidden.len());
-        for path in &arrangement.hidden {
-            hash.text(path);
-        }
-    }
-    hash.number(source.repositories.len());
-    for path in source.repositories {
+    hash.text(repository.unwrap_or_default());
+    hash.number(*active);
+    hash.number(*repository_sort as usize);
+    hash.number(*worktree_sort as usize);
+    for PinnedWorktree { repository, path } in pinned {
+        hash.text(repository);
         hash.text(path);
     }
-    hash.number(source.glances.len());
-    for (key, glance) in source.glances {
+    for WorktreeArrangement { repository, order, hidden } in arrangements {
+        hash.text(repository);
+        hash.number(order.len());
+        for path in order {
+            hash.text(path);
+        }
+        hash.number(hidden.len());
+        for path in hidden {
+            hash.text(path);
+        }
+    }
+    hash.number(repositories.len());
+    for path in *repositories {
+        hash.text(path);
+    }
+    hash.number(glances.len());
+    for (key, glance) in *glances {
         hash.text(key);
         match glance {
             None => hash.number(0),
-            Some(glance) => {
-                match &glance.head {
-                    GlanceHead::Branch(name) => {
-                        hash.number(1);
-                        hash.text(name);
-                    }
-                    GlanceHead::Detached => hash.number(2),
-                    GlanceHead::Unknown => hash.number(3),
-                }
-                hash.number(glance.linked.len());
-                for entry in &glance.linked {
-                    hash.text(&entry.path);
-                    match &entry.head {
-                        GlanceHead::Branch(name) => {
-                            hash.number(1);
-                            hash.text(name);
-                        }
-                        GlanceHead::Detached => hash.number(2),
-                        GlanceHead::Unknown => hash.number(3),
-                    }
+            Some(RepositoryGlance { head, linked }) => {
+                hash.head(head);
+                hash.number(linked.len());
+                for WorktreeGlance { path, head } in linked {
+                    hash.text(path);
+                    hash.head(head);
                 }
             }
         }
     }
-    hash.number(source.catalogue.len());
-    for entry in source.catalogue {
-        hash.text(&entry.path);
-        hash.text(&entry.branch);
-        hash.number(usize::from(entry.is_main) + 2 * usize::from(entry.locked));
+    hash.number(catalogue.len());
+    for Worktree { path, branch, is_main, locked } in *catalogue {
+        hash.text(path);
+        hash.text(branch);
+        hash.number(usize::from(*is_main) + 2 * usize::from(*locked));
     }
-    hash.number(source.sessions.len());
-    for session in source.sessions {
-        hash.text(&session.path);
-        let head = session.state.branches.iter().find(|branch| !branch.is_remote && branch.is_head);
-        hash.text(head.map_or("", |branch| branch.name.as_str()));
-        // What the badges read: every local branch's counts, and the head's from the status.
-        if let Some(head) = head {
-            let (ahead, behind) = session.branch_counts(head);
-            hash.number(ahead);
-            hash.number(behind);
+    hash.number(sessions.len());
+    for SessionFacts { path, branches, tracking } in sessions.iter() {
+        hash.text(path);
+        match tracking {
+            None => hash.number(0),
+            Some((ahead, behind)) => {
+                hash.number(1);
+                hash.number(ahead);
+                hash.number(behind);
+            }
         }
-        for branch in session.state.branches.iter().filter(|branch| !branch.is_remote) {
-            hash.text(&branch.name);
-            hash.number(branch.ahead);
-            hash.number(branch.behind);
+        for Branch {
+            name,
+            is_remote,
+            is_head,
+            // Which commit it points at: no row shows it.
+            tip: _,
+            ahead,
+            behind,
+        } in branches
+        {
+            // Remote branches are never read.
+            if *is_remote {
+                continue;
+            }
+            hash.text(name);
+            hash.number(usize::from(*is_head));
+            hash.number(*ahead);
+            hash.number(*behind);
         }
     }
     // 64 bits could in theory collide, leaving the model stale until the next change.
@@ -347,40 +429,37 @@ pub(crate) fn build(source: &ModelSource) -> SidebarModel {
         .sessions
         .iter()
         .map(|session| {
-            let entry = source.catalogue.iter().find(|entry| same_path(&entry.path, &session.path));
+            let entry = source.catalogue.iter().find(|entry| same_path(&entry.path, session.path));
             let branch = session
-                .state
-                .branches
-                .iter()
-                .find(|branch| !branch.is_remote && branch.is_head)
+                .head()
                 .map(|branch| branch.name.clone())
                 .or_else(|| entry.map(|entry| entry.branch.clone()))
                 .filter(|name| !name.is_empty())
                 .unwrap_or_else(|| DETACHED.to_string());
             TabFacts {
                 branch,
-                colour: inks.colour(&session.path),
+                colour: inks.colour(session.path),
                 is_default: entry.is_some_and(|entry| entry.is_main),
-                pinned: source.settings.is_pinned(&session.path),
-                hidden: source.repository.is_some_and(|repository| source.settings.is_hidden(repository, &session.path)),
+                pinned: source.settings.is_pinned(session.path),
+                hidden: source.repository.is_some_and(|repository| source.settings.is_hidden(repository, session.path)),
             }
         })
         .collect();
 
-    let front = source.sessions.get(source.active).map(|session| session.path.as_str());
-    let has_tab = |path: &str| source.sessions.iter().any(|session| same_path(&session.path, path));
+    let front = source.sessions.get(source.active).map(|session| session.path);
+    let has_tab = |path: &str| source.sessions.iter().any(|session| same_path(session.path, path));
     let in_front = |path: &str| front.is_some_and(|front| same_path(front, path));
     // What a row with no tab of its own shows: the counts of the first tab that has its branch.
     let mut counts_by_branch: std::collections::HashMap<&str, (usize, usize)> = std::collections::HashMap::new();
-    for session in source.sessions {
-        for branch in session.state.branches.iter().filter(|branch| !branch.is_remote) {
-            counts_by_branch.entry(branch.name.as_str()).or_insert_with(|| session.branch_counts(branch));
+    for session in source.sessions.iter() {
+        for branch in session.branches.iter().filter(|branch| !branch.is_remote) {
+            counts_by_branch.entry(branch.name.as_str()).or_insert_with(|| session.counts(branch));
         }
     }
     let counts_of = |entry: &Worktree| -> (usize, usize) {
-        let own = source.sessions.iter().find(|session| same_path(&session.path, &entry.path)).and_then(|session| {
-            let head = session.state.branches.iter().find(|branch| branch.is_head && !branch.is_remote)?;
-            Some(session.branch_counts(head))
+        let own = source.sessions.iter().find(|session| same_path(session.path, &entry.path)).and_then(|session| {
+            let head = session.head()?;
+            Some(session.counts(head))
         });
         match own {
             Some(counts) => counts,
@@ -562,8 +641,8 @@ fn open_repository_branch(source: &ModelSource) -> Option<String> {
     let from_tab = source
         .sessions
         .iter()
-        .find(|session| same_repository_path(&session.path, root))
-        .and_then(|session| session.state.branches.iter().find(|branch| !branch.is_remote && branch.is_head))
+        .find(|session| same_repository_path(session.path, root))
+        .and_then(|session| session.head())
         .map(|branch| branch.name.clone());
     from_tab.or_else(|| {
         source

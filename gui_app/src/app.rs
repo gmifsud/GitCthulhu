@@ -6689,7 +6689,7 @@ impl GitApp {
             repository: self.repository_root_path(),
             settings: &self.settings.sidebar,
             catalogue: &self.worktree_catalogue,
-            sessions: &self.sessions,
+            sessions: crate::sidebar::Sessions::new(&self.sessions),
             active: self.active,
             folder: &folder,
             repositories: &self.settings.recent_repositories,

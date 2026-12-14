@@ -81,6 +81,17 @@ pub(crate) struct SessionKey {
     pub(crate) path: String,
 }
 
+/// Outgoing and incoming counts for `branch`, given the header's `tracking` counts: the
+/// checked-out local branch takes those, any other branch git's own.
+pub(crate) fn branch_counts_with(tracking: Option<(usize, usize)>, branch: &core_domain::Branch) -> (usize, usize) {
+    if branch.is_head && !branch.is_remote {
+        if let Some(counts) = tracking {
+            return counts;
+        }
+    }
+    (branch.ahead, branch.behind)
+}
+
 /// Last folder name of a path, for tab and explorer labels. Falls back to the whole path.
 pub(crate) fn basename(path: &str) -> &str {
     let trimmed = path.trim_end_matches(['/', '\\']);
@@ -312,12 +323,12 @@ impl WorktreeSession {
     /// tracking state as the header (`git rev-list @{upstream}...HEAD`), so the two can never
     /// disagree; other branches read git's `for-each-ref` tracking.
     pub(crate) fn branch_counts(&self, branch: &core_domain::Branch) -> (usize, usize) {
-        if branch.is_head && !branch.is_remote {
-            if let Some(tracking) = self.state.current_status.as_ref().and_then(|status| status.tracking.as_ref()) {
-                return (tracking.ahead, tracking.behind);
-            }
-        }
-        (branch.ahead, branch.behind)
+        branch_counts_with(self.tracking_counts(), branch)
+    }
+
+    /// The header's own counts for the checked-out branch, when the status has them.
+    pub(crate) fn tracking_counts(&self) -> Option<(usize, usize)> {
+        self.state.current_status.as_ref().and_then(|status| status.tracking.as_ref()).map(|tracking| (tracking.ahead, tracking.behind))
     }
 
     /// Remember a history scroll: the offset and the commit then at the top of the view.
