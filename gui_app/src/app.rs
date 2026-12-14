@@ -621,9 +621,10 @@ pub(crate) enum Message {
     /// A menu's "Move up", "Move down" or "Move to top" (Tasks 7 to 9 draw the menus).
     #[cfg_attr(not(test), allow(dead_code))]
     ListMoved { list: crate::sidebar::ListId, item: String, to: core_domain::ListMove },
-    /// Switch the Repositories list between the user's order and A–Z (Task 7 draws the toggle).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Switch the Repositories list between the user's order and A–Z.
     RepositorySortToggled,
+    /// Fold or unfold a part of the sidebar. Saved.
+    SidebarFoldToggled(crate::sidebar::SidebarFold),
     /// Switch the open repository's worktrees between the user's order and A–Z (Task 7).
     #[cfg_attr(not(test), allow(dead_code))]
     WorktreeSortToggled,
@@ -4086,6 +4087,20 @@ impl GitApp {
                 };
                 self.persist_settings(self.settings.clone())
             }
+            Message::SidebarFoldToggled(fold) => {
+                use crate::sidebar::SidebarFold;
+                let folds = &mut self.settings.sidebar.folds;
+                let flag = match fold {
+                    SidebarFold::Repositories => &mut folds.repositories_folded,
+                    SidebarFold::Worktrees => &mut folds.worktrees_folded,
+                    SidebarFold::Pinned => &mut folds.pinned_folded,
+                    SidebarFold::Open => &mut folds.open_folded,
+                    SidebarFold::Other => &mut folds.other_open,
+                    SidebarFold::Hidden => &mut folds.hidden_open,
+                };
+                *flag = !*flag;
+                self.persist_settings(self.settings.clone())
+            }
             Message::WorktreeSortToggled => {
                 let sidebar = &mut self.settings.sidebar;
                 sidebar.worktree_sort = match sidebar.worktree_sort {
@@ -5438,7 +5453,7 @@ impl GitApp {
 
     /// What was last read of the repository at `repository`; `None` when nothing was readable
     /// or it has not been read yet.
-    #[allow(dead_code)] // Drawn from by the sidebar's repository rows (Tasks 7 and 8).
+    #[allow(dead_code)] // The model reads `glances` itself; Task 8 draws pins from this.
     pub(crate) fn glance_of(&self, repository: &str) -> Option<&RepositoryGlance> {
         let key = core_domain::repository_key(repository);
         self.glances.iter().find(|(kept, _)| *kept == key).and_then(|(_, glance)| glance.as_ref())
@@ -6534,6 +6549,8 @@ impl GitApp {
             sessions: &self.sessions,
             active: self.active,
             folder: &folder,
+            repositories: &self.settings.recent_repositories,
+            glances: &self.glances,
         };
         // Most messages change nothing the model is built from: then it stands as it is.
         let inputs = crate::sidebar::fingerprint(&source);

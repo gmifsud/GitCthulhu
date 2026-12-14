@@ -3,7 +3,9 @@
 //! `sessions` or `worktree_catalogue` to learn about itself, and the worktree colours are
 //! built here, never inside `view` (ADR 0007).
 
-use core_domain::{folder_name, same_repository_path, SidebarSettings, Worktree};
+use core_domain::{
+    folder_name, repository_key, same_repository_path, GlanceHead, ListSort, RepositoryGlance, SidebarSettings, Worktree,
+};
 use iced::Color;
 
 use crate::session::{same_path, WorktreeSession};
@@ -44,6 +46,22 @@ pub(crate) enum ListClick {
     /// An Explorer worktree row (`Message::WorktreeClicked`).
     #[cfg_attr(not(test), allow(dead_code))]
     InspectWorktree,
+}
+
+/// A part of the sidebar that folds. The choice is saved with the sidebar settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SidebarFold {
+    Repositories,
+    #[cfg_attr(not(test), allow(dead_code))]
+    Worktrees,
+    #[cfg_attr(not(test), allow(dead_code))]
+    Pinned,
+    #[cfg_attr(not(test), allow(dead_code))]
+    Open,
+    #[cfg_attr(not(test), allow(dead_code))]
+    Other,
+    #[cfg_attr(not(test), allow(dead_code))]
+    Hidden,
 }
 
 /// A row held by the pointer.
@@ -108,6 +126,21 @@ pub(crate) struct WorktreeRow {
     pub behind: usize,
 }
 
+/// One repository of the Repositories list as a row shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RepositoryRow {
+    pub path: String,
+    pub name: String,
+    /// Two letters that stand for it.
+    pub badge: String,
+    /// The branch, `(detached)`, or the parent folder when nothing is known of its branch.
+    pub second_line: String,
+    /// `0` when unknown; drawn only above 1.
+    pub worktrees: usize,
+    /// It is the repository the window has open.
+    pub current: bool,
+}
+
 /// What a tab shows besides its folder name.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct TabFacts {
@@ -118,6 +151,8 @@ pub(crate) struct TabFacts {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct SidebarModel {
+    /// Every listed repository in the drawn order (the saved one, or by name), not filtered.
+    pub repositories: Vec<RepositoryRow>,
     /// Every pin, any repository, in pin order.
     pub pinned: Vec<WorktreeRow>,
     /// The open repository's worktrees that are not hidden, in order.
@@ -159,6 +194,19 @@ pub(crate) struct ModelSource<'a> {
     pub active: usize,
     /// The label that tells two worktrees in same-named folders apart.
     pub folder: &'a dyn Fn(&str) -> String,
+    /// The Repositories list, in the saved order.
+    pub repositories: &'a [String],
+    /// What was read of the closed repositories, by `repository_key`.
+    pub glances: &'a [(String, Option<RepositoryGlance>)],
+}
+
+/// The folder a repository sits in, for the second line of its row.
+pub(crate) fn parent_folder(path: &str) -> String {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    match trimmed.rfind(['/', '\\']) {
+        Some(at) => trimmed[..at].to_string(),
+        None => String::new(),
+    }
 }
 
 /// Two letters that stand for a repository: the first letters of the first two parts of its
@@ -214,6 +262,28 @@ pub(crate) fn fingerprint(source: &ModelSource) -> u64 {
         hash.number(arrangement.hidden.len());
         for path in &arrangement.hidden {
             hash.text(path);
+        }
+    }
+    hash.number(source.repositories.len());
+    for path in source.repositories {
+        hash.text(path);
+    }
+    hash.number(source.glances.len());
+    for (key, glance) in source.glances {
+        hash.text(key);
+        match glance {
+            None => hash.number(0),
+            Some(glance) => {
+                match &glance.head {
+                    GlanceHead::Branch(name) => {
+                        hash.number(1);
+                        hash.text(name);
+                    }
+                    GlanceHead::Detached => hash.number(2),
+                    GlanceHead::Unknown => hash.number(3),
+                }
+                hash.number(glance.linked.len());
+            }
         }
     }
     hash.number(source.catalogue.len());
@@ -373,7 +443,70 @@ pub(crate) fn build(source: &ModelSource) -> SidebarModel {
         }
     }
 
-    SidebarModel { pinned, shown, hidden, tabs, inks }
+    let repositories = repository_rows(source);
+    SidebarModel { repositories, pinned, shown, hidden, tabs, inks }
+}
+
+/// The Repositories list as rows: the saved order, or by name ignoring case. The open repository
+/// is read from what is loaded; a closed one from its glance, if one has come.
+fn repository_rows(source: &ModelSource) -> Vec<RepositoryRow> {
+    let mut rows: Vec<RepositoryRow> = source
+        .repositories
+        .iter()
+        .map(|path| {
+            let name = folder_name(path).to_string();
+            let current = source.repository.is_some_and(|open| same_repository_path(open, path));
+            let (branch, worktrees) = if current {
+                (open_repository_branch(source), source.catalogue.len())
+            } else {
+                let key = repository_key(path);
+                let glance = source.glances.iter().find(|(kept, _)| *kept == key).and_then(|(_, glance)| glance.as_ref());
+                match glance {
+                    Some(glance) => (
+                        match &glance.head {
+                            GlanceHead::Branch(name) => Some(name.clone()),
+                            GlanceHead::Detached => Some(DETACHED.to_string()),
+                            GlanceHead::Unknown => None,
+                        },
+                        glance.worktrees(),
+                    ),
+                    None => (None, 0),
+                }
+            };
+            RepositoryRow {
+                path: path.clone(),
+                badge: badge_letters(&name),
+                name,
+                second_line: branch.unwrap_or_else(|| parent_folder(path)),
+                worktrees,
+                current,
+            }
+        })
+        .collect();
+    if source.settings.repository_sort == ListSort::Name {
+        // Stable: two with the same name keep their saved places.
+        rows.sort_by_cached_key(|row| row.name.to_lowercase());
+    }
+    rows
+}
+
+/// The branch the open repository's own folder has checked out: from its tab when it has one,
+/// else from the worktree list. `None` while neither is loaded.
+fn open_repository_branch(source: &ModelSource) -> Option<String> {
+    let root = source.repository?;
+    let from_tab = source
+        .sessions
+        .iter()
+        .find(|session| same_repository_path(&session.path, root))
+        .and_then(|session| session.state.branches.iter().find(|branch| !branch.is_remote && branch.is_head))
+        .map(|branch| branch.name.clone());
+    from_tab.or_else(|| {
+        source
+            .catalogue
+            .iter()
+            .find(|entry| same_repository_path(&entry.path, root))
+            .map(|entry| if entry.branch.is_empty() { DETACHED.to_string() } else { entry.branch.clone() })
+    })
 }
 
 #[cfg(test)]
@@ -647,6 +780,132 @@ mod tests {
             app.settings.sidebar.pinned,
             vec![PinnedWorktree { repository: FIRST.to_string(), path: SECOND.to_string() }]
         );
+    }
+
+    // ---- The Repositories section's rows ----
+
+    #[test]
+    fn the_parent_folder_drops_the_last_name() {
+        assert_eq!(parent_folder(r"D:\Repos\ISL\ISL-Backend\"), r"D:\Repos\ISL");
+        assert_eq!(parent_folder("/home/me/repo"), "/home/me");
+        assert_eq!(parent_folder("repo"), "");
+    }
+
+    fn glanced(app: &mut GitApp, repository: &str, glance: Option<core_domain::RepositoryGlance>) {
+        let _ = app.update(Message::SidebarGlanced(vec![(core_domain::repository_key(repository), glance)]));
+    }
+
+    fn glance_of_branch(head: core_domain::GlanceHead, linked: usize) -> core_domain::RepositoryGlance {
+        core_domain::RepositoryGlance {
+            head,
+            linked: (0..linked)
+                .map(|n| core_domain::WorktreeGlance { path: format!(r"D:\wt\{n}"), head: core_domain::GlanceHead::Unknown })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn the_open_repositorys_row_comes_from_what_is_loaded() {
+        let mut app = catalogued_app();
+        app.settings.recent_repositories = vec![FIRST.to_string()];
+        app.sessions[0].state.branches = vec![branch("trunk", true, 0, 0)];
+
+        app.rebuild_sidebar();
+
+        assert_eq!(
+            app.sidebar.repositories,
+            vec![RepositoryRow {
+                path: FIRST.to_string(),
+                name: "first".to_string(),
+                badge: "FI".to_string(),
+                second_line: "trunk".to_string(),
+                worktrees: 3,
+                current: true,
+            }]
+        );
+        assert!(app.glances.is_empty(), "no glance was needed");
+    }
+
+    #[test]
+    fn a_closed_repositorys_row_comes_from_its_glance() {
+        use core_domain::GlanceHead::{Branch, Detached};
+        let mut app = catalogued_app();
+        app.settings.recent_repositories =
+            [FIRST, r"D:\closed\one", r"D:\closed\two", r"D:\closed\three"].map(str::to_string).to_vec();
+        glanced(&mut app, r"D:\closed\one", Some(glance_of_branch(Branch("feature-ui".to_string()), 2)));
+        glanced(&mut app, r"D:\closed\two", Some(glance_of_branch(Detached, 0)));
+
+        app.rebuild_sidebar();
+
+        let rows = &app.sidebar.repositories;
+        assert_eq!((rows[1].second_line.as_str(), rows[1].worktrees, rows[1].current), ("feature-ui", 3, false));
+        assert_eq!((rows[1].name.as_str(), rows[1].badge.as_str()), ("one", "ON"));
+        assert_eq!((rows[2].second_line.as_str(), rows[2].worktrees), ("(detached)", 1));
+        assert_eq!((rows[3].second_line.as_str(), rows[3].worktrees), (r"D:\closed", 0), "no glance: where it lives");
+    }
+
+    #[test]
+    fn a_glance_arriving_redraws_the_repository_rows() {
+        let mut app = catalogued_app();
+        app.settings.recent_repositories = vec![FIRST.to_string(), r"D:\closed\one".to_string()];
+        app.rebuild_sidebar();
+        assert_eq!(app.sidebar.repositories[1].second_line, r"D:\closed");
+
+        glanced(&mut app, r"D:\closed\one", Some(glance_of_branch(core_domain::GlanceHead::Branch("dev".to_string()), 1)));
+        assert_eq!(app.sidebar.repositories[1].second_line, "dev");
+        assert_eq!(app.sidebar.repositories[1].worktrees, 2);
+
+        glanced(&mut app, r"D:\closed\one", Some(glance_of_branch(core_domain::GlanceHead::Branch("dev".to_string()), 3)));
+        assert_eq!(app.sidebar.repositories[1].worktrees, 4, "the same branch with more worktrees");
+
+        glanced(&mut app, r"D:\closed\one", None);
+        assert_eq!(app.sidebar.repositories[1].second_line, r"D:\closed");
+    }
+
+    #[test]
+    fn repositories_sorted_by_name_ignore_case_and_keep_the_saved_order() {
+        let mut app = catalogued_app();
+        let saved = [r"D:\x\charlie", r"D:\x\Alpha", r"D:\x\bravo"].map(str::to_string).to_vec();
+        app.settings.recent_repositories = saved.clone();
+        let names = |app: &GitApp| -> Vec<String> { app.sidebar.repositories.iter().map(|row| row.name.clone()).collect() };
+
+        app.rebuild_sidebar();
+        assert_eq!(names(&app), vec!["charlie", "Alpha", "bravo"], "the saved order");
+
+        let _ = app.update(Message::RepositorySortToggled);
+        assert_eq!(names(&app), vec!["Alpha", "bravo", "charlie"]);
+        assert_eq!(app.settings.recent_repositories, saved, "the saved order is not rewritten by sorting");
+
+        let _ = app.update(Message::RepositorySortToggled);
+        assert_eq!(names(&app), vec!["charlie", "Alpha", "bravo"]);
+    }
+
+    #[test]
+    fn folding_a_section_is_saved() {
+        let mut app = catalogued_app();
+        let saved = counting_saves(&mut app);
+        assert!(!app.settings.sidebar.folds.repositories_folded);
+
+        let _ = app.update(Message::SidebarFoldToggled(SidebarFold::Repositories));
+        assert!(app.settings.sidebar.folds.repositories_folded);
+        assert_eq!(saves(&saved, 1), 1);
+
+        let _ = app.update(Message::SidebarFoldToggled(SidebarFold::Repositories));
+        assert!(!app.settings.sidebar.folds.repositories_folded);
+        assert_eq!(saves(&saved, 2), 2);
+
+        for fold in [
+            SidebarFold::Worktrees,
+            SidebarFold::Pinned,
+            SidebarFold::Open,
+            SidebarFold::Other,
+            SidebarFold::Hidden,
+        ] {
+            let _ = app.update(Message::SidebarFoldToggled(fold));
+        }
+        let folds = app.settings.sidebar.folds;
+        assert!(folds.worktrees_folded && folds.pinned_folded && folds.open_folded && folds.other_open && folds.hidden_open);
+        assert!(!folds.repositories_folded);
     }
 
     // ---- One drag for every list ----

@@ -63,8 +63,7 @@ pub(crate) enum Icon {
     Worktree,
     /// A person in a circle: the author's avatar in the history.
     Account,
-    // The grip a row is dragged by: the sidebar rows (Task 7), the tabs and the Explorer (Task 9).
-    #[allow(dead_code)]
+    // The grip a row is dragged by: the sidebar rows, then the tabs and the Explorer (Task 9).
     Gripper,
     // A pinned worktree's star, filled: the Worktrees section (Task 8).
     #[allow(dead_code)]

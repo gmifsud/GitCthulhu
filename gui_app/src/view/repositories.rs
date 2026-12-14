@@ -4,13 +4,21 @@
 
 use crate::app::{GitApp, Message, REPOSITORY_FILTER_ID};
 use crate::icons::Icon;
-use crate::session::{basename, same_path};
-use crate::sidebar::{landing_side, Landing, ListClick, ListId};
+use crate::session::same_path;
+use crate::sidebar::{landing_side, Landing, ListClick, ListDrag, ListId, RepositoryRow, SidebarFold};
 use crate::theme::DesignTokens;
-use iced::widget::{button, column, container, horizontal_space, mouse_area, row, scrollable, text, text_input, Space};
-use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Theme};
+use core_domain::ListSort;
+use iced::widget::{
+    button, column, container, horizontal_space, mouse_area, row, scrollable, stack, text, text_input, Space,
+};
+use iced::{alignment, Alignment, Background, Border, Color, Element, Length, Shadow, Theme};
 
-use super::chrome::{embedded_field_style, glyph, icon_button, one_line, Reading};
+use super::chrome::{
+    embedded_field_style, glyph, icon_button, one_line, quiet_button, section_header_band_style, section_header_style,
+    Reading,
+};
+use super::history::hover_tip_at;
+use super::hover_row::hover_row;
 
 /// Width of the pinned column and of the flyout.
 pub(super) const COLUMN_WIDTH: f32 = 236.0;
@@ -18,6 +26,14 @@ pub(super) const COLUMN_WIDTH: f32 = 236.0;
 pub(super) const RAIL_WIDTH: f32 = 40.0;
 const TILE_SIZE: f32 = 24.0;
 const ROW_HEIGHT: f32 = 40.0;
+/// The one left (and right) inset of the header, the filter and the rows.
+const INSET: f32 = 8.0;
+/// The slot the grip sits in, so the badges line up.
+const GRIP_WIDTH: f32 = 12.0;
+/// How much of its strength the grip keeps while the list cannot reorder.
+const DIMMED: f32 = 0.4;
+/// The landing line's height; its ends are round.
+const LANDING_HEIGHT: f32 = 6.0;
 
 pub(super) fn repositories_column<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let body = if app.settings.repositories_pinned {
@@ -76,42 +92,61 @@ pub(super) fn repositories_flyout<'a>(
 fn panel<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let pinned = app.settings.repositories_pinned;
     let small = crate::appearance::step_down(reading.size, 2.0, 10.0);
-    let header = row![
-        text("REPOSITORIES")
-            .font(crate::appearance::weighted(reading.font, iced::font::Weight::Semibold))
-            .size(small)
-            .style(move |_| text::Style { color: Some(tokens.text_muted) }),
-        text(app.settings.recent_repositories.len().to_string())
-            .font(reading.font)
-            .size(small)
-            .style(move |_| text::Style { color: Some(tokens.text_muted) }),
-        horizontal_space(),
-        icon_button(
-            Icon::Add,
-            "Open a repository…",
-            "repositories-open",
-            app.tip_ready("repositories-open"),
-            Message::ChooseRepositoryFolder,
-            !app.opening,
-            false,
-            tokens,
-            reading,
-        ),
-        icon_button(
-            if pinned { Icon::Pinned } else { Icon::Pin },
-            if pinned { "Unpin: fold to a rail" } else { "Pin as a column" },
-            "repositories-pin",
-            app.tip_ready("repositories-pin"),
-            Message::ToggleRepositoriesPinned,
-            true,
-            pinned,
-            tokens,
-            reading,
-        ),
-    ]
-    .spacing(6)
-    .align_y(Alignment::Center)
-    .padding([6, 8]);
+    let folded = app.settings.sidebar.folds.repositories_folded;
+    // The band folds the list; the buttons beside it keep their own presses.
+    let toggle = button(
+        row![
+            glyph(Icon::fold(!folded), reading.size, tokens.text_muted, &reading),
+            text("REPOSITORIES")
+                .font(crate::appearance::weighted(reading.font, iced::font::Weight::Semibold))
+                .size(small)
+                .style(move |_| text::Style { color: Some(tokens.text_muted) }),
+            text(app.settings.recent_repositories.len().to_string())
+                .font(reading.font)
+                .size(small)
+                .style(move |_| text::Style { color: Some(tokens.text_muted) }),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+    )
+    .padding([3, 8])
+    .width(Length::Fill)
+    .on_press(Message::SidebarFoldToggled(SidebarFold::Repositories))
+    .style(move |_theme, status| section_header_style(tokens, status));
+    let band = container(
+        row![
+            toggle,
+            icon_button(
+                Icon::Add,
+                "Open a repository…",
+                "repositories-open",
+                app.tip_ready("repositories-open"),
+                Message::ChooseRepositoryFolder,
+                !app.opening,
+                false,
+                tokens,
+                reading,
+            ),
+            icon_button(
+                if pinned { Icon::Pinned } else { Icon::Pin },
+                if pinned { "Unpin: fold to a rail" } else { "Pin as a column" },
+                "repositories-pin",
+                app.tip_ready("repositories-pin"),
+                Message::ToggleRepositoriesPinned,
+                true,
+                pinned,
+                tokens,
+                reading,
+            ),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center),
+    )
+    .style(move |_theme| section_header_band_style(tokens));
+    let header = container(band).padding(iced::Padding { top: 6.0, right: INSET, bottom: 0.0, left: INSET });
+    if folded {
+        return column![header].width(Length::Fill).height(Length::Fill).into();
+    }
 
     let filter = container(
         row![
@@ -127,6 +162,7 @@ fn panel<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element
         .spacing(4)
         .align_y(Alignment::Center),
     )
+    .width(Length::Fill)
     .padding([0, 6])
     .style(move |_theme: &Theme| container::Style {
         background: Some(Background::Color(tokens.bg_app)),
@@ -137,9 +173,16 @@ fn panel<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element
         },
         ..container::Style::default()
     });
+    let by_name = app.settings.sidebar.repository_sort == ListSort::Name;
+    let controls = row![
+        filter,
+        quiet_button(if by_name { "A–Z" } else { "Manual" }, Message::RepositorySortToggled, true, tokens, reading),
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center);
 
-    let shown = visible_repositories(&app.settings.recent_repositories, &app.repository_filter);
-    let mut list = column![].spacing(2).padding([4, 6]);
+    let shown = visible_repositories(&app.sidebar.repositories, &app.repository_filter);
+    let mut list = column![].spacing(2).padding(iced::Padding { top: 4.0, right: INSET, bottom: 4.0, left: INSET });
     if shown.is_empty() {
         list = list.push(
             text(if app.settings.recent_repositories.is_empty() {
@@ -152,23 +195,19 @@ fn panel<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element
             .style(move |_| text::Style { color: Some(tokens.text_muted) }),
         );
     }
-    let drag = app.list_drag.as_ref().filter(|drag| drag.list == ListId::Repositories);
-    // Only while a drag is on: the landing line needs the whole order, not the filtered one.
+    let draggable = app.can_drag(ListId::Repositories);
+    // A drag only counts here while the list can reorder: with a filter typed or A–Z chosen a
+    // press must only ever open.
+    let drag = app.list_drag.as_ref().filter(|drag| drag.list == ListId::Repositories && draggable);
+    // The landing line needs the whole order, not the filtered one (only while a drag is on).
     let order: Vec<&str> = if drag.is_some() {
         app.settings.recent_repositories.iter().map(String::as_str).collect()
     } else {
         Vec::new()
     };
-    for path in shown {
-        let is_current = app.is_current_repository(path);
-        let landing = drag.and_then(|drag| landing_side(&order, drag, path));
-        if landing == Some(Landing::Before) {
-            list = list.push(drop_rule(tokens));
-        }
-        list = list.push(repository_row(app, path, is_current, tokens, reading));
-        if landing == Some(Landing::After) {
-            list = list.push(drop_rule(tokens));
-        }
+    for repository in shown {
+        let landing = drag.and_then(|drag| landing_side(&order, drag, &repository.path));
+        list = list.push(repository_row(app, repository, drag, landing, draggable, tokens, reading));
     }
     // Leaving the list while dragging means "not here": letting go then drops nothing.
     let list: Element<'a, Message> = if drag.is_some() {
@@ -182,7 +221,7 @@ fn panel<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element
 
     column![
         header,
-        container(filter).padding([0, 8]),
+        container(controls).padding(iced::Padding { top: 0.0, right: INSET, bottom: 0.0, left: INSET }),
         scrollable(list).height(Length::Fill),
     ]
     .spacing(6)
@@ -191,130 +230,218 @@ fn panel<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element
     .into()
 }
 
+/// `content` with `tip` under it on hover, unless a drag or a menu is on.
+fn tipped<'a>(
+    app: &GitApp,
+    content: Element<'a, Message>,
+    tip: String,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
+    if app.list_drag.is_some() || app.context_menu.is_some() {
+        content
+    } else {
+        hover_tip_at(content, tip, iced::widget::tooltip::Position::Bottom, tokens, reading)
+    }
+}
+
+/// One repository: a grip, a badge, its name over its branch, and the worktree count. The `×`
+/// shows only under the pointer. Press anywhere to open it, or to drag it when the list can reorder.
 fn repository_row<'a>(
     app: &'a GitApp,
-    path: &'a str,
-    is_current: bool,
+    repository: &'a RepositoryRow,
+    drag: Option<&ListDrag>,
+    landing: Option<Landing>,
+    draggable: bool,
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
     let small = crate::appearance::step_down(reading.size, 2.0, 10.0);
-    let name = basename(path).to_string();
-    let parent = parent_folder(path);
+    let current = repository.current;
+    let dragging = drag.is_some();
+    let carried = drag.is_some_and(|drag| same_path(&drag.item, &repository.path));
+    let name_ink = if carried {
+        tokens.text_muted
+    } else if current {
+        tokens.accent_primary
+    } else {
+        tokens.text_primary
+    };
+
+    let mut second = row![one_line(
+        text(repository.second_line.as_str())
+            .font(reading.mono)
+            .size(small)
+            .wrapping(iced::widget::text::Wrapping::None)
+            .style(move |_| text::Style { color: Some(tokens.text_muted) }),
+        small,
+        Length::Fill,
+    )]
+    .spacing(4)
+    .align_y(Alignment::Center);
+    if repository.worktrees > 1 {
+        let count = row![
+            glyph(Icon::Worktree, small, tokens.text_muted, &reading),
+            text(repository.worktrees.to_string()).font(reading.font).size(small).style(move |_| text::Style {
+                color: Some(tokens.text_muted),
+            }),
+        ]
+        .spacing(2)
+        .align_y(Alignment::Center);
+        second = second.push(tipped(app, count.into(), format!("{} worktrees", repository.worktrees), tokens, reading));
+    }
     let labels = column![
         one_line(
-            text(name.clone())
-                .font(if is_current {
+            text(repository.name.as_str())
+                .font(if current {
                     crate::appearance::weighted(reading.font, iced::font::Weight::Semibold)
                 } else {
                     reading.font
                 })
                 .size(reading.size)
                 .wrapping(iced::widget::text::Wrapping::None)
-                .style(move |_| text::Style {
-                    color: Some(if is_current { tokens.accent_primary } else { tokens.text_primary }),
-                }),
+                .style(move |_| text::Style { color: Some(name_ink) }),
             reading.size,
             Length::Fill,
         ),
-        one_line(
-            text(parent)
-                .font(reading.mono)
-                .size(small)
-                .wrapping(iced::widget::text::Wrapping::None)
-                .style(move |_| text::Style { color: Some(tokens.text_muted) }),
-            small,
-            Length::Fill,
-        ),
+        second,
     ]
     .width(Length::Fill);
 
-    let dragged = app
-        .list_drag
-        .as_ref()
-        .is_some_and(|drag| drag.list == ListId::Repositories && same_path(&drag.item, path));
-    // The tile is the handle: press and drag to reorder, or click to open. It sits outside the
-    // name's button because a button keeps the press to itself.
-    let handle = mouse_area(container(tile(&name, is_current, tokens, reading)).padding(iced::Padding { left: 6.0, ..iced::Padding::ZERO }))
-        .on_press(Message::ListPressed {
-            list: ListId::Repositories,
-            item: path.to_string(),
-            click: ListClick::OpenRepository,
-        })
-        .interaction(iced::mouse::Interaction::Grab);
+    // What the grip says when it cannot be used: the sort's reason wins over the filter's.
+    let grip_tip = if draggable {
+        "Drag to reorder"
+    } else if app.settings.sidebar.repository_sort == ListSort::Name {
+        "Sorted A–Z: switch to Manual to reorder"
+    } else {
+        "Clear the filter to reorder"
+    };
+    let grip_ink = if draggable {
+        tokens.text_muted
+    } else {
+        Color { a: tokens.text_muted.a * DIMMED, ..tokens.text_muted }
+    };
+    let grip = tipped(app, grip_slot(grip_ink, small, &reading), grip_tip.to_string(), tokens, reading);
 
-    let open = button(labels)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding([2, 6])
-        .on_press_maybe((!is_current && !app.opening).then(|| Message::OpenRepository(path.to_string())))
-        .style(move |_theme, status| {
-            let hot = !is_current && matches!(status, button::Status::Hovered | button::Status::Pressed);
-            button::Style {
-                background: Some(Background::Color(if hot { tokens.bg_raised } else { Color::TRANSPARENT })),
-                text_color: tokens.text_primary,
-                border: Border {
-                    radius: tokens.radius.item.into(),
-                    ..Border::default()
-                },
-                shadow: Shadow::default(),
-            }
-        });
-
-    let mut line = row![handle, open].spacing(2).align_y(Alignment::Center);
-    if !is_current {
-        line = line.push(
-            button(glyph(Icon::Close, small, tokens.text_muted, &reading))
-                .padding([2, 4])
-                .on_press(Message::ForgetRepository(path.to_string()))
-                .style(move |_theme, status| {
-                    let hot = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                    button::Style {
-                        background: Some(Background::Color(if hot { tokens.border } else { Color::TRANSPARENT })),
-                        text_color: tokens.text_muted,
-                        border: Border {
-                            radius: tokens.radius.control.into(),
-                            ..Border::default()
-                        },
-                        shadow: Shadow::default(),
-                    }
-                }),
-        );
-    }
-    let framed = container(line)
+    let rest = tipped(
+        app,
+        row![badge(&repository.badge, current, carried, tokens, reading), labels]
+            .spacing(8)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(Alignment::Center)
+            .into(),
+        repository.path.clone(),
+        tokens,
+        reading,
+    );
+    let base = container(row![grip, rest].spacing(6).height(Length::Fill).align_y(Alignment::Center))
         .width(Length::Fill)
         .height(Length::Fixed(ROW_HEIGHT))
-        .align_y(Alignment::Center)
+        .padding([0, 6])
         .style(move |_theme: &Theme| container::Style {
-            background: is_current.then_some(Background::Color(tokens.bg_raised)),
+            background: current.then_some(Background::Color(tokens.bg_raised)),
             border: Border {
-                color: if is_current { tokens.accent_primary } else { Color::TRANSPARENT },
-                width: if is_current { 1.0 } else { 0.0 },
+                color: if current { tokens.accent_primary } else { Color::TRANSPARENT },
+                width: if current { 1.0 } else { 0.0 },
                 radius: tokens.radius.item.into(),
             },
-            // The row being carried reads as lifted out of the list.
-            text_color: dragged.then_some(tokens.text_muted),
             ..container::Style::default()
         });
-    // Rows report the pointer entering only while a drag is on: never a message per move.
-    if app.list_drag.as_ref().is_some_and(|drag| drag.list == ListId::Repositories) {
-        mouse_area(framed).on_enter(Message::ListDragOver(path.to_string())).into()
+
+    // Under the pointer: a brighter grip over the one at rest, and the `×` (never on the open one).
+    let mut layer = row![].width(Length::Fill).height(Length::Fill).padding([0, 6]).align_y(Alignment::Start);
+    layer = layer.push(if draggable {
+        grip_slot(tokens.text_secondary, small, &reading)
     } else {
-        framed.into()
+        Space::new(Length::Fixed(GRIP_WIDTH), Length::Shrink).into()
+    });
+    layer = layer.push(horizontal_space());
+    if !current {
+        layer = layer.push(
+            container(
+                button(glyph(Icon::Close, small, tokens.text_muted, &reading))
+                    .padding([2, 4])
+                    .on_press(Message::ForgetRepository(repository.path.clone()))
+                    .style(move |_theme, status| {
+                        let hot = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                        button::Style {
+                            background: Some(Background::Color(if hot { tokens.border } else { Color::TRANSPARENT })),
+                            text_color: tokens.text_muted,
+                            border: Border {
+                                radius: tokens.radius.control.into(),
+                                ..Border::default()
+                            },
+                            shadow: Shadow::default(),
+                        }
+                    }),
+            )
+            // On the name's line: the count is at the right of the line below.
+            .padding(iced::Padding { top: 4.0, ..iced::Padding::ZERO }),
+        );
+    }
+    let mut lit = hover_row(base).hover(layer).still(dragging);
+    if !current {
+        lit = lit.fill(tokens.bg_raised, tokens.radius.item);
+    }
+
+    // The whole row is the handle: press to open, or to drag when the list can reorder. The
+    // open repository's row still starts a drag, but a click on it does nothing.
+    let mut area = mouse_area(lit);
+    if draggable {
+        area = area.on_press(Message::ListPressed {
+            list: ListId::Repositories,
+            item: repository.path.clone(),
+            click: ListClick::OpenRepository,
+        });
+    } else if !current && !app.opening {
+        area = area.on_press(Message::OpenRepository(repository.path.clone()));
+    }
+    // Rows report the pointer entering only while a drag is on: never a message per move.
+    if dragging {
+        area = area.on_enter(Message::ListDragOver(repository.path.clone()));
+    } else if draggable {
+        area = area.interaction(iced::mouse::Interaction::Grab);
+    } else if !current && !app.opening {
+        area = area.interaction(iced::mouse::Interaction::Pointer);
+    }
+
+    match landing {
+        // Over the row, not between rows, so the rows never move under the pointer.
+        Some(side) => stack![
+            area,
+            container(drop_rule(tokens))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_y(if side == Landing::Before { alignment::Vertical::Top } else { alignment::Vertical::Bottom }),
+        ]
+        .into(),
+        None => area.into(),
     }
 }
 
-/// The line drawn where a dropped repository will go.
+/// The grip's place at the left of a row: a fixed slot, so the badges line up.
+fn grip_slot<'a>(ink: Color, size: f32, reading: &Reading) -> Element<'a, Message> {
+    container(glyph(Icon::Gripper, size + 1.0, ink, reading))
+        .width(Length::Fixed(GRIP_WIDTH))
+        .height(Length::Fill)
+        .center_x(Length::Fixed(GRIP_WIDTH))
+        .center_y(Length::Fill)
+        .into()
+}
+
+/// The line drawn where a dropped repository will go: 6 px high, round ended.
 fn drop_rule<'a>(tokens: DesignTokens) -> Element<'a, Message> {
-    container(Space::new(Length::Fill, Length::Fixed(2.0)))
+    container(Space::new(Length::Fill, Length::Fixed(LANDING_HEIGHT)))
         .style(move |_theme: &Theme| container::Style {
             background: Some(Background::Color(tokens.accent_primary)),
+            border: Border { radius: (LANDING_HEIGHT / 2.0).into(), ..Border::default() },
             ..container::Style::default()
         })
         .into()
 }
 
-/// The folded rail: a button that shows the list, then one initial per repository.
+/// The folded rail: a button that shows the list, then one badge per repository.
 fn rail<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let mut tiles = column![icon_button(
         Icon::Repo,
@@ -331,38 +458,48 @@ fn rail<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<
     .padding([8, 0])
     .align_x(Alignment::Center)
     .width(Length::Fill);
-    for path in &app.settings.recent_repositories {
-        let is_current = app.is_current_repository(path);
-        let name = basename(path).to_string();
+    for repository in &app.sidebar.repositories {
         tiles = tiles.push(
-            button(tile(&name, is_current, tokens, reading))
+            button(badge(&repository.badge, repository.current, false, tokens, reading))
                 .padding(0)
-                .on_press_maybe((!is_current && !app.opening).then(|| Message::OpenRepository(path.clone())))
+                .on_press_maybe((!repository.current && !app.opening).then(|| Message::OpenRepository(repository.path.clone())))
                 .style(|_theme, _status| button::Style::default()),
         );
     }
     scrollable(tiles).height(Length::Fill).into()
 }
 
-/// A square with the repository's initial. The open one is filled with the accent.
-fn tile<'a>(name: &str, is_current: bool, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    let initial = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+/// A square with the repository's two letters. The open one is filled with the accent, in dark
+/// letters; the one being carried is all muted.
+fn badge<'a>(letters: &str, current: bool, carried: bool, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let ink = if carried {
+        tokens.text_muted
+    } else if current {
+        Color::BLACK
+    } else {
+        tokens.text_primary
+    };
+    let fill = if carried {
+        Color { a: tokens.text_muted.a * 0.25, ..tokens.text_muted }
+    } else if current {
+        tokens.accent_primary
+    } else {
+        tokens.chip
+    };
     container(
-        text(initial)
+        text(letters.to_string())
             .font(crate::appearance::weighted(reading.font, iced::font::Weight::Bold))
-            .size(reading.size)
-            .style(move |_| text::Style {
-                color: Some(if is_current { Color::BLACK } else { tokens.text_primary }),
-            }),
+            .size(crate::appearance::step_down(reading.size, 2.0, 9.0))
+            .style(move |_| text::Style { color: Some(ink) }),
     )
     .width(Length::Fixed(TILE_SIZE))
     .height(Length::Fixed(TILE_SIZE))
     .center_x(Length::Fixed(TILE_SIZE))
     .center_y(Length::Fixed(TILE_SIZE))
     .style(move |_theme: &Theme| container::Style {
-        background: Some(Background::Color(if is_current { tokens.accent_primary } else { tokens.chip })),
+        background: Some(Background::Color(fill)),
         border: Border {
-            color: if is_current { tokens.accent_primary } else { tokens.chip_border },
+            color: if current && !carried { tokens.accent_primary } else { tokens.chip_border },
             width: 1.0,
             radius: tokens.radius.tile.into(),
         },
@@ -371,23 +508,12 @@ fn tile<'a>(name: &str, is_current: bool, tokens: DesignTokens, reading: Reading
     .into()
 }
 
-/// The folder a repository sits in, for the second line of its row.
-fn parent_folder(path: &str) -> String {
-    let trimmed = path.trim_end_matches(['/', '\\']);
-    match trimmed.rfind(['/', '\\']) {
-        Some(at) => trimmed[..at].to_string(),
-        None => String::new(),
-    }
-}
-
-/// Recent repositories whose path contains every typed term, ignoring case.
-pub(super) fn visible_repositories<'a>(paths: &'a [String], filter: &str) -> Vec<&'a str> {
+/// The rows whose path contains every typed term, ignoring case.
+pub(super) fn visible_repositories<'a>(rows: &'a [RepositoryRow], filter: &str) -> Vec<&'a RepositoryRow> {
     let terms: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
-    paths
-        .iter()
-        .map(String::as_str)
-        .filter(|path| {
-            let lower = path.to_lowercase();
+    rows.iter()
+        .filter(|row| {
+            let lower = row.path.to_lowercase();
             terms.iter().all(|term| lower.contains(term.as_str()))
         })
         .collect()
@@ -397,18 +523,29 @@ pub(super) fn visible_repositories<'a>(paths: &'a [String], filter: &str) -> Vec
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_filter_matches_every_term_anywhere_in_the_path() {
-        let paths = vec![r"D:\Repos\ISL-Backend".to_string(), r"D:\Repos\GitCthulhu".to_string()];
-        assert_eq!(visible_repositories(&paths, ""), vec![r"D:\Repos\ISL-Backend", r"D:\Repos\GitCthulhu"]);
-        assert_eq!(visible_repositories(&paths, "repos isl"), vec![r"D:\Repos\ISL-Backend"]);
-        assert!(visible_repositories(&paths, "nothing").is_empty());
+    fn rows(paths: &[&str]) -> Vec<RepositoryRow> {
+        paths
+            .iter()
+            .map(|path| RepositoryRow {
+                path: path.to_string(),
+                name: String::new(),
+                badge: String::new(),
+                second_line: String::new(),
+                worktrees: 0,
+                current: false,
+            })
+            .collect()
+    }
+
+    fn paths<'a>(found: &[&'a RepositoryRow]) -> Vec<&'a str> {
+        found.iter().map(|row| row.path.as_str()).collect()
     }
 
     #[test]
-    fn the_parent_folder_drops_the_last_name() {
-        assert_eq!(parent_folder(r"D:\Repos\ISL\ISL-Backend\"), r"D:\Repos\ISL");
-        assert_eq!(parent_folder("/home/me/repo"), "/home/me");
-        assert_eq!(parent_folder("repo"), "");
+    fn the_filter_matches_every_term_anywhere_in_the_path() {
+        let rows = rows(&[r"D:\Repos\ISL-Backend", r"D:\Repos\GitCthulhu"]);
+        assert_eq!(paths(&visible_repositories(&rows, "")), vec![r"D:\Repos\ISL-Backend", r"D:\Repos\GitCthulhu"]);
+        assert_eq!(paths(&visible_repositories(&rows, "repos isl")), vec![r"D:\Repos\ISL-Backend"]);
+        assert!(visible_repositories(&rows, "nothing").is_empty());
     }
 }
