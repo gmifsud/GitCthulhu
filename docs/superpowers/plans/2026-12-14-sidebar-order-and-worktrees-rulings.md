@@ -20,11 +20,13 @@ tabs, and the check that skips the build when nothing changed costs 0.013 ms per
 
 ## For grego to decide or try
 
-- **How wide the column should be.** Long names now end in "…" and the tip has the whole text, but in the 236 px
-  column a pinned row still has room for about 20 characters (grip, star and badge take the rest). A column he can
-  drag wider, names that wrap, or no badge in Pinned are the ways out. At text size 18 the "WORKTREES" header and
-  the filter's placeholder are still cut. (This file said iced could not draw an ellipsis: the app already had a
-  helper for it, `text_measure::ellipsize`.)
+- **How wide the column should be: decided.** grego chose a column he can drag (2026-12-14), over names that wrap.
+  Built 2026-12-15: a 5 px strip at the column's right edge, 200 to 480 px and at most two fifths of the window,
+  a double click for the standard 236, remembered between launches. Rows stay one height. Two limits: the Explorer
+  holds its width only between 16% and 36% of what is right of the column, as it did before, so on a very narrow or
+  very wide window it gives way a little; and under 500 px of window the 200 px minimum wins. Rendered off-screen
+  with real pointer events, not yet tried by hand. At text size 18 the "WORKTREES" header and the filter's
+  placeholder are still cut at 236 px.
 - **The feel of the drag.** Nothing follows the pointer: the carried row goes grey and an orange line shows where it
   will land. If it feels dead in the hand, the spec's approach 2 (follow the pointer while dragging) is the next
   step.
