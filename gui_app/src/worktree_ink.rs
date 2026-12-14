@@ -22,6 +22,12 @@ pub(crate) const WORKTREE_COLOURS: [u32; 10] = [
 
 const SLOTS: usize = WORKTREE_COLOURS.len();
 
+/// The fill behind an Explorer worktree row that is in front or inspected. The view reads it from
+/// here, and the contrast test checks every worktree colour against it.
+pub(crate) fn explorer_selected_fill(tokens: &crate::theme::DesignTokens) -> Color {
+    tokens.bg_raised
+}
+
 /// FNV-1a, 64-bit: fixed, so a path hashes the same on every build (unlike `DefaultHasher`,
 /// whose algorithm the standard library may change).
 fn fnv1a(bytes: impl IntoIterator<Item = u8>) -> u64 {
@@ -180,7 +186,13 @@ mod tests {
         let tokens = crate::theme::DesignTokens::deep_focus();
         // An inactive tab and the sidebar are on `bg_sidebar`; the active tab, a hovered tab and a
         // hovered sidebar row are on `bg_raised`.
-        for (fill_name, fill) in [("bg_sidebar", tokens.bg_sidebar), ("bg_raised", tokens.bg_raised)] {
+        // The Explorer's front or inspected worktree row has its own fill, read from the token the
+        // view uses.
+        for (fill_name, fill) in [
+            ("bg_sidebar", tokens.bg_sidebar),
+            ("bg_raised", tokens.bg_raised),
+            ("the Explorer's selected row", explorer_selected_fill(&tokens)),
+        ] {
             for hex in WORKTREE_COLOURS {
                 let ratio = contrast(hex_color(hex), fill);
                 assert!(ratio >= 4.5, "#{hex:06X} on {fill_name} is {ratio:.2}:1, under 4.5:1");

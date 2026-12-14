@@ -486,8 +486,14 @@ fn worktree_row<'a>(
     line = line.push(glyph(Icon::Worktree, crate::appearance::step_down(reading.size, 2.0, 9.0), colour, &reading));
     line = line.push(container(content).width(Length::Fill).clip(true));
     let base = container(line).padding([2.0, ROW_PAD_X]).width(Length::Fill).style(move |_theme| container::Style {
-        background: selected.then_some(Background::Color(tokens.border)),
-        border: Border { radius: tokens.radius.row.into(), ..Border::default() },
+        background: selected.then_some(Background::Color(crate::worktree_ink::explorer_selected_fill(&tokens))),
+        // The row whose tab is in front has the accent outline, as the sidebar's front row has; a
+        // row only inspected has the fill alone.
+        border: Border {
+            color: if active { tokens.accent_primary } else { Color::TRANSPARENT },
+            width: if active { 1.0 } else { 0.0 },
+            radius: tokens.radius.row.into(),
+        },
         ..container::Style::default()
     });
     let mut lit = hover_row(base).still(dragging);
