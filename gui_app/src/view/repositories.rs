@@ -290,8 +290,9 @@ fn repository_row<'a>(
         .align_y(Alignment::Center);
         second = second.push(tipped(app, count.into(), format!("{} worktrees", repository.worktrees), tokens, reading));
     }
-    let labels = column![
-        one_line(
+    // The path tip covers the badge and the name line only: the count has a tip of its own, and
+    // a tip is never nested inside another.
+    let name_line = one_line(
             text(repository.name.as_str())
                 .font(if current {
                     crate::appearance::weighted(reading.font, iced::font::Weight::Semibold)
@@ -303,10 +304,8 @@ fn repository_row<'a>(
                 .style(move |_| text::Style { color: Some(name_ink) }),
             reading.size,
             Length::Fill,
-        ),
-        second,
-    ]
-    .width(Length::Fill);
+        );
+    let labels = column![tipped(app, name_line, repository.path.clone(), tokens, reading), second].width(Length::Fill);
 
     // What the grip says when it cannot be used: the sort's reason wins over the filter's.
     let grip_tip = if draggable {
@@ -323,18 +322,14 @@ fn repository_row<'a>(
     };
     let grip = tipped(app, grip_slot(grip_ink, small, &reading), grip_tip.to_string(), tokens, reading);
 
-    let rest = tipped(
-        app,
-        row![badge(&repository.badge, current, carried, tokens, reading), labels]
-            .spacing(8)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_y(Alignment::Center)
-            .into(),
-        repository.path.clone(),
-        tokens,
-        reading,
-    );
+    let rest = row![
+        tipped(app, badge(&repository.badge, current, carried, tokens, reading), repository.path.clone(), tokens, reading),
+        labels
+    ]
+    .spacing(8)
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .align_y(Alignment::Center);
     let base = container(row![grip, rest].spacing(6).height(Length::Fill).align_y(Alignment::Center))
         .width(Length::Fill)
         .height(Length::Fixed(ROW_HEIGHT))
@@ -511,6 +506,9 @@ fn badge<'a>(letters: &str, current: bool, carried: bool, tokens: DesignTokens, 
 /// The rows whose path contains every typed term, ignoring case.
 pub(super) fn visible_repositories<'a>(rows: &'a [RepositoryRow], filter: &str) -> Vec<&'a RepositoryRow> {
     let terms: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
+    if terms.is_empty() {
+        return rows.iter().collect();
+    }
     rows.iter()
         .filter(|row| {
             let lower = row.path.to_lowercase();
