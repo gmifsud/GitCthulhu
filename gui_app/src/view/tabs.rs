@@ -174,7 +174,7 @@ fn tab<'a>(
             },
             ..container::Style::default()
         });
-    let mut lit = hover_row(body).still(dragging);
+    let mut lit = hover_row(body).still(app.pointer_is_carrying());
     if !active {
         lit = lit.fill(tokens.bg_raised, tokens.radius.tab);
     }
@@ -267,9 +267,9 @@ fn upright_rule<'a>(tokens: DesignTokens) -> Element<'a, Message> {
 }
 
 /// Whether a tab shows its hover tip: not while a menu is open (the tip covered it, audit W3)
-/// and not while a row is carried.
+/// and not while the pointer is carrying a row or the sidebar's edge.
 pub(super) fn shows_tip(app: &GitApp) -> bool {
-    app.context_menu.is_none() && app.list_drag.is_none()
+    app.context_menu.is_none() && !app.pointer_is_carrying()
 }
 
 /// What the window is working on, in words: "Opening worktree feature-x…".
@@ -443,6 +443,10 @@ mod tests {
             click: ListClick::SelectTab,
         });
         assert!(!shows_tip(&app), "a tip must not follow a carried tab");
+        let _ = app.update(Message::PointerReleased);
+        assert!(shows_tip(&app));
+        let _ = app.update(Message::SidebarEdgePressed);
+        assert!(!shows_tip(&app), "nor the sidebar's edge");
         let _ = app.update(Message::PointerReleased);
         assert!(shows_tip(&app));
     }

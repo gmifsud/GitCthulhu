@@ -1056,6 +1056,143 @@ mod tests {
         assert_eq!(names(&app), vec!["charlie", "Alpha", "bravo"]);
     }
 
+    /// An app whose sidebar edge is held, and where the pointer took hold of it.
+    fn holding_the_edge(width: f32) -> (GitApp, f32) {
+        let mut app = catalogued_app();
+        let _ = app.update(Message::WindowResized(iced::Size::new(width, 900.0)));
+        let _ = app.update(Message::SidebarEdgePressed);
+        let from = app.sidebar_drag.expect("held").from_x;
+        (app, from)
+    }
+
+    #[test]
+    fn the_sidebar_drags_wider_and_the_graph_gives_the_room() {
+        let (mut app, from) = holding_the_edge(1_400.0);
+        let saved = counting_saves(&mut app);
+        let (explorer, grid) = (app.explorer_width(), app.grid_width());
+
+        let _ = app.update(Message::SidebarEdgeMoved { x: from + 60.0 });
+        let _ = app.update(Message::SidebarEdgeMoved { x: from + 100.0 });
+        assert_eq!(app.shown_sidebar_width(), 336.0);
+        assert_eq!(app.grid_width(), grid - 100.0);
+        assert!((app.explorer_width() - explorer).abs() < 1.0, "the Explorer keeps its width");
+        assert_eq!(saves(&saved, 0), 0, "nothing is saved while it moves");
+
+        let _ = app.update(Message::PointerReleased);
+        assert!(app.sidebar_drag.is_none());
+        assert_eq!(app.settings.window_layout.sidebar_px, Some(336));
+        assert_eq!(saves(&saved, 1), 1);
+
+        let again = app_opened_with(FIRST, app.settings.clone());
+        assert_eq!(again.shown_sidebar_width(), 336.0, "it is as it was left");
+    }
+
+    #[test]
+    fn the_sidebars_width_stays_in_bounds_and_a_narrow_window_only_borrows_from_it() {
+        let (mut app, from) = holding_the_edge(1_400.0);
+        let _ = app.update(Message::SidebarEdgeMoved { x: from - 5_000.0 });
+        assert_eq!(app.shown_sidebar_width(), 200.0);
+        let _ = app.update(Message::SidebarEdgeMoved { x: from + 5_000.0 });
+        assert_eq!(app.shown_sidebar_width(), 480.0);
+        let _ = app.update(Message::PointerReleased);
+
+        let _ = app.update(Message::WindowResized(iced::Size::new(1_000.0, 900.0)));
+        assert_eq!(app.shown_sidebar_width(), 400.0, "two fifths of the window at most");
+        let _ = app.update(Message::WindowResized(iced::Size::new(300.0, 900.0)));
+        assert_eq!(app.shown_sidebar_width(), 200.0, "but never below the least");
+        let _ = app.update(Message::WindowResized(iced::Size::new(1_400.0, 900.0)));
+        assert_eq!(app.shown_sidebar_width(), 480.0, "the choice was kept");
+    }
+
+    #[test]
+    fn dragging_a_borrowed_width_starts_from_where_the_edge_is() {
+        let (mut app, from) = holding_the_edge(1_400.0);
+        let _ = app.update(Message::SidebarEdgeMoved { x: from + 5_000.0 });
+        let _ = app.update(Message::PointerReleased);
+        let _ = app.update(Message::WindowResized(iced::Size::new(1_000.0, 900.0)));
+
+        let _ = app.update(Message::SidebarEdgePressed);
+        let from = app.sidebar_drag.expect("held").from_x;
+        let _ = app.update(Message::SidebarEdgeMoved { x: from - 50.0 });
+        assert_eq!(app.shown_sidebar_width(), 350.0, "50 less than the 400 it was drawn at");
+    }
+
+    #[test]
+    fn pulling_a_borrowed_width_outward_keeps_the_choice() {
+        let (mut app, from) = holding_the_edge(1_400.0);
+        let _ = app.update(Message::SidebarEdgeMoved { x: from + 5_000.0 });
+        let _ = app.update(Message::PointerReleased);
+        // Two fifths of this one is not a whole number.
+        let _ = app.update(Message::WindowResized(iced::Size::new(1_001.0, 900.0)));
+
+        let _ = app.update(Message::SidebarEdgePressed);
+        let from = app.sidebar_drag.expect("held").from_x;
+        let _ = app.update(Message::SidebarEdgeMoved { x: from + 10.0 });
+        let _ = app.update(Message::PointerReleased);
+        assert_eq!(app.shown_sidebar_width(), 400.0, "there is no more room to give");
+        let _ = app.update(Message::WindowResized(iced::Size::new(1_400.0, 900.0)));
+        assert_eq!(app.shown_sidebar_width(), 480.0, "nothing moved, so nothing was chosen");
+    }
+
+    #[test]
+    fn the_explorers_own_bounds_come_before_its_width() {
+        let (mut app, from) = holding_the_edge(1_200.0);
+        let _ = app.update(Message::SidebarEdgeMoved { x: from + 5_000.0 });
+        assert!((app.explorer_width() - app.grid_width() * 0.36).abs() < 1.0, "it gives way before the graph is squeezed out");
+        let _ = app.update(Message::SidebarEdgeMoved { x: from });
+        assert!((app.explorer_width() - 280.0).abs() < 1.0, "and has its width back with the room");
+    }
+
+    #[test]
+    fn a_repository_opening_while_the_edge_is_held_keeps_the_drag() {
+        let (mut app, from) = holding_the_edge(1_400.0);
+        let _ = app.update(Message::SidebarEdgeMoved { x: from + 60.0 });
+        let _ = app.update(Message::RepositoryOpened(ELSEWHERE.to_string(), Ok(opened(Arc::new(populated_repo())))));
+        assert_eq!(app.shown_sidebar_width(), 296.0);
+        let _ = app.update(Message::SidebarEdgeMoved { x: from + 100.0 });
+        let _ = app.update(Message::PointerReleased);
+        assert_eq!(app.settings.window_layout.sidebar_px, Some(336));
+    }
+
+    #[test]
+    fn a_click_on_the_sidebars_edge_moves_nothing_and_a_double_click_resets_it() {
+        let (mut app, from) = holding_the_edge(1_400.0);
+        let _ = app.update(Message::SidebarEdgeMoved { x: from + 3.0 });
+        assert_eq!(app.shown_sidebar_width(), 236.0, "a jitter is not a drag");
+        let _ = app.update(Message::SidebarEdgeMoved { x: from + 80.0 });
+        let _ = app.update(Message::PointerReleased);
+        assert_eq!(app.settings.window_layout.sidebar_px, Some(316));
+
+        // The drag was not the first click of a double one.
+        let _ = app.update(Message::SidebarEdgePressed);
+        let _ = app.update(Message::PointerReleased);
+        assert_eq!(app.shown_sidebar_width(), 316.0);
+        let _ = app.update(Message::SidebarEdgePressed);
+        let _ = app.update(Message::PointerReleased);
+        assert_eq!(app.shown_sidebar_width(), 236.0);
+        assert!((app.explorer_width() - 280.0).abs() < 1.0, "the Explorer keeps its width here too");
+        assert_eq!(app.settings.window_layout.sidebar_px, None, "the standard width is not written down");
+    }
+
+    #[test]
+    fn losing_the_window_lets_go_of_the_sidebars_edge() {
+        let (mut app, from) = holding_the_edge(1_400.0);
+        let _ = app.update(Message::SidebarEdgeMoved { x: from + 100.0 });
+        let _ = app.update(Message::ListDragCancelled);
+        let _ = app.update(Message::SidebarEdgeMoved { x: from + 200.0 });
+        assert_eq!(app.shown_sidebar_width(), 336.0, "it stays where it was let go");
+        assert_eq!(app.settings.window_layout.sidebar_px, Some(336));
+    }
+
+    #[test]
+    fn the_rail_is_not_resized_by_the_columns_width() {
+        let (mut app, from) = holding_the_edge(1_400.0);
+        let _ = app.update(Message::SidebarEdgeMoved { x: from + 100.0 });
+        let _ = app.update(Message::PointerReleased);
+        let _ = app.update(Message::ToggleRepositoriesPinned);
+        assert_eq!(app.grid_width(), 1_400.0 - 40.0, "a rail and no edge to drag");
+    }
+
     #[test]
     fn the_layout_holds_still_until_the_pointer_leaves_the_worktrees_header() {
         let mut app = catalogued_app();

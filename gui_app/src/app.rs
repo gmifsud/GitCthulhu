@@ -223,6 +223,12 @@ pub(crate) struct GitApp {
     closing: bool,
     /// Explorer width the user chose, kept when the window is resized.
     files_px: f32,
+    /// The width chosen for the pinned column of repositories and worktrees, in px. It is drawn
+    /// at [`Self::shown_sidebar_width`].
+    sidebar_px: f32,
+    /// That column's edge while it is held, and when it was last pressed, for a double click.
+    pub(crate) sidebar_drag: Option<SidebarEdge>,
+    last_sidebar_press: Option<std::time::Instant>,
     pub(crate) agent_models: Vec<String>,
     pub(crate) agent_models_error: Option<String>,
     /// Kilo is writing a commit message.
@@ -617,6 +623,13 @@ pub(crate) enum Message {
     /// The window lost focus while a list row was held: the release will never be heard, so the
     /// drag ends here without dropping or clicking anything.
     ListDragCancelled,
+    /// The sidebar's edge was pressed: to drag it, or the second press of a double click, which
+    /// gives it its standard width.
+    SidebarEdgePressed,
+    /// The pointer moved while the sidebar's edge is held.
+    SidebarEdgeMoved {
+        x: f32,
+    },
     /// Pin or unpin the Repositories column.
     ToggleRepositoriesPinned,
     /// Show or hide the Repositories list over the window while the column is unpinned.
@@ -1005,6 +1018,15 @@ pub(crate) enum Message {
     PaletteSubmit,
     /// Click on a palette row: its position among the ranked results.
     PaletteActivate(usize),
+}
+
+/// The sidebar's edge while it is held: where the pointer took it, how wide the column was then,
+/// and whether the pointer has gone far enough for this to be a drag.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SidebarEdge {
+    pub(crate) from_x: f32,
+    from_width: f32,
+    moved: bool,
 }
 
 /// A repository left for another one, with its tabs exactly as they were. Each tab keeps
@@ -1403,6 +1425,10 @@ impl GitApp {
         let layout = LayoutPreset::from_key(&saved.preset);
         let ratios = layout::restored_ratios(saved);
         let files_px = saved.explorer_px.map_or(layout::FILES_PX, f32::from);
+        let sidebar_px = saved
+            .sidebar_px
+            .map_or(layout::SIDEBAR_PX, f32::from)
+            .clamp(layout::MIN_SIDEBAR_PX, layout::MAX_SIDEBAR_PX);
         let terminal_height =
             saved.terminal_px.map_or(TERMINAL_HEIGHT, f32::from).clamp(TERMINAL_MIN_HEIGHT, TERMINAL_MAX_HEIGHT);
         let files_rail_open = saved.explorer_open;
@@ -1467,6 +1493,9 @@ impl GitApp {
             window_height: 0.0,
             closing: false,
             files_px,
+            sidebar_px,
+            sidebar_drag: None,
+            last_sidebar_press: None,
             agent_models: Vec::new(),
             agent_models_error: None,
             agent_busy: false,
@@ -1645,13 +1674,36 @@ impl GitApp {
         iced::Size::new(self.window_width, self.window_height)
     }
 
-    /// Width of the pane grid: the window less the Repositories column beside it.
+    /// The width the pinned column of repositories and worktrees is drawn at: the one chosen,
+    /// unless the window is too narrow for it. The choice is kept, so a wider window gives it back.
+    pub(crate) fn shown_sidebar_width(&self) -> f32 {
+        self.sidebar_px.min(layout::most_sidebar_px(self.window_width))
+    }
+
+    /// Whether the pointer is carrying a list row or the sidebar's edge: what it passes over then
+    /// neither lights nor shows its tip.
+    pub(crate) fn pointer_is_carrying(&self) -> bool {
+        self.list_drag.is_some() || self.sidebar_drag.is_some()
+    }
+
+    /// Width of the pane grid: the window less the column beside it and that column's edge.
     /// 0 until the first resize event.
-    fn grid_width(&self) -> f32 {
+    pub(crate) fn grid_width(&self) -> f32 {
         if self.window_width <= 0.0 {
             return 0.0;
         }
-        (self.window_width - crate::view::repositories_width(self.settings.repositories_pinned)).max(0.0)
+        let beside = if self.settings.repositories_pinned {
+            self.shown_sidebar_width() + layout::SIDEBAR_EDGE
+        } else {
+            crate::view::RAIL_WIDTH
+        };
+        (self.window_width - beside).max(0.0)
+    }
+
+    /// The Explorer's width as drawn, in px.
+    #[cfg(test)]
+    pub(crate) fn explorer_width(&self) -> f32 {
+        self.ratios[self.layout.index()].files * self.grid_width()
     }
 
     /// Hold the Explorer at the width the user chose while the window changes size.
@@ -1710,6 +1762,7 @@ impl GitApp {
             // Focus hides the Explorer for now, not for good.
             explorer_open: self.focus_restore.map_or(self.files_rail_open, |restore| restore.files_rail_open),
             explorer_px: px(self.files_px, layout::FILES_PX),
+            sidebar_px: px(self.sidebar_px, layout::SIDEBAR_PX),
             terminal_px: px(self.terminal_height, TERMINAL_HEIGHT),
             splits: layout::saved_splits(&self.ratios),
             diff_window: self.diff_window_saved_as(),
@@ -3597,6 +3650,8 @@ impl GitApp {
                 let bottom_tab = self.bottom_tab;
                 // The window is the same one: without its size the Explorer's width cannot hold.
                 let window = self.window_size();
+                // So may be the sidebar's edge, held while the repository opened.
+                let (sidebar_px, sidebar_drag) = (self.sidebar_px, self.sidebar_drag);
                 // Settings is open beside the work: it stays, with what was typed in it.
                 let settings_panel = std::mem::take(&mut self.settings_panel);
                 let settings_unsaved = self.settings_unsaved;
@@ -3617,6 +3672,8 @@ impl GitApp {
                 );
                 self.window_width = window.width;
                 self.window_height = window.height;
+                self.sidebar_px = sidebar_px;
+                self.sidebar_drag = sidebar_drag;
                 self.front_after_open = front_after_open;
                 self.settings_panel = settings_panel;
                 self.settings_unsaved = settings_unsaved;
@@ -4041,9 +4098,11 @@ impl GitApp {
             }
             Message::PointerReleased => {
                 self.terminal_drag = None;
+                self.sidebar_drag = None;
                 self.diff_autoscroll = None;
                 self.settings_panel.drag = None;
-                // So is a pane's or the terminal's size, if this release ended a drag of one.
+                // So is a pane's, the sidebar's or the terminal's size, if this release ended a
+                // drag of one.
                 let laid_out = self.remember_layout();
                 // A column's new width is saved once, when the drag ends.
                 let sized = match self.column_drag.take() {
@@ -4058,6 +4117,45 @@ impl GitApp {
             }
             Message::ListDragCancelled => {
                 self.list_drag = None;
+                // The sidebar's edge stays where it was let go, as on a release.
+                match self.sidebar_drag.take() {
+                    Some(_) => self.remember_layout(),
+                    None => Task::none(),
+                }
+            }
+            Message::SidebarEdgePressed => {
+                let now = std::time::Instant::now();
+                if self.last_sidebar_press.take().is_some_and(|last| now.duration_since(last) <= DOUBLE_CLICK) {
+                    self.sidebar_px = layout::SIDEBAR_PX;
+                    self.keep_files_width();
+                    return self.remember_layout();
+                }
+                self.last_sidebar_press = Some(now);
+                self.sidebar_drag = Some(SidebarEdge {
+                    from_x: crate::pointer::position().0,
+                    from_width: self.shown_sidebar_width(),
+                    moved: false,
+                });
+                Task::none()
+            }
+            Message::SidebarEdgeMoved { x } => {
+                // Sent only while the edge is held (see `subscription`).
+                if let Some(edge) = &mut self.sidebar_drag {
+                    let by = x - edge.from_x;
+                    // A click that jitters is not a drag, and a drag is not half a double click.
+                    edge.moved |= by.abs() >= COLUMN_DRAG_THRESHOLD;
+                    if edge.moved {
+                        let most = layout::most_sidebar_px(self.window_width);
+                        let wanted = (edge.from_width + by).clamp(layout::MIN_SIDEBAR_PX, most).round();
+                        // Pulled outward in a window too narrow for the chosen width: nothing can
+                        // move, so the choice stands.
+                        if wanted < most || self.sidebar_px < most {
+                            self.sidebar_px = wanted;
+                        }
+                        self.last_sidebar_press = None;
+                        self.keep_files_width();
+                    }
+                }
                 Task::none()
             }
             Message::HistoryColumnPressed { column, drawn } => {
@@ -8422,11 +8520,20 @@ impl GitApp {
         if self.context_menu.is_some() {
             subscriptions.push(iced::event::listen_with(|event, status, _id| close_on_unclaimed_right_press(event, status)));
         }
-        // A row held when the window loses focus (Alt+Tab, a system prompt): the release is never
-        // heard, so the drag ends there. Listened for only while a row is held.
-        if self.list_drag.is_some() {
+        // A row or the sidebar's edge held when the window loses focus (Alt+Tab, a system prompt):
+        // the release is never heard, so the drag ends there. Listened for only while one is held.
+        if self.list_drag.is_some() || self.sidebar_drag.is_some() {
             subscriptions.push(iced::event::listen_with(|event, _status, _id| match event {
                 iced::Event::Window(iced::window::Event::Unfocused) => Some(Message::ListDragCancelled),
+                _ => None,
+            }));
+        }
+        // The sidebar's edge follows the pointer only while it is held.
+        if self.sidebar_drag.is_some() {
+            subscriptions.push(iced::event::listen_with(|event, _status, _id| match event {
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                    Some(Message::SidebarEdgeMoved { x: position.x })
+                }
                 _ => None,
             }));
         }

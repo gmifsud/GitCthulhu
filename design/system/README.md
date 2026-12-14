@@ -37,7 +37,7 @@ One theme, `Deep Focus`. Four grounds step up from the window: `bg-app` (panes),
 - Gaps are small and named by where they sit: `pane-gap` 4, `control-gap` 6, `cluster-gap` 8, `column-gap` 10, `bar-inset` 12, `tree-indent` 14, `dialog-inset` 20. Use the one for the place, not the nearest number.
 - Buttons are tight: `2px 6px` for a command, `2px 8px` for the accent button, `3px 5px` for an icon button, `3px 10px` for the branch chip, `5px 8px` for a tab.
 - Rows have fixed heights so lists scroll in whole rows: `graph-row` 24, `diff-row` 20, `palette-row` 22, `repository-row` 40. The header is `title-row` 36 over `branch-row` 34 with a hairline under them; the status bar is 24, or 72 with an error open.
-- Tool-window widths are pixels, not ratios: `explorer-width` 280, `repositories-column` 236, folded to a 40 px rail. Narrowing the window narrows the log, never the tree. See Layout for the presets and the drag bounds.
+- Tool-window widths are pixels, not ratios: `explorer-width` 280, `repositories-column` 236 and dragged from 200 to 480, folded to a 40 px rail. Narrowing the window narrows the log, never the tree. See Layout for the presets and the drag bounds.
 - Dialogs are one `dialog-width` card (460) centred on the scrim, rows `bar-inset` apart, `dialog-inset` padding, buttons `cluster-gap` apart with the accent one first.
 
 ## Borders, radii, states

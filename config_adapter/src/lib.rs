@@ -503,6 +503,7 @@ mod tests {
                 preset: "stacked".into(),
                 explorer_open: false,
                 explorer_px: Some(310),
+                sidebar_px: Some(320),
                 terminal_px: Some(400),
                 splits: vec![
                     core_domain::PaneSplits { preset: "log".into(), graph: Some(700), ..Default::default() },

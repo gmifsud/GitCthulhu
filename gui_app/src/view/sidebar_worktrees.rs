@@ -17,7 +17,7 @@ use super::explorer::{wt_tag, wt_tag_width};
 use super::hover_row::{hover_row, LANDING_HEIGHT};
 use super::repositories::{
     badge, cut_line, drag_pointer, fold_toggle, grip_slot, over_text, tipped, Line, DIMMED, GRIP_WIDTH, INSET, ROW_GAP, ROW_HEIGHT,
-    ROW_INNER, TILE_SIZE,
+    row_inner, TILE_SIZE,
 };
 
 /// The slot of the star, so names line up whether or not a row is pinned.
@@ -45,6 +45,7 @@ pub(super) fn worktrees_section<'a>(app: &'a GitApp, tokens: DesignTokens, readi
             (model.shown.len() + model.hidden.len()).to_string(),
             folds.worktrees_folded,
             SidebarFold::Worktrees,
+            app.shown_sidebar_width(),
             tokens,
             reading,
         );
@@ -181,7 +182,7 @@ fn group<'a>(
     if rows.is_empty() {
         return content;
     }
-    let header = container(fold_toggle(title, rows.len().to_string(), folded, fold, tokens, reading))
+    let header = container(fold_toggle(title, rows.len().to_string(), folded, fold, app.shown_sidebar_width(), tokens, reading))
         .width(Length::Fill)
         .style(move |_theme| section_header_band_style(tokens));
     let mut content = content.push(header);
@@ -262,7 +263,7 @@ fn worktree_row<'a>(
 
     // What the grip, the star, the badge and the gaps leave for the two lines of text.
     let badge_room = if which == Group::Pinned { TILE_SIZE + 8.0 } else { 0.0 };
-    let room = ROW_INNER - GRIP_WIDTH - 6.0 - STAR_WIDTH - 6.0 - badge_room;
+    let room = row_inner(app) - GRIP_WIDTH - 6.0 - STAR_WIDTH - 6.0 - badge_room;
     // The name line: a dot when the worktree has a tab, the name, "Default".
     let mut name_line = row![].spacing(4).align_y(Alignment::Center);
     let mut name_room = room;
@@ -360,7 +361,7 @@ fn worktree_row<'a>(
         let eye = tipped(app, eye, if hidden { "Show" } else { "Hide" }.to_string(), tokens, reading);
         layer = layer.push(over_text(Line::Second, eye, tokens, reading));
     }
-    let mut lit = hover_row(base).hover(layer).still(dragging).landing(landing, tokens.accent_primary, ROW_GAP, LANDING_HEIGHT);
+    let mut lit = hover_row(base).hover(layer).still(app.pointer_is_carrying()).landing(landing, tokens.accent_primary, ROW_GAP, LANDING_HEIGHT);
     if !front {
         lit = lit.fill(tokens.bg_raised, tokens.radius.item);
     }

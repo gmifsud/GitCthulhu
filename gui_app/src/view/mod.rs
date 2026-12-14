@@ -38,6 +38,7 @@ mod worktrees;
 
 /// The limits on a dragged history column, which the app enforces as the edge moves.
 pub(crate) use history::{MAX_DRAGGED_COLUMN, MIN_GRAPH_COL_WIDTH};
+pub(crate) use repositories::RAIL_WIDTH;
 /// A patch's kind and line counts, which the commit suggestion lists for the last commit's files.
 pub(crate) use patch::{patch_kind, patch_stats};
 /// Where to scroll the palette's list so that a row shows.
@@ -65,15 +66,6 @@ use top_bar::top_bar;
 use welcome::welcome;
 use workspace::workspace;
 use worktrees::worktree_prompt;
-
-/// Width the Repositories column takes from the window, pinned or folded to its rail.
-pub(crate) fn repositories_width(pinned: bool) -> f32 {
-    if pinned {
-        repositories::COLUMN_WIDTH
-    } else {
-        repositories::RAIL_WIDTH
-    }
-}
 
 /// The checked-out branch's name, or "Detached HEAD".
 pub(crate) fn current_branch(branches: &[core_domain::Branch]) -> String {
@@ -114,6 +106,7 @@ impl GitApp {
             hairline(tokens),
             row![
                 repositories::repositories_column(self, tokens, reading),
+                repositories::edge(self, tokens),
                 column![
                     tab_strip(self, tokens, reading),
                     operation::operation_banner(self, tokens, reading),

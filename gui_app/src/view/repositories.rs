@@ -22,16 +22,12 @@ use super::history::hover_tip_at;
 use super::sidebar_worktrees;
 use super::hover_row::{hover_row, LANDING_HEIGHT};
 
-/// Width of the pinned column and of the flyout.
-pub(super) const COLUMN_WIDTH: f32 = 236.0;
 /// Width of the folded rail.
-pub(super) const RAIL_WIDTH: f32 = 40.0;
+pub(crate) const RAIL_WIDTH: f32 = 40.0;
 pub(super) const TILE_SIZE: f32 = 24.0;
 pub(super) const ROW_HEIGHT: f32 = 40.0;
 /// The one left (and right) inset of the header, the filter and the rows.
 pub(super) const INSET: f32 = 8.0;
-/// The width inside a row's own padding.
-pub(super) const ROW_INNER: f32 = COLUMN_WIDTH - INSET * 2.0 - 12.0;
 /// The slot the grip sits in, so the badges line up.
 pub(super) const GRIP_WIDTH: f32 = 12.0;
 /// How much of its strength the grip keeps while the list cannot reorder.
@@ -49,9 +45,33 @@ const FOLDED_WORKTREES: f32 = 40.0;
 /// What an open Worktrees section is never squeezed below: its header, a group's and one row.
 const OPEN_WORKTREES: f32 = FOLDED_WORKTREES + 26.0 + ROW_HEIGHT + ROW_GAP;
 
+/// The width inside a row's own padding, in a column as wide as it is drawn now.
+pub(super) fn row_inner(app: &GitApp) -> f32 {
+    app.shown_sidebar_width() - INSET * 2.0 - 12.0
+}
+
+/// The strip at the right of the pinned column: drag it to size the column, double-click it for
+/// the standard width. It lights under the pointer, and is the accent while it is held.
+pub(super) fn edge<'a>(app: &'a GitApp, tokens: DesignTokens) -> Element<'a, Message> {
+    if !app.settings.repositories_pinned {
+        return Space::new(Length::Fixed(0.0), Length::Fill).into();
+    }
+    let held = app.sidebar_drag.is_some();
+    let strip = container(Space::new(Length::Fixed(crate::layout::SIDEBAR_EDGE), Length::Fill)).style(
+        move |_theme: &Theme| container::Style {
+            background: held.then_some(Background::Color(tokens.accent_primary)),
+            ..container::Style::default()
+        },
+    );
+    mouse_area(hover_row(strip).fill(tokens.chip_border, 0.0).still(held))
+        .on_press(Message::SidebarEdgePressed)
+        .interaction(iced::mouse::Interaction::ResizingHorizontally)
+        .into()
+}
+
 pub(super) fn repositories_column<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let body = if app.settings.repositories_pinned {
-        container(panel(app, tokens, reading)).width(Length::Fixed(COLUMN_WIDTH))
+        container(panel(app, tokens, reading)).width(Length::Fixed(app.shown_sidebar_width()))
     } else {
         container(rail(app, tokens, reading)).width(Length::Fixed(RAIL_WIDTH))
     };
@@ -81,7 +101,7 @@ pub(super) fn repositories_flyout<'a>(
         return None;
     }
     let card = container(panel(app, tokens, reading))
-        .width(Length::Fixed(COLUMN_WIDTH))
+        .width(Length::Fixed(app.shown_sidebar_width()))
         .height(Length::Fill)
         .style(move |_theme: &Theme| container::Style {
             background: Some(Background::Color(tokens.bg_sidebar)),
@@ -181,12 +201,14 @@ pub(super) fn drag_pointer(drag: Option<&ListDrag>) -> iced::mouse::Interaction 
     }
 }
 
-/// A section's or a group's header: the chevron, `title` and `count` in muted. A press folds it.
+/// A section's or a group's header in a column `column` wide: the chevron, `title` and `count` in
+/// muted. A press folds it.
 pub(super) fn fold_toggle<'a>(
     title: String,
     count: String,
     folded: bool,
     fold: SidebarFold,
+    column: f32,
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
@@ -201,7 +223,7 @@ pub(super) fn fold_toggle<'a>(
                     .wrapping(iced::widget::text::Wrapping::None)
                     .style(move |_| text::Style { color: Some(tokens.text_muted) }),
             )
-            .max_width(COLUMN_WIDTH - 90.0)
+            .max_width(column - 90.0)
             .clip(true),
             text(count).font(reading.font).size(small).style(move |_| text::Style { color: Some(tokens.text_muted) }),
         ]
@@ -225,6 +247,7 @@ fn repositories_section<'a>(app: &'a GitApp, share: Share, tokens: DesignTokens,
         app.settings.recent_repositories.len().to_string(),
         folded,
         SidebarFold::Repositories,
+        app.shown_sidebar_width(),
         tokens,
         reading,
     );
@@ -349,7 +372,7 @@ fn repositories_section<'a>(app: &'a GitApp, share: Share, tokens: DesignTokens,
     .into()
 }
 
-/// `content` with `tip` under it on hover, unless a drag or a menu is on.
+/// `content` with `tip` under it on hover, unless the pointer is carrying something or a menu is on.
 pub(super) fn tipped<'a>(
     app: &GitApp,
     content: Element<'a, Message>,
@@ -357,7 +380,7 @@ pub(super) fn tipped<'a>(
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
-    if app.list_drag.is_some() || app.context_menu.is_some() {
+    if app.pointer_is_carrying() || app.context_menu.is_some() {
         content
     } else {
         hover_tip_at(content, tip, iced::widget::tooltip::Position::Bottom, tokens, reading)
@@ -389,7 +412,7 @@ fn repository_row<'a>(
 
     let path = repository.tip.clone();
     // What the grip, the badge and the gaps leave for the two lines of text.
-    let room = ROW_INNER - GRIP_WIDTH - 6.0 - TILE_SIZE - 8.0;
+    let room = row_inner(app) - GRIP_WIDTH - 6.0 - TILE_SIZE - 8.0;
     let count_room = if repository.worktrees > 1 {
         4.0 + small + 2.0 + crate::text_measure::width(&repository.worktrees.to_string(), reading.font, small)
     } else {
@@ -484,7 +507,7 @@ fn repository_row<'a>(
             reading,
         ));
     }
-    let mut lit = hover_row(base).hover(layer).still(dragging).landing(landing, tokens.accent_primary, ROW_GAP, LANDING_HEIGHT);
+    let mut lit = hover_row(base).hover(layer).still(app.pointer_is_carrying()).landing(landing, tokens.accent_primary, ROW_GAP, LANDING_HEIGHT);
     if !current {
         lit = lit.fill(tokens.bg_raised, tokens.radius.item);
     }

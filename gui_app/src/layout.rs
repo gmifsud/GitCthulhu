@@ -23,6 +23,22 @@ pub(crate) const COLUMNS_MIDDLE_RATIO: f32 = 0.50;
 /// so narrowing the window narrows the log, not the tree.
 pub(crate) const FILES_PX: f32 = 280.0;
 
+/// Standard, least and greatest width of the pinned column of repositories and worktrees.
+pub(crate) const SIDEBAR_PX: f32 = 236.0;
+pub(crate) const MIN_SIDEBAR_PX: f32 = 200.0;
+pub(crate) const MAX_SIDEBAR_PX: f32 = 480.0;
+/// The strip beside that column, held to size it.
+pub(crate) const SIDEBAR_EDGE: f32 = 5.0;
+
+/// The widest the column may be drawn in a window this wide, in whole px: two fifths of it, so there is room
+/// for the work. Zero is a window that has not said how wide it is.
+pub(crate) fn most_sidebar_px(window: f32) -> f32 {
+    if window <= 0.0 {
+        return MAX_SIDEBAR_PX;
+    }
+    (window * 0.4).floor().clamp(MIN_SIDEBAR_PX, MAX_SIDEBAR_PX)
+}
+
 /// The Files split ratio that keeps the Explorer `px` wide in a window `width` wide, within
 /// the same bounds a drag is held to.
 pub(crate) fn files_ratio_for(px: f32, width: f32) -> f32 {

@@ -496,6 +496,9 @@ pub struct WindowLayout {
     /// Explorer width in px. `None` is the standard width.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub explorer_px: Option<u16>,
+    /// Width in px of the left column of repositories and worktrees. `None` is the standard width.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sidebar_px: Option<u16>,
     /// Terminal height in px. `None` is the standard height.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub terminal_px: Option<u16>,
@@ -515,6 +518,7 @@ impl Default for WindowLayout {
             preset: String::new(),
             explorer_open: true,
             explorer_px: None,
+            sidebar_px: None,
             terminal_px: None,
             splits: Vec::new(),
             diff_window: false,
