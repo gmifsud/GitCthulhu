@@ -21,7 +21,7 @@ His calls, 2026-12-14 and 2026-12-15:
 Everything else below is our proposal. The parts he was shown and did not correct, and the parts he has not seen
 yet, are told apart under "Calls made for him".
 
-**Status: waiting for grego's approval. Nothing is built.**
+**Approved by grego on 2026-12-15 ("Approve, plan it"), including the calls under "Calls made for him".**
 
 ## Why
 
@@ -288,7 +288,7 @@ Shown to him on 2026-12-14 and 2026-12-15, and not corrected:
 - The window's title names the workspace and the place in front.
 - The grey folder path leaves the title row.
 
-New in this document, for him to check:
+New in this document, listed for him when he approved it:
 
 - **With no workspace made, the title row keeps the repository's name and folder** and gains one button.
 - **A new workspace, or one where nothing was ever in front, opens its first row when picked.**
