@@ -233,6 +233,14 @@ fn cut(name: &str) -> String {
     name.chars().take(MAX_SET_NAME).collect::<String>().trim_end().to_string()
 }
 
+/// An identifier no set in `taken` has: one more than the highest, or, when that would overflow
+/// (a hand-edited `u32::MAX`), the lowest unused one from 1.
+pub(crate) fn free_set_id(taken: impl IntoIterator<Item = u32>) -> u32 {
+    let taken: Vec<u32> = taken.into_iter().collect();
+    let above = taken.iter().max().map_or(Some(1), |highest| highest.checked_add(1));
+    above.unwrap_or_else(|| (1..).find(|id| !taken.contains(id)).expect("fewer than u32::MAX sets"))
+}
+
 fn same_name(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
@@ -262,7 +270,7 @@ impl SidebarSettings {
     /// A new, empty set, last in the list. Does not pick it.
     pub fn create_set(&mut self, name: &str, colour: SetColour, icon: SetIcon) -> Result<u32, SetNameFault> {
         let name = self.check_set_name(name, None)?;
-        let id = self.sets.iter().map(|set| set.id).max().map_or(1, |highest| highest + 1);
+        let id = free_set_id(self.sets.iter().map(|set| set.id));
         self.sets.push(WorkingSet {
             id,
             name,

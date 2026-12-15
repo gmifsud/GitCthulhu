@@ -198,6 +198,12 @@ mod tests {
         incoming.sidebar.worktree_sort = core_domain::ListSort::Name;
         incoming.sidebar.pin(r"D:\last", r"D:\wt\x");
         incoming.sidebar.hide(r"D:\last", r"D:\wt\y");
+        let set = incoming
+            .sidebar
+            .create_set("Work", core_domain::SetColour::Teal, core_domain::SetIcon::Star)
+            .expect("name");
+        assert!(incoming.sidebar.add_to_set(set, core_domain::WorkingSetItem::new(r"D:\last", r"D:\wt\x")));
+        assert!(incoming.sidebar.pick_set(Some(set)));
 
         merge_window_settings(&mut stored, incoming.clone());
 

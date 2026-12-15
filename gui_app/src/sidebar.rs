@@ -160,13 +160,17 @@ pub(crate) fn forget_question(name: &str, arranged: core_domain::Arranged) -> (S
     if arranged.pinned > 0 {
         parts.push(plural(arranged.pinned, "pin", "pins"));
     }
+    if arranged.rows > 0 {
+        parts.push(plural(arranged.rows, "workspace row", "workspace rows"));
+    }
     let named = match parts.as_slice() {
         [] => String::new(),
         [only] => only.clone(),
         [init @ .., last] => format!("{} and {last}", init.join(", ")),
     };
-    // One singular thing "goes"; anything else "go".
-    let lone_singular = parts.len() == 1 && (arranged.ordered || arranged.hidden == 1 || arranged.pinned == 1);
+    // One singular thing "goes"; anything else "go". The count of the one part says which it is.
+    let counts = [usize::from(arranged.ordered), arranged.hidden, arranged.pinned, arranged.rows];
+    let lone_singular = parts.len() == 1 && counts.contains(&1);
     let verb = if lone_singular { "goes" } else { "go" };
     (format!("Forget {name}?"), format!("Its {named} {verb} with it. Nothing on disk changes."))
 }
@@ -2063,20 +2067,28 @@ mod tests {
 
     #[test]
     fn the_forget_question_says_what_goes() {
-        let ask = |ordered, hidden, pinned| forget_question("ISL-Backend", core_domain::Arranged { ordered, hidden, pinned });
+        let ask = |ordered, hidden, pinned, rows| {
+            forget_question("ISL-Backend", core_domain::Arranged { ordered, hidden, pinned, rows })
+        };
         assert_eq!(
-            ask(true, 2, 1),
+            ask(true, 2, 1, 0),
             (
                 "Forget ISL-Backend?".to_string(),
                 "Its worktree order, 2 hidden marks and 1 pin go with it. Nothing on disk changes.".to_string()
             )
         );
-        assert_eq!(ask(false, 0, 1).1, "Its 1 pin goes with it. Nothing on disk changes.");
-        assert_eq!(ask(true, 0, 0).1, "Its worktree order goes with it. Nothing on disk changes.");
-        assert_eq!(ask(false, 0, 2).1, "Its 2 pins go with it. Nothing on disk changes.");
-        assert_eq!(ask(false, 1, 0).1, "Its 1 hidden mark goes with it. Nothing on disk changes.");
-        assert_eq!(ask(true, 1, 0).1, "Its worktree order and 1 hidden mark go with it. Nothing on disk changes.");
-        assert_eq!(ask(false, 2, 1).1, "Its 2 hidden marks and 1 pin go with it. Nothing on disk changes.");
+        assert_eq!(ask(false, 0, 1, 0).1, "Its 1 pin goes with it. Nothing on disk changes.");
+        assert_eq!(ask(true, 0, 0, 0).1, "Its worktree order goes with it. Nothing on disk changes.");
+        assert_eq!(ask(false, 0, 2, 0).1, "Its 2 pins go with it. Nothing on disk changes.");
+        assert_eq!(ask(false, 1, 0, 0).1, "Its 1 hidden mark goes with it. Nothing on disk changes.");
+        assert_eq!(ask(true, 1, 0, 0).1, "Its worktree order and 1 hidden mark go with it. Nothing on disk changes.");
+        assert_eq!(ask(false, 2, 1, 0).1, "Its 2 hidden marks and 1 pin go with it. Nothing on disk changes.");
+        assert_eq!(
+            ask(true, 0, 1, 2).1,
+            "Its worktree order, 1 pin and 2 workspace rows go with it. Nothing on disk changes."
+        );
+        assert_eq!(ask(false, 0, 0, 1).1, "Its 1 workspace row goes with it. Nothing on disk changes.");
+        assert_eq!(ask(false, 0, 0, 3).1, "Its 3 workspace rows go with it. Nothing on disk changes.");
     }
 
     #[test]

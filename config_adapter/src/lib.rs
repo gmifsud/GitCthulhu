@@ -274,7 +274,10 @@ impl ConfigStore for ConfyConfigStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_domain::{ListSort, PinnedWorktree, SidebarFolds, SidebarSettings, WorktreeArrangement};
+    use core_domain::{
+        ListSort, PinnedWorktree, SetColour, SetIcon, SidebarFolds, SidebarSettings, WorkingSet, WorkingSetItem,
+        WorktreeArrangement,
+    };
 
     /// A store in a temporary folder, removed when the test ends, passed or failed. Never the
     /// real settings folder: a test must leave nothing in `%APPDATA%`.
@@ -396,9 +399,100 @@ mod tests {
                     hidden: vec![r"D:\Repos\wt\old".into()],
                 }],
                 folds: SidebarFolds { pinned_folded: true, hidden_open: true, ..SidebarFolds::default() },
+                ..SidebarSettings::default()
             };
             store.save_settings(&settings).expect("save");
             assert_eq!(store.load_settings().expect("reload").sidebar, settings.sidebar);
+        });
+    }
+
+    fn set_item(repository: &str, worktree: Option<&str>, name: Option<&str>) -> WorkingSetItem {
+        WorkingSetItem {
+            repository: repository.into(),
+            worktree: worktree.map(Into::into),
+            name: name.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn workspaces_survive_save_and_load_without_unset_keys() {
+        with_store("sets_unset", |store| {
+            let mut settings = store.load_settings().expect("default");
+            settings.sidebar.picked = None;
+            settings.sidebar.sets = vec![WorkingSet {
+                id: 1,
+                name: "Work".into(),
+                colour: SetColour::Teal,
+                icon: SetIcon::Star,
+                last: None,
+                items: vec![set_item(r"D:\Repos\a", None, None)],
+            }];
+            store.save_settings(&settings).expect("save");
+
+            let text = std::fs::read_to_string(store.path().expect("path")).expect("file");
+            assert!(!text.contains("picked"), "an unset pick is not written: {text}");
+            assert!(!text.contains("last"), "an unset last row is not written: {text}");
+            assert_eq!(store.load_settings().expect("reload"), settings);
+        });
+    }
+
+    #[test]
+    fn the_whole_file_loads_back_with_workspaces() {
+        with_store("sets_whole", |store| {
+            let mut settings = store.load_settings().expect("default");
+            settings.ui_size = 6;
+            settings.sidebar.pin(r"D:\Repos\a", r"D:\Repos\wt\x");
+            settings.sidebar.picked = Some(2);
+            settings.sidebar.sets = vec![
+                WorkingSet {
+                    id: 1,
+                    name: "Work".into(),
+                    colour: SetColour::Coral,
+                    icon: SetIcon::Terminal,
+                    last: None,
+                    items: vec![set_item(r"D:\Repos\a", None, None)],
+                },
+                WorkingSet {
+                    id: 2,
+                    name: "Side".into(),
+                    colour: SetColour::Green,
+                    icon: SetIcon::Globe,
+                    last: Some(r"D:\Repos\wt\x".into()),
+                    items: vec![
+                        set_item(r"D:\Repos\a", Some(r"D:\Repos\wt\x"), Some("Experiment")),
+                        set_item(r"D:\Repos\b", None, None),
+                    ],
+                },
+            ];
+            // Written after the plain values and beside the other tables: none may swallow another.
+            settings.history_columns.refs = Some(200);
+            settings.workspace_tabs =
+                vec![WorkspaceTabs { repository: "r".into(), tabs: vec!["r".into()], active: "r".into() }];
+            store.save_settings(&settings).expect("save");
+
+            let text = std::fs::read_to_string(store.path().expect("path")).expect("file");
+            assert!(text.contains("picked = 2"), "{text}");
+            assert_eq!(store.load_settings().expect("reload"), settings);
+        });
+    }
+
+    #[test]
+    fn an_unknown_colour_or_icon_loads() {
+        with_store("sets_unknown", |store| {
+            let path = store.path().expect("config path");
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("config dir");
+            }
+            std::fs::write(
+                &path,
+                "theme = \"DeepFocus\"\nui_size = 7\nrepository_shortcuts = []\n\n\
+                 [[sidebar.sets]]\nid = 3\nname = \"New\"\ncolour = \"ultraviolet\"\nicon = \"unicorn\"\nitems = []\n",
+            )
+            .expect("write settings from a newer version");
+            let settings = store.load_settings().expect("load");
+            let set = settings.sidebar.set(3).expect("the set loads");
+            assert_eq!((set.colour, set.icon), (SetColour::Violet, SetIcon::Bolt));
+            assert_eq!(settings.ui_size, 7, "the rest of the file is kept");
         });
     }
 
@@ -412,6 +506,8 @@ mod tests {
             std::fs::write(&path, "theme = \"DeepFocus\"\nrepository_shortcuts = []\n").expect("write old settings");
             let settings = store.load_settings().expect("load old settings");
             assert_eq!(settings.sidebar, SidebarSettings::default());
+            assert!(settings.sidebar.sets.is_empty(), "no workspaces");
+            assert_eq!(settings.sidebar.picked, None, "nothing picked");
         });
     }
 

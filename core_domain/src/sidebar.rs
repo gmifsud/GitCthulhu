@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::working_set::free_set_id;
 use crate::{repository_key, same_repository_path, WorkingSet, Worktree};
 
 /// How a list is ordered: the user's own order, or by name.
@@ -73,6 +74,8 @@ pub struct Arranged {
     pub ordered: bool,
     pub hidden: usize,
     pub pinned: usize,
+    /// Rows of the repository over all workspaces.
+    pub rows: usize,
 }
 
 /// Last folder name of a path.
@@ -325,6 +328,12 @@ impl SidebarSettings {
                 .iter()
                 .filter(|pin| same_repository_path(&pin.repository, repository))
                 .count(),
+            rows: self
+                .sets
+                .iter()
+                .flat_map(|set| &set.items)
+                .filter(|item| same_repository_path(&item.repository, repository))
+                .count(),
         };
         for arrangement in self
             .arrangements
@@ -334,18 +343,26 @@ impl SidebarSettings {
             summary.ordered |= !arrangement.order.is_empty();
             summary.hidden += arrangement.hidden.len();
         }
-        (summary.ordered || summary.hidden > 0 || summary.pinned > 0).then_some(summary)
+        (summary.ordered || summary.hidden > 0 || summary.pinned > 0 || summary.rows > 0).then_some(summary)
     }
 
     /// Drop the repository's arrangement and every pin that belongs to it. True when anything
     /// went.
     pub fn forget(&mut self, repository: &str) -> bool {
-        let before = self.arrangements.len() + self.pinned.len();
+        let rows = |sets: &[WorkingSet]| sets.iter().map(|set| set.items.len()).sum::<usize>();
+        let before = self.arrangements.len() + self.pinned.len() + rows(&self.sets);
         self.arrangements
             .retain(|arrangement| !same_repository_path(&arrangement.repository, repository));
         self.pinned
             .retain(|pin| !same_repository_path(&pin.repository, repository));
-        before != self.arrangements.len() + self.pinned.len()
+        for set in &mut self.sets {
+            set.items.retain(|item| !same_repository_path(&item.repository, repository));
+            let last_is_gone = set.last.as_deref().is_some_and(|last| set.item(last).is_none());
+            if last_is_gone {
+                set.last = None;
+            }
+        }
+        before != self.arrangements.len() + self.pinned.len() + rows(&self.sets)
     }
 
     /// One arrangement per repository, each folder once, never both pinned and hidden
@@ -395,6 +412,40 @@ impl SidebarSettings {
             });
         }
         self.arrangements = kept;
+
+        let mut sets = std::mem::take(&mut self.sets);
+        for set in &mut sets {
+            set.items.retain(|item| listed(&item.repository));
+            for item in &mut set.items {
+                if item.worktree.as_deref().is_some_and(|folder| same_repository_path(folder, &item.repository)) {
+                    item.worktree = None;
+                }
+            }
+            let mut folders: Vec<String> = Vec::new();
+            set.items.retain(|item| {
+                let key = repository_key(item.folder());
+                if folders.contains(&key) {
+                    false
+                } else {
+                    folders.push(key);
+                    true
+                }
+            });
+            let last_is_gone = set.last.as_deref().is_some_and(|last| set.item(last).is_none());
+            if last_is_gone {
+                set.last = None;
+            }
+        }
+        // The earlier set keeps a repeated identifier; each later one gets a free number.
+        for index in 1..sets.len() {
+            if sets[..index].iter().any(|earlier| earlier.id == sets[index].id) {
+                sets[index].id = free_set_id(sets.iter().map(|set| set.id));
+            }
+        }
+        if self.picked.is_some_and(|id| sets.iter().all(|set| set.id != id)) {
+            self.picked = None;
+        }
+        self.sets = sets;
 
         *self != before
     }
@@ -606,13 +657,123 @@ mod tests {
 
         assert_eq!(
             sidebar.arranged_summary("/r/a"),
-            Some(Arranged { ordered: true, hidden: 2, pinned: 1 })
+            Some(Arranged { ordered: true, hidden: 2, pinned: 1, rows: 0 })
         );
         assert!(sidebar.forget("/r/a"));
         assert_eq!(sidebar.arranged_summary("/r/a"), None);
         assert!(sidebar.is_pinned("/b/one"), "the other repository's pin stays");
         assert!(!sidebar.forget("/r/a"));
         assert_eq!(SidebarSettings::default().arranged_summary("/r/nothing"), None);
+    }
+
+    #[test]
+    fn forgetting_a_repository_takes_its_rows_out_of_every_set() {
+        use crate::{SetColour, SetIcon, WorkingSetItem};
+        let mut sidebar = SidebarSettings::default();
+        let first = sidebar.create_set("First", SetColour::Violet, SetIcon::Bolt).expect("first");
+        let second = sidebar.create_set("Second", SetColour::Gold, SetIcon::Star).expect("second");
+        for (set, repository, folder) in [
+            (first, "/r/a", "/r/a"),
+            (first, "/r/a", "/a/wt"),
+            (first, "/r/b", "/r/b"),
+            (second, "/r/a", "/r/a"),
+            (second, "/r/b", "/b/wt"),
+        ] {
+            assert!(sidebar.add_to_set(set, WorkingSetItem::new(repository, folder)));
+        }
+        assert!(sidebar.note_last(first, "/a/wt"));
+        assert!(sidebar.note_last(second, "/b/wt"));
+
+        assert_eq!(
+            sidebar.arranged_summary("/r/a"),
+            Some(Arranged { ordered: false, hidden: 0, pinned: 0, rows: 3 }),
+            "a repository with only rows gives a summary"
+        );
+        assert!(sidebar.forget("/r/a"));
+
+        assert_eq!(sidebar.arranged_summary("/r/a"), None);
+        assert_eq!(sidebar.sets.len(), 2, "both sets stay");
+        let rows = |id: u32| -> Vec<String> {
+            sidebar.set(id).expect("set").items.iter().map(|item| item.folder().to_string()).collect()
+        };
+        assert_eq!(rows(first), strings(&["/r/b"]));
+        assert_eq!(rows(second), strings(&["/b/wt"]));
+        assert_eq!(sidebar.set(first).expect("set").last, None, "its last row went");
+        assert_eq!(sidebar.set(second).expect("set").last.as_deref(), Some("/b/wt"));
+        assert!(!sidebar.forget("/r/a"));
+    }
+
+    #[test]
+    fn a_new_set_never_overflows_its_identifier() {
+        use crate::{SetColour, SetIcon, WorkingSet};
+        let mut sidebar = SidebarSettings {
+            sets: vec![
+                WorkingSet { id: u32::MAX, name: "Edge".into(), ..WorkingSet::default() },
+                WorkingSet { id: 1, name: "One".into(), ..WorkingSet::default() },
+            ],
+            ..SidebarSettings::default()
+        };
+        let id = sidebar.create_set("New", SetColour::Violet, SetIcon::Bolt).expect("created");
+        assert_eq!(id, 2, "no number above the highest: the lowest unused one");
+    }
+
+    #[test]
+    fn a_hand_edited_set_is_tidied() {
+        use crate::{SetColour, SetIcon, WorkingSet, WorkingSetItem};
+        let item = |repository: &str, worktree: Option<&str>| WorkingSetItem {
+            repository: repository.into(),
+            worktree: worktree.map(Into::into),
+            name: None,
+        };
+        let set = |id: u32, name: &str, last: Option<&str>, items: Vec<WorkingSetItem>| WorkingSet {
+            id,
+            name: name.into(),
+            colour: SetColour::Violet,
+            icon: SetIcon::Bolt,
+            last: last.map(Into::into),
+            items,
+        };
+        let listed = strings(&["/r/a", "/r/b"]);
+        let mut sidebar = SidebarSettings {
+            picked: Some(7),
+            sets: vec![
+                set(
+                    1,
+                    "First",
+                    Some("/r/gone"),
+                    vec![
+                        item("/r/a", None),
+                        item("/r/a/", None),
+                        item("/r/unlisted", None),
+                        item("/r/b", Some("/r/b/")),
+                        item("/r/b", Some("/b/wt")),
+                        item("/r/b", Some("/b/wt/")),
+                    ],
+                ),
+                set(1, "Repeated", Some("/b/wt"), vec![item("/r/b", Some("/b/wt")), item("/r/a", None)]),
+                set(u32::MAX, "Edge", None, vec![item("/r/a", None)]),
+                set(u32::MAX, "Edge again", None, Vec::new()),
+            ],
+            ..SidebarSettings::default()
+        };
+
+        assert!(sidebar.tidy(&listed));
+
+        let ids: Vec<u32> = sidebar.sets.iter().map(|set| set.id).collect();
+        assert_eq!(ids, vec![1, 2, u32::MAX, 3], "a repeated identifier gets a new one, the later set");
+        assert_eq!(sidebar.sets[1].name, "Repeated", "the later set is the one renumbered");
+        assert_eq!(sidebar.sets[3].name, "Edge again");
+        assert_eq!(sidebar.picked, None, "a picked set that is not there");
+
+        let first = &sidebar.sets[0];
+        let folders: Vec<&str> = first.items.iter().map(|row| row.folder()).collect();
+        assert_eq!(folders, vec!["/r/a", "/r/b", "/b/wt"], "unlisted row and repeated folders gone");
+        assert_eq!(first.items[1].worktree, None, "a worktree that is its own repository is the repository");
+        assert_eq!(first.last, None, "a last that names nothing");
+        assert_eq!(sidebar.sets[1].last.as_deref(), Some("/b/wt"), "a last that is there stays");
+        assert_eq!(sidebar.sets[2].items.len(), 1, "the same folder in another set stays");
+
+        assert!(!sidebar.tidy(&listed), "already tidy");
     }
 
     #[test]
