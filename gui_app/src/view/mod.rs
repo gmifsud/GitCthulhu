@@ -161,6 +161,8 @@ impl GitApp {
             overlay
         } else if let Some(overlay) = branch_popup::branch_popup(self, tokens, reading) {
             overlay
+        } else if let Some(overlay) = working_sets::set_list_overlay(self, tokens, reading) {
+            overlay
         } else if let Some(overlay) = context_menu_overlay(self, tokens, reading) {
             overlay
         } else if let Some((label, seconds)) = self.loading_card() {
@@ -232,7 +234,10 @@ impl GitApp {
             return Some(stash_dialog(prompt, tokens, reading));
         }
         if let Some(prompt) = &self.set_prompt {
-            return working_sets::set_prompt_dialog(self, prompt, tokens, reading);
+            // A prompt whose workspace has gone shows nothing, and the checks below still run.
+            if let Some(dialog) = working_sets::set_prompt_dialog(self, prompt, tokens, reading) {
+                return Some(dialog);
+            }
         }
         if let Some(prompt) = &self.worktree_prompt {
             return Some(worktree_prompt(

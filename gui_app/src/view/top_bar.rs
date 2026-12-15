@@ -22,6 +22,7 @@ const OPEN_REPOSITORY: &str = "Open…";
 const CLONE_REPOSITORY: &str = "Clone…";
 const RECENT_REPOSITORIES: &str = "Recent";
 const SETTINGS: &str = "Settings";
+const NEW_WORKSPACE: &str = "New workspace";
 const MARK_HEIGHT: f32 = 11.0;
 const MARK_THICKNESS: f32 = 2.0;
 const MARK_GAP: f32 = 1.5;
@@ -60,15 +61,19 @@ fn chrome_row<'a>(
 
 fn title_row<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let path = &app.session().path;
-    let mut bar = row![
-        super::wordmark::wordmark(app.settings.header_mark, tokens, reading),
-        separator(tokens),
-        repository_name(path, tokens, reading),
-        repository_folder(path, tokens, reading),
-    ]
-    .spacing(CLUSTER_SPACING)
-    .align_y(Alignment::Center)
-    .width(Length::Fill);
+    let mut bar = row![super::wordmark::wordmark(app.settings.header_mark, tokens, reading), separator(tokens)]
+        .spacing(CLUSTER_SPACING)
+        .align_y(Alignment::Center)
+        .width(Length::Fill);
+    if app.sidebar.chips.is_empty() {
+        // No workspace made: the repository and its folder, and a way to make one.
+        bar = bar.push(repository_name(path, tokens, reading)).push(repository_folder(path, tokens, reading));
+        bar = bar.push(quiet_button(NEW_WORKSPACE, Message::AskNewSet { filing: None }, !app.opening, tokens, reading));
+    } else {
+        // The chips take the place of the name and folder: the window's title and the tab say which
+        // folder this is, and the whole of it is in their tips.
+        bar = bar.push(super::working_sets::chips_row(app, tokens, reading));
+    }
     bar = bar.push(quiet_button(
         RECENT_REPOSITORIES,
         Message::TogglePalette(format!("{REPOSITORY_SCOPE} ")),

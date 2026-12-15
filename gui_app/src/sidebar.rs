@@ -148,8 +148,6 @@ pub(crate) struct RepositoryRow {
 
 /// One chip of the title row: All, or a working set.
 #[derive(Debug, Clone, PartialEq)]
-// Task 6 draws the chips.
-#[allow(dead_code)]
 pub(crate) struct ChipRow {
     /// `None` for All.
     pub id: Option<u32>,
@@ -218,8 +216,7 @@ pub(crate) struct SidebarModel {
     pub inks: WorktreeInks,
     /// The picked working set's identifier and name; `None` under All.
     pub picked_set: Option<(u32, String)>,
-    /// Empty when there is no set; else All first, then the sets in order. Task 6 draws them.
-    #[allow(dead_code)]
+    /// Empty when there is no set; else All first, then the sets in order.
     pub chips: Vec<ChipRow>,
     /// The window's title.
     pub title: String,
@@ -3340,5 +3337,65 @@ mod tests {
         let _ = app.update(Message::SetMoved { id: 99, to: ListMove::Down });
         assert_eq!(app.settings.sidebar.sets.iter().map(|set| set.id).collect::<Vec<_>>(), vec![two, one]);
         assert_eq!(saves(&saved, 1), 1, "saved once");
+    }
+
+    #[test]
+    fn the_arrows_list_closes_on_a_pick_and_on_escape() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let id = make_set(&mut app, "One", vec![whole(FIRST)]);
+
+        // The arrow opens it and a second press shuts it.
+        let _ = app.update(Message::SetListToggled);
+        assert!(app.set_list.is_some());
+        let _ = app.update(Message::SetListToggled);
+        assert!(app.set_list.is_none());
+
+        // A pick, the pencil, the + and Escape each close it.
+        let _ = app.update(Message::SetListToggled);
+        pick(&mut app, Some(id));
+        assert!(app.set_list.is_none(), "a pick closes it");
+        assert_eq!(app.settings.sidebar.picked, Some(id));
+
+        for ask in [Message::AskEditSet(id), Message::AskNewSet { filing: None }] {
+            let _ = app.update(Message::SetListToggled);
+            let _ = app.update(ask);
+            assert!(app.set_list.is_none(), "a prompt closes it");
+            let _ = app.update(Message::SetPromptCancelled);
+        }
+
+        let _ = app.update(Message::SetListToggled);
+        assert!(app.set_list.is_some());
+        let _ = app.update(Message::Escape);
+        assert!(app.set_list.is_none(), "Escape closes it");
+
+        // While a repository opens the arrow does nothing.
+        let _ = app.update(Message::OpenRepository(ELSEWHERE.to_string()));
+        assert!(app.opening);
+        let _ = app.update(Message::SetListToggled);
+        assert!(app.set_list.is_none());
+    }
+
+    #[test]
+    fn moving_a_chip_saves_the_order() {
+        use crate::context_menu::{ContextActionKind, ContextTarget};
+        use core_domain::ListMove;
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let one = make_set(&mut app, "One", Vec::new());
+        let two = make_set(&mut app, "Two", Vec::new());
+        let saved = counting_saves(&mut app);
+
+        let _ = app.update(Message::OpenContextMenu { target: ContextTarget::Set { id: two } });
+        let _ = app.update(Message::ContextMenuAction(ContextActionKind::MoveSet { id: two, to: ListMove::Up }));
+        assert!(app.context_menu.is_none());
+        assert_eq!(app.settings.sidebar.sets.iter().map(|set| set.id).collect::<Vec<_>>(), vec![two, one]);
+        assert_eq!(app.sidebar.chips.iter().map(|chip| chip.name.as_str()).collect::<Vec<_>>(), vec!["All", "Two", "One"]);
+        assert_eq!(saves(&saved, 1), 1, "saved once");
+
+        // The other two entries are the pencil's and the delete's.
+        let _ = app.update(Message::ContextMenuAction(ContextActionKind::EditSet { id: one }));
+        assert!(matches!(app.set_prompt, Some(SetPrompt::Edit { id: Some(edited), .. }) if edited == one));
+        let _ = app.update(Message::SetPromptCancelled);
+        let _ = app.update(Message::ContextMenuAction(ContextActionKind::DeleteSet { id: one }));
+        assert_eq!(set_names(&app), vec!["Two"], "an empty one goes at once");
     }
 }

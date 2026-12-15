@@ -23,6 +23,8 @@ pub(crate) enum ContextTarget {
     Worktree { path: String, branch: String, is_main: bool, repository: String, marks: WorktreeMarks },
     /// A repository row of the sidebar's Repositories list.
     Repository { path: String, current: bool },
+    /// A workspace's chip in the title row (a working set, never All).
+    Set { id: u32 },
     /// A file or folder row in the working-tree changes list.
     ChangePath {
         path: String,
@@ -132,6 +134,12 @@ pub(crate) enum ContextActionKind {
     MoveInList { list: crate::sidebar::ListId, item: String, to: core_domain::ListMove },
     /// Take a repository off the Repositories list (asks first when it has an arrangement).
     ForgetRepository { path: String },
+    /// A workspace's name, colour and icon.
+    EditSet { id: u32 },
+    /// A workspace's chip a step to the left (`Up`) or right (`Down`).
+    MoveSet { id: u32, to: core_domain::ListMove },
+    /// Delete a workspace; it asks first when the workspace has rows.
+    DeleteSet { id: u32 },
     /// Reveal an absolute folder (a worktree) in the OS file manager.
     OpenFolder { path: String },
     StashApply { index: usize, message: String },
@@ -428,6 +436,16 @@ pub(crate) fn context_actions(
             let mut actions = move_actions(crate::sidebar::ListId::Repositories, path, lists.repositories_manual);
             actions.push(action("Forget", !current, ContextActionKind::ForgetRepository { path: path.clone() }));
             actions
+        }
+        ContextTarget::Set { id } => {
+            use core_domain::ListMove;
+            let id = *id;
+            vec![
+                action("Edit…", true, ContextActionKind::EditSet { id }),
+                action("Move left", true, ContextActionKind::MoveSet { id, to: ListMove::Up }),
+                action("Move right", true, ContextActionKind::MoveSet { id, to: ListMove::Down }),
+                action("Delete…", true, ContextActionKind::DeleteSet { id }),
+            ]
         }
         ContextTarget::ChangePath {
             path,
@@ -759,6 +777,17 @@ mod tests {
         let by_name = with_lists(&other, ListFacts { repositories_manual: false, worktrees_manual: true });
         assert!(by_name[..3].iter().all(|action| !action.enabled), "sorted A–Z: no order to change");
         assert!(by_name[3].enabled);
+    }
+
+    #[test]
+    fn a_chips_menu() {
+        let actions = with_lists(&ContextTarget::Set { id: 7 }, sorted());
+        assert_eq!(labels(&actions), ["Edit…", "Move left", "Move right", "Delete…"]);
+        assert!(actions.iter().all(|action| action.enabled), "the moves are on whatever the lists' sort");
+        assert_eq!(actions[0].kind, ContextActionKind::EditSet { id: 7 });
+        assert_eq!(actions[1].kind, ContextActionKind::MoveSet { id: 7, to: ListMove::Up });
+        assert_eq!(actions[2].kind, ContextActionKind::MoveSet { id: 7, to: ListMove::Down });
+        assert_eq!(actions[3].kind, ContextActionKind::DeleteSet { id: 7 });
     }
 
     fn wt(path: &str, branch: &str) -> Worktree {

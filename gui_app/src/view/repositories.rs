@@ -40,12 +40,19 @@ const LIST_PAD: f32 = 4.0;
 const MIN_LIST_ROWS: usize = 4;
 /// What the Repositories header and filter take above the list.
 const SECTION_CHROME: f32 = 82.0;
-/// What a workspace's name in the header leaves out of the column: the chevron, the count's gap,
-/// the two buttons beside it, and the band's padding.
-const HEADER_FIXED: f32 = 128.0;
-/// What the filter box leaves out of a row's width besides its glyph: the "Manual" button, the
-/// box's own padding and the gaps.
-const FILTER_FIXED: f32 = 84.0;
+/// What a workspace's name in the header leaves out of the column, besides the count: the band's
+/// padding (16), the fold button's padding (16) and two gaps (12), the chevron (a glyph, `size`),
+/// the two buttons beside it (a glyph and 10 of padding each, 8 between), and 4 to spare. It follows
+/// the text size, as everything in it does.
+fn header_fixed(reading: Reading) -> f32 {
+    16.0 + 16.0 + 12.0 + reading.size + 2.0 * (reading.size + 1.0 + 10.0) + 8.0 + 4.0
+}
+/// What the filter box leaves out of a row's width besides its glyph: the sort button (its label
+/// and 12 of padding), the box's own padding and edge (14, and 8 round the text), the gaps (8), and
+/// 4 to spare.
+fn filter_fixed(sort_label_width: f32) -> f32 {
+    sort_label_width + 12.0 + 14.0 + 8.0 + 8.0 + 4.0
+}
 /// What an empty workspace says.
 const EMPTY_SET: &str = "Nothing here yet. Add a repository or a worktree with +.";
 /// What the Worktrees section takes when only its header shows.
@@ -261,7 +268,7 @@ fn repositories_section<'a>(app: &'a GitApp, share: Share, tokens: DesignTokens,
             &name.to_uppercase(),
             crate::appearance::weighted(reading.font, iced::font::Weight::Semibold),
             small,
-            app.shown_sidebar_width() - HEADER_FIXED - crate::text_measure::width(&count.to_string(), reading.font, small),
+            app.shown_sidebar_width() - header_fixed(reading) - crate::text_measure::width(&count.to_string(), reading.font, small),
         ),
         None => "REPOSITORIES".to_string(),
     };
@@ -309,12 +316,16 @@ fn repositories_section<'a>(app: &'a GitApp, share: Share, tokens: DesignTokens,
         return column![header].width(Length::Fill).into();
     }
 
+    let by_name = app.settings.sidebar.repository_sort == ListSort::Name;
+    let sort_label = if by_name { "A–Z" } else { "Manual" };
     let hint = match picked {
         Some((_, name)) => crate::text_measure::ellipsize(
             &format!("Filter {name}"),
             reading.font,
             reading.size,
-            row_inner(app) - FILTER_FIXED - reading.size,
+            row_inner(app)
+                - filter_fixed(crate::text_measure::width(sort_label, reading.font, reading.size))
+                - reading.size,
         ),
         None => "Filter repositories".to_string(),
     };
@@ -343,10 +354,9 @@ fn repositories_section<'a>(app: &'a GitApp, share: Share, tokens: DesignTokens,
         },
         ..container::Style::default()
     });
-    let by_name = app.settings.sidebar.repository_sort == ListSort::Name;
     let controls = row![
         filter,
-        quiet_button(if by_name { "A–Z" } else { "Manual" }, Message::RepositorySortToggled, true, tokens, reading),
+        quiet_button(sort_label, Message::RepositorySortToggled, true, tokens, reading),
     ]
     .spacing(4)
     .align_y(Alignment::Center);

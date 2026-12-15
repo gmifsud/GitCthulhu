@@ -200,6 +200,8 @@ pub(crate) struct GitApp {
     pub(crate) hunk_mode: HunkMode,
     focus_restore: Option<FocusRestore>,
     pub(crate) branch_list_open: bool,
+    /// The title row's arrow has its list of workspaces open, placed at this pointer position.
+    pub(crate) set_list: Option<(f32, f32)>,
     pub(crate) branch_popup_filter: String,
     pub(crate) files_as_tree: bool,
     /// The keyboard shortcuts sheet is showing.
@@ -673,8 +675,6 @@ pub(crate) enum Message {
     SidebarWorktreeClicked { repository: String, path: String },
     /// A chip of the title row: this workspace (a working set), or All with `None`. Ignored while
     /// a repository opens. Saved; opens the row last in front there, if no row is in front.
-    // Task 6: the chips of the title row send it.
-    #[allow(dead_code)]
     WorkingSetPicked(Option<u32>),
     /// A click on a row of the picked workspace: `folder` is the row's own folder.
     SetRowClicked { folder: String },
@@ -682,16 +682,10 @@ pub(crate) enum Message {
     RemoveFromSet { set: u32, folder: String },
     /// Ask for a new workspace's name and look. `filing` is the row that goes in first, and then the
     /// workspace is not picked.
-    // Task 6 (the chips' +, the arrow) and Task 7 ("Add to workspace…") send it.
-    #[allow(dead_code)]
     AskNewSet { filing: Option<core_domain::WorkingSetItem> },
     /// Edit a workspace's name, colour and icon.
-    // Task 6: a chip's menu and the arrow's pencil send it.
-    #[allow(dead_code)]
     AskEditSet(u32),
     /// Delete a workspace: at once when it is empty, else after the question.
-    // Task 6: a chip's menu sends it.
-    #[allow(dead_code)]
     AskDeleteSet(u32),
     /// Ask for his own name for a row of a workspace.
     // Task 6: a row's menu sends it.
@@ -705,9 +699,9 @@ pub(crate) enum Message {
     SetPromptSubmitted,
     SetPromptCancelled,
     /// A workspace's chip a step to the left or right.
-    // Task 6: a chip's menu sends it.
-    #[allow(dead_code)]
     SetMoved { id: u32, to: core_domain::ListMove },
+    /// The title row's arrow: open its list of workspaces at the pointer, or close it.
+    SetListToggled,
     /// Settings: how the header draws the app name.
     HeaderMarkChosen(core_domain::HeaderMark),
     /// Open the Compare window: a file (else the selected or first changed file), and
@@ -1540,6 +1534,7 @@ impl GitApp {
             hunk_mode: HunkMode::Beside,
             focus_restore: None,
             branch_list_open: false,
+            set_list: None,
             branch_popup_filter: String::new(),
             files_as_tree: true,
             shortcuts_open: false,
@@ -1692,6 +1687,7 @@ impl GitApp {
         self.close_prompts();
         self.tab_picker_open = false;
         self.branch_list_open = false;
+        self.set_list = None;
         self.context_menu = None;
         self.confirm_detach = None;
     }
@@ -2508,6 +2504,7 @@ impl GitApp {
             || self.palette.is_some()
             || self.repositories_flyout
             || self.branch_list_open
+            || self.set_list.is_some()
             || self.loading_card().is_some()
     }
 
@@ -4366,7 +4363,19 @@ impl GitApp {
                 }
                 opening
             }
-            Message::WorkingSetPicked(id) => self.pick_working_set(id),
+            Message::WorkingSetPicked(id) => {
+                self.set_list = None;
+                self.pick_working_set(id)
+            }
+            Message::SetListToggled => {
+                // The chips wait while a repository opens, and so does the list they open from.
+                self.set_list = match self.set_list {
+                    None if !self.opening && !self.sessions.is_empty() => Some(crate::pointer::position()),
+                    _ => None,
+                };
+                self.context_menu = None;
+                Task::none()
+            }
             Message::SetRowClicked { folder } => match self.settings.sidebar.picked {
                 Some(set) => self.open_set_row(set, &folder),
                 None => Task::none(),
@@ -4422,11 +4431,13 @@ impl GitApp {
                 Task::none()
             }
             Message::AskNewSet { filing } => {
+                self.set_list = None;
                 let (colour, icon) = self.settings.sidebar.unused_look();
                 self.open_set_prompt(SetPrompt::Edit { id: None, name: String::new(), colour, icon, filing })
             }
             Message::AskEditSet(id) => match self.settings.sidebar.set(id) {
                 Some(set) => {
+                    self.set_list = None;
                     let prompt = SetPrompt::Edit {
                         id: Some(id),
                         name: set.name.clone(),
@@ -8616,6 +8627,9 @@ impl GitApp {
             }
             Kind::MoveInList { list, item, to } => self.update(Message::ListMoved { list, item, to }),
             Kind::ForgetRepository { path } => self.update(Message::ForgetRepository(path)),
+            Kind::EditSet { id } => self.update(Message::AskEditSet(id)),
+            Kind::MoveSet { id, to } => self.update(Message::SetMoved { id, to }),
+            Kind::DeleteSet { id } => self.update(Message::AskDeleteSet(id)),
             Kind::StashApply { index, message } => {
                 select(self, Selection::Stash { index, message });
                 self.update(Message::StashApply(index))
@@ -8987,6 +9001,10 @@ impl GitApp {
         }
         if self.branch_list_open {
             self.branch_list_open = false;
+            return Some(Task::none());
+        }
+        if self.set_list.is_some() {
+            self.set_list = None;
             return Some(Task::none());
         }
         // Everything above is drawn over Settings; everything below is the app under it. A

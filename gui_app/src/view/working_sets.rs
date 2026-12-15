@@ -1,14 +1,39 @@
-//! The workspace dialogs: New or Edit (name, colour, icon) and Rename of a row. The Delete
-//! question is `confirm::confirm_delete_set`.
+//! The workspaces' parts of the window: the chips of the title row and the arrow's list, and the
+//! dialogs: New or Edit (name, colour, icon) and Rename of a row. The Delete question is
+//! `confirm::confirm_delete_set`.
 
 use core_domain::{SetColour, SetIcon, SetNameFault};
-use iced::widget::{button, column, container, row, text, text_input, tooltip, Space};
-use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Theme};
+use iced::widget::text::Wrapping;
+use iced::widget::{
+    button, column, container, mouse_area, opaque, responsive, row, scrollable, text, text_input, tooltip, Space,
+};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Size, Theme};
 
-use super::chrome::{accent_button, command_button, field_style, glyph, Reading};
+use super::chrome::{accent_button, command_button, field_style, glyph, one_line, one_line_height, Reading};
 use super::confirm::{confirm_delete_set, heading, modal, note};
+use super::context_overlay::menu_origin;
+use super::history::hover_tip_at;
 use crate::app::{GitApp, Message, SetPrompt, SET_NAME_ID};
+use crate::context_menu::ContextTarget;
+use crate::icons::Icon;
+use crate::sidebar::ChipRow;
 use crate::theme::DesignTokens;
+
+/// The widest a chip is drawn, in pixels: a longer name is cut with an ellipsis.
+pub(crate) const MAX_CHIP: f32 = 180.0;
+/// Between chips, and between the last of them and the arrow and the +.
+const CHIP_GAP: f32 = 6.0;
+/// Between a chip's edge and its icon, and its name and the other edge.
+const CHIP_PAD_X: f32 = 8.0;
+/// Between a chip's icon and its name.
+const ICON_GAP: f32 = 6.0;
+const CHIP_EDGE: f32 = 1.0;
+/// The arrow's list: its width, and the tallest its rows grow before they scroll.
+const LIST_WIDTH: f32 = 300.0;
+const LIST_HEIGHT: f32 = 460.0;
+const LIST_PAD: f32 = 6.0;
+const LIST_ROW_PAD: f32 = 4.0;
+const PENCIL_PAD: f32 = 4.0;
 
 /// A colour's round button, in pixels across.
 const SWATCH: f32 = 18.0;
@@ -247,4 +272,337 @@ fn tipped<'a>(
         tooltip::Position::Bottom,
     )
     .into()
+}
+
+// ---- The title row's chips ----
+
+/// A chip as tall as a quiet button beside it, so the row does not grow and the branch row under it
+/// does not move: one line of text and the button's own padding.
+fn chip_height(reading: Reading) -> f32 {
+    reading.size * 1.3 + 4.0
+}
+
+/// What a chip takes besides its name: the icon, its gap, the padding and the edge.
+fn chip_fixed(reading: Reading) -> f32 {
+    reading.size + ICON_GAP + CHIP_PAD_X * 2.0 + CHIP_EDGE * 2.0
+}
+
+/// `name` as a chip shows it when its whole width is `limit`: cut with an ellipsis if need be.
+fn chip_name(name: &str, limit: f32, reading: Reading) -> String {
+    crate::text_measure::ellipsize(name, reading.font, reading.size, limit - chip_fixed(reading))
+}
+
+/// A chip's width: the icon, its gap, the name cut to fit, the padding and the edge, never more
+/// than [`MAX_CHIP`].
+pub(crate) fn chip_width(name: &str, reading: Reading) -> f32 {
+    let shown = chip_name(name, MAX_CHIP, reading);
+    (chip_fixed(reading) + crate::text_measure::width(&shown, reading.font, reading.size)).min(MAX_CHIP)
+}
+
+/// Which chips are drawn, by index, in order. 0 ("All") and `picked` always are; the picked one takes
+/// the place of the last that would fit. `widths` are whole chips; `room` is what the arrow and the
+/// + leave.
+pub(crate) fn fit_chips(widths: &[f32], picked: usize, room: f32, gap: f32) -> Vec<usize> {
+    if widths.is_empty() {
+        return Vec::new();
+    }
+    let picked = picked.min(widths.len() - 1);
+    // What All and the picked one take, whatever else is shown.
+    let mut used = widths[0];
+    if picked != 0 {
+        used += gap + widths[picked];
+    }
+    let mut shown = vec![0];
+    for (index, width) in widths.iter().enumerate().skip(1) {
+        if index == picked {
+            shown.push(index);
+        } else if used + gap + width <= room {
+            used += gap + width;
+            shown.push(index);
+        } else {
+            break;
+        }
+    }
+    if picked != 0 && !shown.contains(&picked) {
+        shown.push(picked);
+    }
+    shown
+}
+
+/// The chips, the arrow and the +, in the room the title row leaves them. The row is as high as a
+/// chip and learns its width from `responsive`, so the wordmark and the buttons need no measuring.
+pub(super) fn chips_row<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    // `responsive` fills the height it is given: the container holds it to a chip's.
+    container(responsive(move |size: Size| chips_in(app, size.width, tokens, reading)))
+        .width(Length::Fill)
+        .height(Length::Fixed(chip_height(reading)))
+        .into()
+}
+
+fn chips_in<'a>(app: &'a GitApp, width: f32, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let chips = &app.sidebar.chips;
+    let height = chip_height(reading);
+    let control = control_width(reading);
+    let room = width - 2.0 * (control + CHIP_GAP);
+    let widths: Vec<f32> = chips.iter().map(|chip| chip_width(&chip.name, reading)).collect();
+    let picked = chips.iter().position(|chip| chip.picked).unwrap_or(0);
+    let shown = fit_chips(&widths, picked, room, CHIP_GAP);
+
+    // All and the picked one do not fit together: the picked one's name is cut further.
+    let taken: f32 = shown.iter().map(|&index| widths[index]).sum::<f32>() + CHIP_GAP * (shown.len() as f32 - 1.0);
+    let squeezed = (picked != 0 && taken > room).then(|| (widths[picked] - (taken - room)).max(chip_fixed(reading)));
+
+    let mut line = row![].spacing(CHIP_GAP).align_y(Alignment::Center);
+    for index in shown {
+        let limit = if index == picked { squeezed.unwrap_or(MAX_CHIP) } else { MAX_CHIP };
+        line = line.push(chip(app, &chips[index], limit, tokens, reading));
+    }
+    line = line
+        .push(control_button(Icon::ChevronDown, Message::SetListToggled, !app.opening, "Workspaces", app, tokens, reading))
+        .push(control_button(Icon::Add, Message::AskNewSet { filing: None }, !app.opening, "New workspace", app, tokens, reading));
+    container(line).width(Length::Fill).height(Length::Fixed(height)).align_y(Alignment::Center).into()
+}
+
+/// The arrow's and the +'s width: a glyph and its padding.
+fn control_width(reading: Reading) -> f32 {
+    reading.size + 2.0 * CHIP_PAD_X
+}
+
+/// No tip while a menu, the arrow's list or a drag is open: it would be drawn over them.
+fn tips_allowed(app: &GitApp) -> bool {
+    !(app.pointer_is_carrying() || app.context_menu.is_some() || app.set_list.is_some())
+}
+
+fn chip_tip<'a>(
+    app: &GitApp,
+    content: Element<'a, Message>,
+    tip: String,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
+    if tips_allowed(app) {
+        hover_tip_at(content, tip, tooltip::Position::Bottom, tokens, reading)
+    } else {
+        content
+    }
+}
+
+/// The edge and fill of a chip or a control: the picked one has the raised fill and the accent edge,
+/// as the open repository has in the sidebar.
+fn chip_style(tokens: DesignTokens, status: button::Status, picked: bool, enabled: bool) -> button::Style {
+    let hot = enabled && matches!(status, button::Status::Hovered | button::Status::Pressed);
+    button::Style {
+        background: Some(Background::Color(if picked || hot { tokens.bg_raised } else { tokens.chip })),
+        text_color: tokens.text_primary,
+        border: Border {
+            color: if picked { tokens.accent_primary } else { tokens.chip_border },
+            width: CHIP_EDGE,
+            radius: tokens.radius.capsule.into(),
+        },
+        shadow: Shadow::default(),
+    }
+}
+
+fn chip<'a>(app: &GitApp, chip: &ChipRow, limit: f32, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let ink = chip.colour.map_or(tokens.text_secondary, |colour| tokens.set_colour(colour));
+    let shown = chip_name(&chip.name, limit, reading);
+    let face = container(
+        row![
+            glyph(chip.icon, reading.size, ink, &reading),
+            text(shown)
+                .font(reading.font)
+                .size(reading.size)
+                .wrapping(Wrapping::None)
+                .style(move |_| text::Style { color: Some(tokens.text_primary) }),
+        ]
+        .spacing(ICON_GAP)
+        .align_y(Alignment::Center),
+    )
+    .height(Length::Fill)
+    .align_y(Alignment::Center);
+    let (picked, enabled) = (chip.picked, !app.opening);
+    let control = button(face)
+        .padding([0.0, CHIP_PAD_X])
+        .height(Length::Fixed(chip_height(reading)))
+        .on_press_maybe(enabled.then_some(Message::WorkingSetPicked(chip.id)))
+        .style(move |_theme, status| chip_style(tokens, status, picked, enabled));
+    let tip = format!("Switch to workspace: {}", chip.name);
+    let drawn = chip_tip(app, control.into(), tip, tokens, reading);
+    // All has no menu: it is not a workspace.
+    match chip.id {
+        Some(id) => mouse_area(drawn)
+            .on_right_press(Message::OpenContextMenu { target: ContextTarget::Set { id } })
+            .into(),
+        None => drawn,
+    }
+}
+
+/// The arrow and the +: a glyph on a chip.
+#[allow(clippy::too_many_arguments)]
+fn control_button<'a>(
+    icon: Icon,
+    message: Message,
+    enabled: bool,
+    tip: &str,
+    app: &GitApp,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
+    let ink = if enabled { tokens.text_secondary } else { tokens.text_muted };
+    let face = container(glyph(icon, reading.size, ink, &reading))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill);
+    let control = button(face)
+        .padding(0)
+        .width(Length::Fixed(control_width(reading)))
+        .height(Length::Fixed(chip_height(reading)))
+        .on_press_maybe(enabled.then_some(message))
+        .style(move |_theme, status| chip_style(tokens, status, false, enabled));
+    chip_tip(app, control.into(), tip.to_string(), tokens, reading)
+}
+
+// ---- The arrow's list ----
+
+/// The row of one chip in the arrow's list: its icon, name and number of rows, and a pencil.
+fn list_row<'a>(app: &GitApp, chip: &ChipRow, name_room: f32, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let ink = chip.colour.map_or(tokens.text_secondary, |colour| tokens.set_colour(colour));
+    let small = crate::appearance::step_down(reading.size, 2.0, 10.0);
+    let shown = crate::text_measure::ellipsize(&chip.name, reading.font, reading.size, name_room);
+    let (picked, enabled) = (chip.picked, !app.opening);
+    let main = button(
+        row![
+            glyph(chip.icon, reading.size, ink, &reading),
+            one_line(
+                text(shown).font(reading.font).size(reading.size).style(move |_| text::Style { color: Some(tokens.text_primary) }),
+                reading.size,
+                Length::Fill,
+            ),
+            text(chip.rows.to_string()).font(reading.font).size(small).style(move |_| text::Style { color: Some(tokens.text_muted) }),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .padding([LIST_ROW_PAD, 8.0])
+    .width(Length::Fill)
+    .on_press_maybe(enabled.then_some(Message::WorkingSetPicked(chip.id)))
+    .style(move |_theme, status| list_row_style(tokens, status, picked, enabled));
+    // All has no pencil; its slot is kept so the counts line up.
+    let end: Element<'a, Message> = match chip.id {
+        Some(id) => button(glyph(Icon::Edit, reading.size, tokens.text_secondary, &reading))
+            .padding(PENCIL_PAD)
+            .on_press(Message::AskEditSet(id))
+            .style(move |_theme, status| list_row_style(tokens, status, false, true))
+            .into(),
+        None => Space::new(Length::Fixed(pencil_width(reading)), Length::Shrink).into(),
+    };
+    row![main, end].spacing(2).align_y(Alignment::Center).into()
+}
+
+fn pencil_width(reading: Reading) -> f32 {
+    reading.size + PENCIL_PAD * 2.0
+}
+
+fn list_row_style(tokens: DesignTokens, status: button::Status, picked: bool, enabled: bool) -> button::Style {
+    let hot = enabled && matches!(status, button::Status::Hovered | button::Status::Pressed);
+    button::Style {
+        background: Some(Background::Color(if picked || hot { tokens.bg_raised } else { Color::TRANSPARENT })),
+        text_color: tokens.text_primary,
+        border: Border {
+            color: if picked { tokens.accent_primary } else { Color::TRANSPARENT },
+            width: if picked { CHIP_EDGE } else { 0.0 },
+            radius: tokens.radius.row.into(),
+        },
+        shadow: Shadow::default(),
+    }
+}
+
+/// The list the arrow opens: All and every workspace, then "New workspace…", over a backdrop that
+/// closes it. Placed at the pointer, inside the window.
+pub(super) fn set_list_overlay<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Option<Element<'a, Message>> {
+    let (x, y) = app.set_list?;
+    let small = crate::appearance::step_down(reading.size, 2.0, 10.0);
+    // What a row leaves its name: the panel's and the row's padding, the icon, the gaps, the count
+    // and the pencil.
+    let beside = LIST_PAD * 2.0 + 16.0 + reading.size + 8.0 * 2.0 + 2.0 + pencil_width(reading) + 8.0;
+    let mut list = column![].spacing(1);
+    for chip in &app.sidebar.chips {
+        let count = crate::text_measure::width(&chip.rows.to_string(), reading.font, small);
+        list = list.push(list_row(app, chip, LIST_WIDTH - beside - count, tokens, reading));
+    }
+    let new = button(
+        row![
+            glyph(Icon::Add, reading.size, tokens.text_secondary, &reading),
+            one_line(
+                text("New workspace…").font(reading.font).size(reading.size).style(move |_| text::Style { color: Some(tokens.text_primary) }),
+                reading.size,
+                Length::Fill,
+            ),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .padding([LIST_ROW_PAD, 8.0])
+    .width(Length::Fill)
+    .on_press_maybe((!app.opening).then_some(Message::AskNewSet { filing: None }))
+    .style(move |_theme, status| list_row_style(tokens, status, false, !app.opening));
+
+    let panel = container(
+        column![container(scrollable(list).height(Length::Shrink)).max_height(LIST_HEIGHT), new].spacing(4),
+    )
+    .padding(LIST_PAD)
+    .width(Length::Fixed(LIST_WIDTH))
+    .style(move |_theme: &Theme| container::Style {
+        background: Some(Background::Color(tokens.bg_chrome)),
+        text_color: Some(tokens.text_primary),
+        border: Border { color: tokens.chip_border, width: 1.0, radius: tokens.radius.popup.into() },
+        shadow: tokens.shadow.popup,
+    });
+
+    let row_height = one_line_height(reading.size) + LIST_ROW_PAD * 2.0 + 1.0;
+    let rows = app.sidebar.chips.len() as f32;
+    let height = (rows * row_height).min(LIST_HEIGHT) + row_height + LIST_PAD * 2.0 + 4.0 + 2.0;
+    let (left, top) = menu_origin((x, y), app.window_size(), Size::new(LIST_WIDTH, height));
+
+    // A press anywhere else closes it; the panel takes its own presses.
+    Some(
+        mouse_area(
+            container(opaque(panel))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(Padding { top, right: 0.0, bottom: 0.0, left }),
+        )
+        .on_press(Message::SetListToggled)
+        .on_right_press(Message::SetListToggled)
+        .on_scroll(|_| Message::SetListToggled)
+        .into(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_chips_that_fit() {
+        let widths = [50.0, 100.0, 100.0, 100.0];
+        assert_eq!(fit_chips(&widths, 1, 400.0, 10.0), vec![0, 1, 2, 3], "all of them");
+        assert_eq!(fit_chips(&widths, 1, 270.0, 10.0), vec![0, 1, 2]);
+        assert_eq!(fit_chips(&widths, 3, 270.0, 10.0), vec![0, 1, 3], "the picked one takes the last one's place");
+        assert_eq!(fit_chips(&widths, 2, 60.0, 10.0), vec![0, 2], "All and the picked one, though they do not fit");
+        assert_eq!(fit_chips(&widths, 0, 60.0, 10.0), vec![0]);
+    }
+
+    #[test]
+    fn a_long_name_never_pushes_the_buttons_out() {
+        let reading = Reading { font: iced::Font::DEFAULT, mono: iced::Font::MONOSPACE, size: 14.0 };
+        let long = "A workspace named at far too great a length".repeat(2);
+        assert!(long.chars().count() >= 40);
+        for size in [12.0, 14.0, 18.0] {
+            let width = chip_width(&long, Reading { size, ..reading });
+            assert!(width <= MAX_CHIP, "{width} at size {size}");
+        }
+        assert!(chip_width("CIM", reading) < chip_width(&long, reading), "a short name takes less");
+    }
 }
