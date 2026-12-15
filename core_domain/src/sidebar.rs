@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{repository_key, same_repository_path, Worktree};
+use crate::{repository_key, same_repository_path, WorkingSet, Worktree};
 
 /// How a list is ordered: the user's own order, or by name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -58,8 +58,12 @@ pub struct SidebarFolds {
 pub struct SidebarSettings {
     pub repository_sort: ListSort,
     pub worktree_sort: ListSort,
+    /// The picked working set's identifier; `None` is All. Kept before the lists of tables.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picked: Option<u32>,
     pub pinned: Vec<PinnedWorktree>,
     pub arrangements: Vec<WorktreeArrangement>,
+    pub sets: Vec<WorkingSet>,
     pub folds: SidebarFolds,
 }
 
@@ -79,7 +83,7 @@ pub fn folder_name(path: &str) -> &str {
 
 /// Put the item at `source` where the one at `target` is now: dropped on a row above, it lands
 /// before that row; on a row below, after it.
-fn move_onto<T>(items: &mut Vec<T>, source: usize, target: usize) -> bool {
+pub(crate) fn move_onto<T>(items: &mut Vec<T>, source: usize, target: usize) -> bool {
     if source == target || source >= items.len() || target >= items.len() {
         return false;
     }
@@ -89,7 +93,7 @@ fn move_onto<T>(items: &mut Vec<T>, source: usize, target: usize) -> bool {
 }
 
 /// Move the item at `index` one step or to the top. False when it is already as far as it goes.
-fn move_step<T>(items: &mut Vec<T>, index: usize, to: ListMove) -> bool {
+pub(crate) fn move_step<T>(items: &mut Vec<T>, index: usize, to: ListMove) -> bool {
     if index >= items.len() {
         return false;
     }

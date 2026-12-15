@@ -8,6 +8,7 @@ mod model;
 mod ports;
 mod sidebar;
 mod state;
+mod working_set;
 
 pub use diff_window::*;
 pub use editor::*;
@@ -16,3 +17,4 @@ pub use model::*;
 pub use ports::*;
 pub use sidebar::*;
 pub use state::*;
+pub use working_set::*;

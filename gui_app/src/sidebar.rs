@@ -342,6 +342,9 @@ pub(crate) fn fingerprint(source: &ModelSource) -> u64 {
         worktree_sort,
         pinned,
         arrangements,
+        // Task 3 hashes these.
+        sets: _,
+        picked: _,
         // Which parts are folded: the views read it, `build` does not.
         folds: _,
     } = settings;
