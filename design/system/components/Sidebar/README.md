@@ -27,6 +27,26 @@ A filter field under the header (`bg-app` fill, `chip-border` edge, `radius-cont
 
 **The sort control.** A quiet button, `Manual` or `A–Z`, saved. In A–Z the rows are drawn by name, ignoring case, and the saved manual order is kept for when he switches back. Rows drag in Manual only, and only while the filter is empty; otherwise the grips are drawn at 40 % and their tip says why: `Sorted A–Z: switch to Manual to reorder` or `Clear the filter to reorder`. A press on a row then only opens it. An empty list says `Repositories you open appear here.`; a filter with no match says `No repository matches.` The filter matches every typed term anywhere in the path, ignoring case.
 
+## A picked workspace
+
+With a workspace picked (see WorkspaceChips; in the code a "working set") the first section shows that workspace's rows in place of the repositories. Everything else is the Repositories section above: the same band, filter, sort control, row height, grip, tips, rail and flyout (their rows are the workspace's, and a press opens one as a click does). The Worktrees section does not change, and Pinned stays whichever workspace is picked.
+
+- **Header.** The workspace's name in capitals stands where `REPOSITORIES` does, semibold, with the number of rows after it, cut with `…` to the room the band leaves; when it is cut, the tip has the whole name. `add` has the tip `Add to ‹name›…` and opens the Ctrl+P window titled `Add a repository or a worktree`, on every listed repository and every worktree of each, without what is already in the workspace (`Open another folder…` is its last entry); a pick adds the row at the end and opens nothing. The pin button is the same.
+- **Filter.** The hint is `Filter ‹name›`, cut to fit. It matches every typed term against the name shown, the folder and the branch, ignoring case. The sort control is the same one, shared by All and every workspace: A–Z goes by the names shown.
+- **Empty.** `Nothing here yet. Add a repository or a worktree with +.` in `text-muted` at body − 2. A filter with no match says `No repository matches.`
+- **Two kinds of row**, one row height, badge and grip as a repository row. Both show the user's own name for the row, or else the folder's; the badge is the letters of the repository the row belongs to, not of its name.
+
+| | A whole repository | One worktree |
+|---|---|---|
+| Second line | the branch of its own folder, `(detached)`, or the folder it lives in when the branch cannot be read | the worktree's branch, or nothing when it cannot be read |
+| Count | `worktree` and a number above one, as under All | none |
+| Tip | the whole path and the branch | the same |
+
+- **Outline.** At most one row has the `bg-raised` fill, the `accent-primary` edge, the accent badge and the semibold accent name: the row whose folder is the tab in front, else the whole-repository row of the open repository. A click on it does nothing. It has the `×` too.
+- **A missing row** (a worktree git no longer lists) is drawn as a missing pin is: badge, name and line `text-muted`, `missing` in place of the branch, the tip its folder and `missing`. A click does nothing; `×` and the menu still work.
+- **Hover** fills the row with `bg-raised`, brightens the grip and shows `×` at the right of the name line. Here `×` takes the row out of this workspace at once, without asking, and changes nothing on disk. It is shown on the outlined row as well. Forget exists only under All.
+- **Order.** Each workspace has its own order, dragged by the grip as the repositories are, with the same rules: no drag while sorted A–Z or filtered (the grips are drawn at 40 % and say why), the same landing line, a drop within the list. Nothing dragged here changes the order under All.
+
 ## Worktrees
 
 Four groups under the Repositories list, each a fold header on the same `bg-chrome` band (title in semibold, the group's count after it), drawn only when it has rows:
@@ -59,17 +79,20 @@ The grip says a row can be dragged; the whole row is the handle. A press anywher
 - **The carried row** dims: badge fill and letters, name and second line all go to `text-muted`. It stays where it is; nothing follows the pointer.
 - **The landing line** is `accent-primary`, 6 px high with round ends, centred on the gap under the row under the pointer when it came from above, over it when it came from below. It takes the gap and the rows' bare edges, clear of their text at every size but the largest. Between the Explorer's worktree rows, which touch, it is 4 px. In the tab strip it is upright, 6 px wide, on the tab's left or right edge. Rows never move during a drag.
 - **Drop** by letting go on a row: the carried row takes that row's place and the order is saved. Letting go outside the list, or on its own place, moves nothing. A press and release without leaving the row is a click and does what a click does.
-- **What a list is.** Three lists drag: the repositories; Pinned; and a repository's worktrees, which one order serves in Open, Other and Hidden, the tab strip and the Explorer's Worktrees group. A row lands within its own group: leaving the group drops nothing. While a drag is on, no row lights, shows its hover layer or its tip.
+- **What a list is.** Four kinds of list drag: the repositories; each workspace's rows; Pinned; and a repository's worktrees, which one order serves in Open, Other and Hidden, the tab strip and the Explorer's Worktrees group. A row lands within its own group: leaving the group drops nothing. While a drag is on, no row lights, shows its hover layer or its tip.
 - **Long lists.** The list does not scroll itself during a drag; the wheel works, and `Move up`, `Move down` and `Move to top` in the right-click menu cover the long hauls.
 
 ## Right-click menus
 
-- A **repository** row: `Move up`, `Move down`, `Move to top` (greyed unless the list can reorder), `Forget` (greyed on the open repository).
-- A **worktree** row, in the sidebar, a tab or the Explorer: `Open in tab`, `New worktree…`, `Open folder`, `Copy path`, `Copy branch '‹name›'`, `Remove worktree…` (greyed on the main worktree), `Pin` or `Unpin`, `Hide` or `Show`, then the three moves. The moves reorder the pins on a Pinned row and the repository's order anywhere else. A pinned worktree of another repository gets only `Pin`/`Unpin`, the moves, `Open folder` and `Copy path`: nothing in the menu can reach into a repository that is not open.
+- A **repository** row, under All: `Move up`, `Move down`, `Move to top` (greyed unless the list can reorder), `Add to workspace…`, `Forget` (greyed on the open repository).
+- A **workspace** row: the three moves (greyed as above), `Rename in ‹workspace›…`, `Remove from ‹workspace›`, `Add to workspace…`, `Open folder`, `Copy path`. No Forget. Rename opens a one-field dialog (see WorkspaceChips); left empty, the row goes back to its folder's name.
+- A **worktree** row, in the sidebar, a tab or the Explorer: `Open in tab`, `New worktree…`, `Open folder`, `Copy path`, `Copy branch '‹name›'`, `Remove worktree…` (greyed on the main worktree), `Pin` or `Unpin`, `Hide` or `Show`, the three moves, then `Add to workspace…`. The moves reorder the pins on a Pinned row and the repository's order anywhere else. A pinned worktree of another repository gets only `Pin`/`Unpin`, the moves, `Add to workspace…`, `Open folder` and `Copy path`: nothing in the menu can reach into a repository that is not open.
+
+`Add to workspace…` opens the Ctrl+P window titled `Add to which workspace?`, on the workspaces that do not have the row yet, with `New workspace…` last. A pick files the row at the end and opens nothing; a new workspace made from here is not picked.
 
 ## Forget
 
-Forgetting a repository also drops the order, hidden marks and pins he arranged for it, so a row with something to lose asks first, in a Dialog: heading `Forget ‹name›?`, the repository's folder in `mono` under it, a note naming only the parts that exist, then the accent `Forget` and `Cancel`. The note is `Its worktree order, 2 hidden marks and 1 pin go with it. Nothing on disk changes.`: parts in the order worktree order, hidden marks, pins; a count with its noun (`1 pin`, `2 pins`); a comma between parts and `and` before the last; the verb `goes` only for one singular part, `go` otherwise. With nothing arranged it forgets at once.
+Forgetting a repository also drops the order, hidden marks, pins and workspace rows he arranged for it, so a row with something to lose asks first, in a Dialog: heading `Forget ‹name›?`, the repository's folder in `mono` under it, a note naming only the parts that exist, then the accent `Forget` and `Cancel`. The note is `Its worktree order, 2 hidden marks and 1 pin go with it. Nothing on disk changes.` (a workspace row is `1 workspace row`, `2 workspace rows`): parts in the order worktree order, hidden marks, pins, workspace rows; a count with its noun (`1 pin`, `2 pins`); a comma between parts and `and` before the last; the verb `goes` only for one singular part, `go` otherwise. With nothing arranged it forgets at once.
 
 ## Tokens
 
