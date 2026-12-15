@@ -1022,6 +1022,48 @@ pub(super) fn hover_tip_at<'a>(
     .into()
 }
 
+/// The widest a whole-name tip is drawn before it wraps: room for "Switch to workspace: " and a
+/// 40-character name (`MAX_SET_NAME`) at the largest text size.
+pub(super) const WHOLE_TIP_MAX: f32 = 720.0;
+
+/// The width of a tip that shows all of `tip`: what the text takes, with some to spare, never more
+/// than [`WHOLE_TIP_MAX`]. A longer one wraps inside it.
+pub(super) fn whole_tip_width(tip: &str, reading: Reading) -> f32 {
+    let size = crate::appearance::step_down(reading.size, 1.0, 10.0);
+    (crate::text_measure::width(tip, reading.mono, size) * 1.05 + 16.0 + 16.0).min(WHOLE_TIP_MAX)
+}
+
+/// [`hover_tip_at`] for a name that must be read whole: the box is as wide as the text needs, and
+/// wraps past [`WHOLE_TIP_MAX`] rather than cutting the name.
+pub(super) fn hover_tip_whole<'a>(
+    content: Element<'a, Message>,
+    tip: String,
+    position: tooltip::Position,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
+    let width = whole_tip_width(&tip, reading);
+    tooltip(
+        content,
+        container(
+            text(tip)
+                .font(reading.mono)
+                .size(crate::appearance::step_down(reading.size, 1.0, 10.0))
+                .wrapping(iced::widget::text::Wrapping::Word),
+        )
+        .padding([4, 8])
+        .width(Length::Fixed(width))
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(Background::Color(tokens.bg_app)),
+            text_color: Some(tokens.text_primary),
+            border: Border { color: tokens.border, width: 1.0, radius: tokens.radius.tooltip.into() },
+            shadow: Shadow::default(),
+        }),
+        position,
+    )
+    .into()
+}
+
 /// A ref at a commit, in the colour of the line it sits on, so a coloured line in the graph
 /// can be told by name: the blue line is the branch whose pill is blue. A branch checked out
 /// in a worktree is in that worktree's colour, and so is its line below. The shape says

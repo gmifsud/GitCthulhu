@@ -46,6 +46,12 @@ pub(super) fn context_menu_overlay<'a>(
             .as_ref()
             .and_then(|status| status.head_commit_id.as_deref()),
     );
+    // Where a chip's workspace stands among the others decides which way it can move.
+    let sets = &app.settings.sidebar.sets;
+    let set_at = match menu.target {
+        crate::context_menu::ContextTarget::Set { id } => sets.iter().position(|set| set.id == id),
+        _ => None,
+    };
     let actions = context_actions(
         &menu.target,
         &app.worktree_catalogue,
@@ -57,6 +63,8 @@ pub(super) fn context_menu_overlay<'a>(
         ListFacts {
             repositories_manual: app.settings.sidebar.repository_sort == core_domain::ListSort::Manual,
             worktrees_manual: app.settings.sidebar.worktree_sort == core_domain::ListSort::Manual,
+            set_is_first: set_at == Some(0),
+            set_is_last: set_at.is_some_and(|at| at + 1 == sets.len()),
         },
     );
     let items = actions.len();

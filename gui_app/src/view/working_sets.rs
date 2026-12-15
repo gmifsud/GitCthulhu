@@ -12,7 +12,7 @@ use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shado
 use super::chrome::{accent_button, command_button, field_style, glyph, one_line, one_line_height, popup_panel_style, Reading};
 use super::confirm::{confirm_delete_set, heading, modal, note};
 use super::context_overlay::menu_origin;
-use super::history::hover_tip_at;
+use super::history::hover_tip_whole;
 use crate::app::{GitApp, Message, SetPrompt, SET_NAME_ID};
 use crate::context_menu::ContextTarget;
 use crate::icons::Icon;
@@ -381,7 +381,7 @@ fn chip_tip<'a>(
     reading: Reading,
 ) -> Element<'a, Message> {
     if tips_allowed(app) {
-        hover_tip_at(content, tip, tooltip::Position::Bottom, tokens, reading)
+        hover_tip_whole(content, tip, tooltip::Position::Bottom, tokens, reading)
     } else {
         content
     }
@@ -403,8 +403,18 @@ fn chip_style(tokens: DesignTokens, status: button::Status, picked: bool, enable
     }
 }
 
+/// The ink of a chip's icon and of its name. While a repository opens the chip is disabled, and
+/// both are muted, as the arrow and the + are.
+fn chip_inks(enabled: bool, colour: Option<core_domain::SetColour>, tokens: DesignTokens) -> (Color, Color) {
+    if !enabled {
+        return (tokens.text_muted, tokens.text_muted);
+    }
+    let icon = colour.map_or(tokens.text_secondary, |colour| tokens.set_colour(colour));
+    (icon, tokens.text_primary)
+}
+
 fn chip<'a>(app: &GitApp, chip: &ChipRow, limit: f32, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    let ink = chip.colour.map_or(tokens.text_secondary, |colour| tokens.set_colour(colour));
+    let (ink, name_ink) = chip_inks(!app.opening, chip.colour, tokens);
     let shown = chip_name(&chip.name, limit, reading);
     let face = container(
         row![
@@ -413,7 +423,7 @@ fn chip<'a>(app: &GitApp, chip: &ChipRow, limit: f32, tokens: DesignTokens, read
                 .font(reading.font)
                 .size(reading.size)
                 .wrapping(Wrapping::None)
-                .style(move |_| text::Style { color: Some(tokens.text_primary) }),
+                .style(move |_| text::Style { color: Some(name_ink) }),
         ]
         .spacing(ICON_GAP)
         .align_y(Alignment::Center),
@@ -438,7 +448,6 @@ fn chip<'a>(app: &GitApp, chip: &ChipRow, limit: f32, tokens: DesignTokens, read
 }
 
 /// The arrow and the +: a glyph on a chip.
-#[allow(clippy::too_many_arguments)]
 fn control_button<'a>(
     icon: Icon,
     message: Message,
@@ -578,6 +587,33 @@ pub(super) fn set_list_overlay<'a>(app: &'a GitApp, tokens: DesignTokens, readin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chip_is_muted_while_a_repository_opens() {
+        let tokens = DesignTokens::deep_focus();
+        let (icon, name) = chip_inks(true, Some(core_domain::SetColour::Violet), tokens);
+        assert_eq!((icon, name), (tokens.set_colour(core_domain::SetColour::Violet), tokens.text_primary));
+        assert_eq!(chip_inks(true, None, tokens).0, tokens.text_secondary);
+        for colour in [None, Some(core_domain::SetColour::Violet)] {
+            assert_eq!(chip_inks(false, colour, tokens), (tokens.text_muted, tokens.text_muted), "greyed while opening");
+        }
+    }
+
+    #[test]
+    fn a_chips_tip_has_room_for_the_whole_name() {
+        let reading = Reading { font: iced::Font::DEFAULT, mono: iced::Font::MONOSPACE, size: 18.0 };
+        let size = crate::appearance::step_down(reading.size, 1.0, 10.0);
+        let short = "Switch to workspace: CIM";
+        let natural = crate::text_measure::width(short, reading.mono, size);
+        assert!(super::super::history::whole_tip_width(short, reading) >= natural + 16.0, "a short tip fits on one line with its padding");
+        // The longest a chip's tip gets: the prefix and a name of `MAX_SET_NAME` wide letters, at the
+        // largest size. It must not wrap, so no part of the name can be cut.
+        let widest = format!("Switch to workspace: {}", "W".repeat(core_domain::MAX_SET_NAME));
+        let natural = crate::text_measure::width(&widest, reading.mono, size);
+        assert!(super::super::history::whole_tip_width(&widest, reading) >= natural + 16.0, "{natural}");
+        let absurd = "n".repeat(400);
+        assert_eq!(super::super::history::whole_tip_width(&absurd, reading), super::super::history::WHOLE_TIP_MAX, "a longer one wraps");
+    }
 
     #[test]
     fn the_chips_that_fit() {

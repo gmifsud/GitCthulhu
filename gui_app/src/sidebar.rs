@@ -8,6 +8,7 @@ use core_domain::{
     SetColour, SidebarSettings, Worktree, WorktreeArrangement, WorkingSet, WorkingSetItem, WorktreeGlance,
 };
 use iced::Color;
+use std::collections::{HashMap, HashSet};
 
 use crate::icons::{set_icon, Icon};
 use crate::session::{branch_counts_with, same_path, WorktreeSession};
@@ -735,26 +736,40 @@ pub(crate) fn places(source: &ModelSource) -> Vec<Place> {
                 .collect()
         })
     };
-    let claimed: Vec<(String, &String)> =
-        listed.iter().flat_map(|repository| worktrees(repository).into_iter().map(move |(path, _)| (path, repository))).collect();
+    // Each listed repository's worktrees, once; and which folders are some repository's worktree, by
+    // key, with the keys of the repositories that claim them: no scan of one list per entry of another.
+    let own_worktrees: Vec<Vec<(String, String)>> = listed.iter().map(|repository| worktrees(repository)).collect();
+    let mut claimed: HashMap<String, Vec<String>> = HashMap::new();
+    for (repository, linked) in listed.iter().zip(&own_worktrees) {
+        let owner = repository_key(repository);
+        for (path, _) in linked {
+            claimed.entry(repository_key(path)).or_default().push(owner.clone());
+        }
+    }
+    // The first loaded worktree of a folder is the one read.
+    let mut loaded_at: HashMap<String, &Worktree> = HashMap::new();
+    for entry in source.catalogue {
+        loaded_at.entry(repository_key(&entry.path)).or_insert(entry);
+    }
 
     let mut offered: Vec<Place> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
     let mut push = |item: WorkingSetItem, branch: String| {
-        if !offered.iter().any(|place| same_repository_path(place.item.folder(), item.folder())) {
+        if seen.insert(repository_key(item.folder())) {
             offered.push(Place { item, branch });
         }
     };
-    for repository in listed {
-        let linked_elsewhere =
-            claimed.iter().any(|(path, owner)| same_repository_path(path, repository) && !same_repository_path(owner, repository));
+    for (repository, linked) in listed.iter().zip(own_worktrees) {
+        let key = repository_key(repository);
+        let linked_elsewhere = claimed.get(&key).is_some_and(|owners| owners.iter().any(|owner| *owner != key));
         if !linked_elsewhere {
-            let branch = match source.catalogue.iter().find(|entry| same_repository_path(&entry.path, repository)) {
+            let branch = match loaded_at.get(&key) {
                 Some(entry) if !is_open(repository) => loaded_branch(entry),
                 _ => folder_facts(source, repository, repository).branch.unwrap_or_default(),
             };
             push(WorkingSetItem::new(repository, repository), branch);
         }
-        for (path, branch) in worktrees(repository) {
+        for (path, branch) in linked {
             push(WorkingSetItem::new(repository, &path), branch);
         }
     }
@@ -3020,8 +3035,8 @@ mod tests {
 
     #[test]
     fn the_picked_set_is_shown_at_start_and_opens_nothing() {
-        let mut settings = AppSettings::default();
-        settings.recent_repositories = vec![FIRST.to_string(), ELSEWHERE.to_string()];
+        let mut settings =
+            AppSettings { recent_repositories: vec![FIRST.to_string(), ELSEWHERE.to_string()], ..AppSettings::default() };
         let id = settings.sidebar.create_set("CIM Wolt", SetColour::Violet, SetIcon::Bolt).expect("name");
         assert!(settings.sidebar.add_to_set(id, whole(ELSEWHERE)));
         assert!(settings.sidebar.pick_set(Some(id)));
@@ -3633,6 +3648,46 @@ mod tests {
         let _ = app.update(Message::PaletteQueryChanged("thi".to_string()));
         let names: Vec<String> = listed_rows(&app).into_iter().map(|row| row.0).collect();
         assert_eq!(names, vec!["third", "Open another folder\u{2026}"]);
+    }
+
+    #[test]
+    fn a_carried_dialog_with_a_name_field_asks_for_the_keys_again() {
+        // `Task`s cannot be inspected here: the rule is `SetPrompt::has_field`, which both the
+        // dialog's opening and the carry across `RepositoryOpened` use to focus the field.
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let id = make_set(&mut app, "CIM Wolt", vec![whole(FIRST)]);
+        let _ = app.update(Message::AskNewSet { filing: None });
+        assert!(app.set_prompt.as_ref().is_some_and(SetPrompt::has_field));
+        open_elsewhere(&mut app);
+        assert!(app.is_current_repository(ELSEWHERE));
+        assert!(app.set_prompt.as_ref().is_some_and(SetPrompt::has_field), "carried, with its field");
+        assert!(!SetPrompt::Delete { id }.has_field());
+        assert!(SetPrompt::RenameRow { set: id, folder: FIRST.to_string(), name: String::new() }.has_field());
+    }
+
+    #[test]
+    fn the_add_window_is_not_opened_while_a_repository_opens() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let id = make_set(&mut app, "CIM Wolt", vec![whole(FIRST)]);
+        app.opening = true;
+        let _ = app.update(Message::AskAddToSet(id));
+        assert!(app.palette.is_none(), "a palette would vanish under his typing when the open ends");
+        app.opening = false;
+        let _ = app.update(Message::AskAddToSet(id));
+        assert!(app.palette.is_some());
+    }
+
+    #[test]
+    fn the_add_window_lists_what_was_there_when_it_opened() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        glanced(&mut app, ELSEWHERE, Some(elsewhere_glance()));
+        let _ = adding_to(&mut app, Vec::new());
+        let before = listed_rows(&app);
+        // The model changes while the window is open: a folder is listed, a worktree appears.
+        app.settings.recent_repositories.push(FRESH.to_string());
+        app.worktree_catalogue.clear();
+        glanced(&mut app, ELSEWHERE, None);
+        assert_eq!(listed_rows(&app), before, "worked out once, when the window opened");
     }
 
     #[test]

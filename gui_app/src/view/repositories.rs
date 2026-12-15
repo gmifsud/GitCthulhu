@@ -18,7 +18,7 @@ use super::chrome::{
     embedded_field_style, glyph, icon_button, one_line, one_line_height, quiet_button, section_header_band_style, section_header_style,
     Reading,
 };
-use super::history::hover_tip_at;
+use super::history::{hover_tip_at, hover_tip_whole};
 use super::sidebar_worktrees;
 use super::hover_row::{hover_row, LANDING_HEIGHT};
 
@@ -272,6 +272,8 @@ fn repositories_section<'a>(app: &'a GitApp, share: Share, tokens: DesignTokens,
         ),
         None => "REPOSITORIES".to_string(),
     };
+    // A name cut to fit is read whole in a tip.
+    let cut_name = picked.filter(|(_, name)| title != name.to_uppercase()).map(|(_, name)| name.clone());
     let toggle = fold_toggle(
         title,
         count.to_string(),
@@ -281,6 +283,12 @@ fn repositories_section<'a>(app: &'a GitApp, share: Share, tokens: DesignTokens,
         tokens,
         reading,
     );
+    let toggle = match cut_name {
+        Some(name) if !app.pointer_is_carrying() && app.context_menu.is_none() => {
+            hover_tip_whole(toggle, name, iced::widget::tooltip::Position::Bottom, tokens, reading)
+        }
+        _ => toggle,
+    };
     let band = container(
         row![
             toggle,
@@ -297,7 +305,7 @@ fn repositories_section<'a>(app: &'a GitApp, share: Share, tokens: DesignTokens,
                     Some((id, _)) => Message::AskAddToSet(*id),
                     None => Message::ChooseRepositoryFolder,
                 },
-                picked.is_some() || !app.opening,
+                !app.opening,
                 false,
                 tokens,
                 reading,
@@ -402,7 +410,7 @@ fn repositories_section<'a>(app: &'a GitApp, share: Share, tokens: DesignTokens,
     };
     for repository in shown {
         let landing = drag.and_then(|drag| landing_side(&order, drag, &repository.path));
-        list = list.push(repository_row(app, repository, list_id, drag, landing, draggable, tokens, reading));
+        list = list.push(repository_row(app, repository, drag, landing, draggable, tokens, reading));
     }
     // Leaving the list while dragging means "not here": letting go then drops nothing.
     let list: Element<'a, Message> = if drag.is_some() {
@@ -448,7 +456,6 @@ pub(super) fn tipped<'a>(
 fn repository_row<'a>(
     app: &'a GitApp,
     repository: &'a RepositoryRow,
-    list_id: ListId,
     drag: Option<&ListDrag>,
     landing: Option<Landing>,
     draggable: bool,
@@ -461,10 +468,8 @@ fn repository_row<'a>(
     let carried = drag.is_some_and(|drag| same_path(&drag.item, &repository.path));
     // A worktree that is gone is drawn muted, as a missing pin is, and does nothing when clicked.
     let missing = repository.missing;
-    let in_set = match list_id {
-        ListId::Set(id) => Some(id),
-        _ => None,
-    };
+    let in_set = app.sidebar.picked_set.as_ref().map(|(id, _)| *id);
+    let list_id = in_set.map_or(ListId::Repositories, ListId::Set);
     let name_ink = if carried || missing {
         tokens.text_muted
     } else if current {

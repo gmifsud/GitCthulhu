@@ -98,6 +98,8 @@ pub(crate) struct PaletteState {
     pub scroll: f32,
     /// The row being filed under a workspace, while the purpose is `FileInSet`.
     pub filing: Option<core_domain::WorkingSetItem>,
+    /// What the Add window offers, worked out once when it opened (`AddToSet` only).
+    pub places: Vec<crate::sidebar::Place>,
 }
 
 /// The list the arrow keys walk: the one the user last picked a row in. A fresh window starts
@@ -1424,6 +1426,13 @@ pub(crate) enum SetPrompt {
     RenameRow { set: u32, folder: String, name: String },
     /// The question before a workspace that has rows is deleted.
     Delete { id: u32 },
+}
+
+impl SetPrompt {
+    /// Whether the dialog has a name field (the delete question has none).
+    pub(crate) fn has_field(&self) -> bool {
+        !matches!(self, SetPrompt::Delete { .. })
+    }
 }
 
 /// A create, rename, delete, or switch waiting for the user to confirm the name.
@@ -3790,13 +3799,15 @@ impl GitApp {
                 // The open repository changed, so the others to read changed with it.
                 let glanced = self.glance_sidebar();
                 let filed = if filed { self.persist_settings(self.settings.clone()) } else { Task::none() };
+                // The rebuilt window has lost the keys: a carried dialog's field takes them again.
+                let refocused = self.focus_set_prompt();
                 // A window already on follows this repository's tab in front: see `update`.
                 if let Some(workspace) = returning {
-                    return Task::batch([saved_window, glanced, filed, self.take_back(workspace, repo, events)]);
+                    return Task::batch([saved_window, glanced, filed, refocused, self.take_back(workspace, repo, events)]);
                 }
                 let key = self.session().key();
                 let loaded = self.update(Message::RepositoryLoaded(key, events));
-                Task::batch([saved_window, glanced, filed, loaded, self.load_catalogue()])
+                Task::batch([saved_window, glanced, filed, refocused, loaded, self.load_catalogue()])
             }
             Message::RepositoryOpened(_, Err(mut failure)) => {
                 self.opening = false;
@@ -4479,10 +4490,16 @@ impl GitApp {
                 Some(_) => self.open_set_prompt(SetPrompt::Delete { id }),
             },
             Message::AskAddToSet(set) => {
-                if self.settings.sidebar.set(set).is_none() {
+                // The window is a palette, which an open does not carry over: it would vanish.
+                if self.opening || self.settings.sidebar.set(set).is_none() {
                     return Task::none();
                 }
-                self.open_palette(String::new(), crate::palette::PalettePurpose::AddToSet(set))
+                let places = self.places();
+                let opened = self.open_palette(String::new(), crate::palette::PalettePurpose::AddToSet(set));
+                if let Some(palette) = &mut self.palette {
+                    palette.places = places;
+                }
+                opened
             }
             Message::AskFileInSet(item) => {
                 let opened = self.open_palette(String::new(), crate::palette::PalettePurpose::FileInSet);
@@ -4533,9 +4550,8 @@ impl GitApp {
             }
             Message::SetPromptName(typed) => {
                 let typed: String = typed.chars().take(core_domain::MAX_SET_NAME).collect();
-                match self.set_prompt.as_mut() {
-                    Some(SetPrompt::Edit { name, .. } | SetPrompt::RenameRow { name, .. }) => *name = typed,
-                    _ => {}
+                if let Some(SetPrompt::Edit { name, .. } | SetPrompt::RenameRow { name, .. }) = self.set_prompt.as_mut() {
+                    *name = typed;
                 }
                 self.set_prompt_fault = None;
                 Task::none()
@@ -5844,10 +5860,14 @@ impl GitApp {
 
     /// Open a workspace dialog, with the keys in its name field.
     fn open_set_prompt(&mut self, prompt: SetPrompt) -> Task<Message> {
-        let field = !matches!(prompt, SetPrompt::Delete { .. });
         self.set_prompt = Some(prompt);
         self.set_prompt_fault = None;
-        if field {
+        self.focus_set_prompt()
+    }
+
+    /// The keys to the open workspace dialog's name field, when it has one.
+    fn focus_set_prompt(&self) -> Task<Message> {
+        if self.set_prompt.as_ref().is_some_and(SetPrompt::has_field) {
             iced::widget::text_input::focus(iced::widget::text_input::Id::new(SET_NAME_ID))
         } else {
             Task::none()
@@ -7228,8 +7248,8 @@ impl GitApp {
         self.sidebar_inputs = Some(inputs);
     }
 
-    /// Every listed repository and worktree the Add window can offer, in order. Worked out when the
-    /// window is asked, not after every message.
+    /// Every listed repository and worktree the Add window can offer, in order. Worked out once, when
+    /// the window opens, and kept in its `PaletteState`: `palette_results` runs every frame.
     fn places(&self) -> Vec<crate::sidebar::Place> {
         let folder = |path: &str| path.to_string();
         crate::sidebar::places(&crate::sidebar::ModelSource {
@@ -9561,7 +9581,7 @@ impl GitApp {
     /// Open the palette for `purpose` with `query` typed, its field focused.
     fn open_palette(&mut self, query: String, purpose: crate::palette::PalettePurpose) -> Task<Message> {
         self.context_menu = None;
-        self.palette = Some(PaletteState { query, selected: 0, purpose, scroll: 0.0, filing: None });
+        self.palette = Some(PaletteState { query, selected: 0, purpose, scroll: 0.0, filing: None, places: Vec::new() });
         // The lookup for a font opens on the one in use; any other list on its first row. One
         // scroll, not two: a batch runs its tasks in no set order.
         let (current, count) = if matches!(purpose, crate::palette::PalettePurpose::Font(_)) {
@@ -9597,7 +9617,7 @@ impl GitApp {
         match palette.purpose {
             PalettePurpose::AddToSet(set) => {
                 let have = self.settings.sidebar.set(set);
-                let items = crate::palette::add_items(set, &self.places(), have);
+                let items = crate::palette::add_items(set, &palette.places, have);
                 let ranked = crate::palette::rank_with_last(&items, &palette.query);
                 return (items, ranked);
             }

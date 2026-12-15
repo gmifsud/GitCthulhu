@@ -57,6 +57,10 @@ pub(crate) struct WorktreeMarks {
 pub(crate) struct ListFacts {
     pub repositories_manual: bool,
     pub worktrees_manual: bool,
+    /// The workspace a chip's menu is for is the first / the last of them: there is nowhere to move
+    /// it left / right.
+    pub set_is_first: bool,
+    pub set_is_last: bool,
 }
 
 /// One row in the context menu.
@@ -482,8 +486,8 @@ pub(crate) fn context_actions(
             let id = *id;
             vec![
                 action("Edit…", true, ContextActionKind::EditSet { id }),
-                action("Move left", true, ContextActionKind::MoveSet { id, to: ListMove::Up }),
-                action("Move right", true, ContextActionKind::MoveSet { id, to: ListMove::Down }),
+                action("Move left", !lists.set_is_first, ContextActionKind::MoveSet { id, to: ListMove::Up }),
+                action("Move right", !lists.set_is_last, ContextActionKind::MoveSet { id, to: ListMove::Down }),
                 action("Delete…", true, ContextActionKind::DeleteSet { id }),
             ]
         }
@@ -727,7 +731,7 @@ mod tests {
     }
 
     fn manual() -> ListFacts {
-        ListFacts { repositories_manual: true, worktrees_manual: true }
+        ListFacts { repositories_manual: true, worktrees_manual: true, ..ListFacts::default() }
     }
 
     fn sorted() -> ListFacts {
@@ -815,7 +819,7 @@ mod tests {
         assert!(!actions[4].enabled, "the open repository is never forgotten");
         assert!(actions[..4].iter().all(|action| action.enabled));
 
-        let by_name = with_lists(&other, ListFacts { repositories_manual: false, worktrees_manual: true });
+        let by_name = with_lists(&other, ListFacts { repositories_manual: false, worktrees_manual: true, ..ListFacts::default() });
         assert!(by_name[..3].iter().all(|action| !action.enabled), "sorted A–Z: no order to change");
         assert!(by_name[3].enabled && by_name[4].enabled);
     }
@@ -885,6 +889,19 @@ mod tests {
         assert_eq!(actions[1].kind, ContextActionKind::MoveSet { id: 7, to: ListMove::Up });
         assert_eq!(actions[2].kind, ContextActionKind::MoveSet { id: 7, to: ListMove::Down });
         assert_eq!(actions[3].kind, ContextActionKind::DeleteSet { id: 7 });
+    }
+
+    #[test]
+    fn a_chips_menu_cannot_move_past_the_ends() {
+        let target = ContextTarget::Set { id: 7 };
+        let enabled = |lists: ListFacts| {
+            let actions = with_lists(&target, lists);
+            (actions[1].enabled, actions[2].enabled)
+        };
+        assert_eq!(enabled(ListFacts { set_is_first: true, ..sorted() }), (false, true), "the first cannot go left");
+        assert_eq!(enabled(ListFacts { set_is_last: true, ..sorted() }), (true, false), "the last cannot go right");
+        assert_eq!(enabled(ListFacts { set_is_first: true, set_is_last: true, ..sorted() }), (false, false), "the only one");
+        assert_eq!(enabled(sorted()), (true, true), "one in the middle");
     }
 
     fn wt(path: &str, branch: &str) -> Worktree {
