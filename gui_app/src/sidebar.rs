@@ -682,6 +682,85 @@ pub(crate) fn glance_in<'a>(
     glances.iter().find(|(kept, _)| *kept == key).and_then(|(_, glance)| glance.as_ref())
 }
 
+/// A repository or a worktree the Add window offers: the row it would become, and its branch (empty
+/// when nothing has been read of it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Place {
+    pub item: WorkingSetItem,
+    pub branch: String,
+}
+
+/// Every listed repository, in order, each followed by its worktrees: the open one's from what is
+/// loaded, a closed one's from its glance, and one not read yet by itself. A folder shows once:
+/// - the open repository may itself be a linked worktree whose main worktree is also listed: its
+///   whole list is then offered as that main repository's;
+/// - a folder that is a linked worktree of a listed repository is offered only as that, even when
+///   it is listed itself; otherwise the first mention wins.
+pub(crate) fn places(source: &ModelSource) -> Vec<Place> {
+    let listed = source.repositories;
+    let is_open = |repository: &str| source.repository.is_some_and(|open| same_repository_path(open, repository));
+    // The listed repository the loaded worktrees are offered under.
+    let owner_of_loaded = source.repository.map(|open| {
+        let main = source.catalogue.iter().find(|entry| entry.is_main);
+        match main {
+            Some(main) if !same_repository_path(&main.path, open) => listed
+                .iter()
+                .find(|repository| same_repository_path(repository, &main.path))
+                .map_or(open, String::as_str),
+            _ => open,
+        }
+    });
+    let loaded_branch =
+        |entry: &Worktree| if entry.branch.is_empty() { DETACHED.to_string() } else { entry.branch.clone() };
+    // The worktrees to offer after a repository's own folder.
+    let worktrees = |repository: &str| -> Vec<(String, String)> {
+        if owner_of_loaded.is_some_and(|owner| same_repository_path(owner, repository)) {
+            return source
+                .catalogue
+                .iter()
+                .filter(|entry| !same_repository_path(&entry.path, repository))
+                .map(|entry| (entry.path.clone(), loaded_branch(entry)))
+                .collect();
+        }
+        if is_open(repository) {
+            // Offered as its main repository's.
+            return Vec::new();
+        }
+        glance_in(source.glances, repository).map_or_else(Vec::new, |glance| {
+            glance
+                .linked
+                .iter()
+                .filter(|entry| !same_repository_path(&entry.path, repository))
+                .map(|entry| (entry.path.clone(), head_branch(&entry.head).unwrap_or_default()))
+                .collect()
+        })
+    };
+    let claimed: Vec<(String, &String)> =
+        listed.iter().flat_map(|repository| worktrees(repository).into_iter().map(move |(path, _)| (path, repository))).collect();
+
+    let mut offered: Vec<Place> = Vec::new();
+    let mut push = |item: WorkingSetItem, branch: String| {
+        if !offered.iter().any(|place| same_repository_path(place.item.folder(), item.folder())) {
+            offered.push(Place { item, branch });
+        }
+    };
+    for repository in listed {
+        let linked_elsewhere =
+            claimed.iter().any(|(path, owner)| same_repository_path(path, repository) && !same_repository_path(owner, repository));
+        if !linked_elsewhere {
+            let branch = match source.catalogue.iter().find(|entry| same_repository_path(&entry.path, repository)) {
+                Some(entry) if !is_open(repository) => loaded_branch(entry),
+                _ => folder_facts(source, repository, repository).branch.unwrap_or_default(),
+            };
+            push(WorkingSetItem::new(repository, repository), branch);
+        }
+        for (path, branch) in worktrees(repository) {
+            push(WorkingSetItem::new(repository, &path), branch);
+        }
+    }
+    offered
+}
+
 /// The branch a read found, `(detached)`, or nothing when the read could not tell.
 fn head_branch(head: &GlanceHead) -> Option<String> {
     match head {
@@ -3397,5 +3476,293 @@ mod tests {
         let _ = app.update(Message::SetPromptCancelled);
         let _ = app.update(Message::ContextMenuAction(ContextActionKind::DeleteSet { id: one }));
         assert_eq!(set_names(&app), vec!["Two"], "an empty one goes at once");
+    }
+
+    // ---- Workspaces: adding rows ----
+
+    use crate::palette::{PalettePurpose, PaletteTarget};
+
+    const FRESH: &str = r"D:\fresh";
+    const NOT_READ: &str = r"D:\notread";
+
+    /// What `places` offers: the repository a row belongs to, its folder and its branch.
+    fn offered(
+        repository: Option<&str>,
+        catalogue: &[Worktree],
+        listed: &[&str],
+        glances: &[(String, Option<RepositoryGlance>)],
+    ) -> Vec<(String, String, String)> {
+        let settings = SidebarSettings::default();
+        let folder = |path: &str| path.to_string();
+        let listed: Vec<String> = listed.iter().map(|path| path.to_string()).collect();
+        let source = ModelSource {
+            repository,
+            settings: &settings,
+            catalogue,
+            sessions: Sessions::new(&[]),
+            active: 0,
+            folder: &folder,
+            repositories: &listed,
+            glances,
+        };
+        places(&source)
+            .into_iter()
+            .map(|place| (place.item.repository.clone(), place.item.folder().to_string(), place.branch))
+            .collect()
+    }
+
+    fn trio(repository: &str, folder: &str, branch: &str) -> (String, String, String) {
+        (repository.to_string(), folder.to_string(), branch.to_string())
+    }
+
+    fn glance_of(repository: &str, glance: RepositoryGlance) -> (String, Option<RepositoryGlance>) {
+        (core_domain::repository_key(repository), Some(glance))
+    }
+
+    #[test]
+    fn every_place_is_offered_once() {
+        // The open repository from what is loaded, a closed one from its glance, one not read yet alone.
+        let glances = [glance_of(ELSEWHERE, elsewhere_glance())];
+        assert_eq!(
+            offered(Some(FIRST), &all_three(), &[FIRST, ELSEWHERE, NOT_READ], &glances),
+            vec![
+                trio(FIRST, FIRST, "main"),
+                trio(FIRST, SECOND, "feature"),
+                trio(FIRST, THIRD, "other"),
+                trio(ELSEWHERE, ELSEWHERE, "trunk"),
+                trio(ELSEWHERE, ELSEWHERE_WT, "topic"),
+                trio(NOT_READ, NOT_READ, ""),
+            ]
+        );
+
+        // A listed linked worktree of a closed repository: only as that repository's worktree, whichever
+        // of the two is listed first.
+        for listed in [[ELSEWHERE, ELSEWHERE_WT], [ELSEWHERE_WT, ELSEWHERE]] {
+            assert_eq!(
+                offered(None, &[], &listed, &glances),
+                vec![trio(ELSEWHERE, ELSEWHERE, "trunk"), trio(ELSEWHERE, ELSEWHERE_WT, "topic")],
+                "{listed:?}"
+            );
+        }
+
+        // A listed linked worktree of the open repository: the same.
+        assert_eq!(
+            offered(Some(FIRST), &all_three(), &[SECOND, FIRST], &[]),
+            vec![trio(FIRST, FIRST, "main"), trio(FIRST, SECOND, "feature"), trio(FIRST, THIRD, "other")]
+        );
+
+        // The open repository is itself a linked worktree whose main one is listed: its list is the main's.
+        assert_eq!(
+            offered(Some(SECOND), &all_three(), &[SECOND, FIRST], &[]),
+            vec![trio(FIRST, FIRST, "main"), trio(FIRST, SECOND, "feature"), trio(FIRST, THIRD, "other")]
+        );
+
+        // The main one is not listed: the open one keeps its own list, the main folder a worktree of it.
+        assert_eq!(
+            offered(Some(SECOND), &all_three(), &[SECOND], &[]),
+            vec![trio(SECOND, SECOND, "feature"), trio(SECOND, FIRST, "main"), trio(SECOND, THIRD, "other")]
+        );
+    }
+
+    /// A set with the picked look, and the Add window open on it.
+    fn adding_to(app: &mut GitApp, items: Vec<WorkingSetItem>) -> u32 {
+        let id = make_set(app, "CIM Wolt", items);
+        assert!(app.settings.sidebar.pick_set(Some(id)));
+        app.rebuild_sidebar();
+        let _ = app.update(Message::AskAddToSet(id));
+        id
+    }
+
+    /// The rows the window lists, as (label, detail).
+    fn listed_rows(app: &GitApp) -> Vec<(String, String)> {
+        let (items, ranked) = app.palette_results();
+        ranked.iter().map(|&index| (items[index].label.clone(), items[index].detail.clone())).collect()
+    }
+
+    fn row_with_label(app: &GitApp, label: &str) -> usize {
+        let (items, ranked) = app.palette_results();
+        ranked.iter().position(|&index| items[index].label == label).unwrap_or_else(|| panic!("no row {label}"))
+    }
+
+    #[test]
+    fn a_pick_in_the_add_window_adds_and_opens_nothing() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        glanced(&mut app, ELSEWHERE, Some(elsewhere_glance()));
+        let id = adding_to(&mut app, Vec::new());
+        assert_eq!(app.palette.as_ref().map(|palette| palette.purpose), Some(PalettePurpose::AddToSet(id)));
+        let (tabs, active) = (app.sessions.len(), app.active);
+        let saved = counting_saves(&mut app);
+
+        let rows = listed_rows(&app);
+        assert_eq!(rows[0], ("first".to_string(), "first \u{b7} main".to_string()), "the folder's name, then the repository and the branch");
+        assert!(rows.contains(&("second".to_string(), "first \u{b7} feature".to_string())));
+        assert!(rows.contains(&("wt".to_string(), "elsewhere \u{b7} topic".to_string())));
+        assert_eq!(rows.last().map(|row| row.0.as_str()), Some("Open another folder\u{2026}"));
+
+        let position = row_with_label(&app, "second");
+        let _ = app.update(Message::PaletteActivate(position));
+
+        assert_eq!(set_folders(&app, id), vec![SECOND]);
+        assert_eq!(app.settings.sidebar.set(id).map(|set| set.items[0].clone()), Some(WorkingSetItem::new(FIRST, SECOND)));
+        assert!(app.palette.is_none(), "the window closes");
+        assert!(!app.opening && app.front_after_open.is_none() && app.worktree_opening.is_none());
+        assert_eq!((app.sessions.len(), app.active), (tabs, active), "nothing opened");
+        assert_eq!(saves(&saved, 1), 1, "saved once");
+
+        // A second row goes after the first.
+        let _ = app.update(Message::AskAddToSet(id));
+        let position = row_with_label(&app, "first");
+        let _ = app.update(Message::PaletteActivate(position));
+        assert_eq!(set_folders(&app, id), vec![SECOND, FIRST]);
+        assert_eq!(app.settings.sidebar.set(id).map(|set| set.items[1].clone()), Some(whole(FIRST)), "a repository's own folder is the whole repository");
+    }
+
+    #[test]
+    fn what_is_in_the_set_is_left_out() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        glanced(&mut app, ELSEWHERE, Some(elsewhere_glance()));
+        let _ = adding_to(&mut app, vec![whole(FIRST), WorkingSetItem::new(FIRST, SECOND), WorkingSetItem::new(ELSEWHERE, ELSEWHERE_WT)]);
+
+        let names: Vec<String> = listed_rows(&app).into_iter().map(|row| row.0).collect();
+        assert_eq!(names, vec!["third", "elsewhere", "Open another folder\u{2026}"]);
+
+        // Typing narrows it, and the last entry stays.
+        let _ = app.update(Message::PaletteQueryChanged("zzz".to_string()));
+        let names: Vec<String> = listed_rows(&app).into_iter().map(|row| row.0).collect();
+        assert_eq!(names, vec!["Open another folder\u{2026}"]);
+        let _ = app.update(Message::PaletteQueryChanged("thi".to_string()));
+        let names: Vec<String> = listed_rows(&app).into_iter().map(|row| row.0).collect();
+        assert_eq!(names, vec!["third", "Open another folder\u{2026}"]);
+    }
+
+    #[test]
+    fn another_folder_joins_once_it_has_opened() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let id = make_set(&mut app, "CIM Wolt", vec![whole(FIRST)]);
+        let _ = app.update(Message::AskAddToSet(id));
+        let saved = counting_saves(&mut app);
+
+        // The last entry asks for the folder and adds nothing yet.
+        let last = listed_rows(&app).len() - 1;
+        let _ = app.update(Message::PaletteActivate(last));
+        assert!(app.palette.is_none());
+        assert!(!app.opening && app.add_after_open.is_none(), "the dialog has not answered");
+
+        let _ = app.update(Message::FolderForSetChosen(id, Some(FRESH.to_string())));
+        assert!(app.opening);
+        assert_eq!(app.add_after_open, Some((id, FRESH.to_string())));
+        assert_eq!(set_folders(&app, id), vec![FIRST], "nothing is added until it has opened");
+        assert!(!app.settings.recent_repositories.iter().any(|path| path == FRESH));
+
+        let _ = app.update(Message::RepositoryOpened(FRESH.to_string(), Ok(opened(Arc::new(populated_repo())))));
+        assert!(app.is_current_repository(FRESH));
+        assert!(app.add_after_open.is_none(), "used once");
+        assert!(app.settings.recent_repositories.iter().any(|path| path == FRESH), "it joins All");
+        assert_eq!(set_folders(&app, id), vec![FIRST, FRESH], "and the workspace");
+        assert_eq!(app.settings.sidebar.set(id).map(|set| set.items[1].clone()), Some(whole(FRESH)), "the whole repository");
+        assert_eq!(app.settings.sidebar.picked, None, "it is not picked");
+        assert!(saves(&saved, 1) >= 1, "saved");
+
+        // The open fails: neither the row nor the pending pair stays.
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let id = make_set(&mut app, "CIM Wolt", vec![whole(FIRST)]);
+        let _ = app.update(Message::FolderForSetChosen(id, Some(FRESH.to_string())));
+        assert!(app.add_after_open.is_some());
+        let _ = app.update(Message::RepositoryOpened(FRESH.to_string(), Err(open_failure(FRESH, "no"))));
+        assert!(app.add_after_open.is_none());
+        assert_eq!(set_folders(&app, id), vec![FIRST]);
+        assert!(!app.settings.recent_repositories.iter().any(|path| path == FRESH));
+        assert!(!app.opening);
+
+        // Chosen while another open runs: nothing is pending, and nothing joins when that one lands.
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let id = make_set(&mut app, "CIM Wolt", vec![whole(FIRST)]);
+        let _ = app.update(Message::OpenRepository(ELSEWHERE.to_string()));
+        assert!(app.opening);
+        let _ = app.update(Message::FolderForSetChosen(id, Some(FRESH.to_string())));
+        let _ = app.update(Message::ChooseFolderForSet(id));
+        assert!(app.add_after_open.is_none());
+        open_elsewhere(&mut app);
+        assert_eq!(set_folders(&app, id), vec![FIRST]);
+
+        // A dialog that was cancelled changes nothing.
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let id = make_set(&mut app, "CIM Wolt", vec![whole(FIRST)]);
+        let _ = app.update(Message::FolderForSetChosen(id, None));
+        assert!(app.add_after_open.is_none() && !app.opening);
+    }
+
+    #[test]
+    fn add_to_workspace_lists_those_without_it() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let one = make_set(&mut app, "One", vec![whole(FIRST)]);
+        let two = make_set(&mut app, "Two", Vec::new());
+        let three = make_set(&mut app, "Three", vec![whole(ELSEWHERE)]);
+        let item = whole(FIRST);
+
+        let _ = app.update(Message::AskFileInSet(item.clone()));
+        let palette = app.palette.as_ref().expect("open");
+        assert_eq!(palette.purpose, PalettePurpose::FileInSet);
+        assert_eq!(palette.filing.as_ref(), Some(&item));
+        let names: Vec<String> = listed_rows(&app).into_iter().map(|row| row.0).collect();
+        assert_eq!(names, vec!["Two", "Three", "New workspace\u{2026}"], "One has it already");
+        let (items, ranked) = app.palette_results();
+        assert_eq!(items[ranked[0]].target, PaletteTarget::FileIn { set: Some(two), item: item.clone() });
+        assert_eq!(items[ranked[2]].target, PaletteTarget::FileIn { set: None, item: item.clone() });
+
+        // "New workspace..." stays last whatever is typed.
+        let _ = app.update(Message::PaletteQueryChanged("zzz".to_string()));
+        let names: Vec<String> = listed_rows(&app).into_iter().map(|row| row.0).collect();
+        assert_eq!(names, vec!["New workspace\u{2026}"]);
+        let _ = app.update(Message::PaletteQueryChanged(String::new()));
+
+        // A workspace takes it; nothing is picked or opened.
+        let saved = counting_saves(&mut app);
+        let _ = app.update(Message::PaletteActivate(0));
+        assert!(app.palette.is_none());
+        assert_eq!(set_folders(&app, two), vec![FIRST]);
+        assert_eq!(set_folders(&app, one), vec![FIRST], "the others are as they were");
+        assert!(app.settings.sidebar.picked.is_none() && !app.opening);
+        assert_eq!(saves(&saved, 1), 1);
+
+        // "New workspace..." opens the prompt with the row waiting to go in.
+        let _ = app.update(Message::AskFileInSet(item.clone()));
+        let names: Vec<String> = listed_rows(&app).into_iter().map(|row| row.0).collect();
+        assert_eq!(names, vec!["Three", "New workspace\u{2026}"]);
+        let _ = app.update(Message::PaletteActivate(1));
+        assert!(app.palette.is_none());
+        assert!(matches!(&app.set_prompt, Some(SetPrompt::Edit { id: None, filing: Some(filing), .. }) if *filing == item));
+        assert_eq!(set_folders(&app, three), vec![ELSEWHERE]);
+
+        // Every workspace has it: only the way to make one.
+        let _ = app.update(Message::SetPromptCancelled);
+        assert!(app.settings.sidebar.add_to_set(three, item.clone()));
+        let _ = app.update(Message::AskFileInSet(item));
+        let names: Vec<String> = listed_rows(&app).into_iter().map(|row| row.0).collect();
+        assert_eq!(names, vec!["New workspace\u{2026}"]);
+    }
+
+    #[test]
+    fn the_plus_over_a_workspace_and_a_set_rows_menu_send_what_they_say() {
+        use crate::context_menu::{ContextActionKind, ContextTarget};
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let id = pick_a_set(&mut app, vec![whole(FIRST), WorkingSetItem::new(FIRST, SECOND)]);
+        let item = WorkingSetItem::new(FIRST, SECOND);
+
+        let _ = app.update(Message::OpenContextMenu {
+            target: ContextTarget::SetRow { set: id, set_name: "CIM Wolt".to_string(), item: item.clone() },
+        });
+        let _ = app.update(Message::ContextMenuAction(ContextActionKind::RenameInSet { set: id, folder: SECOND.to_string() }));
+        assert!(matches!(&app.set_prompt, Some(SetPrompt::RenameRow { set, folder, .. }) if *set == id && folder == SECOND));
+        let _ = app.update(Message::SetPromptCancelled);
+
+        let _ = app.update(Message::ContextMenuAction(ContextActionKind::AddToSet { item: item.clone() }));
+        assert_eq!(app.palette.as_ref().map(|palette| palette.purpose), Some(PalettePurpose::FileInSet));
+        assert_eq!(app.palette.as_ref().and_then(|palette| palette.filing.clone()), Some(item));
+        let _ = app.update(Message::Escape);
+        assert!(app.palette.is_none());
+
+        let _ = app.update(Message::ContextMenuAction(ContextActionKind::RemoveFromSet { set: id, folder: SECOND.to_string() }));
+        assert_eq!(set_folders(&app, id), vec![FIRST]);
     }
 }

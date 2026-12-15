@@ -2,7 +2,7 @@
 //! tags, stashes, worktrees, and working-tree change rows. Pure: `context_actions` decides the
 //! rows and their enabled state; the window maps each kind onto an existing message.
 
-use core_domain::{Branch, FileDisposition, Worktree};
+use core_domain::{Branch, FileDisposition, WorkingSetItem, Worktree};
 
 use crate::selection::short_hash;
 use crate::session::same_path;
@@ -25,6 +25,9 @@ pub(crate) enum ContextTarget {
     Repository { path: String, current: bool },
     /// A workspace's chip in the title row (a working set, never All).
     Set { id: u32 },
+    /// A row of the picked workspace. `set_name` is the workspace's name, for the labels; `item` is
+    /// the row as it would be filed under another workspace.
+    SetRow { set: u32, set_name: String, item: WorkingSetItem },
     /// A file or folder row in the working-tree changes list.
     ChangePath {
         path: String,
@@ -140,6 +143,12 @@ pub(crate) enum ContextActionKind {
     MoveSet { id: u32, to: core_domain::ListMove },
     /// Delete a workspace; it asks first when the workspace has rows.
     DeleteSet { id: u32 },
+    /// Choose a workspace to file this row under (or make one).
+    AddToSet { item: WorkingSetItem },
+    /// Ask for his own name for a row of a workspace.
+    RenameInSet { set: u32, folder: String },
+    /// Take a row out of a workspace and nothing else.
+    RemoveFromSet { set: u32, folder: String },
     /// Reveal an absolute folder (a worktree) in the OS file manager.
     OpenFolder { path: String },
     StashApply { index: usize, message: String },
@@ -403,11 +412,16 @@ pub(crate) fn context_actions(
             };
             let open_folder = action("Open folder", true, ContextActionKind::OpenFolder { path: path.clone() });
             let copy_path = action("Copy path", true, ContextActionKind::CopyText { text: path.clone() });
+            let file = action(
+                "Add to workspace\u{2026}",
+                true,
+                ContextActionKind::AddToSet { item: WorkingSetItem::new(repository, path) },
+            );
             if marks.foreign {
                 // Nothing here can reach into a repository that is not open.
                 let mut actions = vec![pin];
                 actions.extend(moves);
-                actions.extend([open_folder, copy_path]);
+                actions.extend([file, open_folder, copy_path]);
                 return actions;
             }
             let hide = if marks.hidden {
@@ -430,11 +444,37 @@ pub(crate) fn context_actions(
                 hide,
             ];
             actions.extend(moves);
+            actions.push(file);
             actions
         }
         ContextTarget::Repository { path, current } => {
             let mut actions = move_actions(crate::sidebar::ListId::Repositories, path, lists.repositories_manual);
+            actions.push(action(
+                "Add to workspace\u{2026}",
+                true,
+                ContextActionKind::AddToSet { item: WorkingSetItem::new(path, path) },
+            ));
             actions.push(action("Forget", !current, ContextActionKind::ForgetRepository { path: path.clone() }));
+            actions
+        }
+        ContextTarget::SetRow { set, set_name, item } => {
+            let folder = item.folder();
+            let mut actions = move_actions(crate::sidebar::ListId::Set(*set), folder, lists.repositories_manual);
+            actions.extend([
+                action(
+                    format!("Rename in {set_name}\u{2026}"),
+                    true,
+                    ContextActionKind::RenameInSet { set: *set, folder: folder.to_string() },
+                ),
+                action(
+                    format!("Remove from {set_name}"),
+                    true,
+                    ContextActionKind::RemoveFromSet { set: *set, folder: folder.to_string() },
+                ),
+                action("Add to workspace\u{2026}", true, ContextActionKind::AddToSet { item: item.clone() }),
+                action("Open folder", true, ContextActionKind::OpenFolder { path: folder.to_string() }),
+                action("Copy path", true, ContextActionKind::CopyText { text: folder.to_string() }),
+            ]);
             actions
         }
         ContextTarget::Set { id } => {
@@ -666,6 +706,7 @@ mod tests {
     use super::*;
     use core_domain::Worktree;
     use core_domain::ListMove;
+    use core_domain::WorkingSetItem;
     use crate::sidebar::ListId;
 
     /// The menus that do not depend on the sidebar's lists.
@@ -716,7 +757,7 @@ mod tests {
         let actions = with_lists(&worktree_target(WorktreeMarks::default()), manual());
         let names = labels(&actions);
         assert_eq!(names[..6], ["Open in tab", "New worktree…", "Open folder", "Copy path", "Copy branch 'feature'", "Remove worktree…"]);
-        assert_eq!(names[6..], ["Pin", "Hide", "Move up", "Move down", "Move to top"]);
+        assert_eq!(names[6..], ["Pin", "Hide", "Move up", "Move down", "Move to top", "Add to workspace…"]);
         assert_eq!(actions[6].kind, ContextActionKind::PinWorktree { repository: "/r".into(), path: "/r/wt".into() });
         assert_eq!(actions[7].kind, ContextActionKind::HideWorktree { path: "/r/wt".into() });
         assert_eq!(
@@ -752,7 +793,7 @@ mod tests {
     fn a_pin_of_another_repository_offers_only_what_can_be_done_from_here() {
         let marks = WorktreeMarks { pinned: true, in_pinned_list: true, foreign: true, ..WorktreeMarks::default() };
         let actions = with_lists(&worktree_target(marks), sorted());
-        assert_eq!(labels(&actions), ["Unpin", "Move up", "Move down", "Move to top", "Open folder", "Copy path"]);
+        assert_eq!(labels(&actions), ["Unpin", "Move up", "Move down", "Move to top", "Add to workspace…", "Open folder", "Copy path"]);
         assert!(actions.iter().all(|action| action.enabled));
         assert!(matches!(actions[1].kind, ContextActionKind::MoveInList { list: ListId::Pinned, to: ListMove::Up, .. }));
     }
@@ -761,22 +802,78 @@ mod tests {
     fn a_repositorys_menu_moves_and_forgets() {
         let other = ContextTarget::Repository { path: "/r/other".into(), current: false };
         let actions = with_lists(&other, manual());
-        assert_eq!(labels(&actions), ["Move up", "Move down", "Move to top", "Forget"]);
+        assert_eq!(labels(&actions), ["Move up", "Move down", "Move to top", "Add to workspace…", "Forget"]);
         assert!(actions.iter().all(|action| action.enabled));
         assert_eq!(
             actions[2].kind,
             ContextActionKind::MoveInList { list: ListId::Repositories, item: "/r/other".into(), to: ListMove::Top }
         );
-        assert_eq!(actions[3].kind, ContextActionKind::ForgetRepository { path: "/r/other".into() });
+        assert_eq!(actions[4].kind, ContextActionKind::ForgetRepository { path: "/r/other".into() });
 
         let current = ContextTarget::Repository { path: "/r/open".into(), current: true };
         let actions = with_lists(&current, manual());
-        assert!(!actions[3].enabled, "the open repository is never forgotten");
-        assert!(actions[..3].iter().all(|action| action.enabled));
+        assert!(!actions[4].enabled, "the open repository is never forgotten");
+        assert!(actions[..4].iter().all(|action| action.enabled));
 
         let by_name = with_lists(&other, ListFacts { repositories_manual: false, worktrees_manual: true });
         assert!(by_name[..3].iter().all(|action| !action.enabled), "sorted A–Z: no order to change");
-        assert!(by_name[3].enabled);
+        assert!(by_name[3].enabled && by_name[4].enabled);
+    }
+
+    #[test]
+    fn a_set_rows_menu() {
+        let item = WorkingSetItem::new("/r", "/r/wt");
+        let target = ContextTarget::SetRow { set: 3, set_name: "CIM Wolt".into(), item: item.clone() };
+        let actions = with_lists(&target, manual());
+        assert_eq!(
+            labels(&actions),
+            [
+                "Move up",
+                "Move down",
+                "Move to top",
+                "Rename in CIM Wolt…",
+                "Remove from CIM Wolt",
+                "Add to workspace…",
+                "Open folder",
+                "Copy path"
+            ]
+        );
+        assert!(actions.iter().all(|action| action.enabled));
+        assert_eq!(
+            actions[2].kind,
+            ContextActionKind::MoveInList { list: ListId::Set(3), item: "/r/wt".into(), to: ListMove::Top }
+        );
+        assert_eq!(actions[3].kind, ContextActionKind::RenameInSet { set: 3, folder: "/r/wt".into() });
+        assert_eq!(actions[4].kind, ContextActionKind::RemoveFromSet { set: 3, folder: "/r/wt".into() });
+        assert_eq!(actions[5].kind, ContextActionKind::AddToSet { item });
+        assert_eq!(actions[6].kind, ContextActionKind::OpenFolder { path: "/r/wt".into() });
+        assert_eq!(actions[7].kind, ContextActionKind::CopyText { text: "/r/wt".into() });
+
+        // Sorted A–Z there is no order to change; renaming and removing still work.
+        let by_name = with_lists(&target, sorted());
+        assert!(by_name[..3].iter().all(|action| !action.enabled));
+        assert!(by_name[3..].iter().all(|action| action.enabled));
+    }
+
+    #[test]
+    fn every_place_can_be_filed() {
+        let filed = |target: &ContextTarget| -> ContextAction {
+            let actions = with_lists(target, manual());
+            let found: Vec<&ContextAction> = actions.iter().filter(|action| action.label == "Add to workspace…").collect();
+            assert_eq!(found.len(), 1, "once, in {:?}", labels(&actions));
+            assert!(found[0].enabled);
+            found[0].clone()
+        };
+
+        let repository = ContextTarget::Repository { path: "/r/other".into(), current: false };
+        assert_eq!(filed(&repository).kind, ContextActionKind::AddToSet { item: WorkingSetItem::new("/r/other", "/r/other") });
+        let open = ContextTarget::Repository { path: "/r/open".into(), current: true };
+        assert_eq!(filed(&open).kind, ContextActionKind::AddToSet { item: WorkingSetItem::new("/r/open", "/r/open") });
+
+        let worktree = worktree_target(WorktreeMarks::default());
+        assert_eq!(filed(&worktree).kind, ContextActionKind::AddToSet { item: WorkingSetItem::new("/r", "/r/wt") });
+        let foreign = worktree_target(WorktreeMarks { pinned: true, in_pinned_list: true, foreign: true, ..WorktreeMarks::default() });
+        assert_eq!(filed(&foreign).kind, ContextActionKind::AddToSet { item: WorkingSetItem::new("/r", "/r/wt") });
     }
 
     #[test]

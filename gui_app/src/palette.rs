@@ -6,7 +6,10 @@
 use crate::actions::{availability, ActionContext, ActionId, ACTIONS};
 use crate::appearance::{Catalogue, FontRole};
 use crate::compare::{self, CompareSide};
-use core_domain::{Branch, Commit, FileDisposition, RepoStatus, Stash, Tag, Worktree};
+use crate::sidebar::Place;
+use core_domain::{
+    folder_name, Branch, Commit, FileDisposition, RepoStatus, Stash, Tag, WorkingSet, WorkingSetItem, Worktree,
+};
 
 /// Most rows the palette draws. Ranking still considers every item.
 pub(crate) const PALETTE_LIMIT: usize = 60;
@@ -29,6 +32,8 @@ pub(crate) enum PaletteKind {
     File,
     Commit,
     Repository,
+    /// A workspace to file a row under.
+    WorkingSet,
     Command,
 }
 
@@ -47,6 +52,7 @@ impl PaletteKind {
             Self::File => "file",
             Self::Commit => "commit",
             Self::Repository => "repo",
+            Self::WorkingSet => "workspace",
             Self::Command => "command",
         }
     }
@@ -102,6 +108,22 @@ pub(crate) enum PaletteTarget {
         role: FontRole,
         name: String,
     },
+    /// Put this row at the end of workspace `set`.
+    AddItem {
+        set: u32,
+        item: WorkingSetItem,
+    },
+    /// Ask for a folder, open it, and add the repository to workspace `set`.
+    OtherFolder {
+        set: u32,
+    },
+    /// File `item` under workspace `set`, or under a new one when `None`.
+    FileIn {
+        set: Option<u32>,
+        item: WorkingSetItem,
+    },
+    /// Switch to a workspace, or to All with `None`.
+    PickSet(Option<u32>),
 }
 
 /// What the palette is open for: going somewhere (Ctrl+P), or picking for the Compare window.
@@ -118,6 +140,10 @@ pub(crate) enum PalettePurpose {
     Upstream,
     /// An installed font for one part of the window.
     Font(FontRole),
+    /// A repository or a worktree to add to the workspace with this identifier.
+    AddToSet(u32),
+    /// The workspace to file a row under. The row is `PaletteState::filing`.
+    FileInSet,
 }
 
 impl PalettePurpose {
@@ -131,6 +157,8 @@ impl PalettePurpose {
             Self::Font(FontRole::Ui) => "Find an installed font for menus, lists and messages",
             Self::Font(FontRole::Text) => "Find an installed font for diffs, hashes, paths and branch names",
             Self::Font(FontRole::Terminal) => "Find an installed font for the terminal",
+            Self::AddToSet(_) => "Add a repository or a worktree",
+            Self::FileInSet => "Add to which workspace?",
         }
     }
 
@@ -143,6 +171,8 @@ impl PalettePurpose {
             Self::Upstream => "",
             Self::Font(FontRole::Ui) => "",
             Self::Font(_) => "mono: columns line up",
+            Self::AddToSet(_) => "r: repositories \u{b7} w: worktrees",
+            Self::FileInSet => "",
         }
     }
 
@@ -197,6 +227,9 @@ pub(crate) struct PaletteSource<'a> {
     pub current_path: &'a str,
     /// `Some` lists the catalogue actions (the `>` scope), each judged against this context.
     pub commands: Option<&'a ActionContext>,
+    /// The workspaces, in order: with `commands`, one "Switch to workspace" command for each and one
+    /// for All.
+    pub sets: &'a [WorkingSet],
     /// Unversioned Files are listed only while the changes list shows them.
     pub show_untracked: bool,
 }
@@ -324,6 +357,16 @@ pub(crate) fn palette_items(source: &PaletteSource<'_>) -> Vec<PaletteItem> {
             detail: crate::session::shown_path(path),
             target: PaletteTarget::Repository { path: path.clone() },
         });
+    }
+    if source.commands.is_some() && !source.sets.is_empty() {
+        let switch = |label: String, target| PaletteItem {
+            kind: PaletteKind::Command,
+            label: format!("Switch to workspace: {label}"),
+            detail: String::new(),
+            target: PaletteTarget::PickSet(target),
+        };
+        items.push(switch("All".to_string(), None));
+        items.extend(source.sets.iter().map(|set| switch(set.name.clone(), Some(set.id))));
     }
     if let Some(context) = source.commands {
         for spec in ACTIONS {
@@ -478,6 +521,66 @@ pub(crate) fn compare_file_items(status: Option<&RepoStatus>) -> Vec<PaletteItem
         .collect()
 }
 
+/// The label of the last entry of the Add window.
+pub(crate) const OTHER_FOLDER: &str = "Open another folder\u{2026}";
+
+/// The label of the last entry of the window that files a row under a workspace.
+pub(crate) const NEW_WORKSPACE: &str = "New workspace\u{2026}";
+
+/// What the Add window lists for workspace `set`: the places not already in it, then "Open another
+/// folder\u{2026}". `have` is the workspace's own rows.
+pub(crate) fn add_items(set: u32, places: &[Place], have: Option<&WorkingSet>) -> Vec<PaletteItem> {
+    let mut items: Vec<PaletteItem> = places
+        .iter()
+        .filter(|place| have.is_none_or(|have| have.item(place.item.folder()).is_none()))
+        .map(|place| {
+            let repository = folder_name(&place.item.repository);
+            PaletteItem {
+                kind: if place.item.worktree.is_some() { PaletteKind::Worktree } else { PaletteKind::Repository },
+                label: folder_name(place.item.folder()).to_string(),
+                detail: if place.branch.is_empty() {
+                    repository.to_string()
+                } else {
+                    format!("{repository} \u{b7} {}", place.branch)
+                },
+                target: PaletteTarget::AddItem { set, item: place.item.clone() },
+            }
+        })
+        .collect();
+    items.push(PaletteItem {
+        kind: PaletteKind::Command,
+        label: OTHER_FOLDER.to_string(),
+        detail: String::new(),
+        target: PaletteTarget::OtherFolder { set },
+    });
+    items
+}
+
+/// What the window that files `item` lists: the workspaces without it, then "New workspace\u{2026}".
+pub(crate) fn file_items(item: &WorkingSetItem, sets: &[WorkingSet]) -> Vec<PaletteItem> {
+    let mut items: Vec<PaletteItem> = sets
+        .iter()
+        .filter(|set| set.item(item.folder()).is_none())
+        .map(|set| PaletteItem {
+            kind: PaletteKind::WorkingSet,
+            label: set.name.clone(),
+            detail: match set.items.len() {
+                0 => "empty".to_string(),
+                1 => "1 row".to_string(),
+                rows => format!("{rows} rows"),
+            },
+            target: PaletteTarget::FileIn { set: Some(set.id), item: item.clone() },
+        })
+        .collect();
+    items.push(PaletteItem {
+        kind: PaletteKind::WorkingSet,
+        label: NEW_WORKSPACE.to_string(),
+        detail: String::new(),
+        target: PaletteTarget::FileIn { set: None, item: item.clone() },
+    });
+    items
+}
+
 /// Last path segment, or the whole path when it has none.
 pub(crate) fn repository_name(path: &str) -> &str {
     path.trim_end_matches(['/', '\\'])
@@ -507,8 +610,26 @@ pub(crate) fn rank(items: &[PaletteItem], query: &str) -> Vec<usize> {
     ranked
 }
 
+/// [`rank`] for a list whose last entry is the way out of it ("Open another folder\u{2026}"): that entry
+/// comes last whatever is typed, even when nothing else matches, and the others keep their order
+/// among equals rather than going by kind.
+pub(crate) fn rank_with_last(items: &[PaletteItem], query: &str) -> Vec<usize> {
+    let Some(last) = items.len().checked_sub(1) else {
+        return Vec::new();
+    };
+    let mut ranked = rank_ordered(&items[..last], query, false);
+    ranked.truncate(PALETTE_LIMIT - 1);
+    ranked.push(last);
+    ranked
+}
+
 /// [`rank`] with no limit, for a list that is there to be looked through, such as the fonts.
 pub(crate) fn rank_all(items: &[PaletteItem], query: &str) -> Vec<usize> {
+    rank_ordered(items, query, true)
+}
+
+/// Indices into `items`, best match first. Ties go by kind first when `by_kind`, then by position.
+fn rank_ordered(items: &[PaletteItem], query: &str, by_kind: bool) -> Vec<usize> {
     let (kinds, needle) = scoped(query);
     let mut scored: Vec<(i64, PaletteKind, usize)> = items
         .iter()
@@ -523,7 +644,7 @@ pub(crate) fn rank_all(items: &[PaletteItem], query: &str) -> Vec<usize> {
             label.max(detail).map(|score| (score, item.kind, index))
         })
         .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| if by_kind { a.1.cmp(&b.1) } else { std::cmp::Ordering::Equal }).then(a.2.cmp(&b.2)));
     scored.into_iter().map(|(_, _, index)| index).collect()
 }
 
@@ -663,6 +784,7 @@ mod tests {
             commands: None,
             current_path: r"D:\Repos\ISL\ISL-Backend",
             show_untracked: true,
+            sets: &[],
         })
     }
 
@@ -801,5 +923,67 @@ mod tests {
         for item in &items {
             assert_eq!(item.target, PaletteTarget::Upstream { name: item.label.clone() });
         }
+    }
+
+    #[test]
+    fn the_last_entry_stays_last() {
+        let item = |label: &str| PaletteItem {
+            kind: PaletteKind::Repository,
+            label: label.to_string(),
+            detail: String::new(),
+            target: PaletteTarget::Repository { path: label.to_string() },
+        };
+        let items = [item("open"), item("other"), item("Open another folder…")];
+        assert_eq!(rank_with_last(&items, "zzz"), [2], "nothing matches: the last entry alone");
+        assert_eq!(rank_with_last(&items, ""), [0, 1, 2], "in the order given, not by kind");
+        assert_eq!(rank_with_last(&items, "o"), [0, 1, 2]);
+        assert_eq!(rank_with_last(&items, "open"), [0, 2], "it matches best here, and is still last");
+        assert!(rank_with_last(&[], "x").is_empty());
+    }
+
+    #[test]
+    fn switching_is_offered_under_commands_once_there_is_a_set() {
+        let context = ActionContext::default();
+        let sets = [
+            WorkingSet { id: 4, name: "CIM Wolt".to_string(), ..WorkingSet::default() },
+            WorkingSet { id: 9, name: "Core".to_string(), ..WorkingSet::default() },
+        ];
+        let items = |commands: Option<&ActionContext>, sets: &[WorkingSet]| {
+            palette_items(&PaletteSource {
+                branches: &[],
+                tags: &[],
+                stashes: &[],
+                worktrees: &[],
+                commits: &[],
+                status: None,
+                recent_repositories: &[],
+                commands,
+                current_path: "",
+                show_untracked: true,
+                sets,
+            })
+        };
+        let switching = |items: &[PaletteItem]| -> Vec<(String, PaletteTarget)> {
+            items
+                .iter()
+                .filter(|item| item.label.starts_with("Switch to workspace"))
+                .map(|item| (item.label.clone(), item.target.clone()))
+                .collect()
+        };
+
+        assert!(switching(&items(Some(&context), &[])).is_empty(), "no set, no switching");
+        assert!(switching(&items(None, &sets)).is_empty(), "plain quick-open lists no commands");
+        let listed = items(Some(&context), &sets);
+        assert_eq!(
+            switching(&listed),
+            [
+                ("Switch to workspace: All".to_string(), PaletteTarget::PickSet(None)),
+                ("Switch to workspace: CIM Wolt".to_string(), PaletteTarget::PickSet(Some(4))),
+                ("Switch to workspace: Core".to_string(), PaletteTarget::PickSet(Some(9))),
+            ]
+        );
+        assert!(listed.iter().filter(|item| matches!(item.target, PaletteTarget::PickSet(_))).all(|item| item.kind == PaletteKind::Command));
+        let ranked = rank(&listed, ">switch to workspace: co");
+        assert_eq!(listed[ranked[0]].label, "Switch to workspace: Core");
     }
 }

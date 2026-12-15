@@ -284,13 +284,20 @@ fn repositories_section<'a>(app: &'a GitApp, share: Share, tokens: DesignTokens,
     let band = container(
         row![
             toggle,
+            // Under a workspace the + adds to it; under All it opens a repository, as before.
             icon_button(
                 Icon::Add,
-                "Open a repository…",
+                match picked {
+                    Some((_, name)) => format!("Add to {name}…"),
+                    None => "Open a repository…".to_string(),
+                },
                 "repositories-open",
                 app.tip_ready("repositories-open"),
-                Message::ChooseRepositoryFolder,
-                !app.opening,
+                match picked {
+                    Some((id, _)) => Message::AskAddToSet(*id),
+                    None => Message::ChooseRepositoryFolder,
+                },
+                picked.is_some() || !app.opening,
                 false,
                 tokens,
                 reading,
@@ -579,13 +586,19 @@ fn repository_row<'a>(
 
     // The whole row is the handle: press to open, or to drag when the list can reorder. The
     // open repository's row still starts a drag, but a click on it does nothing. A workspace's
-    // rows have no menu until Task 7: the repository menu's Forget is for the Repositories list.
+    // rows have a menu of their own: the repository menu's Forget is for the Repositories list.
     let mut area = mouse_area(lit);
-    if in_set.is_none() {
-        area = area.on_right_press(Message::OpenContextMenu {
-            target: ContextTarget::Repository { path: repository.path.clone(), current },
-        });
-    }
+    let set_name = app.sidebar.picked_set.as_ref().map(|(_, name)| name);
+    area = area.on_right_press(Message::OpenContextMenu {
+        target: match (in_set, set_name) {
+            (Some(set), Some(set_name)) => ContextTarget::SetRow {
+                set,
+                set_name: set_name.clone(),
+                item: core_domain::WorkingSetItem::new(&repository.repository, &repository.path),
+            },
+            _ => ContextTarget::Repository { path: repository.path.clone(), current },
+        },
+    });
     let click = if in_set.is_some() { ListClick::OpenSetRow } else { ListClick::OpenRepository };
     let opens = !current && !missing && !app.opening;
     if draggable {

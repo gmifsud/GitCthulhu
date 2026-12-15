@@ -96,6 +96,8 @@ pub(crate) struct PaletteState {
     pub purpose: crate::palette::PalettePurpose,
     /// How far the list is scrolled, which decides the rows that are built.
     pub scroll: f32,
+    /// The row being filed under a workspace, while the purpose is `FileInSet`.
+    pub filing: Option<core_domain::WorkingSetItem>,
 }
 
 /// The list the arrow keys walk: the one the user last picked a row in. A fresh window starts
@@ -155,6 +157,10 @@ pub(crate) struct GitApp {
     /// worktree). Set by `SidebarWorktreeClicked`, consumed once when the repository's tabs are
     /// put back (`begin_tab_restore`) or taken back (`take_back`), cleared when the open fails.
     pub(crate) front_after_open: Option<(String, String)>,
+    /// A folder chosen from a workspace's Add window, while its repository opens: (workspace, folder).
+    /// Set by `FolderForSetChosen`, consumed once when that repository has opened (it joins All and
+    /// the workspace), cleared when the open fails.
+    pub(crate) add_after_open: Option<(u32, String)>,
     /// The folder this repository was opened from. Its open tabs are remembered under it,
     /// whichever tab is first now.
     workspace_path: Option<String>,
@@ -688,9 +694,17 @@ pub(crate) enum Message {
     /// Delete a workspace: at once when it is empty, else after the question.
     AskDeleteSet(u32),
     /// Ask for his own name for a row of a workspace.
-    // Task 6: a row's menu sends it.
-    #[allow(dead_code)]
     AskRenameSetRow { set: u32, folder: String },
+    /// Open the Add window on every listed repository and worktree, for this workspace.
+    AskAddToSet(u32),
+    /// Open the window that lists the workspaces to file this row under.
+    AskFileInSet(core_domain::WorkingSetItem),
+    /// Put this row at the end of this workspace. Opens nothing, and the workspace is not picked.
+    AddToSet { set: u32, item: core_domain::WorkingSetItem },
+    /// The Add window's last entry: ask for a folder to open and add to this workspace.
+    ChooseFolderForSet(u32),
+    /// The folder dialog of `ChooseFolderForSet` answered.
+    FolderForSetChosen(u32, Option<String>),
     /// A keystroke in the workspace dialog's name field.
     SetPromptName(String),
     SetPromptColour(core_domain::SetColour),
@@ -1508,6 +1522,7 @@ impl GitApp {
             worktree_busy: false,
             worktree_opening: None,
             front_after_open: None,
+            add_after_open: None,
             workspace_path,
             tab_restore,
             held_since: None,
@@ -3676,6 +3691,13 @@ impl GitApp {
                 // The opener already stored this on disk; keep the window's copy in step.
                 let mut settings = self.settings.clone();
                 settings.remember_recent(&path);
+                // A folder chosen in a workspace's Add window joins that workspace, as the whole
+                // repository, now that it has opened. Any other pending pair is stale.
+                let filed = self
+                    .add_after_open
+                    .take()
+                    .filter(|(_, folder)| core_domain::same_repository_path(folder, &path))
+                    .is_some_and(|(set, _)| settings.sidebar.add_to_set(set, core_domain::WorkingSetItem::new(&path, &path)));
                 let list_models = Arc::clone(&self.list_models);
                 let suggest_commit = Arc::clone(&self.suggest_commit);
                 // The Diff window is the app's, not the repository's: it stays open.
@@ -3767,17 +3789,19 @@ impl GitApp {
                 let saved_window = self.start_saved_diff_window();
                 // The open repository changed, so the others to read changed with it.
                 let glanced = self.glance_sidebar();
+                let filed = if filed { self.persist_settings(self.settings.clone()) } else { Task::none() };
                 // A window already on follows this repository's tab in front: see `update`.
                 if let Some(workspace) = returning {
-                    return Task::batch([saved_window, glanced, self.take_back(workspace, repo, events)]);
+                    return Task::batch([saved_window, glanced, filed, self.take_back(workspace, repo, events)]);
                 }
                 let key = self.session().key();
                 let loaded = self.update(Message::RepositoryLoaded(key, events));
-                Task::batch([saved_window, glanced, loaded, self.load_catalogue()])
+                Task::batch([saved_window, glanced, filed, loaded, self.load_catalogue()])
             }
             Message::RepositoryOpened(_, Err(mut failure)) => {
                 self.opening = false;
                 self.front_after_open = None;
+                self.add_after_open = None;
                 self.open_progress = None;
                 failure.last_completed = self.activity.last_finished_title();
                 self.open_failure = Some(failure);
@@ -4454,6 +4478,47 @@ impl GitApp {
                 Some(0) => self.delete_working_set(id),
                 Some(_) => self.open_set_prompt(SetPrompt::Delete { id }),
             },
+            Message::AskAddToSet(set) => {
+                if self.settings.sidebar.set(set).is_none() {
+                    return Task::none();
+                }
+                self.open_palette(String::new(), crate::palette::PalettePurpose::AddToSet(set))
+            }
+            Message::AskFileInSet(item) => {
+                let opened = self.open_palette(String::new(), crate::palette::PalettePurpose::FileInSet);
+                if let Some(palette) = &mut self.palette {
+                    palette.filing = Some(item);
+                }
+                opened
+            }
+            Message::AddToSet { set, item } => {
+                if self.settings.sidebar.add_to_set(set, item) {
+                    self.persist_settings(self.settings.clone())
+                } else {
+                    Task::none()
+                }
+            }
+            Message::ChooseFolderForSet(set) => {
+                if self.opening {
+                    return Task::none();
+                }
+                Task::perform(choose_repository_folder("Add a repository"), move |path| {
+                    Message::FolderForSetChosen(set, path)
+                })
+            }
+            Message::FolderForSetChosen(_, None) => Task::none(),
+            Message::FolderForSetChosen(set, Some(path)) => {
+                if self.opening {
+                    return Task::none();
+                }
+                self.add_after_open = Some((set, path.clone()));
+                let opening = self.update(Message::OpenRepository(path));
+                if !self.opening {
+                    // The open never started (an empty folder): nothing may stay pending.
+                    self.add_after_open = None;
+                }
+                opening
+            }
             Message::AskRenameSetRow { set, folder } => {
                 let shown = self
                     .settings
@@ -7163,6 +7228,22 @@ impl GitApp {
         self.sidebar_inputs = Some(inputs);
     }
 
+    /// Every listed repository and worktree the Add window can offer, in order. Worked out when the
+    /// window is asked, not after every message.
+    fn places(&self) -> Vec<crate::sidebar::Place> {
+        let folder = |path: &str| path.to_string();
+        crate::sidebar::places(&crate::sidebar::ModelSource {
+            repository: self.repository_root_path(),
+            settings: &self.settings.sidebar,
+            catalogue: &self.worktree_catalogue,
+            sessions: crate::sidebar::Sessions::new(&self.sessions),
+            active: self.active,
+            folder: &folder,
+            repositories: &self.settings.recent_repositories,
+            glances: &self.glances,
+        })
+    }
+
     /// True when `path` is the folder of the repository the window has open.
     pub(crate) fn is_current_repository(&self, path: &str) -> bool {
         self.repository_root_path().is_some_and(|root| core_domain::same_repository_path(root, path))
@@ -8630,6 +8711,9 @@ impl GitApp {
             Kind::EditSet { id } => self.update(Message::AskEditSet(id)),
             Kind::MoveSet { id, to } => self.update(Message::SetMoved { id, to }),
             Kind::DeleteSet { id } => self.update(Message::AskDeleteSet(id)),
+            Kind::AddToSet { item } => self.update(Message::AskFileInSet(item)),
+            Kind::RenameInSet { set, folder } => self.update(Message::AskRenameSetRow { set, folder }),
+            Kind::RemoveFromSet { set, folder } => self.update(Message::RemoveFromSet { set, folder }),
             Kind::StashApply { index, message } => {
                 select(self, Selection::Stash { index, message });
                 self.update(Message::StashApply(index))
@@ -9364,6 +9448,12 @@ fn palette_message(target: crate::palette::PaletteTarget) -> Message {
         PaletteTarget::ComparePath { path } => Message::ComparePathPicked(path),
         PaletteTarget::Upstream { name } => Message::SetUpstream { upstream: name },
         PaletteTarget::Font { role, name } => Message::FontChosen { role, name },
+        PaletteTarget::AddItem { set, item } | PaletteTarget::FileIn { set: Some(set), item } => {
+            Message::AddToSet { set, item }
+        }
+        PaletteTarget::OtherFolder { set } => Message::ChooseFolderForSet(set),
+        PaletteTarget::FileIn { set: None, item } => Message::AskNewSet { filing: Some(item) },
+        PaletteTarget::PickSet(set) => Message::WorkingSetPicked(set),
     }
 }
 
@@ -9471,7 +9561,7 @@ impl GitApp {
     /// Open the palette for `purpose` with `query` typed, its field focused.
     fn open_palette(&mut self, query: String, purpose: crate::palette::PalettePurpose) -> Task<Message> {
         self.context_menu = None;
-        self.palette = Some(PaletteState { query, selected: 0, purpose, scroll: 0.0 });
+        self.palette = Some(PaletteState { query, selected: 0, purpose, scroll: 0.0, filing: None });
         // The lookup for a font opens on the one in use; any other list on its first row. One
         // scroll, not two: a batch runs its tasks in no set order.
         let (current, count) = if matches!(purpose, crate::palette::PalettePurpose::Font(_)) {
@@ -9503,6 +9593,23 @@ impl GitApp {
             let items = crate::palette::font_items(crate::appearance::installed(), role, role.chosen(&self.settings));
             let ranked = crate::palette::rank_fonts(&items, &palette.query);
             return (items, ranked);
+        }
+        match palette.purpose {
+            PalettePurpose::AddToSet(set) => {
+                let have = self.settings.sidebar.set(set);
+                let items = crate::palette::add_items(set, &self.places(), have);
+                let ranked = crate::palette::rank_with_last(&items, &palette.query);
+                return (items, ranked);
+            }
+            PalettePurpose::FileInSet => {
+                let items = match &palette.filing {
+                    Some(item) => crate::palette::file_items(item, &self.settings.sidebar.sets),
+                    None => Vec::new(),
+                };
+                let ranked = crate::palette::rank_with_last(&items, &palette.query);
+                return (items, ranked);
+            }
+            _ => {}
         }
         if palette.purpose == PalettePurpose::Upstream {
             let Some(session) = self.active_session() else {
@@ -9553,6 +9660,7 @@ impl GitApp {
             current_path: &session.path,
             commands: commands.as_ref(),
             show_untracked: self.settings.show_untracked,
+            sets: &self.settings.sidebar.sets,
         });
         let ranked = crate::palette::rank(&items, &palette.query);
         (items, ranked)
