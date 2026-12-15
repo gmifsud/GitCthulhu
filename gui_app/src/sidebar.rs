@@ -5,10 +5,11 @@
 
 use core_domain::{
     folder_name, repository_key, same_repository_path, Branch, GlanceHead, ListSort, PinnedWorktree, RepositoryGlance,
-    SidebarSettings, Worktree, WorktreeArrangement, WorktreeGlance,
+    SetColour, SidebarSettings, Worktree, WorktreeArrangement, WorkingSet, WorkingSetItem, WorktreeGlance,
 };
 use iced::Color;
 
+use crate::icons::{set_icon, Icon};
 use crate::session::{branch_counts_with, same_path, WorktreeSession};
 use crate::worktree_ink::WorktreeInks;
 
@@ -29,6 +30,10 @@ pub(crate) enum ListId {
     Pinned,
     /// The open repository's worktrees: sidebar rows, tabs and Explorer rows alike.
     Worktrees,
+    /// The rows of the working set with this identifier.
+    // Task 4 drags them.
+    #[allow(dead_code)]
+    Set(u32),
 }
 
 /// What a press that never left its row does: the same drag serves rows that click differently.
@@ -120,6 +125,7 @@ pub(crate) struct WorktreeRow {
 /// One repository of the Repositories list as a row shows it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RepositoryRow {
+    /// The row's folder: a worktree's for a worktree row.
     pub path: String,
     pub name: String,
     /// Two letters that stand for it.
@@ -130,8 +136,34 @@ pub(crate) struct RepositoryRow {
     pub tip: String,
     /// `0` when unknown; drawn only above 1.
     pub worktrees: usize,
-    /// It is the repository the window has open.
+    /// Outlined: under All, the repository the window has open; in a set, the one row it is on.
     pub current: bool,
+    /// The repository it belongs to; equal to `path` on a repository's own row.
+    // Task 4 clicks, renames and removes by it.
+    #[allow(dead_code)]
+    pub repository: String,
+    /// A worktree of `repository` rather than the whole of it.
+    #[allow(dead_code)]
+    pub is_worktree: bool,
+    /// A worktree that git no longer lists.
+    #[allow(dead_code)]
+    pub missing: bool,
+}
+
+/// One chip of the title row: All, or a working set.
+#[derive(Debug, Clone, PartialEq)]
+// Task 4 draws the chips.
+#[allow(dead_code)]
+pub(crate) struct ChipRow {
+    /// `None` for All.
+    pub id: Option<u32>,
+    pub name: String,
+    pub icon: Icon,
+    /// `None` for All.
+    pub colour: Option<SetColour>,
+    /// The rows it lists: every listed repository for All.
+    pub rows: usize,
+    pub picked: bool,
 }
 
 /// What a tab shows besides its folder name.
@@ -188,6 +220,14 @@ pub(crate) struct SidebarModel {
     /// One per session, at the same index.
     pub tabs: Vec<TabFacts>,
     pub inks: WorktreeInks,
+    /// The picked working set's identifier and name; `None` under All.
+    #[allow(dead_code)]
+    pub picked_set: Option<(u32, String)>,
+    /// Empty when there is no set; else All first, then the sets in order.
+    #[allow(dead_code)]
+    pub chips: Vec<ChipRow>,
+    /// The window's title.
+    pub title: String,
 }
 
 impl SidebarModel {
@@ -316,6 +356,15 @@ pub(crate) fn fingerprint(source: &ModelSource) -> u64 {
         fn number(&mut self, number: usize) {
             self.bytes(&number.to_le_bytes());
         }
+        fn optional(&mut self, text: Option<&str>) {
+            match text {
+                None => self.number(0),
+                Some(text) => {
+                    self.number(1);
+                    self.text(text);
+                }
+            }
+        }
         fn head(&mut self, head: &GlanceHead) {
             match head {
                 GlanceHead::Branch(name) => {
@@ -346,9 +395,8 @@ pub(crate) fn fingerprint(source: &ModelSource) -> u64 {
         worktree_sort,
         pinned,
         arrangements,
-        // Task 3 hashes these.
-        sets: _,
-        picked: _,
+        sets,
+        picked,
         // Which parts are folded: the views read it, `build` does not.
         folds: _,
     } = settings;
@@ -370,6 +418,35 @@ pub(crate) fn fingerprint(source: &ModelSource) -> u64 {
         hash.number(hidden.len());
         for path in hidden {
             hash.text(path);
+        }
+    }
+    hash.number(sets.len());
+    for WorkingSet {
+        id,
+        name,
+        colour,
+        icon,
+        // Decides what a pick opens, drawn nowhere.
+        last: _,
+        items,
+    } in sets
+    {
+        hash.number(*id as usize);
+        hash.text(name);
+        hash.number(*colour as usize);
+        hash.number(*icon as usize);
+        hash.number(items.len());
+        for WorkingSetItem { repository, worktree, name } in items {
+            hash.text(repository);
+            hash.optional(worktree.as_deref());
+            hash.optional(name.as_deref());
+        }
+    }
+    match picked {
+        None => hash.number(0),
+        Some(id) => {
+            hash.number(1);
+            hash.number(*id as usize);
         }
     }
     hash.number(repositories.len());
@@ -544,8 +621,64 @@ pub(crate) fn build(source: &ModelSource) -> SidebarModel {
         }
     }
 
-    let repositories = repository_rows(source);
-    SidebarModel { repositories, pinned, shown, hidden, tabs, inks }
+    let picked = source.settings.picked_set();
+    let repositories = match picked {
+        Some(set) => set_rows(source, set),
+        None => repository_rows(source),
+    };
+    SidebarModel {
+        repositories,
+        pinned,
+        shown,
+        hidden,
+        tabs,
+        inks,
+        picked_set: picked.map(|set| (set.id, set.name.clone())),
+        chips: chip_rows(source),
+        title: window_title(source, picked),
+    }
+}
+
+/// The title row's chips: none while there is no set, else All and then the sets in order.
+fn chip_rows(source: &ModelSource) -> Vec<ChipRow> {
+    let sets = &source.settings.sets;
+    if sets.is_empty() {
+        return Vec::new();
+    }
+    let picked = source.settings.picked_set().map(|set| set.id);
+    let all = ChipRow {
+        id: None,
+        name: "All".to_string(),
+        icon: Icon::ListFlat,
+        colour: None,
+        rows: source.repositories.len(),
+        picked: picked.is_none(),
+    };
+    let sets = sets.iter().map(|set| ChipRow {
+        id: Some(set.id),
+        name: set.name.clone(),
+        icon: set_icon(set.icon),
+        colour: Some(set.colour),
+        rows: set.items.len(),
+        picked: picked == Some(set.id),
+    });
+    std::iter::once(all).chain(sets).collect()
+}
+
+/// The window's title: the picked workspace, then the tab in front by his name for it when its
+/// folder is one of the workspace's rows, else by its folder's name.
+fn window_title(source: &ModelSource, picked: Option<&WorkingSet>) -> String {
+    const APP: &str = "GitCthulhu";
+    let Some(front) = source.sessions.get(source.active).map(|session| session.path) else {
+        return APP.to_string();
+    };
+    match picked {
+        Some(set) => {
+            let tab = set.item(front).map_or_else(|| folder_name(front), WorkingSetItem::shown_name);
+            format!("{APP} | {} | {tab}", set.name)
+        }
+        None => format!("{APP} | {}", folder_name(front)),
+    }
 }
 
 /// What was read of the repository at `repository`, if a read has found anything.
@@ -557,11 +690,61 @@ pub(crate) fn glance_in<'a>(
     glances.iter().find(|(kept, _)| *kept == key).and_then(|(_, glance)| glance.as_ref())
 }
 
-fn head_text(head: &GlanceHead) -> String {
+/// The branch a read found, `(detached)`, or nothing when the read could not tell.
+fn head_branch(head: &GlanceHead) -> Option<String> {
     match head {
-        GlanceHead::Branch(name) => name.clone(),
-        GlanceHead::Detached => DETACHED.to_string(),
-        GlanceHead::Unknown => String::new(),
+        GlanceHead::Branch(name) => Some(name.clone()),
+        GlanceHead::Detached => Some(DETACHED.to_string()),
+        GlanceHead::Unknown => None,
+    }
+}
+
+/// What is known of one folder of a repository, without asking git: a pin and a row of the
+/// Repositories list or of a working set read it the same way, so they cannot disagree.
+struct FolderFacts {
+    /// `None` when it is not known.
+    branch: Option<String>,
+    /// Of the repository's own folder; `0` for a worktree, and when unknown.
+    worktrees: usize,
+    /// The repository's own folder, once a read has shown it.
+    is_main: bool,
+    /// Nothing lists it any more.
+    missing: bool,
+}
+
+/// The open repository is read from what is loaded; a closed one from its glance, if one has come.
+/// A worktree is missing when the loaded list (or the glance) is there and lacks it: before that
+/// nothing is known to be gone.
+fn folder_facts(source: &ModelSource, repository: &str, folder: &str) -> FolderFacts {
+    let unknown = FolderFacts { branch: None, worktrees: 0, is_main: false, missing: false };
+    let whole = same_repository_path(repository, folder);
+    if source.repository.is_some_and(|open| same_repository_path(open, repository)) {
+        if whole {
+            return FolderFacts {
+                branch: open_repository_branch(source),
+                worktrees: source.catalogue.len(),
+                is_main: true,
+                missing: false,
+            };
+        }
+        return match source.catalogue.iter().find(|entry| same_path(&entry.path, folder)) {
+            Some(entry) => FolderFacts {
+                branch: Some(if entry.branch.is_empty() { DETACHED.to_string() } else { entry.branch.clone() }),
+                is_main: entry.is_main,
+                ..unknown
+            },
+            None => FolderFacts { missing: !source.catalogue.is_empty(), ..unknown },
+        };
+    }
+    let Some(glance) = glance_in(source.glances, repository) else {
+        return unknown;
+    };
+    if whole {
+        FolderFacts { branch: head_branch(&glance.head), worktrees: glance.worktrees(), is_main: true, ..unknown }
+    } else if let Some(entry) = glance.linked.iter().find(|entry| same_repository_path(&entry.path, folder)) {
+        FolderFacts { branch: head_branch(&entry.head), ..unknown }
+    } else {
+        FolderFacts { missing: true, ..unknown }
     }
 }
 
@@ -586,58 +769,73 @@ fn foreign_pin(source: &ModelSource, pin: &core_domain::PinnedWorktree) -> Workt
         ahead: 0,
         behind: 0,
     };
-    let Some(glance) = glance_in(source.glances, &pin.repository) else {
-        return row;
-    };
-    if same_repository_path(&pin.repository, &pin.path) {
-        row.branch = head_text(&glance.head);
-        row.is_default = true;
-    } else if let Some(entry) = glance.linked.iter().find(|entry| same_repository_path(&entry.path, &pin.path)) {
-        row.branch = head_text(&entry.head);
-    } else {
-        row.missing = true;
-    }
+    let facts = folder_facts(source, &pin.repository, &pin.path);
+    row.branch = facts.branch.unwrap_or_default();
+    row.is_default = facts.is_main;
+    row.missing = facts.missing;
     row
 }
 
 /// The Repositories list as rows: the saved order, or by name ignoring case. The open repository
 /// is read from what is loaded; a closed one from its glance, if one has come.
 fn repository_rows(source: &ModelSource) -> Vec<RepositoryRow> {
-    let mut rows: Vec<RepositoryRow> = source
+    let rows = source
         .repositories
         .iter()
         .map(|path| {
             let name = folder_name(path).to_string();
             let current = source.repository.is_some_and(|open| same_repository_path(open, path));
-            let (branch, worktrees) = if current {
-                (open_repository_branch(source), source.catalogue.len())
-            } else {
-                let key = repository_key(path);
-                let glance = source.glances.iter().find(|(kept, _)| *kept == key).and_then(|(_, glance)| glance.as_ref());
-                match glance {
-                    Some(glance) => (
-                        match &glance.head {
-                            GlanceHead::Branch(name) => Some(name.clone()),
-                            GlanceHead::Detached => Some(DETACHED.to_string()),
-                            GlanceHead::Unknown => None,
-                        },
-                        glance.worktrees(),
-                    ),
-                    None => (None, 0),
-                }
-            };
-            let shown = crate::session::shown_path(path);
-            RepositoryRow {
-                path: path.clone(),
-                tip: branch.as_ref().map_or_else(|| shown.clone(), |branch| format!("{shown}\n{branch}")),
-                badge: badge_letters(&name),
-                name,
-                second_line: branch.unwrap_or_else(|| parent_folder(path)),
-                worktrees,
-                current,
-            }
+            let facts = folder_facts(source, path, path);
+            row_of(path, path, name, facts, current)
         })
         .collect();
+    sorted_by_name_if_asked(source, rows)
+}
+
+/// A working set's rows, in its own order or by the names shown. Only the row the window is on
+/// is outlined.
+fn set_rows(source: &ModelSource, set: &WorkingSet) -> Vec<RepositoryRow> {
+    let front = source.sessions.get(source.active).map(|session| session.path);
+    let outlined = set.outlined(source.repository, front).map(WorkingSetItem::folder);
+    let rows = set
+        .items
+        .iter()
+        .map(|item| {
+            let folder = item.folder();
+            let facts = folder_facts(source, &item.repository, folder);
+            let current = outlined.is_some_and(|outlined| same_repository_path(outlined, folder));
+            row_of(&item.repository, folder, item.shown_name().to_string(), facts, current)
+        })
+        .collect();
+    sorted_by_name_if_asked(source, rows)
+}
+
+/// One row, for a repository (`folder` is its own) or for one of its worktrees.
+fn row_of(repository: &str, folder: &str, name: String, facts: FolderFacts, current: bool) -> RepositoryRow {
+    let is_worktree = !same_repository_path(repository, folder);
+    let shown = crate::session::shown_path(folder);
+    let FolderFacts { branch, worktrees, is_main: _, missing } = facts;
+    // A worktree has no folder worth showing in place of a branch: its own is in the tip.
+    let second_line = match (&branch, is_worktree) {
+        (Some(branch), _) => branch.clone(),
+        (None, false) => parent_folder(folder),
+        (None, true) => String::new(),
+    };
+    RepositoryRow {
+        path: folder.to_string(),
+        tip: branch.as_ref().map_or_else(|| shown.clone(), |branch| format!("{shown}\n{branch}")),
+        badge: badge_letters(folder_name(repository)),
+        name,
+        second_line,
+        worktrees,
+        current,
+        repository: repository.to_string(),
+        is_worktree,
+        missing,
+    }
+}
+
+fn sorted_by_name_if_asked(source: &ModelSource, mut rows: Vec<RepositoryRow>) -> Vec<RepositoryRow> {
     if source.settings.repository_sort == ListSort::Name {
         // Stable: two with the same name keep their saved places.
         rows.sort_by_cached_key(|row| row.name.to_lowercase());
@@ -1001,6 +1199,9 @@ mod tests {
                 tip: format!("{}\ntrunk", crate::session::shown_path(FIRST)),
                 worktrees: 3,
                 current: true,
+                repository: FIRST.to_string(),
+                is_worktree: false,
+                missing: false,
             }]
         );
         assert!(app.glances.is_empty(), "no glance was needed");
@@ -2150,5 +2351,289 @@ mod tests {
         arranged_repository(&mut app);
         let _ = app.update(Message::ContextMenuAction(Kind::ForgetRepository { path: r"D:\a".to_string() }));
         assert_eq!(app.confirm_forget.as_deref(), Some(r"D:\a"), "the menu's Forget asks too");
+    }
+
+    // ---- Workspaces: a picked set's rows, the chips and the window's title ----
+
+    use core_domain::{RepositoryGlance, SetColour, SetIcon, WorkingSetItem};
+
+    fn whole(repository: &str) -> WorkingSetItem {
+        WorkingSetItem::new(repository, repository)
+    }
+
+    fn named(mut item: WorkingSetItem, name: &str) -> WorkingSetItem {
+        item.name = Some(name.to_string());
+        item
+    }
+
+    /// A set called "CIM Wolt" holding `items`, picked, and the model rebuilt.
+    fn pick_a_set(app: &mut GitApp, items: Vec<WorkingSetItem>) -> u32 {
+        let sidebar = &mut app.settings.sidebar;
+        let id = sidebar.create_set("CIM Wolt", SetColour::Violet, SetIcon::Bolt).expect("a free name");
+        for item in items {
+            assert!(sidebar.add_to_set(id, item), "added once");
+        }
+        assert!(sidebar.pick_set(Some(id)));
+        app.rebuild_sidebar();
+        id
+    }
+
+    /// What a read of `ELSEWHERE` finds: on `trunk`, with one linked worktree on `topic`.
+    fn elsewhere_glance() -> RepositoryGlance {
+        RepositoryGlance {
+            head: GlanceHead::Branch("trunk".to_string()),
+            linked: vec![WorktreeGlance { path: ELSEWHERE_WT.to_string(), head: GlanceHead::Branch("topic".to_string()) }],
+        }
+    }
+
+    fn shown_rows(app: &GitApp) -> Vec<(&str, &str)> {
+        app.sidebar.repositories.iter().map(|row| (row.name.as_str(), row.second_line.as_str())).collect()
+    }
+
+    #[test]
+    fn a_picked_sets_rows_replace_the_repositories() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let items = vec![
+            whole(ELSEWHERE),
+            named(WorkingSetItem::new(FIRST, SECOND), "CIM Backend"),
+            WorkingSetItem::new(ELSEWHERE, ELSEWHERE_WT),
+        ];
+        pick_a_set(&mut app, items);
+        glanced(&mut app, ELSEWHERE, Some(elsewhere_glance()));
+
+        let rows = &app.sidebar.repositories;
+        assert_eq!(
+            shown_rows(&app),
+            vec![("elsewhere", "trunk"), ("CIM Backend", "feature"), ("wt", "topic")]
+        );
+        assert_eq!(rows.iter().map(|row| row.worktrees).collect::<Vec<_>>(), vec![2, 0, 0]);
+        assert_eq!(rows.iter().map(|row| row.badge.as_str()).collect::<Vec<_>>(), vec!["EL", "FI", "EL"]);
+        assert_eq!(
+            rows.iter().map(|row| row.repository.as_str()).collect::<Vec<_>>(),
+            vec![ELSEWHERE, FIRST, ELSEWHERE]
+        );
+        assert_eq!(rows.iter().map(|row| row.path.as_str()).collect::<Vec<_>>(), vec![ELSEWHERE, SECOND, ELSEWHERE_WT]);
+        assert_eq!(rows.iter().map(|row| row.is_worktree).collect::<Vec<_>>(), vec![false, true, true]);
+        assert!(rows.iter().all(|row| !row.missing));
+        assert_eq!(app.sidebar.picked_set, Some((app.settings.sidebar.picked.expect("picked"), "CIM Wolt".to_string())));
+    }
+
+    #[test]
+    fn a_rows_second_line_before_anything_is_read() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        pick_a_set(&mut app, vec![whole(ELSEWHERE), WorkingSetItem::new(ELSEWHERE, ELSEWHERE_WT)]);
+
+        let rows = &app.sidebar.repositories;
+        assert_eq!(rows[0].second_line, parent_folder(ELSEWHERE), "the whole repository: where it lives");
+        assert_eq!(rows[1].second_line, "", "a worktree: nothing yet");
+        assert!(!rows[0].missing && !rows[1].missing, "nothing is known to be gone");
+    }
+
+    #[test]
+    fn a_gone_worktree_is_missing() {
+        // A closed repository: a read that does not list it.
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        pick_a_set(&mut app, vec![WorkingSetItem::new(ELSEWHERE, ELSEWHERE_WT)]);
+        glanced(&mut app, ELSEWHERE, Some(RepositoryGlance { head: GlanceHead::Branch("trunk".to_string()), linked: vec![] }));
+        assert!(app.sidebar.repositories[0].missing);
+        assert_eq!(app.sidebar.repositories[0].second_line, "");
+        glanced(&mut app, ELSEWHERE, Some(elsewhere_glance()));
+        assert!(!app.sidebar.repositories[0].missing, "listed again");
+
+        // The open repository: a loaded worktree list without it.
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        pick_a_set(&mut app, vec![WorkingSetItem::new(FIRST, SECOND), WorkingSetItem::new(FIRST, r"D:\gone")]);
+        let missing: Vec<bool> = app.sidebar.repositories.iter().map(|row| row.missing).collect();
+        assert_eq!(missing, vec![false, true]);
+
+        // Before the list has loaded nothing is known to be gone.
+        app.worktree_catalogue.clear();
+        app.rebuild_sidebar();
+        assert!(app.sidebar.repositories.iter().all(|row| !row.missing));
+    }
+
+    #[test]
+    fn only_the_row_in_front_is_outlined() {
+        let outlined = |app: &GitApp| -> Vec<bool> { app.sidebar.repositories.iter().map(|row| row.current).collect() };
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        push_session(&mut app, THIRD);
+        pick_a_set(&mut app, vec![whole(FIRST), WorkingSetItem::new(FIRST, SECOND)]);
+
+        app.active = 1;
+        app.rebuild_sidebar();
+        assert_eq!(outlined(&app), vec![false, true], "a worktree's tab in front");
+        app.active = 0;
+        app.rebuild_sidebar();
+        assert_eq!(outlined(&app), vec![true, false], "the repository's own tab in front");
+        app.active = 2;
+        app.rebuild_sidebar();
+        assert_eq!(outlined(&app), vec![true, false], "a tab that is no row: its repository's row");
+
+        // A worktree with no row of the repository: a tab that is no row outlines nothing.
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        push_session(&mut app, THIRD);
+        pick_a_set(&mut app, vec![WorkingSetItem::new(FIRST, SECOND)]);
+        app.active = 2;
+        app.rebuild_sidebar();
+        assert_eq!(outlined(&app), vec![false]);
+
+        // The open repository is not in the set.
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        pick_a_set(&mut app, vec![whole(ELSEWHERE)]);
+        assert_eq!(outlined(&app), vec![false]);
+    }
+
+    #[test]
+    fn sorted_by_name_a_set_goes_by_the_names_shown() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let items = vec![
+            whole(ELSEWHERE),
+            named(WorkingSetItem::new(FIRST, SECOND), "Beta"),
+            named(WorkingSetItem::new(ELSEWHERE, ELSEWHERE_WT), "alpha"),
+        ];
+        pick_a_set(&mut app, items);
+        let names = |app: &GitApp| -> Vec<String> { app.sidebar.repositories.iter().map(|row| row.name.clone()).collect() };
+        assert_eq!(names(&app), vec!["elsewhere", "Beta", "alpha"], "his order");
+
+        app.settings.sidebar.repository_sort = core_domain::ListSort::Name;
+        app.rebuild_sidebar();
+        assert_eq!(names(&app), vec!["alpha", "Beta", "elsewhere"], "by the names shown, ignoring case");
+    }
+
+    #[test]
+    fn all_is_drawn_as_before_when_a_set_exists() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        glanced(&mut app, ELSEWHERE, Some(elsewhere_glance()));
+        app.rebuild_sidebar();
+        let before = app.sidebar.repositories.clone();
+        assert_eq!(before.len(), 2);
+
+        let id = app.settings.sidebar.create_set("CIM Wolt", SetColour::Violet, SetIcon::Bolt).expect("name");
+        assert!(app.settings.sidebar.add_to_set(id, whole(ELSEWHERE)));
+        app.rebuild_sidebar();
+
+        assert_eq!(app.sidebar.repositories, before, "a set that is not picked changes no row");
+        assert!(app.sidebar.picked_set.is_none());
+        for row in &before {
+            assert_eq!(row.repository, row.path);
+            assert!(!row.is_worktree && !row.missing);
+        }
+        assert!(before[0].current, "the open repository is outlined, as before");
+    }
+
+    #[test]
+    fn the_chips() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        app.rebuild_sidebar();
+        assert!(app.sidebar.chips.is_empty(), "no set, no chips");
+
+        let first = app.settings.sidebar.create_set("CIM Wolt", SetColour::Gold, SetIcon::Star).expect("name");
+        let second = app.settings.sidebar.create_set("Core", SetColour::Teal, SetIcon::Beaker).expect("name");
+        assert!(app.settings.sidebar.add_to_set(second, whole(ELSEWHERE)));
+        app.rebuild_sidebar();
+
+        let chips = &app.sidebar.chips;
+        assert_eq!(chips.len(), 3);
+        assert_eq!(
+            chips[0],
+            ChipRow { id: None, name: "All".to_string(), icon: Icon::ListFlat, colour: None, rows: 2, picked: true }
+        );
+        assert_eq!(
+            chips[1],
+            ChipRow {
+                id: Some(first),
+                name: "CIM Wolt".to_string(),
+                icon: Icon::StarFull,
+                colour: Some(SetColour::Gold),
+                rows: 0,
+                picked: false
+            }
+        );
+        assert_eq!((chips[2].id, chips[2].rows, chips[2].icon), (Some(second), 1, Icon::Beaker));
+
+        assert!(app.settings.sidebar.pick_set(Some(second)));
+        app.rebuild_sidebar();
+        let picked: Vec<bool> = app.sidebar.chips.iter().map(|chip| chip.picked).collect();
+        assert_eq!(picked, vec![false, false, true]);
+    }
+
+    #[test]
+    fn the_windows_title() {
+        let mut welcome = GitApp::welcome();
+        welcome.rebuild_sidebar();
+        assert_eq!(welcome.window_title(), "GitCthulhu", "no session");
+
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        app.active = 1;
+        app.rebuild_sidebar();
+        assert_eq!(app.window_title(), "GitCthulhu | second", "All: the tab in front");
+
+        let items = vec![named(WorkingSetItem::new(FIRST, SECOND), "CIM Backend")];
+        pick_a_set(&mut app, items);
+        assert_eq!(app.window_title(), "GitCthulhu | CIM Wolt | CIM Backend", "his name for the row");
+
+        push_session(&mut app, THIRD);
+        app.active = 2;
+        app.rebuild_sidebar();
+        assert_eq!(app.window_title(), "GitCthulhu | CIM Wolt | third", "no row: the folder's name");
+    }
+
+    /// What `fingerprint` makes of `settings` alone: the other inputs are empty.
+    fn print(settings: &SidebarSettings) -> u64 {
+        let folder = |path: &str| path.to_string();
+        fingerprint(&ModelSource {
+            repository: None,
+            settings,
+            catalogue: &[],
+            sessions: Sessions::new(&[]),
+            active: 0,
+            folder: &folder,
+            repositories: &[],
+            glances: &[],
+        })
+    }
+
+    #[test]
+    fn every_change_to_a_set_rebuilds_the_model() {
+        use core_domain::ListMove;
+        let mut settings = SidebarSettings::default();
+        let first = settings.create_set("One", SetColour::Violet, SetIcon::Bolt).expect("name");
+        let second = settings.create_set("Two", SetColour::Gold, SetIcon::Star).expect("name");
+        assert!(settings.add_to_set(first, whole(r"D:\a")));
+        assert!(settings.add_to_set(first, whole(r"D:\b")));
+
+        let changes = |settings: &mut SidebarSettings, what: &str, change: &dyn Fn(&mut SidebarSettings)| {
+            let before = print(settings);
+            change(settings);
+            assert_ne!(before, print(settings), "{what} must rebuild the model");
+        };
+        changes(&mut settings, "a name", &|s| {
+            s.edit_set(first, "One!", SetColour::Violet, SetIcon::Bolt).expect("name");
+        });
+        changes(&mut settings, "a colour", &|s| {
+            s.edit_set(first, "One!", SetColour::Pink, SetIcon::Bolt).expect("name");
+        });
+        changes(&mut settings, "an icon", &|s| {
+            s.edit_set(first, "One!", SetColour::Pink, SetIcon::Globe).expect("name");
+        });
+        changes(&mut settings, "the order of the sets", &|s| {
+            assert!(s.move_set(second, ListMove::Up));
+        });
+        changes(&mut settings, "a row added", &|s| {
+            assert!(s.add_to_set(first, whole(r"D:\c")));
+        });
+        changes(&mut settings, "a row moved", &|s| {
+            assert!(s.move_in_set_to(first, r"D:\c", ListMove::Top));
+        });
+        changes(&mut settings, "a row's name", &|s| {
+            assert!(s.name_in_set(first, r"D:\c", "See"));
+        });
+        changes(&mut settings, "the picked set", &|s| {
+            assert!(s.pick_set(Some(first)));
+        });
+
+        let before = print(&settings);
+        assert!(settings.note_last(first, r"D:\a"));
+        assert_eq!(before, print(&settings), "`last` is drawn nowhere");
     }
 }

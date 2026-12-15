@@ -210,6 +210,24 @@ impl DesignTokens {
     }
 }
 
+impl DesignTokens {
+    /// The ink of a workspace chip's icon. Never `accent_primary`, which means "selected".
+    // Task 4 draws the chips.
+    #[allow(dead_code)]
+    pub(crate) fn set_colour(&self, colour: core_domain::SetColour) -> Color {
+        use core_domain::SetColour;
+        hex_color(match colour {
+            SetColour::Violet => 0xC4A1FF,
+            SetColour::Gold => 0xE5B94B,
+            SetColour::Teal => 0x6BC1C1,
+            SetColour::Blue => 0x70AEFF,
+            SetColour::Green => 0x7EE787,
+            SetColour::Pink => 0xF472B6,
+            SetColour::Coral => 0xFFA198,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::DesignTokens;
@@ -226,5 +244,32 @@ mod tests {
         assert_eq!(tokens.radius.popup, 8.0);
         assert_eq!(tokens.radius.dialog, tokens.radius.popup);
         assert!(tokens.shadow.popup.blur_radius > 0.0);
+    }
+
+    /// WCAG contrast ratio of two opaque colours.
+    fn contrast(a: iced::Color, b: iced::Color) -> f32 {
+        let linear = |channel: f32| {
+            if channel <= 0.03928 {
+                channel / 12.92
+            } else {
+                ((channel + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let luminance = |c: iced::Color| 0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b);
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn workspace_colours_read_on_a_chip() {
+        let tokens = DesignTokens::deep_focus();
+        for colour in core_domain::SetColour::ALL {
+            let ink = tokens.set_colour(colour);
+            for (ground, name) in [(tokens.chip, "chip"), (tokens.bg_raised, "bg_raised")] {
+                let ratio = contrast(ink, ground);
+                assert!(ratio >= 3.0, "{colour:?} is {ratio:.2}:1 on {name}");
+            }
+            assert_ne!(ink, tokens.accent_primary, "{colour:?} must not look selected");
+        }
     }
 }

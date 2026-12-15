@@ -77,13 +77,17 @@ pub(crate) enum Icon {
     // Show a hidden worktree: the Worktrees section (Task 8).
     #[allow(dead_code)]
     EyeClosed,
+    // A workspace chip's icon (`set_icon`).
+    Zap,
+    Beaker,
+    Globe,
 }
 
 impl Icon {
     /// Every icon, in declaration order: the font test and the design system walk this.
     /// Only those two builds have it, so the window build stays free of dead-code warnings.
     #[cfg(any(test, feature = "design-export"))]
-    pub(crate) const ALL: [Icon; 50] = [
+    pub(crate) const ALL: [Icon; 53] = [
         Icon::Add,
         Icon::ArrowSmallDown, Icon::ArrowSmallUp, Icon::Branch, Icon::Check, Icon::CheckAll, Icon::ChevronDown,
         Icon::ChevronLeft, Icon::ChevronRight, Icon::CircleFilled, Icon::ClearAll, Icon::Close, Icon::Cloud,
@@ -94,6 +98,7 @@ impl Icon {
         Icon::Sparkle, Icon::StashApply, Icon::StashPop, Icon::Stash, Icon::SplitView, Icon::SwitchBranch,
         Icon::Tag, Icon::Target, Icon::Trash, Icon::Worktree, Icon::Account,
         Icon::Gripper, Icon::StarFull, Icon::StarEmpty, Icon::Eye, Icon::EyeClosed,
+        Icon::Zap, Icon::Beaker, Icon::Globe,
     ];
 
     pub(crate) fn codepoint(self) -> char {
@@ -148,6 +153,9 @@ impl Icon {
             Icon::StarEmpty => '\u{EA6A}',
             Icon::Eye => '\u{EA70}',
             Icon::EyeClosed => '\u{EAE7}',
+            Icon::Zap => '\u{EA86}',
+            Icon::Beaker => '\u{EA79}',
+            Icon::Globe => '\u{EB01}',
         }
     }
 
@@ -158,6 +166,23 @@ impl Icon {
         } else {
             Icon::ChevronRight
         }
+    }
+}
+
+/// The glyph of a workspace's chip.
+pub(crate) fn set_icon(icon: core_domain::SetIcon) -> Icon {
+    use core_domain::SetIcon;
+    match icon {
+        SetIcon::Bolt => Icon::Zap,
+        SetIcon::Star => Icon::StarFull,
+        SetIcon::Folder => Icon::Folder,
+        SetIcon::Cloud => Icon::Cloud,
+        SetIcon::Tag => Icon::Tag,
+        SetIcon::Terminal => Icon::Terminal,
+        SetIcon::Target => Icon::Target,
+        SetIcon::Beaker => Icon::Beaker,
+        SetIcon::Globe => Icon::Globe,
+        SetIcon::Repo => Icon::Repo,
     }
 }
 

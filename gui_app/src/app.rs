@@ -5547,6 +5547,8 @@ impl GitApp {
             }
             ListId::Pinned => true,
             ListId::Worktrees => self.settings.sidebar.worktree_sort == Manual,
+            // Task 4.
+            ListId::Set(_) => false,
         }
     }
 
@@ -5594,6 +5596,8 @@ impl GitApp {
                 }
                 moved
             }
+            // Task 4.
+            ListId::Set(_) => false,
         };
         if changed {
             self.persist_settings(self.settings.clone())
@@ -5675,6 +5679,8 @@ impl GitApp {
                 }
                 moved
             }
+            // Task 4.
+            ListId::Set(_) => false,
         };
         if changed {
             self.persist_settings(self.settings.clone())
@@ -6803,6 +6809,16 @@ impl GitApp {
         });
         if let Some(index) = front.and_then(|id| self.sessions.iter().position(|session| session.id == id)) {
             self.active = index;
+        }
+    }
+
+    /// The window's title: see `sidebar::window_title`. Until the model is first built it is the
+    /// app's name alone.
+    pub(crate) fn window_title(&self) -> String {
+        if self.sidebar.title.is_empty() {
+            "GitCthulhu".to_string()
+        } else {
+            self.sidebar.title.clone()
         }
     }
 

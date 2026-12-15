@@ -118,7 +118,7 @@ pub fn run(
     glancer: GlanceKeeper,
 ) -> iced::Result {
     perf::mark("startup", format_args!("run {repository_path}"));
-    iced::application("GitCthulhu", perf::update, perf::view)
+    iced::application(GitApp::window_title, perf::update, perf::view)
         .theme(|_| Theme::Dark)
         .window(repository_window())
         // The app saves where the window is, then exits: `Message::WindowCloseRequested`.
@@ -164,7 +164,7 @@ pub fn run_welcome(
     glancer: GlanceKeeper,
 ) -> iced::Result {
     perf::mark("startup", "welcome");
-    iced::application("GitCthulhu", perf::update, perf::view)
+    iced::application(GitApp::window_title, perf::update, perf::view)
         .theme(|_| Theme::Dark)
         .window(repository_window())
         // The app saves where the window is, then exits: `Message::WindowCloseRequested`.

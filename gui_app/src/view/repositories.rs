@@ -690,6 +690,9 @@ mod tests {
                 tip: String::new(),
                 worktrees: 0,
                 current: false,
+                repository: path.to_string(),
+                is_worktree: false,
+                missing: false,
             })
             .collect()
     }

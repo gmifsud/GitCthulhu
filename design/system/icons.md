@@ -1,6 +1,6 @@
 # Icons
 
-All 50 icons come from Codicons 0.0.45 (`fonts/codicon.ttf`, © Microsoft, CC BY 4.0), compiled into the binary. Set them as text in the `icon` family at a `glyph` style; colour them with the text token of the row they sit in. A test checks that every codepoint below is in the font's cmap, so an icon never draws as a box.
+All 53 icons come from Codicons 0.0.45 (`fonts/codicon.ttf`, © Microsoft, CC BY 4.0), compiled into the binary. Set them as text in the `icon` family at a `glyph` style; colour them with the text token of the row they sit in. A test checks that every codepoint below is in the font's cmap, so an icon never draws as a box.
 
 | Icon | Codepoint | Where |
 |---|---|---|
@@ -54,5 +54,8 @@ All 50 icons come from Codicons 0.0.45 (`fonts/codicon.ttf`, © Microsoft, CC BY
 | target | U+EBF8 | Jump to HEAD |
 | trash | U+EA81 | Delete a branch or stash |
 | worktree | U+EA63 | Worktree ref pills; add a worktree |
+| zap | U+EA86 | A workspace's icon: Bolt |
+| beaker | U+EA79 | A workspace's icon: Beaker |
+| globe | U+EB01 | A workspace's icon: Globe |
 
 Fold chevrons: `chevron-right` closed, `chevron-down` open. Ref pill marks in the history: Head `check` ("HEAD → name"), Local and Remote `branch`, Worktree `worktree`, Tag `tag`.
