@@ -67,6 +67,8 @@ pub(crate) const COMPARE_DIFF_SCROLL_ID: &str = "compare-diff-scroll";
 const MAX_PARKED_REPOSITORIES: usize = 8;
 /// Text-input id of the stash dialog's message.
 pub(crate) const STASH_MESSAGE_ID: &str = "stash-message";
+/// Text-input id of the name field of the workspace dialogs.
+pub(crate) const SET_NAME_ID: &str = "set-name";
 /// Text-input id of the branches popup filter.
 pub(crate) const BRANCH_POPUP_ID: &str = "branch-popup-filter";
 /// Text-input id of the quick-open palette field.
@@ -352,6 +354,10 @@ pub(crate) struct GitApp {
     /// answer. Read off-thread while the Merge dialog is open; nothing in the repository moves.
     pub(crate) merge_preview: Option<(String, MergePreviewState)>,
     pub(crate) stash_prompt: Option<StashPrompt>,
+    /// The workspace dialog being asked, if any. Carried across a repository switch.
+    pub(crate) set_prompt: Option<SetPrompt>,
+    /// Why the name in `set_prompt` was refused by the last submit. Cleared by the next keystroke.
+    pub(crate) set_prompt_fault: Option<core_domain::SetNameFault>,
     /// The Clone window, while it is open.
     pub(crate) clone_dialog: Option<CloneDialog>,
     /// The folder the last clone went into: the next one starts there.
@@ -674,6 +680,34 @@ pub(crate) enum Message {
     SetRowClicked { folder: String },
     /// The `×` of a row of a workspace: takes the row out of that workspace and nothing else.
     RemoveFromSet { set: u32, folder: String },
+    /// Ask for a new workspace's name and look. `filing` is the row that goes in first, and then the
+    /// workspace is not picked.
+    // Task 6 (the chips' +, the arrow) and Task 7 ("Add to workspace…") send it.
+    #[allow(dead_code)]
+    AskNewSet { filing: Option<core_domain::WorkingSetItem> },
+    /// Edit a workspace's name, colour and icon.
+    // Task 6: a chip's menu and the arrow's pencil send it.
+    #[allow(dead_code)]
+    AskEditSet(u32),
+    /// Delete a workspace: at once when it is empty, else after the question.
+    // Task 6: a chip's menu sends it.
+    #[allow(dead_code)]
+    AskDeleteSet(u32),
+    /// Ask for his own name for a row of a workspace.
+    // Task 6: a row's menu sends it.
+    #[allow(dead_code)]
+    AskRenameSetRow { set: u32, folder: String },
+    /// A keystroke in the workspace dialog's name field.
+    SetPromptName(String),
+    SetPromptColour(core_domain::SetColour),
+    SetPromptIcon(core_domain::SetIcon),
+    /// Create, Save, Rename or Delete, whichever the dialog offers.
+    SetPromptSubmitted,
+    SetPromptCancelled,
+    /// A workspace's chip a step to the left or right.
+    // Task 6: a chip's menu sends it.
+    #[allow(dead_code)]
+    SetMoved { id: u32, to: core_domain::ListMove },
     /// Settings: how the header draws the app name.
     HeaderMarkChosen(core_domain::HeaderMark),
     /// Open the Compare window: a file (else the selected or first changed file), and
@@ -1367,6 +1401,23 @@ pub(crate) struct StashPrompt {
     pub paths: Vec<String>,
 }
 
+/// A workspace (working set) dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SetPrompt {
+    /// `id: None` makes one. `filing` is the row that goes in first ("Add to workspace… → New workspace…").
+    Edit {
+        id: Option<u32>,
+        name: String,
+        colour: core_domain::SetColour,
+        icon: core_domain::SetIcon,
+        filing: Option<core_domain::WorkingSetItem>,
+    },
+    /// His own name for a row, in this workspace only.
+    RenameRow { set: u32, folder: String, name: String },
+    /// The question before a workspace that has rows is deleted.
+    Delete { id: u32 },
+}
+
 /// A create, rename, delete, or switch waiting for the user to confirm the name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum BranchPrompt {
@@ -1569,6 +1620,8 @@ impl GitApp {
             history_prompt: None,
             merge_preview: None,
             stash_prompt: None,
+            set_prompt: None,
+            set_prompt_fault: None,
             clone_dialog: None,
             last_clone_parent: None,
             history_query: String::new(),
@@ -3670,6 +3723,9 @@ impl GitApp {
                 // A pin clicked for this very repository survives the switch; any other is stale.
                 let front_after_open =
                     self.front_after_open.take().filter(|(repository, _)| core_domain::same_repository_path(repository, &path));
+                // A workspace dialog is the window's, not the repository's: it stays, as typed.
+                let set_prompt = self.set_prompt.take();
+                let set_prompt_fault = self.set_prompt_fault.take();
                 *self = Self::new(
                     Some(Arc::clone(&repo)),
                     Some(path),
@@ -3685,6 +3741,8 @@ impl GitApp {
                 self.sidebar_px = sidebar_px;
                 self.sidebar_drag = sidebar_drag;
                 self.front_after_open = front_after_open;
+                self.set_prompt = set_prompt;
+                self.set_prompt_fault = set_prompt_fault;
                 self.settings_panel = settings_panel;
                 self.settings_unsaved = settings_unsaved;
                 self.agent_models = agent_models;
@@ -4362,6 +4420,74 @@ impl GitApp {
             Message::CancelForgetRepository => {
                 self.confirm_forget = None;
                 Task::none()
+            }
+            Message::AskNewSet { filing } => {
+                let (colour, icon) = self.settings.sidebar.unused_look();
+                self.open_set_prompt(SetPrompt::Edit { id: None, name: String::new(), colour, icon, filing })
+            }
+            Message::AskEditSet(id) => match self.settings.sidebar.set(id) {
+                Some(set) => {
+                    let prompt = SetPrompt::Edit {
+                        id: Some(id),
+                        name: set.name.clone(),
+                        colour: set.colour,
+                        icon: set.icon,
+                        filing: None,
+                    };
+                    self.open_set_prompt(prompt)
+                }
+                None => Task::none(),
+            },
+            Message::AskDeleteSet(id) => match self.settings.sidebar.set(id).map(|set| set.items.len()) {
+                None => Task::none(),
+                Some(0) => self.delete_working_set(id),
+                Some(_) => self.open_set_prompt(SetPrompt::Delete { id }),
+            },
+            Message::AskRenameSetRow { set, folder } => {
+                let shown = self
+                    .settings
+                    .sidebar
+                    .set(set)
+                    .and_then(|set| set.item(&folder))
+                    .map(|item| item.shown_name().to_string());
+                match shown {
+                    Some(name) => self.open_set_prompt(SetPrompt::RenameRow { set, folder, name }),
+                    None => Task::none(),
+                }
+            }
+            Message::SetPromptName(typed) => {
+                let typed: String = typed.chars().take(core_domain::MAX_SET_NAME).collect();
+                match self.set_prompt.as_mut() {
+                    Some(SetPrompt::Edit { name, .. } | SetPrompt::RenameRow { name, .. }) => *name = typed,
+                    _ => {}
+                }
+                self.set_prompt_fault = None;
+                Task::none()
+            }
+            Message::SetPromptColour(chosen) => {
+                if let Some(SetPrompt::Edit { colour, .. }) = self.set_prompt.as_mut() {
+                    *colour = chosen;
+                }
+                Task::none()
+            }
+            Message::SetPromptIcon(chosen) => {
+                if let Some(SetPrompt::Edit { icon, .. }) = self.set_prompt.as_mut() {
+                    *icon = chosen;
+                }
+                Task::none()
+            }
+            Message::SetPromptSubmitted => self.submit_set_prompt(),
+            Message::SetPromptCancelled => {
+                self.set_prompt = None;
+                self.set_prompt_fault = None;
+                Task::none()
+            }
+            Message::SetMoved { id, to } => {
+                if self.settings.sidebar.move_set(id, to) {
+                    self.persist_settings(self.settings.clone())
+                } else {
+                    Task::none()
+                }
             }
             Message::HeaderMarkChosen(mark) => {
                 self.settings.header_mark = mark;
@@ -5634,6 +5760,78 @@ impl GitApp {
     /// save. The folder is left alone.
     fn forget_repository(&mut self, path: &str) -> Task<Message> {
         if self.settings.forget_recent(path) {
+            self.persist_settings(self.settings.clone())
+        } else {
+            Task::none()
+        }
+    }
+
+    /// Open a workspace dialog, with the keys in its name field.
+    fn open_set_prompt(&mut self, prompt: SetPrompt) -> Task<Message> {
+        let field = !matches!(prompt, SetPrompt::Delete { .. });
+        self.set_prompt = Some(prompt);
+        self.set_prompt_fault = None;
+        if field {
+            iced::widget::text_input::focus(iced::widget::text_input::Id::new(SET_NAME_ID))
+        } else {
+            Task::none()
+        }
+    }
+
+    /// Delete a workspace and save. The repositories, worktrees, tabs and pins are left alone;
+    /// when it was picked, All is.
+    fn delete_working_set(&mut self, id: u32) -> Task<Message> {
+        if self.settings.sidebar.delete_set(id) {
+            self.persist_settings(self.settings.clone())
+        } else {
+            Task::none()
+        }
+    }
+
+    /// What the workspace dialog's main button does. A refused name keeps the dialog open and
+    /// says why; a dialog about a workspace that has gone is dropped.
+    fn submit_set_prompt(&mut self) -> Task<Message> {
+        let Some(prompt) = self.set_prompt.clone() else {
+            return Task::none();
+        };
+        let sidebar = &mut self.settings.sidebar;
+        let changed = match prompt {
+            SetPrompt::Edit { id: None, name, colour, icon, filing } => match sidebar.create_set(&name, colour, icon) {
+                Err(fault) => {
+                    self.set_prompt_fault = Some(fault);
+                    return Task::none();
+                }
+                Ok(made) => {
+                    if let Some(item) = filing {
+                        // Filing a row away, not going there: nothing is picked or opened.
+                        sidebar.add_to_set(made, item);
+                    } else {
+                        self.note_last_in_front();
+                        self.settings.sidebar.pick_set(Some(made));
+                        self.repository_filter.clear();
+                    }
+                    true
+                }
+            },
+            SetPrompt::Edit { id: Some(id), name, colour, icon, .. } => {
+                if sidebar.set(id).is_none() {
+                    false
+                } else {
+                    match sidebar.edit_set(id, &name, colour, icon) {
+                        Err(fault) => {
+                            self.set_prompt_fault = Some(fault);
+                            return Task::none();
+                        }
+                        Ok(changed) => changed,
+                    }
+                }
+            }
+            SetPrompt::RenameRow { set, folder, name } => sidebar.name_in_set(set, &folder, &name),
+            SetPrompt::Delete { id } => sidebar.delete_set(id),
+        };
+        self.set_prompt = None;
+        self.set_prompt_fault = None;
+        if changed {
             self.persist_settings(self.settings.clone())
         } else {
             Task::none()
@@ -7158,8 +7356,9 @@ impl GitApp {
     /// Left folds the selected file's folder and Right unfolds it with the folders above it.
     /// A prompt, dialog, menu or sheet is open: it owns the keys, and selecting underneath
     /// would close it.
-    fn modal_open(&self) -> bool {
-        self.confirm_discard.is_some()
+    pub(crate) fn modal_open(&self) -> bool {
+        self.set_prompt.is_some()
+            || self.confirm_discard.is_some()
             || self.confirm_drop.is_some()
             || self.confirm_forget.is_some()
             || self.branch_prompt.is_some()
@@ -8779,6 +8978,9 @@ impl GitApp {
         }
         if self.stash_prompt.is_some() {
             return Some(self.update(Message::CancelStash));
+        }
+        if self.set_prompt.is_some() {
+            return Some(self.update(Message::SetPromptCancelled));
         }
         if self.worktree_prompt.is_some() {
             return Some(self.update(Message::CancelWorktree));

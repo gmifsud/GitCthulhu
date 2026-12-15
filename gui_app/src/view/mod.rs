@@ -34,11 +34,15 @@ mod top_bar;
 mod welcome;
 pub(crate) mod wordmark;
 mod workspace;
+mod working_sets;
 mod worktrees;
 
 /// The limits on a dragged history column, which the app enforces as the edge moves.
 pub(crate) use history::{MAX_DRAGGED_COLUMN, MIN_GRAPH_COL_WIDTH};
 pub(crate) use repositories::RAIL_WIDTH;
+/// The workspace dialogs' words, which the sidebar's tests check.
+#[cfg(test)]
+pub(crate) use {confirm::delete_set_question, working_sets::name_fault_text};
 /// A patch's kind and line counts, which the commit suggestion lists for the last commit's files.
 pub(crate) use patch::{patch_kind, patch_stats};
 /// Where to scroll the palette's list so that a row shows.
@@ -226,6 +230,9 @@ impl GitApp {
         }
         if let Some(prompt) = &self.stash_prompt {
             return Some(stash_dialog(prompt, tokens, reading));
+        }
+        if let Some(prompt) = &self.set_prompt {
+            return working_sets::set_prompt_dialog(self, prompt, tokens, reading);
         }
         if let Some(prompt) = &self.worktree_prompt {
             return Some(worktree_prompt(

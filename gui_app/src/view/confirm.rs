@@ -74,6 +74,24 @@ pub(super) fn confirm_forget_repository<'a>(
     )
 }
 
+/// The Delete question for a workspace that has rows: `name` and how many `rows` it lists.
+pub(crate) fn delete_set_question(name: &str, rows: usize) -> (String, String) {
+    (
+        format!("Delete {name}?"),
+        format!("Its list of {rows} goes with it. Nothing on disk changes, and the repositories stay under All."),
+    )
+}
+
+pub(super) fn confirm_delete_set<'a>(
+    name: &str,
+    rows: usize,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
+    let (title, body) = delete_set_question(name, rows);
+    dialog(&title, "", &body, false, "Delete", Message::SetPromptSubmitted, Message::SetPromptCancelled, tokens, reading)
+}
+
 pub(super) fn confirm_detach<'a>(
     commit_id: &str,
     tokens: DesignTokens,
@@ -293,32 +311,35 @@ fn dialog<'a>(
     } else {
         detail.to_string()
     };
-    let card = column![
-        text(title.to_string())
-            .font(reading.font)
-            .size(reading.size + 2.0)
-            .style(move |_| text::Style {
-                color: Some(tokens.text_primary),
-            }),
-        text(detail)
-            .font(detail_font)
-            .size(reading.size)
-            .style(move |_| text::Style {
-                color: Some(tokens.accent_primary),
-            }),
-        text(body.to_string())
-            .font(reading.font)
-            .size(reading.size)
-            .style(move |_| text::Style {
-                color: Some(tokens.text_secondary),
-            }),
-        row![
-            accent_button(confirm_label, confirm, true, tokens, reading),
-            command_button("Cancel", cancel, true, tokens, reading),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-    ]
+    let mut card = column![text(title.to_string())
+        .font(reading.font)
+        .size(reading.size + 2.0)
+        .style(move |_| text::Style {
+            color: Some(tokens.text_primary),
+        })];
+    // A question with nothing to point at (a workspace) has no detail line.
+    if !detail.is_empty() {
+        card = card.push(text(detail).font(detail_font).size(reading.size).style(move |_| text::Style {
+            color: Some(tokens.accent_primary),
+        }));
+    }
+    let card = card
+        .push(
+            text(body.to_string())
+                .font(reading.font)
+                .size(reading.size)
+                .style(move |_| text::Style {
+                    color: Some(tokens.text_secondary),
+                }),
+        )
+        .push(
+            row![
+                accent_button(confirm_label, confirm, true, tokens, reading),
+                command_button("Cancel", cancel, true, tokens, reading),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
     .spacing(12)
     .padding(tokens.space.dialog_inset)
     .width(Length::Fixed(DIALOG_WIDTH));
@@ -357,7 +378,7 @@ const SCRIM_ALPHA: f32 = 0.72;
 const FORM_WIDTH: f32 = 460.0;
 
 /// A card centred on the scrim.
-fn modal<'a>(card: iced::widget::Column<'a, Message>, tokens: DesignTokens) -> Element<'a, Message> {
+pub(super) fn modal<'a>(card: iced::widget::Column<'a, Message>, tokens: DesignTokens) -> Element<'a, Message> {
     container(
         container(card.spacing(12).padding(tokens.space.dialog_inset).width(Length::Fixed(FORM_WIDTH))).style(move |_theme: &Theme| {
             container::Style {
@@ -376,7 +397,7 @@ fn modal<'a>(card: iced::widget::Column<'a, Message>, tokens: DesignTokens) -> E
     .into()
 }
 
-fn heading<'a>(value: String, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+pub(super) fn heading<'a>(value: String, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     text(value)
         .font(reading.font)
         .size(reading.size + 2.0)
@@ -384,7 +405,7 @@ fn heading<'a>(value: String, tokens: DesignTokens, reading: Reading) -> Element
         .into()
 }
 
-fn note<'a>(value: &'static str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+pub(super) fn note<'a>(value: &'static str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     text(value)
         .font(reading.font)
         .size(reading.size)

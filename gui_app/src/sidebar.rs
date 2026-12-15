@@ -3010,4 +3010,335 @@ mod tests {
         step(&mut app);
         assert_eq!(set_folders(&app, id), vec![ELSEWHERE_WT, FIRST, ELSEWHERE]);
     }
+
+    // ---- Workspaces: making, editing, deleting and renaming ----
+
+    use crate::app::SetPrompt;
+    use crate::view::{delete_set_question, name_fault_text};
+    use core_domain::SetNameFault;
+
+    fn type_name(app: &mut GitApp, name: &str) {
+        let _ = app.update(Message::SetPromptName(name.to_string()));
+    }
+
+    fn submit_prompt(app: &mut GitApp) {
+        let _ = app.update(Message::SetPromptSubmitted);
+    }
+
+    fn set_names(app: &GitApp) -> Vec<String> {
+        app.settings.sidebar.sets.iter().map(|set| set.name.clone()).collect()
+    }
+
+    #[test]
+    fn making_a_set_picks_it_and_opens_nothing() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let before = make_set(&mut app, "Before", vec![whole(ELSEWHERE)]);
+        let look = app.settings.sidebar.unused_look();
+        assert_ne!(look, (SetColour::default(), SetIcon::default()), "the first look is taken");
+        let saved = counting_saves(&mut app);
+
+        let _ = app.update(Message::AskNewSet { filing: None });
+        assert_eq!(
+            app.set_prompt,
+            Some(SetPrompt::Edit {
+                id: None,
+                name: String::new(),
+                colour: look.0,
+                icon: look.1,
+                filing: None
+            }),
+            "it starts with the unused look"
+        );
+
+        type_name(&mut app, "  CIM Wolt ");
+        submit_prompt(&mut app);
+
+        assert!(app.set_prompt.is_none());
+        let id = app.settings.sidebar.picked.expect("it is picked");
+        assert_ne!(id, before);
+        let set = app.settings.sidebar.set(id).expect("it exists");
+        assert_eq!((set.name.as_str(), set.colour, set.icon), ("CIM Wolt", look.0, look.1));
+        assert!(set.items.is_empty());
+        assert!(!app.opening && app.front_after_open.is_none());
+        assert!(app.is_current_repository(FIRST));
+        assert!(app.sidebar.repositories.is_empty(), "its list is empty");
+        assert_eq!(saves(&saved, 1), 1, "saved once");
+    }
+
+    #[test]
+    fn making_one_from_a_rows_menu_files_the_row_and_stays_put() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let other = pick_a_set(&mut app, vec![whole(FIRST)]);
+        let saved = counting_saves(&mut app);
+
+        let filed = WorkingSetItem::new(ELSEWHERE, ELSEWHERE_WT);
+        let _ = app.update(Message::AskNewSet { filing: Some(filed.clone()) });
+        type_name(&mut app, "Filed away");
+        submit_prompt(&mut app);
+
+        let made = app.settings.sidebar.sets.last().expect("a new set");
+        assert_eq!((made.name.as_str(), made.items.clone()), ("Filed away", vec![filed]));
+        assert_eq!(app.settings.sidebar.picked, Some(other), "not picked");
+        assert!(app.is_current_repository(FIRST));
+        assert!(!app.opening);
+        assert!(app.front_after_open.is_none());
+        assert_eq!(folders(&app), vec![FIRST], "the picked set's rows are as they were");
+        assert_eq!(app.sidebar.chips.len(), 3, "its chip appears");
+        assert_eq!(saves(&saved, 1), 1);
+    }
+
+    #[test]
+    fn a_bad_name_keeps_the_dialog_open() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        make_set(&mut app, "CIM Wolt", Vec::new());
+        let saved = counting_saves(&mut app);
+        let _ = app.update(Message::AskNewSet { filing: None });
+
+        type_name(&mut app, "all");
+        assert_eq!(app.set_prompt_fault, None, "nothing is said before a submit is refused");
+        submit_prompt(&mut app);
+        assert!(app.set_prompt.is_some(), "the dialog stays");
+        assert_eq!(app.set_prompt_fault, Some(SetNameFault::Reserved));
+        assert_eq!(set_names(&app), vec!["CIM Wolt"], "nothing is made");
+        type_name(&mut app, "alL");
+        assert_eq!(app.set_prompt_fault, None, "the next keystroke clears it");
+
+        type_name(&mut app, "   ");
+        submit_prompt(&mut app);
+        assert_eq!(app.set_prompt_fault, Some(SetNameFault::Empty));
+        type_name(&mut app, "cim wolt");
+        submit_prompt(&mut app);
+        assert_eq!(app.set_prompt_fault, Some(SetNameFault::Taken));
+        assert_eq!(set_names(&app), vec!["CIM Wolt"]);
+        assert!(app.settings.sidebar.picked.is_none());
+        assert_eq!(saves(&saved, 0), 0, "nothing was saved");
+
+        assert_eq!(name_fault_text(SetNameFault::Empty, ""), "Give it a name.");
+        assert_eq!(
+            name_fault_text(SetNameFault::Reserved, "All"),
+            "\"All\" is the whole list. Choose another name."
+        );
+        assert_eq!(
+            name_fault_text(SetNameFault::Taken, " cim wolt "),
+            "There is already a workspace called cim wolt."
+        );
+
+        // A name is cut as it is typed, and then goes through.
+        type_name(&mut app, &"x".repeat(core_domain::MAX_SET_NAME + 20));
+        let Some(SetPrompt::Edit { name, .. }) = &app.set_prompt else { panic!("the dialog is open") };
+        assert_eq!(name.chars().count(), core_domain::MAX_SET_NAME);
+        submit_prompt(&mut app);
+        assert!(app.set_prompt.is_none());
+        assert_eq!(set_names(&app).len(), 2);
+    }
+
+    #[test]
+    fn editing_keeps_the_rows_and_the_id() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let id = make_set(&mut app, "CIM Wolt", vec![whole(FIRST), whole(ELSEWHERE)]);
+        assert!(app.settings.sidebar.note_last(id, ELSEWHERE));
+        let rows = app.settings.sidebar.set(id).expect("set").items.clone();
+        let saved = counting_saves(&mut app);
+
+        let _ = app.update(Message::AskEditSet(id));
+        let Some(SetPrompt::Edit { id: Some(asked), name, colour, icon, filing: None }) = app.set_prompt.clone() else {
+            panic!("an edit is asked");
+        };
+        assert_eq!((asked, name.as_str()), (id, "CIM Wolt"));
+        assert_eq!((colour, icon), (SetColour::Violet, SetIcon::Bolt));
+
+        let _ = app.update(Message::SetPromptColour(SetColour::Pink));
+        let _ = app.update(Message::SetPromptIcon(SetIcon::Globe));
+        submit_prompt(&mut app);
+
+        assert!(app.set_prompt.is_none());
+        let set = app.settings.sidebar.set(id).expect("same id");
+        assert_eq!((set.name.as_str(), set.colour, set.icon), ("CIM Wolt", SetColour::Pink, SetIcon::Globe));
+        assert_eq!(set.items, rows);
+        assert_eq!(set.last.as_deref(), Some(ELSEWHERE));
+        assert_eq!(saves(&saved, 1), 1);
+
+        // Another set's name is refused; its own is fine.
+        let other = make_set(&mut app, "Other", Vec::new());
+        let _ = app.update(Message::AskEditSet(other));
+        type_name(&mut app, "CIM WOLT");
+        submit_prompt(&mut app);
+        assert_eq!(app.set_prompt_fault, Some(SetNameFault::Taken));
+        type_name(&mut app, "OTHER");
+        submit_prompt(&mut app);
+        assert_eq!(app.settings.sidebar.set(other).expect("set").name, "OTHER");
+    }
+
+    #[test]
+    fn cancel_changes_nothing() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let id = make_set(&mut app, "CIM Wolt", vec![whole(FIRST)]);
+        let before = app.settings.sidebar.clone();
+        let saved = counting_saves(&mut app);
+
+        let _ = app.update(Message::AskEditSet(id));
+        type_name(&mut app, "Else");
+        let _ = app.update(Message::SetPromptColour(SetColour::Coral));
+        let _ = app.update(Message::SetPromptCancelled);
+        assert!(app.set_prompt.is_none());
+
+        let _ = app.update(Message::AskNewSet { filing: None });
+        type_name(&mut app, "New");
+        let _ = app.update(Message::SetPromptCancelled);
+        let _ = app.update(Message::AskDeleteSet(id));
+        let _ = app.update(Message::SetPromptCancelled);
+
+        assert!(app.set_prompt.is_none());
+        assert_eq!(app.settings.sidebar, before);
+        assert_eq!(saves(&saved, 0), 0);
+    }
+
+    #[test]
+    fn deleting_asks_only_when_there_are_rows() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let empty = make_set(&mut app, "Empty", Vec::new());
+        let full = make_set(&mut app, "CIM Wolt", vec![whole(FIRST), whole(ELSEWHERE), WorkingSetItem::new(FIRST, SECOND)]);
+        let saved = counting_saves(&mut app);
+
+        let _ = app.update(Message::AskDeleteSet(empty));
+        assert!(app.set_prompt.is_none(), "an empty one goes at once");
+        assert_eq!(set_names(&app), vec!["CIM Wolt"]);
+        assert_eq!(saves(&saved, 1), 1);
+
+        let _ = app.update(Message::AskDeleteSet(full));
+        assert_eq!(app.set_prompt, Some(SetPrompt::Delete { id: full }));
+        assert!(app.settings.sidebar.set(full).is_some(), "nothing yet");
+        assert_eq!(
+            delete_set_question("CIM Wolt", 3),
+            (
+                "Delete CIM Wolt?".to_string(),
+                "Its list of 3 goes with it. Nothing on disk changes, and the repositories stay under All.".to_string()
+            )
+        );
+
+        // Deleting the picked one shows All and opens nothing.
+        assert!(app.settings.sidebar.pick_set(Some(full)));
+        app.rebuild_sidebar();
+        assert_eq!(folders(&app).len(), 3);
+        let (recent, pins) = (app.settings.recent_repositories.clone(), app.settings.sidebar.pinned.clone());
+        submit_prompt(&mut app);
+        assert!(app.set_prompt.is_none());
+        assert!(app.settings.sidebar.sets.is_empty());
+        assert!(app.settings.sidebar.picked.is_none());
+        assert_eq!(folders(&app), vec![FIRST, ELSEWHERE], "every listed repository again");
+        assert!(!app.opening && app.front_after_open.is_none());
+        assert_eq!((app.settings.recent_repositories.clone(), app.settings.sidebar.pinned.clone()), (recent, pins));
+        assert_eq!(saves(&saved, 2), 2);
+    }
+
+    #[test]
+    fn a_prompt_about_a_set_that_has_gone_is_dropped() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let id = make_set(&mut app, "CIM Wolt", vec![whole(FIRST)]);
+        let _ = app.update(Message::AskDeleteSet(id));
+        assert!(app.settings.sidebar.delete_set(id));
+        let saved = counting_saves(&mut app);
+        submit_prompt(&mut app);
+        assert!(app.set_prompt.is_none());
+        assert_eq!(saves(&saved, 0), 0, "nothing changed, so nothing is saved");
+
+        let id = make_set(&mut app, "Again", vec![whole(FIRST)]);
+        let _ = app.update(Message::AskEditSet(id));
+        assert!(app.settings.sidebar.delete_set(id));
+        submit_prompt(&mut app);
+        assert!(app.set_prompt.is_none());
+        assert!(app.settings.sidebar.sets.is_empty());
+
+        // A set that is not there is not asked about.
+        let _ = app.update(Message::AskEditSet(99));
+        let _ = app.update(Message::AskDeleteSet(99));
+        let _ = app.update(Message::AskRenameSetRow { set: 99, folder: FIRST.to_string() });
+        assert!(app.set_prompt.is_none());
+    }
+
+    #[test]
+    fn renaming_a_row() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let id = pick_a_set(&mut app, vec![whole(FIRST), WorkingSetItem::new(FIRST, SECOND)]);
+        let saved = counting_saves(&mut app);
+
+        let _ = app.update(Message::AskRenameSetRow { set: id, folder: SECOND.to_string() });
+        assert_eq!(
+            app.set_prompt,
+            Some(SetPrompt::RenameRow { set: id, folder: SECOND.to_string(), name: "second".to_string() }),
+            "it starts with the name shown"
+        );
+        type_name(&mut app, "CIM Backend");
+        submit_prompt(&mut app);
+        assert!(app.set_prompt.is_none());
+        assert_eq!(shown_rows(&app)[1].0, "CIM Backend");
+        assert_eq!(saves(&saved, 1), 1);
+
+        // The other set's rows and the folder's own name are not touched.
+        let other = make_set(&mut app, "Other", vec![WorkingSetItem::new(FIRST, SECOND)]);
+        assert_eq!(app.settings.sidebar.set(other).expect("set").items[0].name, None);
+
+        // Blank goes back to the folder's name.
+        let _ = app.update(Message::AskRenameSetRow { set: id, folder: SECOND.to_string() });
+        type_name(&mut app, "   ");
+        submit_prompt(&mut app);
+        assert_eq!(shown_rows(&app)[1].0, "second");
+        assert_eq!(app.settings.sidebar.set(id).expect("set").items[1].name, None);
+    }
+
+    #[test]
+    fn escape_closes_the_prompt_and_the_list_keys_wait() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let id = make_set(&mut app, "CIM Wolt", vec![whole(FIRST)]);
+        assert!(!app.modal_open());
+        for ask in [
+            Message::AskNewSet { filing: None },
+            Message::AskEditSet(id),
+            Message::AskDeleteSet(id),
+            Message::AskRenameSetRow { set: id, folder: FIRST.to_string() },
+        ] {
+            let _ = app.update(ask);
+            assert!(app.set_prompt.is_some());
+            assert!(app.modal_open(), "the list keys wait");
+            let _ = app.update(Message::Escape);
+            assert!(app.set_prompt.is_none(), "Escape closes it");
+            assert!(!app.modal_open());
+        }
+        assert_eq!(set_names(&app), vec!["CIM Wolt"]);
+    }
+
+    #[test]
+    fn a_prompt_survives_a_repository_opening_behind_it() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let _ = app.update(Message::AskNewSet { filing: Some(whole(FIRST)) });
+        type_name(&mut app, "all");
+        submit_prompt(&mut app);
+        let _ = app.update(Message::SetPromptColour(SetColour::Teal));
+        let _ = app.update(Message::SetPromptIcon(SetIcon::Star));
+        let asked = app.set_prompt.clone();
+        assert!(asked.is_some());
+
+        let _ = app.update(Message::OpenRepository(ELSEWHERE.to_string()));
+        open_elsewhere(&mut app);
+
+        assert!(app.is_current_repository(ELSEWHERE));
+        assert_eq!(app.set_prompt, asked, "what was typed is kept");
+        assert_eq!(app.set_prompt_fault, Some(SetNameFault::Reserved), "and so is what was said about it");
+    }
+
+    #[test]
+    fn a_chip_moves_a_step_and_saves() {
+        use core_domain::ListMove;
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let one = make_set(&mut app, "One", Vec::new());
+        let two = make_set(&mut app, "Two", Vec::new());
+        let saved = counting_saves(&mut app);
+        let _ = app.update(Message::SetMoved { id: two, to: ListMove::Up });
+        assert_eq!(set_names(&app), vec!["Two", "One"]);
+        let _ = app.update(Message::SetMoved { id: two, to: ListMove::Up });
+        assert_eq!(set_names(&app), vec!["Two", "One"], "already first");
+        let _ = app.update(Message::SetMoved { id: 99, to: ListMove::Down });
+        assert_eq!(app.settings.sidebar.sets.iter().map(|set| set.id).collect::<Vec<_>>(), vec![two, one]);
+        assert_eq!(saves(&saved, 1), 1, "saved once");
+    }
 }
