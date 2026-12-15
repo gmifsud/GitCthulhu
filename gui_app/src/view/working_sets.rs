@@ -9,7 +9,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Size, Theme};
 
-use super::chrome::{accent_button, command_button, field_style, glyph, one_line, one_line_height, Reading};
+use super::chrome::{accent_button, command_button, field_style, glyph, one_line, one_line_height, popup_panel_style, Reading};
 use super::confirm::{confirm_delete_set, heading, modal, note};
 use super::context_overlay::menu_origin;
 use super::history::hover_tip_at;
@@ -553,12 +553,7 @@ pub(super) fn set_list_overlay<'a>(app: &'a GitApp, tokens: DesignTokens, readin
     )
     .padding(LIST_PAD)
     .width(Length::Fixed(LIST_WIDTH))
-    .style(move |_theme: &Theme| container::Style {
-        background: Some(Background::Color(tokens.bg_chrome)),
-        text_color: Some(tokens.text_primary),
-        border: Border { color: tokens.chip_border, width: 1.0, radius: tokens.radius.popup.into() },
-        shadow: tokens.shadow.popup,
-    });
+    .style(move |_theme: &Theme| popup_panel_style(tokens));
 
     let row_height = one_line_height(reading.size) + LIST_ROW_PAD * 2.0 + 1.0;
     let rows = app.sidebar.chips.len() as f32;
@@ -600,8 +595,13 @@ mod tests {
         let long = "A workspace named at far too great a length".repeat(2);
         assert!(long.chars().count() >= 40);
         for size in [12.0, 14.0, 18.0] {
-            let width = chip_width(&long, Reading { size, ..reading });
-            assert!(width <= MAX_CHIP, "{width} at size {size}");
+            let reading = Reading { size, ..reading };
+            // Not `chip_width`, which is clamped: what the cut name itself takes must fit.
+            let cut = chip_name(&long, MAX_CHIP, reading);
+            let natural = chip_fixed(reading) + crate::text_measure::width(&cut, reading.font, size);
+            assert!(natural <= MAX_CHIP, "{natural} at size {size}");
+            assert!(cut.ends_with('…') && cut.chars().count() < long.chars().count(), "cut at size {size}");
+            assert!(chip_width(&long, reading) <= MAX_CHIP);
         }
         assert!(chip_width("CIM", reading) < chip_width(&long, reading), "a short name takes less");
     }

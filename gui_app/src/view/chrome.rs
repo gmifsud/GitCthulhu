@@ -145,6 +145,17 @@ pub(super) fn branch_chip<'a>(
     .into()
 }
 
+/// The floating panel of a popup, a menu or a sheet: the chrome fill, the chip edge, the popup radius
+/// and shadow.
+pub(super) fn popup_panel_style(tokens: DesignTokens) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(tokens.bg_chrome)),
+        text_color: Some(tokens.text_primary),
+        border: Border { color: tokens.chip_border, width: 1.0, radius: tokens.radius.popup.into() },
+        shadow: tokens.shadow.popup,
+    }
+}
+
 pub(super) fn panel_style(tokens: DesignTokens, ruled: bool) -> container::Style {
     container::Style {
         background: Some(Background::Color(if ruled {

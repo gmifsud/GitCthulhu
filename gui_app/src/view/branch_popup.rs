@@ -10,7 +10,7 @@ use iced::widget::button::Status;
 use iced::widget::{button, column, container, horizontal_space, mouse_area, row, scrollable, text, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Theme};
 
-use super::chrome::{field_style, glyph, one_line, Reading};
+use super::chrome::{field_style, glyph, one_line, popup_panel_style, Reading};
 
 const POPUP_WIDTH: f32 = 420.0;
 const POPUP_TOP: f32 = 44.0;
@@ -69,12 +69,7 @@ pub(super) fn branch_popup<'a>(app: &'a GitApp, tokens: DesignTokens, reading: R
     )
     .padding(8)
     .width(Length::Fixed(POPUP_WIDTH))
-    .style(move |_theme: &Theme| container::Style {
-        background: Some(Background::Color(tokens.bg_chrome)),
-        text_color: Some(tokens.text_primary),
-        border: Border { color: tokens.chip_border, width: 1.0, radius: tokens.radius.popup.into() },
-        shadow: tokens.shadow.popup,
-    });
+    .style(move |_theme: &Theme| popup_panel_style(tokens));
     // A click on the panel's padding must not reach the backdrop, which closes the popup.
     let panel = mouse_area(panel).on_press(Message::BranchPopupFilterChanged(app.branch_popup_filter.clone()));
     let backdrop = mouse_area(
