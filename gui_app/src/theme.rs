@@ -212,7 +212,7 @@ impl DesignTokens {
 
 impl DesignTokens {
     /// The ink of a workspace chip's icon. Never `accent_primary`, which means "selected".
-    // Task 4 draws the chips.
+    // Task 6 draws the chips.
     #[allow(dead_code)]
     pub(crate) fn set_colour(&self, colour: core_domain::SetColour) -> Color {
         use core_domain::SetColour;

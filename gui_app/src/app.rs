@@ -665,6 +665,15 @@ pub(crate) enum Message {
     /// A click on a sidebar worktree row. Another repository's worktree opens that repository
     /// first and puts the worktree's tab in front.
     SidebarWorktreeClicked { repository: String, path: String },
+    /// A chip of the title row: this workspace (a working set), or All with `None`. Ignored while
+    /// a repository opens. Saved; opens the row last in front there, if no row is in front.
+    // Task 6: the chips of the title row send it.
+    #[allow(dead_code)]
+    WorkingSetPicked(Option<u32>),
+    /// A click on a row of the picked workspace: `folder` is the row's own folder.
+    SetRowClicked { folder: String },
+    /// The `×` of a row of a workspace: takes the row out of that workspace and nothing else.
+    RemoveFromSet { set: u32, folder: String },
     /// Settings: how the header draws the app name.
     HeaderMarkChosen(core_domain::HeaderMark),
     /// Open the Compare window: a file (else the selected or first changed file), and
@@ -2694,6 +2703,7 @@ impl GitApp {
             self.settings_panel.shut_menu();
         }
         self.rebuild_sidebar();
+        self.note_last_in_front();
         let remembered = self.remember_open_tabs();
         let previewed = self.sync_merge_preview();
         // Before the hold is judged, so a tab brought forward unloaded is covered at once.
@@ -4298,6 +4308,18 @@ impl GitApp {
                 }
                 opening
             }
+            Message::WorkingSetPicked(id) => self.pick_working_set(id),
+            Message::SetRowClicked { folder } => match self.settings.sidebar.picked {
+                Some(set) => self.open_set_row(set, &folder),
+                None => Task::none(),
+            },
+            Message::RemoveFromSet { set, folder } => {
+                if self.settings.sidebar.remove_from_set(set, &folder) {
+                    self.persist_settings(self.settings.clone())
+                } else {
+                    Task::none()
+                }
+            }
             Message::ToggleRepositoriesPinned => {
                 self.settings.repositories_pinned = !self.settings.repositories_pinned;
                 self.repositories_flyout = false;
@@ -5547,8 +5569,10 @@ impl GitApp {
             }
             ListId::Pinned => true,
             ListId::Worktrees => self.settings.sidebar.worktree_sort == Manual,
-            // Task 4.
-            ListId::Set(_) => false,
+            // The Manual / A–Z choice is the Repositories list's, shared by All and every workspace.
+            ListId::Set(_) => {
+                self.settings.sidebar.repository_sort == Manual && self.repository_filter.is_empty()
+            }
         }
     }
 
@@ -5578,6 +5602,7 @@ impl GitApp {
                     }
                 }
                 ListClick::InspectWorktree => self.update(Message::WorktreeClicked(drag.item)),
+                ListClick::OpenSetRow => self.update(Message::SetRowClicked { folder: drag.item }),
             };
         }
         let Some(onto) = drag.over else {
@@ -5596,8 +5621,7 @@ impl GitApp {
                 }
                 moved
             }
-            // Task 4.
-            ListId::Set(_) => false,
+            ListId::Set(set) => self.settings.sidebar.move_in_set(set, &drag.item, &onto),
         };
         if changed {
             self.persist_settings(self.settings.clone())
@@ -5613,6 +5637,76 @@ impl GitApp {
             self.persist_settings(self.settings.clone())
         } else {
             Task::none()
+        }
+    }
+
+    /// Remember, in the picked workspace, the row the window is on, so a later pick of it comes
+    /// back there. Not while a repository opens or the tabs are being put back: a tab shown for a
+    /// moment on the way is not where he was. Saves nothing itself: the settings go out with the
+    /// next save, and `last` is drawn nowhere.
+    fn note_last_in_front(&mut self) {
+        if self.tab_restore != TabRestore::Done || self.opening {
+            return;
+        }
+        let Some(set) = self.settings.sidebar.picked_set() else {
+            return;
+        };
+        let front = self.sessions.get(self.active).map(|session| session.path.as_str());
+        let Some(folder) = set.outlined(self.repository_root_path(), front).map(|item| item.folder().to_string()) else {
+            return;
+        };
+        let id = set.id;
+        self.settings.sidebar.note_last(id, &folder);
+    }
+
+    /// Pick a workspace, or All with `None`: saved, the filter cleared, and the row that was last in
+    /// front there opened as a click on it would, unless a row of it is in front already. Ignored
+    /// while a repository opens, so two presses in a row leave nothing half done.
+    fn pick_working_set(&mut self, id: Option<u32>) -> Task<Message> {
+        if self.opening || id.is_some_and(|id| self.settings.sidebar.set(id).is_none()) {
+            return Task::none();
+        }
+        // Where he was in the workspace he leaves, before the choice moves on.
+        self.note_last_in_front();
+        self.settings.sidebar.pick_set(id);
+        self.repository_filter.clear();
+        // The rows of the picked workspace, to tell which of them is missing.
+        self.rebuild_sidebar();
+        let saved = self.persist_settings(self.settings.clone());
+        let to_open = self.settings.sidebar.picked_set().and_then(|set| {
+            let front = self.sessions.get(self.active).map(|session| session.path.as_str());
+            Some((set.id, set.to_open(self.repository_root_path(), front)?.folder().to_string()))
+        });
+        match to_open {
+            Some((set, folder)) => Task::batch([saved, self.open_set_row(set, &folder)]),
+            None => saved,
+        }
+    }
+
+    /// Open the row of workspace `set` whose folder is `folder`, as a click on it does. Nothing for
+    /// the outlined row and for a missing one. A worktree's row, a whole repository's row that
+    /// means its own folder (the workspace also holds a worktree of it), and a whole row of the
+    /// open repository bring that folder's tab forward; any other whole row opens the repository.
+    fn open_set_row(&mut self, set: u32, folder: &str) -> Task<Message> {
+        let Some(row) = self.sidebar.repositories.iter().find(|row| core_domain::same_repository_path(&row.path, folder))
+        else {
+            return Task::none();
+        };
+        if row.current || row.missing {
+            return Task::none();
+        }
+        let repository = row.repository.clone();
+        let own_folder = row.is_worktree
+            || self.is_current_repository(&repository)
+            || self
+                .settings
+                .sidebar
+                .set(set)
+                .is_some_and(|set| set.item(folder).is_some_and(|item| set.means_own_folder(item)));
+        if own_folder {
+            self.update(Message::SidebarWorktreeClicked { repository, path: folder.to_string() })
+        } else {
+            self.update(Message::OpenRepository(repository))
         }
     }
 
@@ -5679,8 +5773,9 @@ impl GitApp {
                 }
                 moved
             }
-            // Task 4.
-            ListId::Set(_) => false,
+            ListId::Set(set) => {
+                !sorted(self.settings.sidebar.repository_sort) && self.settings.sidebar.move_in_set_to(set, item, to)
+            }
         };
         if changed {
             self.persist_settings(self.settings.clone())

@@ -40,6 +40,14 @@ const LIST_PAD: f32 = 4.0;
 const MIN_LIST_ROWS: usize = 4;
 /// What the Repositories header and filter take above the list.
 const SECTION_CHROME: f32 = 82.0;
+/// What a workspace's name in the header leaves out of the column: the chevron, the count's gap,
+/// the two buttons beside it, and the band's padding.
+const HEADER_FIXED: f32 = 128.0;
+/// What the filter box leaves out of a row's width besides its glyph: the "Manual" button, the
+/// box's own padding and the gaps.
+const FILTER_FIXED: f32 = 84.0;
+/// What an empty workspace says.
+const EMPTY_SET: &str = "Nothing here yet. Add a repository or a worktree with +.";
 /// What the Worktrees section takes when only its header shows.
 const FOLDED_WORKTREES: f32 = 40.0;
 /// What an open Worktrees section is never squeezed below: its header, a group's and one row.
@@ -242,9 +250,24 @@ fn repositories_section<'a>(app: &'a GitApp, share: Share, tokens: DesignTokens,
     let small = crate::appearance::step_down(reading.size, 2.0, 10.0);
     let folded = app.settings.sidebar.folds.repositories_folded;
     // The band folds the list; the buttons beside it keep their own presses.
+    let picked = app.sidebar.picked_set.as_ref();
+    let count = match picked {
+        Some(_) => app.sidebar.repositories.len(),
+        None => app.settings.recent_repositories.len(),
+    };
+    // A workspace's name stands where "REPOSITORIES" does, cut to the room the band leaves it.
+    let title = match picked {
+        Some((_, name)) => crate::text_measure::ellipsize(
+            &name.to_uppercase(),
+            crate::appearance::weighted(reading.font, iced::font::Weight::Semibold),
+            small,
+            app.shown_sidebar_width() - HEADER_FIXED - crate::text_measure::width(&count.to_string(), reading.font, small),
+        ),
+        None => "REPOSITORIES".to_string(),
+    };
     let toggle = fold_toggle(
-        "REPOSITORIES".to_string(),
-        app.settings.recent_repositories.len().to_string(),
+        title,
+        count.to_string(),
         folded,
         SidebarFold::Repositories,
         app.shown_sidebar_width(),
@@ -286,10 +309,19 @@ fn repositories_section<'a>(app: &'a GitApp, share: Share, tokens: DesignTokens,
         return column![header].width(Length::Fill).into();
     }
 
+    let hint = match picked {
+        Some((_, name)) => crate::text_measure::ellipsize(
+            &format!("Filter {name}"),
+            reading.font,
+            reading.size,
+            row_inner(app) - FILTER_FIXED - reading.size,
+        ),
+        None => "Filter repositories".to_string(),
+    };
     let filter = container(
         row![
             glyph(Icon::Search, reading.size, tokens.text_muted, &reading),
-            text_input("Filter repositories", &app.repository_filter)
+            text_input(&hint, &app.repository_filter)
                 .id(text_input::Id::new(REPOSITORY_FILTER_ID))
                 .font(reading.font)
                 .size(reading.size)
@@ -319,12 +351,18 @@ fn repositories_section<'a>(app: &'a GitApp, share: Share, tokens: DesignTokens,
     .spacing(4)
     .align_y(Alignment::Center);
 
-    let shown = visible_repositories(&app.sidebar.repositories, &app.repository_filter);
+    let in_set = picked.map(|(id, _)| *id);
+    let shown = match in_set {
+        Some(_) => visible_set_rows(&app.sidebar.repositories, &app.repository_filter),
+        None => visible_repositories(&app.sidebar.repositories, &app.repository_filter),
+    };
     let mut list =
         column![].spacing(ROW_GAP).padding(iced::Padding { top: LIST_PAD, right: INSET, bottom: LIST_PAD, left: INSET });
     if shown.is_empty() {
         list = list.push(
-            text(if app.settings.recent_repositories.is_empty() {
+            text(if in_set.is_some() && app.sidebar.repositories.is_empty() {
+                EMPTY_SET
+            } else if app.sidebar.repositories.is_empty() {
                 "Repositories you open appear here."
             } else {
                 "No repository matches."
@@ -334,19 +372,20 @@ fn repositories_section<'a>(app: &'a GitApp, share: Share, tokens: DesignTokens,
             .style(move |_| text::Style { color: Some(tokens.text_muted) }),
         );
     }
-    let draggable = app.can_drag(ListId::Repositories);
+    let list_id = in_set.map_or(ListId::Repositories, ListId::Set);
+    let draggable = app.can_drag(list_id);
     // A drag only counts here while the list can reorder: with a filter typed or A–Z chosen a
     // press must only ever open.
-    let drag = app.list_drag.as_ref().filter(|drag| drag.list == ListId::Repositories && draggable);
+    let drag = app.list_drag.as_ref().filter(|drag| drag.list == list_id && draggable);
     // The landing line needs the whole order, not the filtered one (only while a drag is on).
-    let order: Vec<&str> = if drag.is_some() {
-        app.settings.recent_repositories.iter().map(String::as_str).collect()
-    } else {
-        Vec::new()
+    let order: Vec<&str> = match (drag.is_some(), in_set) {
+        (false, _) => Vec::new(),
+        (true, Some(_)) => app.sidebar.repositories.iter().map(|row| row.path.as_str()).collect(),
+        (true, None) => app.settings.recent_repositories.iter().map(String::as_str).collect(),
     };
     for repository in shown {
         let landing = drag.and_then(|drag| landing_side(&order, drag, &repository.path));
-        list = list.push(repository_row(app, repository, drag, landing, draggable, tokens, reading));
+        list = list.push(repository_row(app, repository, list_id, drag, landing, draggable, tokens, reading));
     }
     // Leaving the list while dragging means "not here": letting go then drops nothing.
     let list: Element<'a, Message> = if drag.is_some() {
@@ -392,6 +431,7 @@ pub(super) fn tipped<'a>(
 fn repository_row<'a>(
     app: &'a GitApp,
     repository: &'a RepositoryRow,
+    list_id: ListId,
     drag: Option<&ListDrag>,
     landing: Option<Landing>,
     draggable: bool,
@@ -402,7 +442,13 @@ fn repository_row<'a>(
     let current = repository.current;
     let dragging = drag.is_some();
     let carried = drag.is_some_and(|drag| same_path(&drag.item, &repository.path));
-    let name_ink = if carried {
+    // A worktree that is gone is drawn muted, as a missing pin is, and does nothing when clicked.
+    let missing = repository.missing;
+    let in_set = match list_id {
+        ListId::Set(id) => Some(id),
+        _ => None,
+    };
+    let name_ink = if carried || missing {
         tokens.text_muted
     } else if current {
         tokens.accent_primary
@@ -418,7 +464,11 @@ fn repository_row<'a>(
     } else {
         0.0
     };
-    let second_line = cut_line(&repository.second_line, reading.mono, small, tokens.text_muted, room - count_room);
+    let second_line = if missing {
+        cut_line("missing", reading.font, small, tokens.text_muted, room)
+    } else {
+        cut_line(&repository.second_line, reading.mono, small, tokens.text_muted, room - count_room)
+    };
     let mut second =
         row![tipped(app, second_line, path.clone(), tokens, reading)].spacing(4).align_y(Alignment::Center);
     if repository.worktrees > 1 {
@@ -455,7 +505,7 @@ fn repository_row<'a>(
     let grip = tipped(app, grip_slot(grip_ink, small, &reading), grip_tip.to_string(), tokens, reading);
 
     let rest = row![
-        tipped(app, badge(&repository.badge, current, carried, tokens, reading), path, tokens, reading),
+        tipped(app, badge(&repository.badge, current, carried || missing, tokens, reading), path, tokens, reading),
         labels
     ]
     .spacing(8)
@@ -476,7 +526,8 @@ fn repository_row<'a>(
             ..container::Style::default()
         });
 
-    // Under the pointer: a brighter grip over the one at rest, and the `×` (never on the open one).
+    // Under the pointer: a brighter grip over the one at rest, and the `×`: it forgets a repository
+    // (never the open one), or takes a row out of its workspace (the outlined one too).
     let mut layer = row![].width(Length::Fill).height(Length::Fill).padding([0, 6]).align_y(Alignment::Start);
     layer = layer.push(if draggable {
         grip_slot(tokens.text_secondary, small, &reading)
@@ -484,13 +535,17 @@ fn repository_row<'a>(
         Space::new(Length::Fixed(GRIP_WIDTH), Length::Shrink).into()
     });
     layer = layer.push(horizontal_space());
-    if !current {
+    if !current || in_set.is_some() {
         // On the name's line: the count is at the right of the line below.
+        let cross = match in_set {
+            Some(set) => Message::RemoveFromSet { set, folder: repository.path.clone() },
+            None => Message::ForgetRepository(repository.path.clone()),
+        };
         layer = layer.push(over_text(
             Line::Name,
             button(glyph(Icon::Close, small, tokens.text_muted, &reading))
                 .padding([2, 4])
-                .on_press(Message::ForgetRepository(repository.path.clone()))
+                .on_press(cross)
                 .style(move |_theme, status| {
                     let hot = matches!(status, button::Status::Hovered | button::Status::Pressed);
                     button::Style {
@@ -513,23 +568,28 @@ fn repository_row<'a>(
     }
 
     // The whole row is the handle: press to open, or to drag when the list can reorder. The
-    // open repository's row still starts a drag, but a click on it does nothing.
-    let mut area = mouse_area(lit).on_right_press(Message::OpenContextMenu {
-        target: ContextTarget::Repository { path: repository.path.clone(), current },
-    });
-    if draggable {
-        area = area.on_press(Message::ListPressed {
-            list: ListId::Repositories,
-            item: repository.path.clone(),
-            click: ListClick::OpenRepository,
+    // open repository's row still starts a drag, but a click on it does nothing. A workspace's
+    // rows have no menu until Task 7: the repository menu's Forget is for the Repositories list.
+    let mut area = mouse_area(lit);
+    if in_set.is_none() {
+        area = area.on_right_press(Message::OpenContextMenu {
+            target: ContextTarget::Repository { path: repository.path.clone(), current },
         });
-    } else if !current && !app.opening {
-        area = area.on_press(Message::OpenRepository(repository.path.clone()));
+    }
+    let click = if in_set.is_some() { ListClick::OpenSetRow } else { ListClick::OpenRepository };
+    let opens = !current && !missing && !app.opening;
+    if draggable {
+        area = area.on_press(Message::ListPressed { list: list_id, item: repository.path.clone(), click });
+    } else if opens {
+        area = area.on_press(match in_set {
+            Some(_) => Message::SetRowClicked { folder: repository.path.clone() },
+            None => Message::OpenRepository(repository.path.clone()),
+        });
     }
     // Rows report the pointer entering only while a drag is on: never a message per move.
     if dragging {
         area = area.on_enter(Message::ListDragOver(repository.path.clone()));
-    } else if !current && !app.opening {
+    } else if opens {
         // A click opens it. Not the grab hand, which Windows shows as a move arrow.
         area = area.interaction(iced::mouse::Interaction::Pointer);
     }
@@ -611,11 +671,18 @@ fn rail<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<
     .padding([8, 0])
     .align_x(Alignment::Center)
     .width(Length::Fill);
+    let in_set = app.sidebar.picked_set.is_some();
     for repository in &app.sidebar.repositories {
+        let opens = !repository.current && !repository.missing && !app.opening;
+        let message = if in_set {
+            Message::SetRowClicked { folder: repository.path.clone() }
+        } else {
+            Message::OpenRepository(repository.path.clone())
+        };
         tiles = tiles.push(
-            button(badge(&repository.badge, repository.current, false, tokens, reading))
+            button(badge(&repository.badge, repository.current, repository.missing, tokens, reading))
                 .padding(0)
-                .on_press_maybe((!repository.current && !app.opening).then(|| Message::OpenRepository(repository.path.clone())))
+                .on_press_maybe(opens.then_some(message))
                 .style(|_theme, _status| button::Style::default()),
         );
     }
@@ -670,6 +737,21 @@ pub(super) fn visible_repositories<'a>(rows: &'a [RepositoryRow], filter: &str) 
     rows.iter()
         .filter(|row| {
             let lower = row.path.to_lowercase().replace('\\', "/");
+            terms.iter().all(|term| lower.contains(term.as_str()))
+        })
+        .collect()
+}
+
+/// The rows of a workspace whose name shown, folder or branch contains every typed term, ignoring
+/// case. The tip holds the folder and, when it is known, the branch.
+pub(super) fn visible_set_rows<'a>(rows: &'a [RepositoryRow], filter: &str) -> Vec<&'a RepositoryRow> {
+    let terms: Vec<String> = filter.split_whitespace().map(|term| term.to_lowercase().replace('\\', "/")).collect();
+    if terms.is_empty() {
+        return rows.iter().collect();
+    }
+    rows.iter()
+        .filter(|row| {
+            let lower = format!("{}\n{}\n{}", row.name, row.path, row.tip).to_lowercase().replace('\\', "/");
             terms.iter().all(|term| lower.contains(term.as_str()))
         })
         .collect()
@@ -759,6 +841,34 @@ mod tests {
         let listed = rows(&[r"D:\Repos\ISL\ISL-Backend", "D:/Repos/wt/docs"]);
         assert_eq!(paths(&visible_repositories(&listed, r"wt\docs")), ["D:/Repos/wt/docs"]);
         assert_eq!(paths(&visible_repositories(&listed, "repos/isl")), [r"D:\Repos\ISL\ISL-Backend"]);
+    }
+
+    #[test]
+    fn a_sets_filter_matches_name_branch_and_folder() {
+        let mut listed = rows(&[r"D:\Repos\ISL\ISL-Backend\wt", r"D:\Repos\GitCthulhu"]);
+        listed[0].name = "CIM Backend".to_string();
+        listed[0].tip = "D:\\Repos\\ISL\\ISL-Backend\\wt\nfeature/eyesel".to_string();
+        listed[1].name = "GitCthulhu".to_string();
+        let found = |filter: &str| paths(&visible_set_rows(&listed, filter));
+
+        assert_eq!(found(""), vec![r"D:\Repos\ISL\ISL-Backend\wt", r"D:\Repos\GitCthulhu"]);
+        assert_eq!(found("cim"), vec![r"D:\Repos\ISL\ISL-Backend\wt"], "the name he gave it");
+        assert_eq!(found("EYESEL"), vec![r"D:\Repos\ISL\ISL-Backend\wt"], "the branch, ignoring case");
+        assert_eq!(found("repos/isl"), vec![r"D:\Repos\ISL\ISL-Backend\wt"], "the folder, either separator");
+        assert_eq!(found("cim eyesel"), vec![r"D:\Repos\ISL\ISL-Backend\wt"], "every term, in any of them");
+        assert_eq!(found("cthulhu"), vec![r"D:\Repos\GitCthulhu"]);
+        assert!(found("nothing").is_empty());
+    }
+
+    #[test]
+    fn the_repositories_filter_is_unchanged() {
+        // Under All a row is found by its path alone, as before workspaces: not by a name or a branch.
+        let mut listed = rows(&[r"D:\Repos\ISL-Backend"]);
+        listed[0].name = "CIM Backend".to_string();
+        listed[0].tip = "D:\\Repos\\ISL-Backend\nfeature/eyesel".to_string();
+        assert!(visible_repositories(&listed, "cim").is_empty());
+        assert!(visible_repositories(&listed, "eyesel").is_empty());
+        assert_eq!(paths(&visible_repositories(&listed, "isl-back")), [r"D:\Repos\ISL-Backend"]);
     }
 
     #[test]

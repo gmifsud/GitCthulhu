@@ -31,8 +31,6 @@ pub(crate) enum ListId {
     /// The open repository's worktrees: sidebar rows, tabs and Explorer rows alike.
     Worktrees,
     /// The rows of the working set with this identifier.
-    // Task 4 drags them.
-    #[allow(dead_code)]
     Set(u32),
 }
 
@@ -47,6 +45,8 @@ pub(crate) enum ListClick {
     SelectTab,
     /// An Explorer worktree row (`Message::WorktreeClicked`).
     InspectWorktree,
+    /// A row of the picked workspace (`Message::SetRowClicked`).
+    OpenSetRow,
 }
 
 /// A part of the sidebar that folds. The choice is saved with the sidebar settings.
@@ -139,20 +139,16 @@ pub(crate) struct RepositoryRow {
     /// Outlined: under All, the repository the window has open; in a set, the one row it is on.
     pub current: bool,
     /// The repository it belongs to; equal to `path` on a repository's own row.
-    // Task 4 clicks, renames and removes by it.
-    #[allow(dead_code)]
     pub repository: String,
     /// A worktree of `repository` rather than the whole of it.
-    #[allow(dead_code)]
     pub is_worktree: bool,
     /// A worktree that git no longer lists.
-    #[allow(dead_code)]
     pub missing: bool,
 }
 
 /// One chip of the title row: All, or a working set.
 #[derive(Debug, Clone, PartialEq)]
-// Task 4 draws the chips.
+// Task 6 draws the chips.
 #[allow(dead_code)]
 pub(crate) struct ChipRow {
     /// `None` for All.
@@ -221,9 +217,8 @@ pub(crate) struct SidebarModel {
     pub tabs: Vec<TabFacts>,
     pub inks: WorktreeInks,
     /// The picked working set's identifier and name; `None` under All.
-    #[allow(dead_code)]
     pub picked_set: Option<(u32, String)>,
-    /// Empty when there is no set; else All first, then the sets in order.
+    /// Empty when there is no set; else All first, then the sets in order. Task 6 draws them.
     #[allow(dead_code)]
     pub chips: Vec<ChipRow>,
     /// The window's title.
@@ -823,7 +818,11 @@ fn row_of(repository: &str, folder: &str, name: String, facts: FolderFacts, curr
     };
     RepositoryRow {
         path: folder.to_string(),
-        tip: branch.as_ref().map_or_else(|| shown.clone(), |branch| format!("{shown}\n{branch}")),
+        tip: match (&branch, missing) {
+            (_, true) => format!("{shown}\nmissing"),
+            (Some(branch), false) => format!("{shown}\n{branch}"),
+            (None, false) => shown.clone(),
+        },
         badge: badge_letters(folder_name(repository)),
         name,
         second_line,
@@ -2635,5 +2634,380 @@ mod tests {
         let before = print(&settings);
         assert!(settings.note_last(first, r"D:\a"));
         assert_eq!(before, print(&settings), "`last` is drawn nowhere");
+    }
+
+    // ---- Workspaces: picking one, and clicking, removing and dragging its rows ----
+
+    /// A set called `name` holding `items`, listed but not picked.
+    fn make_set(app: &mut GitApp, name: &str, items: Vec<WorkingSetItem>) -> u32 {
+        let sidebar = &mut app.settings.sidebar;
+        let (colour, icon) = sidebar.unused_look();
+        let id = sidebar.create_set(name, colour, icon).expect("a free name");
+        for item in items {
+            assert!(sidebar.add_to_set(id, item), "added once");
+        }
+        app.rebuild_sidebar();
+        id
+    }
+
+    fn last_of(app: &GitApp, id: u32) -> Option<String> {
+        app.settings.sidebar.set(id).and_then(|set| set.last.clone())
+    }
+
+    fn outlined(app: &GitApp) -> Vec<bool> {
+        app.sidebar.repositories.iter().map(|row| row.current).collect()
+    }
+
+    fn folders(app: &GitApp) -> Vec<&str> {
+        app.sidebar.repositories.iter().map(|row| row.path.as_str()).collect()
+    }
+
+    fn set_folders(app: &GitApp, id: u32) -> Vec<String> {
+        app.settings.sidebar.set(id).map(|set| set.items.iter().map(|item| item.folder().to_string()).collect()).unwrap_or_default()
+    }
+
+    fn pick(app: &mut GitApp, id: Option<u32>) {
+        let _ = app.update(Message::WorkingSetPicked(id));
+    }
+
+    fn click_row(app: &mut GitApp, folder: &str) {
+        let _ = app.update(Message::SetRowClicked { folder: folder.to_string() });
+    }
+
+    #[test]
+    fn a_pick_opens_the_row_last_in_front() {
+        let both = || vec![whole(ELSEWHERE), WorkingSetItem::new(ELSEWHERE, ELSEWHERE_WT)];
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let id = make_set(&mut app, "CIM Wolt", both());
+        assert!(app.settings.sidebar.note_last(id, ELSEWHERE_WT));
+
+        pick(&mut app, Some(id));
+        assert!(app.opening);
+        assert_eq!(app.settings.sidebar.picked, Some(id));
+        assert_eq!(app.front_after_open, Some((ELSEWHERE.to_string(), ELSEWHERE_WT.to_string())));
+        open_elsewhere(&mut app);
+        load_catalogue_list(&mut app, elsewhere_list());
+        land(&mut app, ELSEWHERE_WT);
+        assert_eq!(app.sessions[app.active].path, ELSEWHERE_WT, "that tab is in front");
+        assert_eq!(outlined(&app), vec![false, true], "and its row is outlined");
+
+        // Nothing was last in front: the first row's own folder comes forward.
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let id = make_set(&mut app, "CIM Wolt", both());
+        pick(&mut app, Some(id));
+        assert_eq!(app.front_after_open, Some((ELSEWHERE.to_string(), ELSEWHERE.to_string())));
+        open_elsewhere(&mut app);
+        load_catalogue_list(&mut app, elsewhere_list());
+        assert_eq!(app.sessions[app.active].path, ELSEWHERE);
+        assert_eq!(outlined(&app), vec![true, false]);
+    }
+
+    #[test]
+    fn a_pick_of_where_he_already_is_opens_nothing() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let saved = counting_saves(&mut app);
+        let id = make_set(&mut app, "CIM Wolt", vec![whole(FIRST), WorkingSetItem::new(FIRST, SECOND)]);
+        assert!(app.settings.sidebar.note_last(id, SECOND), "the other row was last in front");
+        app.repository_filter = "typed".to_string();
+
+        pick(&mut app, Some(id));
+
+        assert!(!app.opening);
+        assert!(app.front_after_open.is_none());
+        assert_eq!(app.settings.sidebar.picked, Some(id), "it is picked all the same");
+        assert_eq!(app.sessions[app.active].path, FIRST, "the tab in front stays");
+        assert!(app.repository_filter.is_empty(), "the filter is cleared on a switch");
+        assert_eq!(saves(&saved, 1), 1);
+    }
+
+    #[test]
+    fn picking_all_opens_nothing_and_shows_every_repository_in_order() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        app.settings.recent_repositories = vec![ELSEWHERE.to_string(), FIRST.to_string()];
+        pick_a_set(&mut app, vec![whole(FIRST)]);
+        assert_eq!(folders(&app), vec![FIRST]);
+        let saved = counting_saves(&mut app);
+
+        pick(&mut app, None);
+
+        assert!(!app.opening);
+        assert!(app.settings.sidebar.picked.is_none());
+        assert_eq!(folders(&app), vec![ELSEWHERE, FIRST], "every listed repository, in the order he kept");
+        assert!(app.sidebar.picked_set.is_none());
+        assert_eq!(saves(&saved, 1), 1);
+    }
+
+    #[test]
+    fn an_empty_set_opens_nothing() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let id = make_set(&mut app, "CIM Wolt", Vec::new());
+        pick(&mut app, Some(id));
+        assert!(!app.opening);
+        assert_eq!(app.settings.sidebar.picked, Some(id));
+        assert!(app.sidebar.repositories.is_empty());
+    }
+
+    #[test]
+    fn a_pick_of_a_set_that_is_not_there_does_nothing() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        app.repository_filter = "typed".to_string();
+        pick(&mut app, Some(99));
+        assert!(app.settings.sidebar.picked.is_none());
+        assert_eq!(app.repository_filter, "typed");
+        assert!(!app.opening);
+    }
+
+    #[test]
+    fn a_pick_while_a_repository_opens_is_ignored() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let one = make_set(&mut app, "One", vec![whole(ELSEWHERE)]);
+        let two = make_set(&mut app, "Two", vec![whole(ELSEWHERE), WorkingSetItem::new(ELSEWHERE, ELSEWHERE_WT)]);
+        assert!(app.settings.sidebar.pick_set(Some(one)));
+        app.repository_filter = "typed".to_string();
+        let _ = app.update(Message::OpenRepository(ELSEWHERE.to_string()));
+        assert!(app.opening);
+        let saved = counting_saves(&mut app);
+
+        pick(&mut app, Some(two));
+        pick(&mut app, None);
+
+        assert_eq!(app.settings.sidebar.picked, Some(one));
+        assert!(app.front_after_open.is_none());
+        assert_eq!(app.repository_filter, "typed");
+        assert_eq!(saves(&saved, 0), 0, "nothing was saved");
+    }
+
+    #[test]
+    fn a_failed_open_leaves_the_set_picked_and_nothing_pending() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let one = make_set(&mut app, "One", vec![whole(ELSEWHERE), WorkingSetItem::new(ELSEWHERE, ELSEWHERE_WT)]);
+        let two = make_set(&mut app, "Two", vec![whole(ELSEWHERE)]);
+
+        pick(&mut app, Some(one));
+        assert!(app.front_after_open.is_some());
+        let _ = app.update(Message::RepositoryOpened(ELSEWHERE.to_string(), Err(open_failure(ELSEWHERE, "no"))));
+
+        assert_eq!(app.settings.sidebar.picked, Some(one), "still picked");
+        assert!(app.front_after_open.is_none(), "nothing pending");
+        assert!(app.open_failure.is_some(), "the error shows as today");
+        assert!(!app.opening);
+
+        pick(&mut app, Some(two));
+        assert!(app.opening, "another pick opens at once");
+        assert_eq!(app.settings.sidebar.picked, Some(two));
+        assert!(app.open_failure.is_none());
+    }
+
+    #[test]
+    fn a_click_on_each_kind_of_row() {
+        // Whole, closed, alone in the set: an ordinary open.
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        pick_a_set(&mut app, vec![whole(ELSEWHERE)]);
+        click_row(&mut app, ELSEWHERE);
+        assert!(app.opening);
+        assert!(app.front_after_open.is_none());
+
+        // Whole, closed, beside its own worktree: it means its own folder.
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        pick_a_set(&mut app, vec![whole(ELSEWHERE), WorkingSetItem::new(ELSEWHERE, ELSEWHERE_WT)]);
+        click_row(&mut app, ELSEWHERE);
+        assert!(app.opening);
+        assert_eq!(app.front_after_open, Some((ELSEWHERE.to_string(), ELSEWHERE.to_string())));
+
+        // Whole, open, with its worktree in front and also a row: the own folder's tab comes forward.
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        app.active = 1;
+        pick_a_set(&mut app, vec![whole(FIRST), WorkingSetItem::new(FIRST, SECOND)]);
+        assert_eq!(outlined(&app), vec![false, true]);
+        click_row(&mut app, FIRST);
+        assert_eq!(app.sessions[app.active].path, FIRST);
+        assert!(!app.opening);
+        assert_eq!(outlined(&app), vec![true, false]);
+
+        // A worktree row of the open repository: its tab, opened if need be.
+        click_row(&mut app, SECOND);
+        assert_eq!(app.sessions[app.active].path, SECOND);
+        pick_a_set_row_added(&mut app, THIRD);
+        click_row(&mut app, THIRD);
+        assert_eq!(app.worktree_opening.as_deref(), Some(THIRD));
+
+        // The outlined row: nothing.
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        pick_a_set(&mut app, vec![whole(FIRST), WorkingSetItem::new(FIRST, SECOND)]);
+        let tabs = app.sessions.len();
+        click_row(&mut app, FIRST);
+        assert!(!app.opening && app.worktree_opening.is_none());
+        assert_eq!((app.active, app.sessions.len()), (0, tabs));
+
+        // A worktree row of a closed repository opens it with that tab in front.
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        pick_a_set(&mut app, vec![WorkingSetItem::new(ELSEWHERE, ELSEWHERE_WT)]);
+        click_row(&mut app, ELSEWHERE_WT);
+        assert!(app.opening);
+        assert_eq!(app.front_after_open, Some((ELSEWHERE.to_string(), ELSEWHERE_WT.to_string())));
+    }
+
+    /// A worktree of the open repository added to the picked set.
+    fn pick_a_set_row_added(app: &mut GitApp, folder: &str) {
+        let id = app.settings.sidebar.picked.expect("a picked set");
+        assert!(app.settings.sidebar.add_to_set(id, WorkingSetItem::new(FIRST, folder)));
+        app.rebuild_sidebar();
+    }
+
+    #[test]
+    fn a_removed_worktree_stays_as_a_missing_row() {
+        // The open repository: its list arrives without the worktree.
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let id = pick_a_set(&mut app, vec![whole(FIRST), WorkingSetItem::new(FIRST, THIRD)]);
+        load_catalogue_list(&mut app, vec![linked(FIRST, "main", true), linked(SECOND, "feature", false)]);
+        let missing: Vec<bool> = app.sidebar.repositories.iter().map(|row| row.missing).collect();
+        assert_eq!(missing, vec![false, true]);
+
+        let tabs = app.sessions.len();
+        click_row(&mut app, THIRD);
+        assert!(app.worktree_opening.is_none() && !app.opening, "a click opens nothing");
+        assert_eq!(app.sessions.len(), tabs);
+
+        let saved = counting_saves(&mut app);
+        let (pins, order) = (app.settings.sidebar.pinned.clone(), app.settings.sidebar.arrangements.clone());
+        let _ = app.update(Message::RemoveFromSet { set: id, folder: THIRD.to_string() });
+        assert_eq!(set_folders(&app, id), vec![FIRST], "× still takes it out");
+        assert_eq!((app.sessions.len(), &app.settings.sidebar.pinned, &app.settings.sidebar.arrangements), (tabs, &pins, &order));
+        assert_eq!(saves(&saved, 1), 1);
+
+        // A closed repository: a read that does not list it. A pick of the set opens nothing.
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let id = make_set(&mut app, "CIM Wolt", vec![WorkingSetItem::new(ELSEWHERE, ELSEWHERE_WT)]);
+        assert!(app.settings.sidebar.note_last(id, ELSEWHERE_WT));
+        glanced(&mut app, ELSEWHERE, Some(RepositoryGlance { head: GlanceHead::Branch("trunk".to_string()), linked: vec![] }));
+        pick(&mut app, Some(id));
+        assert!(!app.opening);
+        assert!(app.front_after_open.is_none());
+        assert_eq!(app.settings.sidebar.picked, Some(id));
+    }
+
+    #[test]
+    fn what_was_last_in_front_is_kept() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let id = pick_a_set(&mut app, vec![whole(FIRST), WorkingSetItem::new(FIRST, SECOND)]);
+        let _ = app.update(Message::SelectWorktreeTab(1));
+        assert_eq!(last_of(&app, id).as_deref(), Some(SECOND));
+        let _ = app.update(Message::SelectWorktreeTab(0));
+        assert_eq!(last_of(&app, id).as_deref(), Some(FIRST));
+
+        // A pin outside the set: the set stays picked, no row is outlined, and `last` is kept.
+        clicked(&mut app, ELSEWHERE, ELSEWHERE_WT);
+        open_elsewhere(&mut app);
+        load_catalogue_list(&mut app, elsewhere_list());
+        land(&mut app, ELSEWHERE_WT);
+        assert_eq!(app.sessions[app.active].path, ELSEWHERE_WT);
+        assert_eq!(app.settings.sidebar.picked, Some(id));
+        assert!(outlined(&app).iter().all(|current| !current));
+        assert_eq!(last_of(&app, id).as_deref(), Some(FIRST));
+
+        // While the tabs are put back, a tab shown for a moment is not recorded.
+        let mut app = crate::app::tests::app_remembering(&[FIRST, SECOND, THIRD], SECOND);
+        let id = pick_a_set(
+            &mut app,
+            vec![whole(FIRST), WorkingSetItem::new(FIRST, SECOND), WorkingSetItem::new(FIRST, THIRD)],
+        );
+        load_catalogue_list(&mut app, all_three());
+        assert!(app.worktree_opening.is_some(), "the restore is under way");
+        assert_eq!(last_of(&app, id), None, "FIRST is in front for the moment");
+        land(&mut app, SECOND);
+        assert_eq!(last_of(&app, id), None);
+        land(&mut app, THIRD);
+        assert_eq!(app.sessions[app.active].path, SECOND);
+        assert_eq!(last_of(&app, id).as_deref(), Some(SECOND), "recorded once the restore is done");
+    }
+
+    #[test]
+    fn a_draft_survives_a_switch_there_and_back() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let _ = app.update(Message::CommitMessageChanged("half-written message".into()));
+        let there = make_set(&mut app, "There", vec![whole(ELSEWHERE)]);
+        let back = make_set(&mut app, "Back", vec![whole(FIRST)]);
+
+        pick(&mut app, Some(there));
+        open_elsewhere(&mut app);
+        load_catalogue_list(&mut app, elsewhere_list());
+        assert!(app.is_current_repository(ELSEWHERE));
+        assert!(app.session().commit_message.is_empty(), "the other repository starts as itself");
+
+        pick(&mut app, Some(back));
+        assert!(app.opening);
+        let _ = app.update(Message::RepositoryOpened(FIRST.to_string(), Ok(opened(Arc::new(populated_repo())))));
+        assert!(app.is_current_repository(FIRST));
+        assert_eq!(app.session().commit_message, "half-written message");
+        assert_eq!(app.settings.sidebar.picked, Some(back));
+    }
+
+    #[test]
+    fn the_picked_set_is_shown_at_start_and_opens_nothing() {
+        let mut settings = AppSettings::default();
+        settings.recent_repositories = vec![FIRST.to_string(), ELSEWHERE.to_string()];
+        let id = settings.sidebar.create_set("CIM Wolt", SetColour::Violet, SetIcon::Bolt).expect("name");
+        assert!(settings.sidebar.add_to_set(id, whole(ELSEWHERE)));
+        assert!(settings.sidebar.pick_set(Some(id)));
+
+        let app = app_opened_with(FIRST, settings);
+
+        assert_eq!(folders(&app), vec![ELSEWHERE], "the set's rows");
+        assert_eq!(outlined(&app), vec![false], "none is current");
+        assert!(!app.opening);
+        assert!(app.front_after_open.is_none());
+        assert_eq!(app.sessions.len(), 1);
+        assert_eq!(app.sidebar.picked_set, Some((id, "CIM Wolt".to_string())));
+    }
+
+    #[test]
+    fn a_drag_in_a_set_moves_only_that_set() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let other = make_set(&mut app, "Other", vec![whole(FIRST), whole(ELSEWHERE)]);
+        let id = pick_a_set(
+            &mut app,
+            vec![whole(ELSEWHERE), WorkingSetItem::new(ELSEWHERE, ELSEWHERE_WT), whole(FIRST)],
+        );
+        let (recent, others) = (app.settings.recent_repositories.clone(), set_folders(&app, other));
+        let saved = counting_saves(&mut app);
+        assert!(app.can_drag(ListId::Set(id)));
+
+        press(&mut app, ListId::Set(id), ELSEWHERE, ListClick::OpenSetRow);
+        over(&mut app, ELSEWHERE_WT);
+        over(&mut app, FIRST);
+        release(&mut app);
+
+        assert_eq!(set_folders(&app, id), vec![ELSEWHERE_WT, FIRST, ELSEWHERE]);
+        assert_eq!(folders(&app), vec![ELSEWHERE_WT, FIRST, ELSEWHERE], "the rows follow");
+        assert_eq!(app.settings.recent_repositories, recent, "the repositories' order is untouched");
+        assert_eq!(set_folders(&app, other), others, "so is the other set");
+        assert!(!app.opening, "a drag that went somewhere is not a click");
+        assert_eq!(saves(&saved, 1), 1, "saved once");
+
+        // A menu's move works on the same set, and the same rule stops it while sorted.
+        let _ = app.update(Message::ListMoved { list: ListId::Set(id), item: FIRST.to_string(), to: core_domain::ListMove::Top });
+        assert_eq!(set_folders(&app, id), vec![FIRST, ELSEWHERE_WT, ELSEWHERE]);
+
+        // Sorted, or filtered: no drag starts. A sort stops a menu's move too; a filter does not.
+        let drag_is_a_click = |app: &mut GitApp| {
+            assert!(!app.can_drag(ListId::Set(id)));
+            press(app, ListId::Set(id), FIRST, ListClick::OpenSetRow);
+            over(app, ELSEWHERE);
+            assert!(!app.list_drag.as_ref().expect("held").moved, "the pointer crossing rows never makes it a drag");
+            let _ = app.update(Message::ListDragCancelled);
+        };
+        let step = |app: &mut GitApp| {
+            let _ = app.update(Message::ListMoved { list: ListId::Set(id), item: FIRST.to_string(), to: core_domain::ListMove::Down });
+        };
+        let before = set_folders(&app, id);
+        app.settings.sidebar.repository_sort = core_domain::ListSort::Name;
+        drag_is_a_click(&mut app);
+        step(&mut app);
+        assert_eq!(set_folders(&app, id), before);
+        app.settings.sidebar.repository_sort = core_domain::ListSort::Manual;
+        app.repository_filter = "x".to_string();
+        drag_is_a_click(&mut app);
+        step(&mut app);
+        assert_eq!(set_folders(&app, id), vec![ELSEWHERE_WT, FIRST, ELSEWHERE]);
     }
 }
