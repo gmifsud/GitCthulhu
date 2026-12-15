@@ -7,7 +7,7 @@ Built 2026-12-13 from `docs/superpowers/plans/2026-12-13-diff-window-toolbar.md`
 - Ruling: 1 — protocol 3 lands on the two sides in consecutive commits (Tasks 1, 2); between them the window refuses to start — cost: one unusable commit pair, nothing pushed.
 - Ruling: the filter step names the filter branch only if it reaches the commit in the loaded history — the spec's anti-goal (never name a branch the code is not on) outranks the literal order in the plan — cost if wrong: some commits show no branch when the filter's tip is not loaded.
 - Ruling: changing the filter alone does not re-send the show (the header updates at the next selection or refresh); two local branches on one commit take branch order — accepted, cosmetic.
-- Ruling: detached HEAD sends the branch string "detached <short id>" — the spec asks for the id and the plan's protocol had no field for it — cost if wrong: a string change.
+- Ruling: detached HEAD sends the branch string "detached " — the spec asks for the id and the plan's protocol had no field for it — cost if wrong: a string change.
 - Ruling: lock tips for Index ("the staged version") and (none) ("there is no version on this side"); header hover shows the full text — the design's wording was wrong for those two cases — cost: strings.
 - Ruling: the three Task 3 minors (menu accelerator names for screen readers; Alt+S/F7 with the menu open must not reach the diff; switch IsSelected assertion) ride in Task 4, which edits the same tests — Alt+S behind a menu is a staging-safety pin — cost: none.
 - Ruling: toggles that are on stay palette blue, not the reference's grey — matches the selection colour; grego told and can overrule.
