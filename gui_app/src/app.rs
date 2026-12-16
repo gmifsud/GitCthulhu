@@ -3702,122 +3702,14 @@ impl GitApp {
                 // Everything that could fail has run: the adapter opened and its status read.
                 // Only now is the workspace on screen replaced.
                 let crate::opening::OpenedWorkspace { repo, events } = opened;
-                let open_repository = Arc::clone(&self.open_repository);
-                let open_worktree = Arc::clone(&self.open_worktree);
-                let initialise = Arc::clone(&self.initialise);
-                let clone_repository = Arc::clone(&self.clone_repository);
-                let save_settings = Arc::clone(&self.save_settings);
-                // The opener already stored this on disk; keep the window's copy in step.
-                let mut settings = self.settings.clone();
-                settings.remember_recent(&path);
-                // A folder chosen in a workspace's Add window joins that workspace, as the whole
-                // repository, now that it has opened. Any other pending pair is stale.
-                let filed = self
-                    .add_after_open
-                    .take()
-                    .filter(|(_, folder)| core_domain::same_repository_path(folder, &path))
-                    .is_some_and(|(set, _)| settings.sidebar.add_to_set(set, core_domain::WorkingSetItem::new(&path, &path)));
-                let list_models = Arc::clone(&self.list_models);
-                let suggest_commit = Arc::clone(&self.suggest_commit);
-                // The Diff window is the app's, not the repository's: it stays open.
-                let diff_window_launcher = Arc::clone(&self.diff_window_launcher);
-                let diff_window_found = self.diff_window_found;
-                let diff_window = std::mem::replace(&mut self.diff_window, crate::diff_window::DiffWindowState::Off);
-                let diff_window_handoff = Arc::clone(&self.diff_window_handoff);
-                let editor = Arc::clone(&self.editor);
-                let glancer = Arc::clone(&self.glancer);
-                let glances = std::mem::take(&mut self.glances);
-                // A read still running answers after the switch.
-                let (glance_in_flight, glance_again) = (self.glance_in_flight, self.glance_again);
-                let terminal = self.take_terminal();
-                // This repository's tabs are parked, not dropped, and the one being opened is
-                // taken back if it was parked earlier: A → B → A finds A as it was left.
-                let mut parked = std::mem::take(&mut self.parked);
-                if let Some(current) = self.park_current() {
-                    parked.retain(|entry| entry.key != current.key);
-                    parked.push(current);
-                }
-                let returning = parked
-                    .iter()
-                    .position(|entry| entry.key == core_domain::repository_key(&path))
-                    .map(|at| parked.remove(at));
-                while parked.len() > MAX_PARKED_REPOSITORIES {
-                    parked.remove(0);
-                }
-                // Every repository's log stays: switching back shows it again.
-                let activity = std::mem::take(&mut self.activity);
-                let activity_store = Arc::clone(&self.activity_store);
-                let activity_requested = std::mem::take(&mut self.activity_requested);
-                let bottom_tab = self.bottom_tab;
-                // The window is the same one: without its size the Explorer's width cannot hold.
-                let window = self.window_size();
-                // So may be the sidebar's edge, held while the repository opened.
-                let (sidebar_px, sidebar_drag) = (self.sidebar_px, self.sidebar_drag);
-                // Settings is open beside the work: it stays, with what was typed in it.
-                let settings_panel = std::mem::take(&mut self.settings_panel);
-                let settings_unsaved = self.settings_unsaved;
-                let agent_models = std::mem::take(&mut self.agent_models);
-                let agent_models_loading = self.agent_models_loading;
-                // A pin clicked for this very repository survives the switch; any other is stale.
-                let front_after_open =
-                    self.front_after_open.take().filter(|(repository, _)| core_domain::same_repository_path(repository, &path));
-                // A workspace dialog is the window's, not the repository's: it stays, as typed.
-                let set_prompt = self.set_prompt.take();
-                let set_prompt_fault = self.set_prompt_fault.take();
-                *self = Self::new(
-                    Some(Arc::clone(&repo)),
-                    Some(path),
-                    open_repository,
-                    open_worktree,
-                    initialise,
-                    clone_repository,
-                    settings,
-                    save_settings,
-                );
-                self.window_width = window.width;
-                self.window_height = window.height;
-                self.sidebar_px = sidebar_px;
-                self.sidebar_drag = sidebar_drag;
-                self.front_after_open = front_after_open;
-                self.set_prompt = set_prompt;
-                self.set_prompt_fault = set_prompt_fault;
-                self.settings_panel = settings_panel;
-                self.settings_unsaved = settings_unsaved;
-                self.agent_models = agent_models;
-                self.agent_models_loading = agent_models_loading;
-                self.diff_window_launcher = diff_window_launcher;
-                self.diff_window_found = diff_window_found;
-                self.diff_window = diff_window;
-                self.diff_window_handoff = diff_window_handoff;
-                self.editor = editor;
-                self.glancer = glancer;
-                self.glances = glances;
-                self.glance_in_flight = glance_in_flight;
-                self.glance_again = glance_again;
-                self.install_layout();
-                self.list_models = list_models;
-                self.suggest_commit = suggest_commit;
-                self.restore_terminal(terminal);
-                self.activity = activity;
-                self.activity_store = activity_store;
-                self.activity_requested = activity_requested;
-                self.bottom_tab = bottom_tab;
-                self.parked = parked;
-                // Opened from the welcome screen: a window saved as on starts now there is a
-                // repository (and a top bar to turn it off). One already on or starting stays.
-                let saved_window = self.start_saved_diff_window();
-                // A repository was opened, and may be newly listed: every listed one is read, this one too.
-                let glanced = self.glance_sidebar();
-                let filed = if filed { self.persist_settings(self.settings.clone()) } else { Task::none() };
-                // The rebuilt window has lost the keys: a carried dialog's field takes them again.
-                let refocused = self.focus_set_prompt();
+                let (returning, carried) = self.switch_repository(path, Arc::clone(&repo));
                 // A window already on follows this repository's tab in front: see `update`.
                 if let Some(workspace) = returning {
-                    return Task::batch([saved_window, glanced, filed, refocused, self.take_back(workspace, repo, events)]);
+                    return Task::batch([carried, self.take_back(workspace, repo, events)]);
                 }
                 let key = self.session().key();
                 let loaded = self.update(Message::RepositoryLoaded(key, events));
-                Task::batch([saved_window, glanced, filed, refocused, loaded, self.load_catalogue()])
+                Task::batch([carried, loaded, self.load_catalogue()])
             }
             Message::RepositoryOpened(_, Err(mut failure)) => {
                 self.opening = false;
@@ -7455,6 +7347,125 @@ impl GitApp {
                 terminal_widget::backend::Command::Write(bytes.to_vec()),
             ));
         }
+    }
+
+    /// Rebuild the window on `repo`, the repository at `path`, as every switch of repository does:
+    /// the repository on screen is parked, the window is made again with `Self::new`, and what is
+    /// the window's rather than the repository's is carried across. One place for both the full
+    /// open and the warm return, so the two never carry different things. Returns `path`'s
+    /// parked tabs, taken out of the parked list, when it was left earlier this run, and the
+    /// tasks the switch starts.
+    fn switch_repository(&mut self, path: String, repo: SharedRepository) -> (Option<ParkedWorkspace>, Task<Message>) {
+        let open_repository = Arc::clone(&self.open_repository);
+        let open_worktree = Arc::clone(&self.open_worktree);
+        let initialise = Arc::clone(&self.initialise);
+        let clone_repository = Arc::clone(&self.clone_repository);
+        let save_settings = Arc::clone(&self.save_settings);
+        // The opener already stored this on disk; keep the window's copy in step.
+        let mut settings = self.settings.clone();
+        settings.remember_recent(&path);
+        // A folder chosen in a workspace's Add window joins that workspace, as the whole
+        // repository, now that it has opened. Any other pending pair is stale.
+        let filed = self
+            .add_after_open
+            .take()
+            .filter(|(_, folder)| core_domain::same_repository_path(folder, &path))
+            .is_some_and(|(set, _)| settings.sidebar.add_to_set(set, core_domain::WorkingSetItem::new(&path, &path)));
+        let list_models = Arc::clone(&self.list_models);
+        let suggest_commit = Arc::clone(&self.suggest_commit);
+        // The Diff window is the app's, not the repository's: it stays open.
+        let diff_window_launcher = Arc::clone(&self.diff_window_launcher);
+        let diff_window_found = self.diff_window_found;
+        let diff_window = std::mem::replace(&mut self.diff_window, crate::diff_window::DiffWindowState::Off);
+        let diff_window_handoff = Arc::clone(&self.diff_window_handoff);
+        let editor = Arc::clone(&self.editor);
+        let glancer = Arc::clone(&self.glancer);
+        let glances = std::mem::take(&mut self.glances);
+        // A read still running answers after the switch.
+        let (glance_in_flight, glance_again) = (self.glance_in_flight, self.glance_again);
+        let terminal = self.take_terminal();
+        // This repository's tabs are parked, not dropped, and the one being opened is
+        // taken back if it was parked earlier: A → B → A finds A as it was left.
+        let mut parked = std::mem::take(&mut self.parked);
+        if let Some(current) = self.park_current() {
+            parked.retain(|entry| entry.key != current.key);
+            parked.push(current);
+        }
+        let returning = parked
+            .iter()
+            .position(|entry| entry.key == core_domain::repository_key(&path))
+            .map(|at| parked.remove(at));
+        while parked.len() > MAX_PARKED_REPOSITORIES {
+            parked.remove(0);
+        }
+        // Every repository's log stays: switching back shows it again.
+        let activity = std::mem::take(&mut self.activity);
+        let activity_store = Arc::clone(&self.activity_store);
+        let activity_requested = std::mem::take(&mut self.activity_requested);
+        let bottom_tab = self.bottom_tab;
+        // The window is the same one: without its size the Explorer's width cannot hold.
+        let window = self.window_size();
+        // So may be the sidebar's edge, held while the repository opened.
+        let (sidebar_px, sidebar_drag) = (self.sidebar_px, self.sidebar_drag);
+        // Settings is open beside the work: it stays, with what was typed in it.
+        let settings_panel = std::mem::take(&mut self.settings_panel);
+        let settings_unsaved = self.settings_unsaved;
+        let agent_models = std::mem::take(&mut self.agent_models);
+        let agent_models_loading = self.agent_models_loading;
+        // A pin clicked for this very repository survives the switch; any other is stale.
+        let front_after_open =
+            self.front_after_open.take().filter(|(repository, _)| core_domain::same_repository_path(repository, &path));
+        // A workspace dialog is the window's, not the repository's: it stays, as typed.
+        let set_prompt = self.set_prompt.take();
+        let set_prompt_fault = self.set_prompt_fault.take();
+        *self = Self::new(
+            Some(Arc::clone(&repo)),
+            Some(path),
+            open_repository,
+            open_worktree,
+            initialise,
+            clone_repository,
+            settings,
+            save_settings,
+        );
+        self.window_width = window.width;
+        self.window_height = window.height;
+        self.sidebar_px = sidebar_px;
+        self.sidebar_drag = sidebar_drag;
+        self.front_after_open = front_after_open;
+        self.set_prompt = set_prompt;
+        self.set_prompt_fault = set_prompt_fault;
+        self.settings_panel = settings_panel;
+        self.settings_unsaved = settings_unsaved;
+        self.agent_models = agent_models;
+        self.agent_models_loading = agent_models_loading;
+        self.diff_window_launcher = diff_window_launcher;
+        self.diff_window_found = diff_window_found;
+        self.diff_window = diff_window;
+        self.diff_window_handoff = diff_window_handoff;
+        self.editor = editor;
+        self.glancer = glancer;
+        self.glances = glances;
+        self.glance_in_flight = glance_in_flight;
+        self.glance_again = glance_again;
+        self.install_layout();
+        self.list_models = list_models;
+        self.suggest_commit = suggest_commit;
+        self.restore_terminal(terminal);
+        self.activity = activity;
+        self.activity_store = activity_store;
+        self.activity_requested = activity_requested;
+        self.bottom_tab = bottom_tab;
+        self.parked = parked;
+        // Opened from the welcome screen: a window saved as on starts now there is a
+        // repository (and a top bar to turn it off). One already on or starting stays.
+        let saved_window = self.start_saved_diff_window();
+        // A repository was opened, and may be newly listed: every listed one is read, this one too.
+        let glanced = self.glance_sidebar();
+        let filed = if filed { self.persist_settings(self.settings.clone()) } else { Task::none() };
+        // The rebuilt window has lost the keys: a carried dialog's field takes them again.
+        let refocused = self.focus_set_prompt();
+        (returning, Task::batch([saved_window, glanced, filed, refocused]))
     }
 
     /// The open repository's tabs and what goes with them, for [`Self::parked`].
