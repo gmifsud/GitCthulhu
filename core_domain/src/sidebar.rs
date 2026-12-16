@@ -70,6 +70,7 @@ pub struct SidebarSettings {
     pub arrangements: Vec<WorktreeArrangement>,
     pub sets: Vec<WorkingSet>,
     /// The kinds the user chose over what the names say, one per repository.
+    #[serde(serialize_with = "crate::kind::save_known_choices")]
     pub kinds: Vec<KindChoice>,
     pub folds: SidebarFolds,
 }

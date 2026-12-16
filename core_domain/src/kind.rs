@@ -211,6 +211,12 @@ impl From<SavedKindChoice> for KindChoice {
     }
 }
 
+/// Saves the choices that are real ones: a choice whose kind this version did not know is left
+/// out, so it can never be written back as a deliberate `other`.
+pub(crate) fn save_known_choices<S: serde::Serializer>(kinds: &[KindChoice], out: S) -> Result<S::Ok, S::Error> {
+    out.collect_seq(kinds.iter().filter(|choice| !choice.unknown))
+}
+
 impl SidebarSettings {
     /// The kind the user chose for `repository`; `None` is Automatic.
     pub fn chosen_kind(&self, repository: &str) -> Option<RepoKind> {
@@ -305,20 +311,20 @@ mod tests {
         let none: &[&str] = &[];
         let table: [(&str, &[&str], RepoKind); 15] = [
             (r"D:\Repos\Backend", none, RepoKind::Backend),
-            (r"D:\Repos\ISL-Backend", none, RepoKind::Backend),
-            (r"D:\Repos\Frontend", none, RepoKind::Frontend),
-            (r"D:\Repos\ISL-Frontend", none, RepoKind::Frontend),
-            (r"D:\Repos\SFAPlusReactNative", none, RepoKind::Mobile),
-            (r"D:\Repos\Integration", none, RepoKind::Integration),
-            (r"D:\Repos\ISL.Azure.Infrastructure", none, RepoKind::Infrastructure),
-            (r"D:\Repos\Dundas", none, RepoKind::Analytics),
             (r"D:\Repos\GitCthulhu", &["Cargo.toml", "AGENTS.md"], RepoKind::Tools),
-            (r"D:\Repos\kuana-editor", none, RepoKind::Tools),
-            (r"D:\Repos\llm-agentforge-cli", none, RepoKind::Tools),
-            (r"D:\Repos\Tools\gd-sql-prompt", none, RepoKind::Tools),
-            (r"D:\Repos\Tools\gd-azurecloudide", none, RepoKind::Tools),
-            (r"D:\Repos\Knowledge", &[".obsidian"], RepoKind::Vaults),
+            (r"D:\Repos\ISL\ISL-Frontend", none, RepoKind::Frontend),
+            (r"D:\Users\grego\Documents\Obsidian\Knowledge", &[".obsidian"], RepoKind::Vaults),
+            (r"D:\Repos\Dundas", none, RepoKind::Analytics),
+            (r"D:\Repos\ISL\ISL-Backend", none, RepoKind::Backend),
+            (r"D:\Repos\SFAPlusReactNative", none, RepoKind::Mobile),
+            (r"D:\Repos\ISL\ISL.Azure.Infrastructure", none, RepoKind::Infrastructure),
+            (r"D:\Repos\Frontend", none, RepoKind::Frontend),
+            (r"D:\Repos\LLM\llm-agentforge-cli", none, RepoKind::Tools),
             (r"D:\Repos\gd-obsidian-agentic-vault", none, RepoKind::Vaults),
+            (r"D:\Repos\Tools\gd-azurecloudide", none, RepoKind::Tools),
+            (r"D:\Repos\Tools\gd-sql-prompt", none, RepoKind::Tools),
+            (r"D:\Repos\Editors\kuana-editor", none, RepoKind::Tools),
+            (r"D:\Repos\Integration", none, RepoKind::Integration),
         ];
         for (path, top, expected) in table {
             assert_eq!(classify(path, &names(top)), expected, "{path}");
@@ -399,6 +405,16 @@ mod tests {
         let saved = serde_json::to_string(&settings).expect("write");
         let again: SidebarSettings = serde_json::from_str(&saved).expect("read back");
         assert_eq!(again, settings);
+    }
+
+    #[test]
+    fn an_unknown_kind_is_never_saved_as_other() {
+        let text = r#"{"kinds":[{"repository":"/r/a","kind":"quantum"},{"repository":"/r/b","kind":"tools"}]}"#;
+        let loaded: SidebarSettings = serde_json::from_str(text).expect("read");
+        let saved = serde_json::to_string(&loaded).expect("write without tidy");
+        let again: SidebarSettings = serde_json::from_str(&saved).expect("read back");
+        assert_eq!(again.chosen_kind("/r/a"), None);
+        assert_eq!(again.kinds, vec![KindChoice::new("/r/b", RepoKind::Tools)]);
     }
 
     #[test]
