@@ -28,4 +28,5 @@ design-export = ["dep:serde_json"]
 [dev-dependencies]
 test_support = { path = "../test_support" }
 tempfile = "3.10.1" # Real folders for the Clone window's tests
+iced_runtime = "0.13" # `task::into_stream`: a test asks whether an update started anything
 

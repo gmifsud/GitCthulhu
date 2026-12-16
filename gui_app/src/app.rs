@@ -1313,6 +1313,16 @@ fn listed_amend_draft(session: &WorktreeSession, head: &str) -> (String, String)
         .unwrap_or_default()
 }
 
+/// What the error line says of a history rewrite that failed. The canned stop is the summary;
+/// git's own text stays for the details.
+fn history_failure(error: &DomainError) -> String {
+    let message = error_message(error);
+    match stopped_on_conflicts(&message) {
+        Some(canned) => format!("{canned}\n\n{message}"),
+        None => message,
+    }
+}
+
 /// The lane and outcome of a finish message, so its activity entry can be closed.
 /// Every message that ends a git action is listed here.
 fn finished_outcome(message: &Message) -> Option<(crate::activity::Lane, core_domain::ActivityOutcome)> {
@@ -1698,6 +1708,44 @@ impl GitApp {
     /// closed tab, or for an earlier opening of the same folder, resolves to `None` and is dropped.
     fn session_mut_for(&mut self, key: &SessionKey) -> Option<&mut WorktreeSession> {
         self.sessions.iter_mut().find(|session| session.id == key.id)
+    }
+
+    /// The session that started a background job, when its repository is parked: the
+    /// repository's key and the tab. A result that finds its tab here is kept in it, never
+    /// shown over the repository on screen.
+    fn parked_session_mut_for(&mut self, key: &SessionKey) -> Option<(&str, &mut WorktreeSession)> {
+        self.parked.iter_mut().find_map(|entry| {
+            let session = entry.sessions.iter_mut().find(|session| session.id == key.id)?;
+            Some((entry.key.as_str(), session))
+        })
+    }
+
+    /// The folder name of the parked repository that holds `key`'s tab, for the error line.
+    fn parked_repository_name(&self, key: &SessionKey) -> String {
+        let Some(entry) = self.parked.iter().find(|entry| entry.sessions.iter().any(|session| session.id == key.id)) else {
+            return String::new();
+        };
+        let own = entry.sessions.iter().find(|session| core_domain::repository_key(&session.path) == entry.key);
+        core_domain::folder_name(own.map_or(entry.key.as_str(), |session| session.path.as_str())).to_string()
+    }
+
+    /// A git action ended on a tab whose repository is parked. The tab stops waiting, drops what
+    /// the action would have started next (a checkout, a publish), and reads again, quietly,
+    /// when it is shown. Nothing is read now; a failure names the repository on the error line,
+    /// the one thing it may change on screen. `None` when no parked tab started the action.
+    fn land_parked(&mut self, key: &SessionKey, failure: Option<String>) -> Option<Task<Message>> {
+        let (_, session) = self.parked_session_mut_for(key)?;
+        session.state.loading = false;
+        session.quiet_load = false;
+        session.pending_checkout = None;
+        session.pending_publish = None;
+        session.chained_publish = false;
+        session.load_on_show = true;
+        session.quiet_on_show = true;
+        if let Some(message) = failure {
+            self.error = Some(format!("In {}: {message}", self.parked_repository_name(key)));
+        }
+        Some(Task::none())
     }
 
     /// The saved width of a history column the user dragged; `None` while it is automatic.
@@ -3490,7 +3538,21 @@ impl GitApp {
             }
             Message::WorktreeEditFinished(path, edit, result) => {
                 let Some(session) = self.session_mut_for(&path) else {
-                    return Task::none();
+                    // Parked: the draft is cleared after a commit there, as it would be in front.
+                    if let Some((_, session)) = self.parked_session_mut_for(&path) {
+                        match &result {
+                            Ok(()) if matches!(edit, WorktreeEdit::Commit(_) | WorktreeEdit::Amend { .. }) => {
+                                session.clear_commit_message();
+                                session.amending = None;
+                            }
+                            Err(DomainError::HeadMoved { .. }) if matches!(edit, WorktreeEdit::Amend { .. }) => {
+                                session.amending = None;
+                            }
+                            _ => {}
+                        }
+                    }
+                    let failure = result.err().map(|error| error_message(&error));
+                    return self.land_parked(&path, failure).unwrap_or_else(Task::none);
                 };
                 session.state.loading = false;
                 match result {
@@ -5091,7 +5153,8 @@ impl GitApp {
             Message::StageHunk { path, index } => self.edit_hunk(path, index, true),
             Message::DiscardHunk { path, index } => self.edit_hunk(path, index, false),
             Message::HunkFinished(path, result) => {
-                let failed = result.is_err();
+                // Only a tab in front has a diff on screen to read again.
+                let failed = result.is_err() && self.session_mut_for(&path).is_some();
                 let reload = self.finish_reload(&path, result);
                 // A window request spends the diff it was made on. One that failed changed
                 // nothing and reloads nothing: read the diff again, so it can be tried again.
@@ -5254,7 +5317,8 @@ impl GitApp {
                 // An unknown path (closed or foreign tab) is dropped whole: no checkout,
                 // no error, no refresh.
                 let Some(session) = self.session_mut_for(&path) else {
-                    return Task::none();
+                    // Parked: the chain stops here, with its checkout and publish.
+                    return self.land_parked(&path, result.err().map(|error| error_message(&error))).unwrap_or_else(Task::none);
                 };
                 session.state.loading = false;
                 let pending = session.pending_checkout.take();
@@ -5307,7 +5371,21 @@ impl GitApp {
             }
             Message::UndoCommitFinished(path, result) => {
                 let Some(session) = self.session_mut_for(&path) else {
-                    return Task::none();
+                    // Parked: the undone message becomes the draft there, as it would in front.
+                    let mut failure = None;
+                    match (&result, self.parked_session_mut_for(&path)) {
+                        (Ok(message), Some((_, session))) => {
+                            if session.draft_is_empty() {
+                                let (summary, body) = crate::session::split_summary_and_body(message);
+                                session.commit_message = summary;
+                                session.commit_body = text_editor::Content::with_text(&body);
+                            }
+                            session.amending = None;
+                        }
+                        (Err(error), _) => failure = Some(error_message(error)),
+                        (Ok(_), None) => {}
+                    }
+                    return self.land_parked(&path, failure).unwrap_or_else(Task::none);
                 };
                 session.state.loading = false;
                 match result {
@@ -5331,18 +5409,14 @@ impl GitApp {
             }
             Message::HistoryFinished(path, result) => {
                 let Some(session) = self.session_mut_for(&path) else {
-                    return Task::none();
+                    let failure = result.err().map(|error| history_failure(&error));
+                    return self.land_parked(&path, failure).unwrap_or_else(Task::none);
                 };
                 session.state.loading = false;
                 match result {
                     Ok(()) => self.begin_refresh_for(&path, true),
                     Err(error) => {
-                        // The canned stop is the summary; git's own text stays for the details.
-                        let message = error_message(&error);
-                        self.error = Some(match stopped_on_conflicts(&message) {
-                            Some(canned) => format!("{canned}\n\n{message}"),
-                            None => message,
-                        });
+                        self.error = Some(history_failure(&error));
                         self.begin_refresh_for(&path, false)
                     }
                 }
@@ -5633,6 +5707,12 @@ impl GitApp {
                 path,
                 result,
             } => {
+                // Left running when its repository was parked: the dialog and the busy flag on
+                // screen are the open repository's, so only the error line may change.
+                if self.parked_session_mut_for(&session).is_some() {
+                    let failure = result.err().map(|error| error_message(&error));
+                    return self.land_parked(&session, failure).unwrap_or_else(Task::none);
+                }
                 self.worktree_busy = false;
                 match result {
                     Ok(()) => {
@@ -5658,6 +5738,13 @@ impl GitApp {
                 path,
                 result,
             } => {
+                if self.parked_session_mut_for(&session).is_some() {
+                    if result.is_ok() {
+                        self.drop_parked_tabs_at(&session, &path);
+                    }
+                    let failure = result.err().map(|error| error_message(&error));
+                    return self.land_parked(&session, failure).unwrap_or_else(Task::none);
+                }
                 self.worktree_busy = false;
                 match result {
                     Ok(()) => {
@@ -5738,6 +5825,26 @@ impl GitApp {
             }
             self.drop_session(index);
         }
+    }
+
+    /// The worktree at `path` was removed while the repository of `key`'s tab was parked: its
+    /// tabs go, but the repository keeps one.
+    fn drop_parked_tabs_at(&mut self, key: &SessionKey, path: &str) {
+        let Some(entry) = self.parked.iter_mut().find(|entry| entry.sessions.iter().any(|session| session.id == key.id)) else {
+            return;
+        };
+        let front = entry.sessions.get(entry.active).map(|session| session.id);
+        while entry.sessions.len() > 1 {
+            let Some(index) = entry.sessions.iter().position(|session| same_path(&session.path, path)) else {
+                break;
+            };
+            entry.sessions.remove(index);
+        }
+        entry.active = entry
+            .sessions
+            .iter()
+            .position(|session| Some(session.id) == front)
+            .unwrap_or_default();
     }
 
     /// Whether a drag may reorder `list` now. Sorted A–Z, a list has no order of its own to
@@ -6815,10 +6922,11 @@ impl GitApp {
     }
 
     /// Stop the session's spinner, then reload on success or surface git's message.
-    /// A finish for a closed or unknown path is dropped.
+    /// A finish for a closed or unknown path is dropped; one for a parked repository is kept
+    /// there (`land_parked`).
     fn finish_reload(&mut self, key: &SessionKey, result: Result<(), DomainError>) -> Task<Message> {
         let Some(session) = self.session_mut_for(key) else {
-            return Task::none();
+            return self.land_parked(key, result.err().map(|error| error_message(&error))).unwrap_or_else(Task::none);
         };
         session.state.loading = false;
         match result {
@@ -6880,6 +6988,16 @@ impl GitApp {
             Err(error) => self.finish_activity(&lane, core_domain::ActivityOutcome::Failed(error_message(error))),
         };
         let Some(session) = self.session_mut_for(key) else {
+            // Parked: nothing new to say on the error line (an auto-fetch never does), but the
+            // tab stops waiting, and reads again when shown if the fetch brought something.
+            if let Some((_, session)) = self.parked_session_mut_for(key) {
+                session.state.loading = false;
+                session.quiet_load = false;
+                if result == Ok(true) {
+                    session.load_on_show = true;
+                    session.quiet_on_show = true;
+                }
+            }
             return saved;
         };
         session.state.loading = false;
@@ -13314,6 +13432,83 @@ pub(crate) mod tests {
             app.parked.iter().flat_map(|entry| &entry.sessions).all(|session| !session.state.loading),
             "a parked one starts nothing"
         );
+    }
+
+    /// The key of A's own tab, parked while B is open.
+    fn parked_key_of(app: &GitApp, path: &str) -> SessionKey {
+        app.parked
+            .iter()
+            .flat_map(|entry| &entry.sessions)
+            .find(|session| session.path == path)
+            .map(WorktreeSession::key)
+            .expect("a parked tab")
+    }
+
+    /// The task is `Task::none()`: no stream to run. Asked of `handle`, whose task is the
+    /// handler's own: `update` adds the closing of the activity entry and the like.
+    fn started_nothing(task: Task<Message>) -> bool {
+        iced_runtime::task::into_stream(task).is_none()
+    }
+
+    fn parked_tab<'a>(app: &'a GitApp, path: &str) -> &'a WorktreeSession {
+        app.parked.iter().flat_map(|entry| &entry.sessions).find(|session| session.path == path).expect("a parked tab")
+    }
+
+    #[test]
+    fn an_action_left_running_lands_on_its_parked_tab() {
+        let mut app = a_left_for_b(unavailable_opener());
+        {
+            let a = app.parked.iter_mut().flat_map(|entry| entry.sessions.iter_mut()).find(|s| s.path == WARM_A).unwrap();
+            a.state.loading = true;
+            a.commit_message = "the message".to_string();
+        }
+        let b_before = (app.session().state.loading, app.session().commit_message.clone(), app.session().load_on_show);
+        let key = parked_key_of(&app, WARM_A);
+
+        let task = app.handle(Message::WorktreeEditFinished(key, WorktreeEdit::Commit("the message".into()), Ok(())));
+
+        let a = parked_tab(&app, WARM_A);
+        assert!(!a.state.loading, "the spinner stops");
+        assert!(a.commit_message.is_empty(), "the draft is cleared, as in front");
+        assert!(a.load_on_show && a.quiet_on_show, "it reads again, quietly, when shown");
+        assert!(started_nothing(task), "no reload and nothing else is started for it");
+        assert_eq!((app.session().state.loading, app.session().commit_message.clone(), app.session().load_on_show), b_before);
+        assert!(app.error.is_none(), "nothing lands over the other repository");
+    }
+
+    #[test]
+    fn a_failure_on_a_parked_repository_names_it() {
+        let mut app = a_left_for_b(unavailable_opener());
+        let key = parked_key_of(&app, WARM_A);
+        let failure = DomainError::Unknown("the remote hung up".to_string());
+        let expected = format!("In A: {}", error_message(&failure));
+
+        let task = app.handle(Message::PushFinished(key, Err(failure)));
+
+        assert_eq!(app.error.as_deref(), Some(expected.as_str()));
+        assert!(parked_tab(&app, WARM_A).load_on_show);
+        assert!(started_nothing(task));
+    }
+
+    #[test]
+    fn a_chain_stops_on_a_parked_repository() {
+        let mut app = a_left_for_b(unavailable_opener());
+        {
+            let a = app.parked.iter_mut().flat_map(|entry| entry.sessions.iter_mut()).find(|s| s.path == WARM_A).unwrap();
+            a.state.loading = true;
+            a.pending_checkout = Some("feature".to_string());
+            a.pending_publish = Some(crate::session::PendingPublish { remote: "origin".into(), branch: "feature".into() });
+        }
+        let key = parked_key_of(&app, WARM_A);
+
+        let task = app.handle(Message::BranchFinished(key, Ok(())));
+
+        let a = parked_tab(&app, WARM_A);
+        assert!(!a.state.loading, "no checkout was started to hold it");
+        assert!(a.pending_checkout.is_none() && a.pending_publish.is_none(), "the rest of the chain is dropped");
+        assert!(a.load_on_show);
+        assert!(started_nothing(task), "no checkout task");
+        assert!(!app.session().state.loading, "B is untouched");
     }
 
     #[test]
