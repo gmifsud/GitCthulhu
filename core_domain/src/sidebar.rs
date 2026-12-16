@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::working_set::free_set_id;
-use crate::{repository_key, same_repository_path, WorkingSet, Worktree};
+use crate::{repository_key, same_repository_path, KindChoice, RepoKind, WorkingSet, Worktree};
 
 /// How a list is ordered: the user's own order, or by name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -62,9 +62,15 @@ pub struct SidebarSettings {
     /// The picked working set's identifier; `None` is All. Kept before the lists of tables.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub picked: Option<u32>,
+    /// The Repositories list is grouped by kind unless this is set; `false` is the starting state.
+    pub group_by_kind_off: bool,
+    /// The kinds whose group is folded, each once. A list of plain values, so before the tables.
+    pub folded_kinds: Vec<RepoKind>,
     pub pinned: Vec<PinnedWorktree>,
     pub arrangements: Vec<WorktreeArrangement>,
     pub sets: Vec<WorkingSet>,
+    /// The kinds the user chose over what the names say, one per repository.
+    pub kinds: Vec<KindChoice>,
     pub folds: SidebarFolds,
 }
 
@@ -350,7 +356,9 @@ impl SidebarSettings {
     /// went.
     pub fn forget(&mut self, repository: &str) -> bool {
         let rows = |sets: &[WorkingSet]| sets.iter().map(|set| set.items.len()).sum::<usize>();
-        let before = self.arrangements.len() + self.pinned.len() + rows(&self.sets);
+        let before = self.arrangements.len() + self.pinned.len() + rows(&self.sets) + self.kinds.len();
+        self.kinds
+            .retain(|choice| !same_repository_path(&choice.repository, repository));
         self.arrangements
             .retain(|arrangement| !same_repository_path(&arrangement.repository, repository));
         self.pinned
@@ -362,15 +370,17 @@ impl SidebarSettings {
                 set.last = None;
             }
         }
-        before != self.arrangements.len() + self.pinned.len() + rows(&self.sets)
+        before != self.arrangements.len() + self.pinned.len() + rows(&self.sets) + self.kinds.len()
     }
 
     /// One arrangement per repository, each folder once, never both pinned and hidden
-    /// (the pin wins), no pin or arrangement for a repository not in `listed_repositories`.
+    /// (the pin wins), no pin, arrangement or kind choice for a repository not in
+    /// `listed_repositories`, and no kind choice that was a name this version does not know.
     pub fn tidy(&mut self, listed_repositories: &[String]) -> bool {
         let before = self.clone();
         let listed = |repository: &str| contains_folder(listed_repositories, repository);
 
+        self.tidy_kinds(listed);
         self.pinned.retain(|pin| listed(&pin.repository));
         let mut seen: Vec<String> = Vec::new();
         self.pinned.retain(|pin| {

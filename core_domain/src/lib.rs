@@ -3,6 +3,7 @@
 mod diff_window;
 mod editor;
 mod graph_layout;
+mod kind;
 pub mod links;
 mod model;
 mod ports;
@@ -13,6 +14,7 @@ mod working_set;
 pub use diff_window::*;
 pub use editor::*;
 pub use graph_layout::build_dag;
+pub use kind::*;
 pub use model::*;
 pub use ports::*;
 pub use sidebar::*;

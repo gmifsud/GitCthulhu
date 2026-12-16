@@ -390,6 +390,10 @@ pub(crate) fn fingerprint(source: &ModelSource) -> u64 {
         arrangements,
         sets,
         picked,
+        // Task 3 hashes these.
+        group_by_kind_off: _,
+        kinds: _,
+        folded_kinds: _,
         // Which parts are folded: the views read it, `build` does not.
         folds: _,
     } = settings;
