@@ -1072,6 +1072,11 @@ pub(crate) fn save_settings_in_background(
     )
 }
 
+/// Store `path` as the repository reopened at launch, off the window's thread.
+pub(crate) fn remember_in_background(remember: crate::RepositoryRememberer, path: String) -> impl Future<Output = ()> {
+    in_background(move || remember(&path), || {})
+}
+
 pub(crate) fn init_in_background(
     initialise: crate::RepositoryInitialiser,
     path: String,

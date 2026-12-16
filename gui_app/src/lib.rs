@@ -79,6 +79,11 @@ pub type RepositoryCloner = Arc<
 /// The composition root merges those fields into the settings already on disk.
 pub type SettingsSaver = Arc<dyn Fn(AppSettings) + Send + Sync>;
 
+/// Stores a repository as the one reopened at launch, as [`RepositoryOpener`] does on every
+/// full open. The window calls it when it comes back to a repository without opening it again.
+/// The window never sees the config store.
+pub type RepositoryRememberer = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// Keeps each repository's activity log between runs. Built by the composition root.
 pub type ActivityKeeper = Arc<dyn core_domain::ActivityStore + Send + Sync>;
 
@@ -110,6 +115,7 @@ pub fn run(
     clone_repository: RepositoryCloner,
     settings: AppSettings,
     save_settings: SettingsSaver,
+    remember_repository: RepositoryRememberer,
     list_models: ModelLister,
     suggest_commit: CommitSuggester,
     activity: ActivityKeeper,
@@ -137,6 +143,7 @@ pub fn run(
                 Arc::clone(&save_settings),
             );
             app.list_models = Arc::clone(&list_models);
+            app.remember_repository = Arc::clone(&remember_repository);
             app.suggest_commit = Arc::clone(&suggest_commit);
             app.activity_store = Arc::clone(&activity);
             app.editor = Arc::clone(&editor);
@@ -156,6 +163,7 @@ pub fn run_welcome(
     clone_repository: RepositoryCloner,
     settings: AppSettings,
     save_settings: SettingsSaver,
+    remember_repository: RepositoryRememberer,
     list_models: ModelLister,
     suggest_commit: CommitSuggester,
     activity: ActivityKeeper,
@@ -181,6 +189,7 @@ pub fn run_welcome(
                 save_settings,
             );
             app.list_models = list_models;
+            app.remember_repository = remember_repository;
             app.suggest_commit = suggest_commit;
             app.activity_store = activity;
             app.editor = editor;

@@ -21,7 +21,7 @@ use crate::jobs::{
     publish_in_background, push_in_background, remove_worktree_in_background, save_settings_in_background,
     apply_stash_commit_in_background, compare_in_background, lost_stashes_in_background, shell_stream, stage_hunk_in_background, stash_in_background,
     stop_shell, suggest_commit_in_background, undo_commit_in_background, commit_message_in_background, worktrees_in_background,
-    glance_in_background,
+    glance_in_background, remember_in_background,
     BranchAction,
     HistoryAction, SharedRepository, ShellEvent, StashAction, WorktreeEdit,
 };
@@ -315,8 +315,9 @@ pub(crate) struct GitApp {
     /// Repositories left for another one this run, each with its tabs exactly as they were.
     /// Opening one again takes it back instead of starting from scratch.
     parked: Vec<ParkedWorkspace>,
-    /// The repository just come back to warm, and its tab in front, whose first quiet refresh
-    /// tells whether the kept connections still work. Ended by that refresh and by any switch.
+    /// The repository just come back to warm, and its tab in front, whose first quiet refresh's
+    /// status read tells whether the kept connections still work. Ended by that read, by closing
+    /// that tab, and by any switch.
     warm_check: Option<(String, crate::session::SessionId)>,
     /// Scroll the history and diff back to where the active tab left them, after this update.
     scroll_restore: bool,
@@ -328,6 +329,9 @@ pub(crate) struct GitApp {
     shell_stopped: bool,
     pub(crate) list_models: crate::ModelLister,
     pub(crate) suggest_commit: crate::CommitSuggester,
+    /// Stores a repository as the one reopened at launch. The opener does it for a full open;
+    /// a warm return runs no opener, so it calls this. A no-op until the composition root sets one.
+    pub(crate) remember_repository: crate::RepositoryRememberer,
     /// Finds and starts the Diff window. Not found until the composition root sets one.
     pub(crate) diff_window_launcher: crate::DiffWindowKeeper,
     /// `diff_window_launcher.found()`, asked once when the launcher is set and again only after
@@ -828,6 +832,8 @@ pub(crate) enum Message {
     ShowUntrackedChanged(bool),
     /// Disk write finished. No UI effect; keeps the task from being discarded silently.
     SettingsSaved,
+    /// A warm return's repository was stored as the one reopened at launch. No UI effect.
+    RepositoryRemembered,
     /// Settings: an installed font, or the default (an empty name), for one part of the window.
     FontChosen { role: crate::appearance::FontRole, name: String },
     /// Look an installed font up for one part of the window.
@@ -1632,6 +1638,7 @@ impl GitApp {
             shell_stopped: false,
             list_models: unavailable_model_lister(),
             suggest_commit: unavailable_suggester(),
+            remember_repository: Arc::new(|_| {}),
             diff_window_launcher: Arc::new(crate::diff_window::NoDiffWindow),
             diff_window_found: false,
             diff_window: crate::diff_window::DiffWindowState::Off,
@@ -2887,12 +2894,8 @@ impl GitApp {
                 session.history_generation = session.history_generation.wrapping_add(1);
                 session.reconcile_selection();
                 session.retain_marks();
-                let failed = saw_error.is_some();
                 if let Some(message) = saw_error {
                     self.error.get_or_insert(message);
-                }
-                if let Some(reopen) = self.settle_warm_check(&path, failed) {
-                    return reopen;
                 }
                 // Older history streams in behind the first page, without waiting to be asked.
                 let stream = self.stream_history(&path, false);
@@ -4929,7 +4932,7 @@ impl GitApp {
                 let shown = if diffing_hidden { self.update(Message::ShowWorkingTree) } else { Task::none() };
                 Task::batch([shown, self.persist_settings(self.settings.clone())])
             }
-            Message::SettingsSaved => Task::none(),
+            Message::SettingsSaved | Message::RepositoryRemembered => Task::none(),
             Message::FontChosen { role, name } => {
                 role.choose(&mut self.settings, &name);
                 if role == crate::appearance::FontRole::Text {
@@ -5691,7 +5694,11 @@ impl GitApp {
             return;
         }
         let was_active = index == self.active;
-        self.sessions.remove(index);
+        let closed = self.sessions.remove(index);
+        // A closed tab's refresh never lands: nothing is left to check.
+        if self.warm_check.as_ref().is_some_and(|(_, id)| *id == closed.id) {
+            self.warm_check = None;
+        }
         if was_active {
             self.active = self.successor_of_closed(index);
             self.reset_transient_ui();
@@ -5724,6 +5731,7 @@ impl GitApp {
             if self.sessions.len() == 1 {
                 self.sessions.clear();
                 self.active = 0;
+                self.warm_check = None;
                 self.worktree_catalogue.clear();
                 self.reset_transient_ui();
                 return;
@@ -6993,8 +7001,15 @@ impl GitApp {
                 Some(Selection::Stash { .. }) => stashes_arrived,
                 _ => false,
             };
+        let failed = saw_error.is_some();
         if let Some(message) = saw_error {
             self.error.get_or_insert(message);
+        }
+        // The status read of a warm return's own refresh: an older load's part never gets here.
+        if part == LoadPart::Changes {
+            if let Some(reopen) = self.settle_warm_check(key, failed) {
+                return reopen;
+            }
         }
         let patch = if active && reread { self.start_patch() } else { Task::none() };
         let reinspect = if first_status && inspected && !active {
@@ -7396,6 +7411,7 @@ impl GitApp {
             .is_some_and(|(set, _)| settings.sidebar.add_to_set(set, core_domain::WorkingSetItem::new(&path, &path)));
         let list_models = Arc::clone(&self.list_models);
         let suggest_commit = Arc::clone(&self.suggest_commit);
+        let remember_repository = Arc::clone(&self.remember_repository);
         // The Diff window is the app's, not the repository's: it stays open.
         let diff_window_launcher = Arc::clone(&self.diff_window_launcher);
         let diff_window_found = self.diff_window_found;
@@ -7485,6 +7501,7 @@ impl GitApp {
         self.install_layout();
         self.list_models = list_models;
         self.suggest_commit = suggest_commit;
+        self.remember_repository = remember_repository;
         self.restore_terminal(terminal);
         self.activity = activity;
         self.activity_store = activity_store;
@@ -7524,14 +7541,22 @@ impl GitApp {
             return carried;
         };
         let taken = self.take_back(workspace, None);
+        // The opener would have stored it as the repository reopened at launch.
+        let remembered = Task::perform(
+            remember_in_background(Arc::clone(&self.remember_repository), path.clone()),
+            |()| Message::RepositoryRemembered,
+        );
         self.warm_check = self.active_session().map(|session| (path, session.id));
-        Task::batch([carried, taken])
+        Task::batch([carried, taken, remembered])
     }
 
-    /// The graph part of a load of `key` landed. If it is the first read after a warm return,
-    /// it ends the check: read, the kept connections work. Failed: the kept tabs are dropped and
-    /// the full open runs, with that tab put in front; should that fail too, its failure shows
-    /// as for any open. The task of that open, or `None` when nothing more is to be done.
+    /// The status read of the current load of `key` landed. If it is the first read after a
+    /// warm return, it ends the check: read, the kept connections work. Failed (the folder has
+    /// gone, the drive is not there): the full open runs, with the tab in front put in front
+    /// again. The tabs stay as they are meanwhile: a full open that works takes them back with
+    /// its new connection, drafts and selections kept; one that fails shows its failure over
+    /// them, as any failed open does. The task of that open, or `None` when nothing more is to
+    /// be done.
     fn settle_warm_check(&mut self, key: &SessionKey, failed: bool) -> Option<Task<Message>> {
         if !self.warm_check.as_ref().is_some_and(|(_, id)| *id == key.id) {
             return None;
@@ -7540,12 +7565,8 @@ impl GitApp {
         if !failed {
             return None;
         }
-        let gone = core_domain::repository_key(&repository);
-        self.parked.retain(|entry| entry.key != gone);
-        drop(self.park_current());
-        self.active = 0;
-        self.reset_transient_ui();
-        self.front_after_open = Some((repository.clone(), key.path.clone()));
+        let front = self.active_session().map_or_else(|| key.path.clone(), |session| session.path.clone());
+        self.front_after_open = Some((repository.clone(), front));
         Some(self.update(Message::OpenRepository(repository)))
     }
 
@@ -13023,6 +13044,20 @@ pub(crate) mod tests {
         app
     }
 
+    /// The status read of `key`'s current load lands with `events`.
+    fn status_read(app: &mut GitApp, key: SessionKey, events: Vec<ViewEvent>) {
+        let generation = app.session_mut_for(&key).map(|session| session.load_generation).expect("an open tab");
+        let _ = app.update(Message::RepositoryDetailsLoaded(key, generation, LoadPart::Changes, events));
+    }
+
+    fn the_folder_has_gone() -> Vec<ViewEvent> {
+        vec![ViewEvent::ErrorOccurred(DomainError::Unknown("the folder has gone".to_string()))]
+    }
+
+    fn status_of(repo: &FakeGitRepository) -> Vec<ViewEvent> {
+        crate::jobs::load_part(repo, LoadPart::Changes, crate::jobs::COMMIT_PAGE_SIZE, WARM_A)
+    }
+
     fn is_parked(app: &GitApp, path: &str) -> bool {
         app.parked.iter().any(|entry| entry.key == core_domain::repository_key(path))
     }
@@ -13046,13 +13081,14 @@ pub(crate) mod tests {
 
         let _ = app.update(Message::OpenRepository(WARM_A.to_string()));
 
+        // A full open marks itself opening before it starts the opener's thread: none started.
+        assert!(!app.opening && app.open_progress.is_none(), "no open started");
         assert_eq!(
-            opener_calls(&calls, 3, std::time::Duration::from_millis(300)),
+            calls.load(std::sync::atomic::Ordering::SeqCst),
             2,
             "A → B → A runs the opener twice, not three times"
         );
         assert!(app.is_current_repository(WARM_A));
-        assert!(!app.opening && app.open_progress.is_none(), "done in one step: nothing is left opening");
     }
 
     #[test]
@@ -13091,9 +13127,10 @@ pub(crate) mod tests {
         assert_eq!(app.warm_check, Some((WARM_A.to_string(), front.id)));
 
         let key = app.active_key();
-        let _ = app.update(Message::RepositoryLoaded(key, load_repository(&populated_repo())));
-        assert!(app.warm_check.is_none(), "the kept connection works: nothing more to check");
+        let _ = app.update(Message::RepositoryLoaded(key.clone(), load_repository(&populated_repo())));
         assert!(!app.session().state.loading && !app.session().quiet_load);
+        status_read(&mut app, key, status_of(&populated_repo()));
+        assert!(app.warm_check.is_none(), "the kept connection works: nothing more to check");
         assert!(app.is_current_repository(WARM_A));
     }
 
@@ -13122,27 +13159,102 @@ pub(crate) mod tests {
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let mut app = a_left_for_b(counting_opener(&calls, false));
         let _ = app.update(Message::OpenRepository(WARM_A.to_string()));
-        assert_eq!(opener_calls(&calls, 1, std::time::Duration::from_millis(300)), 0, "warm: no opener");
-        let key = app.active_key();
+        assert!(!app.opening && app.open_progress.is_none(), "warm: no open started");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let _ = app.update(Message::CommitMessageChanged("half-written message".into()));
         let kept = app.sessions.iter().map(|session| session.id).collect::<Vec<_>>();
 
-        // The quiet refresh fails: the folder has gone.
-        let gone = DomainError::Unknown("the folder has gone".to_string());
-        let _ = app.update(Message::RepositoryLoaded(key, vec![ViewEvent::ErrorOccurred(gone)]));
+        // The quiet refresh's status read fails: the folder has gone.
+        let key = app.active_key();
+        status_read(&mut app, key, the_folder_has_gone());
 
-        assert_eq!(opener_calls(&calls, 1, std::time::Duration::from_secs(5)), 1, "the full open runs");
-        assert!(app.opening);
+        assert!(app.opening, "the full open runs");
+        assert_eq!(opener_calls(&calls, 1, std::time::Duration::from_secs(5)), 1);
         assert!(app.warm_check.is_none());
-        assert!(app.sessions.iter().all(|session| !kept.contains(&session.id)), "the kept tabs are dropped");
-        assert!(!is_parked(&app, WARM_A), "and kept nowhere");
         assert_eq!(app.front_after_open, Some((WARM_A.to_string(), WARM_A.to_string())), "its tab in front");
-        assert_eq!(app.error, None, "the open's banner tells it");
+        assert_eq!(app.sessions.iter().map(|session| session.id).collect::<Vec<_>>(), kept, "the tabs stay meanwhile");
 
-        // The full open fails too: the open-failure banner, as for any failed open.
+        // The full open fails too: its failure shows over the kept tabs, as for any failed open.
         let _ = app.update(Message::RepositoryOpened(WARM_A.to_string(), Err(open_failure(WARM_A, "the folder has gone"))));
         assert!(app.open_failure.is_some());
         assert!(!app.opening);
+        assert_eq!(app.sessions.iter().map(|session| session.id).collect::<Vec<_>>(), kept, "nothing is dropped");
+        assert_eq!(app.session().commit_message, "half-written message");
         assert!(is_parked(&app, WARM_B), "the repository left for it is still warm");
+    }
+
+    #[test]
+    fn a_failed_quiet_refresh_keeps_drafts_when_the_open_works() {
+        let mut app = a_left_for_b(unavailable_opener());
+        let _ = app.update(Message::OpenSettings);
+        let _ = app.update(Message::OpenRepository(WARM_A.to_string()));
+        let _ = app.update(Message::Select(Selection::Commit { id: "bbbbbbb2".into() }));
+        let _ = app.update(Message::CommitMessageChanged("half-written message".into()));
+        let kept = app.sessions.iter().map(|session| session.id).collect::<Vec<_>>();
+        let key = app.active_key();
+
+        status_read(&mut app, key, the_folder_has_gone());
+        assert!(app.opening && !app.sessions.is_empty());
+        assert!(app.settings_panel.open);
+        let reopened: SharedRepository = Arc::new(populated_repo());
+        let _ = app.update(Message::RepositoryOpened(WARM_A.to_string(), Ok(opened(Arc::clone(&reopened)))));
+
+        assert!(app.is_current_repository(WARM_A));
+        assert_eq!(app.sessions.iter().map(|session| session.id).collect::<Vec<_>>(), kept, "the same tabs");
+        assert_eq!(app.session().commit_message, "half-written message");
+        assert_eq!(app.session().selection, Some(Selection::Commit { id: "bbbbbbb2".into() }));
+        let own = app.root_index().expect("A's own tab");
+        assert!(Arc::ptr_eq(&app.sessions[own].adapter, &reopened), "its own tab holds the new connection");
+        assert!(app.settings_panel.open, "Settings stays open");
+    }
+
+    #[test]
+    fn an_old_load_landing_after_a_warm_return_leaves_the_check_alone() {
+        let mut app = a_left_for_b(unavailable_opener());
+        let _ = app.update(Message::OpenRepository(WARM_A.to_string()));
+        let key = app.active_key();
+        let expected = Some((WARM_A.to_string(), key.id));
+        let current = app.session().load_generation;
+
+        // A load started before A was left lands now: its graph, then its status.
+        let _ = app.update(Message::RepositoryLoaded(key.clone(), the_folder_has_gone()));
+        let _ = app.update(Message::RepositoryDetailsLoaded(key.clone(), current - 1, LoadPart::Changes, the_folder_has_gone()));
+        assert_eq!(app.warm_check, expected, "not tripped");
+        assert!(!app.opening);
+        let _ = app.update(Message::RepositoryDetailsLoaded(key, current - 1, LoadPart::Changes, status_of(&populated_repo())));
+        assert_eq!(app.warm_check, expected, "nor cleared");
+    }
+
+    #[test]
+    fn closing_the_checked_tab_ends_the_warm_check() {
+        let mut app = a_left_for_b(unavailable_opener());
+        let _ = app.update(Message::OpenRepository(WARM_A.to_string()));
+        let key = app.active_key();
+        let _ = app.update(Message::RepositoryLoaded(key, load_repository(&populated_repo())));
+        assert!(app.warm_check.is_some(), "its status read is still on its way");
+
+        let _ = app.update(Message::CloseWorktreeTab(app.active));
+
+        assert!(app.warm_check.is_none());
+    }
+
+    #[test]
+    fn a_warm_return_remembers_the_repository_and_a_cold_one_leaves_it_to_the_opener() {
+        let remembered = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let mut app = a_left_for_b(unavailable_opener());
+        let record = Arc::clone(&remembered);
+        app.remember_repository = Arc::new(move |path| record.lock().expect("unpoisoned").push(path.to_string()));
+        let _ = app.update(Message::RepositoryOpened(r"D:\Repos\C".to_string(), Ok(opened(Arc::new(populated_repo())))));
+        assert!(remembered.lock().expect("unpoisoned").is_empty(), "a full open: the opener remembers it");
+
+        let _ = app.update(Message::OpenRepository(WARM_A.to_string()));
+
+        // It runs on a thread of its own, started with the task.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while remembered.lock().expect("unpoisoned").is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(*remembered.lock().expect("unpoisoned"), vec![WARM_A.to_string()]);
     }
 
     #[test]

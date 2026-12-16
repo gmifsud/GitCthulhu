@@ -44,6 +44,12 @@ fn opener(store: Arc<ConfyConfigStore>) -> gui_app::RepositoryOpener {
     })
 }
 
+/// Stores a repository the window came back to without opening it again, as the opener
+/// does on every full open: it is the one reopened at launch.
+fn rememberer(store: Arc<ConfyConfigStore>) -> gui_app::RepositoryRememberer {
+    Arc::new(move |path| remember(store.as_ref(), path))
+}
+
 /// Write only what the window may change, so a remembered path saved by [`remember`] stays put.
 fn save_appearance(store: Arc<ConfyConfigStore>) -> gui_app::SettingsSaver {
     Arc::new(move |incoming| {
@@ -63,6 +69,7 @@ fn main() -> iced::Result {
     let initialise = initialiser();
     let clone_repository = cloner();
     let save_settings = save_appearance(Arc::clone(&store));
+    let remember_repository = rememberer(Arc::clone(&store));
     let list_models = kilo::lister();
     let suggest_commit = kilo::suggester();
     let activity = activity_keeper();
@@ -84,6 +91,7 @@ fn main() -> iced::Result {
             clone_repository,
             settings,
             save_settings,
+            remember_repository,
             list_models,
             suggest_commit,
             activity,
@@ -98,6 +106,7 @@ fn main() -> iced::Result {
             clone_repository,
             settings,
             save_settings,
+            remember_repository,
             list_models,
             suggest_commit,
             activity,
