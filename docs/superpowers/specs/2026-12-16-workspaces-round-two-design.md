@@ -21,7 +21,7 @@ His calls, 2026-12-16:
 He was shown the proposals for telling repositories apart (part 1) and for where the kinds show (part 3) and did not
 correct them.
 
-**Status: waiting for grego's approval. Nothing is built.**
+**Approved by grego on 2026-12-16 ("Approve, plan it"), including the calls under "Calls made for him".**
 
 ## Why
 
