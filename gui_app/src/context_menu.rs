@@ -23,6 +23,8 @@ pub(crate) enum ContextTarget {
     Worktree { path: String, branch: String, is_main: bool, repository: String, marks: WorktreeMarks },
     /// A repository row of the sidebar's Repositories list.
     Repository { path: String, current: bool },
+    /// The Repositories list's order control: Manual, A–Z, Group by kind.
+    RepositoriesView,
     /// A workspace's chip in the title row (a working set, never All).
     Set { id: u32 },
     /// A row of the picked workspace. `set_name` is the workspace's name, for the labels; `item` is
@@ -57,6 +59,9 @@ pub(crate) struct WorktreeMarks {
 pub(crate) struct ListFacts {
     pub repositories_manual: bool,
     pub worktrees_manual: bool,
+    /// Whether the Repositories list is grouped by kind: `None` while a workspace is picked, which is
+    /// never grouped.
+    pub group_by_kind: Option<bool>,
     /// The workspace a chip's menu is for is the first / the last of them: there is nowhere to move
     /// it left / right.
     pub set_is_first: bool,
@@ -149,6 +154,12 @@ pub(crate) enum ContextActionKind {
     DeleteSet { id: u32 },
     /// Choose a workspace to file this row under (or make one).
     AddToSet { item: WorkingSetItem },
+    /// Choose the kind of this repository folder, or Automatic.
+    AskKind { repository: String },
+    /// Put the Repositories list in his own order, or A–Z.
+    SetRepositorySort(core_domain::ListSort),
+    /// Group the Repositories list by kind, or stop.
+    ToggleGroupByKind,
     /// Ask for his own name for a row of a workspace.
     RenameInSet { set: u32, folder: String },
     /// Take a row out of a workspace and nothing else.
@@ -180,6 +191,17 @@ fn action(label: impl Into<String>, enabled: bool, kind: ContextActionKind) -> C
         label: label.into(),
         enabled,
         kind,
+    }
+}
+
+/// For the choices of the Repositories list's order menu: whether `kind` is the one in force (the
+/// menu ticks it). `None` for every other kind of action, which has no tick.
+pub(crate) fn view_choice_ticked(kind: &ContextActionKind, lists: ListFacts) -> Option<bool> {
+    match kind {
+        ContextActionKind::SetRepositorySort(core_domain::ListSort::Manual) => Some(lists.repositories_manual),
+        ContextActionKind::SetRepositorySort(core_domain::ListSort::Name) => Some(!lists.repositories_manual),
+        ContextActionKind::ToggleGroupByKind => Some(lists.group_by_kind == Some(true)),
+        _ => None,
     }
 }
 
@@ -458,9 +480,15 @@ pub(crate) fn context_actions(
                 true,
                 ContextActionKind::AddToSet { item: WorkingSetItem::new(path, path) },
             ));
+            actions.push(action("Kind\u{2026}", true, ContextActionKind::AskKind { repository: path.clone() }));
             actions.push(action("Forget", !current, ContextActionKind::ForgetRepository { path: path.clone() }));
             actions
         }
+        ContextTarget::RepositoriesView => vec![
+            action("Manual", true, ContextActionKind::SetRepositorySort(core_domain::ListSort::Manual)),
+            action("A\u{2013}Z", true, ContextActionKind::SetRepositorySort(core_domain::ListSort::Name)),
+            action("Group by kind", lists.group_by_kind.is_some(), ContextActionKind::ToggleGroupByKind),
+        ],
         ContextTarget::SetRow { set, set_name, item } => {
             let folder = item.folder();
             let mut actions = move_actions(crate::sidebar::ListId::Set(*set), folder, lists.repositories_manual);
@@ -806,22 +834,58 @@ mod tests {
     fn a_repositorys_menu_moves_and_forgets() {
         let other = ContextTarget::Repository { path: "/r/other".into(), current: false };
         let actions = with_lists(&other, manual());
-        assert_eq!(labels(&actions), ["Move up", "Move down", "Move to top", "Add to workspace…", "Forget"]);
+        assert_eq!(labels(&actions), ["Move up", "Move down", "Move to top", "Add to workspace…", "Kind…", "Forget"]);
         assert!(actions.iter().all(|action| action.enabled));
         assert_eq!(
             actions[2].kind,
             ContextActionKind::MoveInList { list: ListId::Repositories, item: "/r/other".into(), to: ListMove::Top }
         );
-        assert_eq!(actions[4].kind, ContextActionKind::ForgetRepository { path: "/r/other".into() });
+        assert_eq!(actions[5].kind, ContextActionKind::ForgetRepository { path: "/r/other".into() });
 
         let current = ContextTarget::Repository { path: "/r/open".into(), current: true };
         let actions = with_lists(&current, manual());
-        assert!(!actions[4].enabled, "the open repository is never forgotten");
-        assert!(actions[..4].iter().all(|action| action.enabled));
+        assert!(!actions[5].enabled, "the open repository is never forgotten");
+        assert!(actions[..5].iter().all(|action| action.enabled));
 
         let by_name = with_lists(&other, ListFacts { repositories_manual: false, worktrees_manual: true, ..ListFacts::default() });
         assert!(by_name[..3].iter().all(|action| !action.enabled), "sorted A–Z: no order to change");
-        assert!(by_name[3].enabled && by_name[4].enabled);
+        assert!(by_name[3..].iter().all(|action| action.enabled));
+    }
+
+    #[test]
+    fn a_repository_menu_offers_kind() {
+        let target = ContextTarget::Repository { path: "/r/other".into(), current: true };
+        let actions = with_lists(&target, sorted());
+        let at = actions.iter().position(|action| action.label == "Add to workspace…").expect("add to workspace");
+        assert_eq!(actions[at + 1].label, "Kind…", "right after Add to workspace");
+        assert!(actions[at + 1].enabled, "even for the open repository, and sorted");
+        assert_eq!(actions[at + 1].kind, ContextActionKind::AskKind { repository: "/r/other".into() });
+    }
+
+    #[test]
+    fn the_sort_menu_lists_manual_a_to_z_and_group_by_kind() {
+        let target = ContextTarget::RepositoriesView;
+        let grouped = ListFacts { repositories_manual: true, group_by_kind: Some(true), ..ListFacts::default() };
+        let actions = with_lists(&target, grouped);
+        assert_eq!(labels(&actions), ["Manual", "A–Z", "Group by kind"]);
+        assert!(actions.iter().all(|action| action.enabled));
+        assert_eq!(actions[0].kind, ContextActionKind::SetRepositorySort(core_domain::ListSort::Manual));
+        assert_eq!(actions[1].kind, ContextActionKind::SetRepositorySort(core_domain::ListSort::Name));
+        assert_eq!(actions[2].kind, ContextActionKind::ToggleGroupByKind);
+
+        // Ticked: the sort that is on, and grouping when it is on.
+        let ticks = |lists: ListFacts| -> Vec<bool> {
+            with_lists(&target, lists).iter().map(|action| view_choice_ticked(&action.kind, lists).unwrap_or(false)).collect()
+        };
+        assert_eq!(ticks(grouped), [true, false, true]);
+        let by_name = ListFacts { repositories_manual: false, group_by_kind: Some(false), ..ListFacts::default() };
+        assert_eq!(ticks(by_name), [false, true, false]);
+
+        // A workspace is never grouped: the choice is there, greyed.
+        let in_set = ListFacts { repositories_manual: true, group_by_kind: None, ..ListFacts::default() };
+        let actions = with_lists(&target, in_set);
+        assert!(actions[0].enabled && actions[1].enabled && !actions[2].enabled);
+        assert_eq!(ticks(in_set), [true, false, false]);
     }
 
     #[test]

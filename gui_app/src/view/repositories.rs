@@ -6,7 +6,7 @@ use crate::app::{GitApp, Message, REPOSITORY_FILTER_ID};
 use crate::context_menu::ContextTarget;
 use crate::icons::Icon;
 use crate::session::same_path;
-use crate::sidebar::{landing_side, Landing, ListClick, ListDrag, ListId, RepositoryRow, SidebarFold};
+use crate::sidebar::{landing_side, KindGroup, Landing, ListClick, ListDrag, ListId, RepositoryRow, SidebarFold};
 use crate::theme::DesignTokens;
 use core_domain::ListSort;
 use iced::widget::{
@@ -147,53 +147,66 @@ enum Share {
     Rows { height: f32 },
 }
 
-/// The height of a list of `rows` rows (at least one: an empty list says why it is empty).
-fn list_height(rows: usize) -> f32 {
-    let rows = rows.max(1) as f32;
-    rows * ROW_HEIGHT + (rows - 1.0) * ROW_GAP + LIST_PAD * 2.0
+/// The height of a list of `rows` rows (at least one: an empty list says why it is empty) under
+/// `headers` of group headers (their height and the gaps after them, as `headers_height` says).
+fn list_height(rows: usize, headers: f32) -> f32 {
+    // A list in groups has its headers to show when it has no row: no empty row is kept for a note.
+    let rows = rows.max(usize::from(headers == 0.0)) as f32;
+    rows * ROW_HEIGHT + (rows - 1.0).max(0.0) * ROW_GAP + headers + LIST_PAD * 2.0
+}
+
+/// What `groups` headers take: a line of the chevron and the title in the button's padding, and the
+/// gap before the next.
+fn headers_height(groups: usize, reading: Reading) -> f32 {
+    let small = crate::appearance::step_down(reading.size, 2.0, 10.0);
+    groups as f32 * (reading.size.max(one_line_height(small)) + 6.0 + ROW_GAP)
 }
 
 /// The list is as high as its rows, so no empty band is left under a short one. Beside an open
 /// Worktrees section it is held to half the `column`, or to four rows where half is less. When
 /// that section makes room, the list grows, but only as far as its rows need. Either way the
 /// Worktrees header stays in the column, where it can be pressed.
-fn share(repositories_folded: bool, worktrees_make_room: bool, rows: usize, column: f32) -> Share {
+fn share(repositories_folded: bool, worktrees_make_room: bool, rows: usize, headers: f32, column: f32) -> Share {
     if repositories_folded {
         return Share::Header;
     }
     // The window has not said how high it is yet.
     if column <= 0.0 {
-        return Share::Rows { height: list_height(rows) };
+        return Share::Rows { height: list_height(rows, headers) };
     }
     let most = if worktrees_make_room {
         column - SECTION_CHROME - FOLDED_WORKTREES
     } else {
         (column / 2.0 - SECTION_CHROME)
-            .max(list_height(MIN_LIST_ROWS))
+            .max(list_height(MIN_LIST_ROWS, 0.0))
             .min(column - SECTION_CHROME - OPEN_WORKTREES)
     };
-    Share::Rows { height: list_height(rows).min(most.max(0.0)) }
+    Share::Rows { height: list_height(rows, headers).min(most.max(0.0)) }
 }
 
 /// Whether the layout waits for the pointer to leave a Worktrees header that was just pressed
 /// (`held`). Not when the section was opened and a long list would leave it no row to show:
 /// the press would seem to have done nothing.
-fn waits(held: bool, worktrees_folded: bool, rows: usize, column: f32) -> bool {
-    held && (worktrees_folded || list_height(rows) + SECTION_CHROME + OPEN_WORKTREES <= column)
+fn waits(held: bool, worktrees_folded: bool, rows: usize, headers: f32, column: f32) -> bool {
+    held && (worktrees_folded || list_height(rows, headers) + SECTION_CHROME + OPEN_WORKTREES <= column)
 }
 
 fn panel<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let folds = &app.settings.sidebar.folds;
     // The window less the header above the column and the status bar under it.
     let column = app.window_size().height - super::HEADER_HEIGHT - super::status_bar::height(app);
-    // Every repository counts, not those the filter lets through: typing moves nothing below.
-    let rows = app.sidebar.repositories.len();
-    let make_room = if waits(app.worktrees_header_held(), folds.worktrees_folded, rows, column) {
+    // Every repository counts, not those the filter lets through: typing moves nothing below. A
+    // folded group's rows are not drawn, and every group has its header.
+    let groups = &app.sidebar.kind_groups;
+    let folded_rows: usize = groups.iter().filter(|group| group.folded).map(|group| group.rows.len()).sum();
+    let rows = app.sidebar.repositories.len() - folded_rows;
+    let headers = headers_height(groups.len(), reading);
+    let make_room = if waits(app.worktrees_header_held(), folds.worktrees_folded, rows, headers, column) {
         app.worktrees_make_room()
     } else {
         folds.worktrees_folded
     };
-    let share = share(folds.repositories_folded, make_room, rows, column);
+    let share = share(folds.repositories_folded, make_room, rows, headers, column);
     let repositories = repositories_section(app, share, tokens, reading);
     let worktrees = sidebar_worktrees::worktrees_section(app, tokens, reading);
     // Each section scrolls on its own: the repositories are sized, the worktrees take the rest.
@@ -227,6 +240,19 @@ pub(super) fn fold_toggle<'a>(
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
+    fold_toggle_with(title, count, folded, Message::SidebarFoldToggled(fold), column, tokens, reading)
+}
+
+/// [`fold_toggle`] for any message: a kind's group folds with its own.
+fn fold_toggle_with<'a>(
+    title: String,
+    count: String,
+    folded: bool,
+    press: Message,
+    column: f32,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
     let small = crate::appearance::step_down(reading.size, 2.0, 10.0);
     button(
         row![
@@ -247,7 +273,7 @@ pub(super) fn fold_toggle<'a>(
     )
     .padding([3, 8])
     .width(Length::Fill)
-    .on_press(Message::SidebarFoldToggled(fold))
+    .on_press(press)
     .style(move |_theme, status| section_header_style(tokens, status))
     .into()
 }
@@ -371,7 +397,14 @@ fn repositories_section<'a>(app: &'a GitApp, share: Share, tokens: DesignTokens,
     });
     let controls = row![
         filter,
-        quiet_button(sort_label, Message::RepositorySortToggled, true, tokens, reading),
+        // The face says the order in force; the menu it opens lists Manual, A–Z and Group by kind.
+        quiet_button(
+            sort_label,
+            Message::OpenContextMenu { target: ContextTarget::RepositoriesView },
+            true,
+            tokens,
+            reading,
+        ),
     ]
     .spacing(4)
     .align_y(Alignment::Center);
@@ -408,9 +441,37 @@ fn repositories_section<'a>(app: &'a GitApp, share: Share, tokens: DesignTokens,
         (true, Some(_)) => app.sidebar.repositories.iter().map(|row| row.path.as_str()).collect(),
         (true, None) => app.settings.recent_repositories.iter().map(String::as_str).collect(),
     };
-    for repository in shown {
-        let landing = drag.and_then(|drag| landing_side(&order, drag, &repository.path));
-        list = list.push(repository_row(app, repository, drag, landing, draggable, tokens, reading));
+    let groups = visible_groups(&app.sidebar.repositories, &app.sidebar.kind_groups, &app.repository_filter);
+    if in_set.is_none() && !app.sidebar.kind_groups.is_empty() {
+        // In groups: each kind's header, and its rows unless it is folded. A group with nothing
+        // left after the filter is not drawn.
+        for (group, rows) in groups {
+            list = list.push(
+                container(fold_toggle_with(
+                    group.kind.label().to_uppercase(),
+                    rows.len().to_string(),
+                    group.folded,
+                    Message::KindFoldToggled(group.kind),
+                    app.shown_sidebar_width(),
+                    tokens,
+                    reading,
+                ))
+                .width(Length::Fill)
+                .style(move |_theme| section_header_band_style(tokens)),
+            );
+            if group.folded {
+                continue;
+            }
+            for repository in rows {
+                let landing = drag.and_then(|drag| landing_side(&order, drag, &repository.path));
+                list = list.push(repository_row(app, repository, drag, landing, draggable, tokens, reading));
+            }
+        }
+    } else {
+        for repository in shown {
+            let landing = drag.and_then(|drag| landing_side(&order, drag, &repository.path));
+            list = list.push(repository_row(app, repository, drag, landing, draggable, tokens, reading));
+        }
     }
     // Leaving the list while dragging means "not here": letting go then drops nothing.
     let list: Element<'a, Message> = if drag.is_some() {
@@ -770,6 +831,19 @@ pub(super) fn visible_repositories<'a>(rows: &'a [RepositoryRow], filter: &str) 
         .collect()
 }
 
+/// Each group with the rows of it that the filter lets through; a group with none is left out.
+pub(super) fn visible_groups<'a>(
+    rows: &'a [RepositoryRow],
+    groups: &'a [KindGroup],
+    filter: &str,
+) -> Vec<(&'a KindGroup, Vec<&'a RepositoryRow>)> {
+    groups
+        .iter()
+        .map(|group| (group, visible_repositories(&rows[group.rows.clone()], filter)))
+        .filter(|(_, shown)| !shown.is_empty())
+        .collect()
+}
+
 /// The rows of a workspace whose name shown, folder or branch contains every typed term, ignoring
 /// case. The tip holds the folder and, when it is known, the branch.
 pub(super) fn visible_set_rows<'a>(rows: &'a [RepositoryRow], filter: &str) -> Vec<&'a RepositoryRow> {
@@ -788,6 +862,7 @@ pub(super) fn visible_set_rows<'a>(rows: &'a [RepositoryRow], filter: &str) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core_domain::RepoKind;
 
     fn rows(paths: &[&str]) -> Vec<RepositoryRow> {
         paths
@@ -803,8 +878,31 @@ mod tests {
                 repository: path.to_string(),
                 is_worktree: false,
                 missing: false,
+                kind: RepoKind::Other,
             })
             .collect()
+    }
+
+    #[test]
+    fn the_filter_hides_empty_groups() {
+        let mut listed = rows(&[r"D:\Repos\ISL\ISL-Backend", r"D:\Repos\Backend", r"D:\Repos\Frontend", r"D:\Repos\plain"]);
+        for (row, kind) in listed.iter_mut().zip([RepoKind::Backend, RepoKind::Backend, RepoKind::Frontend, RepoKind::Other]) {
+            row.kind = kind;
+        }
+        let groups = vec![
+            KindGroup { kind: RepoKind::Backend, rows: 0..2, folded: false },
+            KindGroup { kind: RepoKind::Frontend, rows: 2..3, folded: true },
+            KindGroup { kind: RepoKind::Other, rows: 3..4, folded: false },
+        ];
+        let seen = |filter: &str| -> Vec<(RepoKind, usize)> {
+            visible_groups(&listed, &groups, filter).iter().map(|(group, rows)| (group.kind, rows.len())).collect()
+        };
+
+        assert_eq!(seen(""), [(RepoKind::Backend, 2), (RepoKind::Frontend, 1), (RepoKind::Other, 1)]);
+        assert_eq!(seen("backend"), [(RepoKind::Backend, 2)], "the others have nothing left and are not drawn");
+        assert_eq!(seen("isl"), [(RepoKind::Backend, 1)], "a count is of what is shown");
+        assert_eq!(seen("front"), [(RepoKind::Frontend, 1)], "a folded group still matches: it is drawn folded");
+        assert!(seen("nothing").is_empty());
     }
 
     fn paths<'a>(found: &[&'a RepositoryRow]) -> Vec<&'a str> {
@@ -815,53 +913,53 @@ mod tests {
     fn the_worktrees_header_stays_put_when_folded_if_the_repositories_fit() {
         // Two rows, four, then as many as half the column holds: folding changes nothing above.
         for rows in [2, 4, 6] {
-            assert_eq!(share(false, true, rows, 776.0), share(false, false, rows, 776.0), "{rows} rows");
+            assert_eq!(share(false, true, rows, 0.0, 776.0), share(false, false, rows, 0.0, 776.0), "{rows} rows");
         }
     }
 
     #[test]
     fn a_short_list_leaves_no_empty_band() {
-        assert_eq!(share(false, false, 2, 776.0), Share::Rows { height: 2.0 * 40.0 + 2.0 + 8.0 });
-        assert_eq!(share(false, false, 0, 776.0), Share::Rows { height: 40.0 + 8.0 }, "room for the note in an empty list");
+        assert_eq!(share(false, false, 2, 0.0, 776.0), Share::Rows { height: 2.0 * 40.0 + 2.0 + 8.0 });
+        assert_eq!(share(false, false, 0, 0.0, 776.0), Share::Rows { height: 40.0 + 8.0 }, "room for the note in an empty list");
     }
 
     #[test]
     fn a_long_list_is_held_to_half_the_column_until_the_worktrees_make_room() {
         let half = 776.0 / 2.0 - SECTION_CHROME;
-        assert_eq!(share(false, false, 11, 776.0), Share::Rows { height: half });
+        assert_eq!(share(false, false, 11, 0.0, 776.0), Share::Rows { height: half });
         // Making room, the list takes what its rows need and the header follows them.
-        assert_eq!(share(false, true, 11, 776.0), Share::Rows { height: 11.0 * 40.0 + 10.0 * 2.0 + 8.0 });
+        assert_eq!(share(false, true, 11, 0.0, 776.0), Share::Rows { height: 11.0 * 40.0 + 10.0 * 2.0 + 8.0 });
         // More rows than the column holds: the header is still there to press.
-        assert_eq!(share(false, true, 40, 776.0), Share::Rows { height: 776.0 - SECTION_CHROME - FOLDED_WORKTREES });
+        assert_eq!(share(false, true, 40, 0.0, 776.0), Share::Rows { height: 776.0 - SECTION_CHROME - FOLDED_WORKTREES });
     }
 
     #[test]
     fn four_repositories_show_in_a_low_window_but_never_at_the_cost_of_the_worktrees_header() {
         let four = 4.0 * 40.0 + 3.0 * 2.0 + 8.0;
-        assert_eq!(share(false, false, 11, 480.0), Share::Rows { height: four });
+        assert_eq!(share(false, false, 11, 0.0, 480.0), Share::Rows { height: four });
         for column in [300.0, 200.0, 100.0, 1.0] {
             for room in [false, true] {
-                let Share::Rows { height } = share(false, room, 11, column) else { panic!("rows") };
+                let Share::Rows { height } = share(false, room, 11, 0.0, column) else { panic!("rows") };
                 assert!(height >= 0.0 && (height == 0.0 || height + SECTION_CHROME + FOLDED_WORKTREES <= column), "{column}");
             }
         }
-        assert_eq!(share(true, false, 11, 776.0), Share::Header);
+        assert_eq!(share(true, false, 11, 0.0, 776.0), Share::Header);
     }
 
     #[test]
     fn an_unfolded_section_is_never_left_without_a_row() {
         // Pressed open again, the section waits for the pointer to leave before the list gives
         // way, but only while that leaves it a row: otherwise the press seems to do nothing.
-        assert!(waits(true, false, 11, 776.0));
-        assert!(!waits(true, false, 14, 776.0));
+        assert!(waits(true, false, 11, 0.0, 776.0));
+        assert!(!waits(true, false, 14, 0.0, 776.0));
         // A folded section needs no row, and one that is not held does not wait.
-        assert!(waits(true, true, 14, 776.0));
-        assert!(!waits(false, false, 2, 776.0));
+        assert!(waits(true, true, 14, 0.0, 776.0));
+        assert!(!waits(false, false, 2, 0.0, 776.0));
     }
 
     #[test]
     fn the_list_has_its_height_before_the_window_says_how_high_it_is() {
-        assert_eq!(share(false, false, 3, -95.0), Share::Rows { height: list_height(3) });
+        assert_eq!(share(false, false, 3, 0.0, -95.0), Share::Rows { height: list_height(3, 0.0) });
     }
 
     #[test]

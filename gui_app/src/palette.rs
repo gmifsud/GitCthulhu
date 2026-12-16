@@ -8,7 +8,8 @@ use crate::appearance::{Catalogue, FontRole};
 use crate::compare::{self, CompareSide};
 use crate::sidebar::Place;
 use core_domain::{
-    folder_name, Branch, Commit, FileDisposition, RepoStatus, Stash, Tag, WorkingSet, WorkingSetItem, Worktree,
+    folder_name, Branch, Commit, FileDisposition, RepoKind, RepoStatus, Stash, Tag, WorkingSet, WorkingSetItem,
+    Worktree,
 };
 
 /// Most rows the palette draws. Ranking still considers every item.
@@ -34,6 +35,8 @@ pub(crate) enum PaletteKind {
     Repository,
     /// A workspace to file a row under.
     WorkingSet,
+    /// A kind to give a repository.
+    Kind,
     Command,
 }
 
@@ -53,6 +56,7 @@ impl PaletteKind {
             Self::Commit => "commit",
             Self::Repository => "repo",
             Self::WorkingSet => "workspace",
+            Self::Kind => "kind",
             Self::Command => "command",
         }
     }
@@ -124,6 +128,8 @@ pub(crate) enum PaletteTarget {
     },
     /// Switch to a workspace, or to All with `None`.
     PickSet(Option<u32>),
+    /// Give `repository` this kind, or let its names decide again with `None` (Automatic).
+    KindIs { repository: String, kind: Option<RepoKind> },
 }
 
 /// What the palette is open for: going somewhere (Ctrl+P), or picking for the Compare window.
@@ -144,6 +150,8 @@ pub(crate) enum PalettePurpose {
     AddToSet(u32),
     /// The workspace to file a row under. The row is `PaletteState::filing`.
     FileInSet,
+    /// The kind to give a repository. The repository is `PaletteState::kind_of`.
+    Kind,
 }
 
 impl PalettePurpose {
@@ -159,6 +167,7 @@ impl PalettePurpose {
             Self::Font(FontRole::Terminal) => "Find an installed font for the terminal",
             Self::AddToSet(_) => "Add a repository or a worktree",
             Self::FileInSet => "Add to which workspace?",
+            Self::Kind => "Which kind is it?",
         }
     }
 
@@ -172,7 +181,7 @@ impl PalettePurpose {
             Self::Font(FontRole::Ui) => "",
             Self::Font(_) => "mono: columns line up",
             Self::AddToSet(_) => "r: repositories \u{b7} w: worktrees",
-            Self::FileInSet => "",
+            Self::FileInSet | Self::Kind => "",
         }
     }
 
@@ -579,6 +588,20 @@ pub(crate) fn file_items(item: &WorkingSetItem, sets: &[WorkingSet]) -> Vec<Pale
         target: PaletteTarget::FileIn { set: None, item: item.clone() },
     });
     items
+}
+
+/// What the window that gives `repository` a kind lists: "Automatic (the kind its names give)", then
+/// the ten kinds in order. The one in force is marked "current": his choice, else Automatic.
+pub(crate) fn kind_items(repository: &str, classified: RepoKind, chosen: Option<RepoKind>) -> Vec<PaletteItem> {
+    let row = |label: String, kind: Option<RepoKind>| PaletteItem {
+        kind: PaletteKind::Kind,
+        label,
+        detail: if chosen == kind { "current".to_string() } else { String::new() },
+        target: PaletteTarget::KindIs { repository: repository.to_string(), kind },
+    };
+    std::iter::once(row(format!("Automatic ({})", classified.label()), None))
+        .chain(RepoKind::ALL.into_iter().map(|kind| row(kind.label().to_string(), Some(kind))))
+        .collect()
 }
 
 /// Last path segment, or the whole path when it has none.

@@ -1,4 +1,4 @@
-//! A repository's branch and linked worktrees, read from files alone.
+//! A repository's branch, linked worktrees and top-level names, read from files alone.
 //!
 //! The repositories listed in the sidebar may be other people's clones, so nothing here is steered
 //! by what their files say: no git process is started, only the listed repository's own `.git`
@@ -36,7 +36,9 @@ pub(crate) trait GlanceDisk {
     fn subdirs(&self, path: &Path, most: usize) -> Vec<PathBuf>;
     /// The first `most` entry names of the folder `path`, in listing order. Names only: no entry
     /// is opened, statted, read or followed, so a link is listed by its name and nothing behind it
-    /// is touched. None when the folder cannot be listed.
+    /// is touched. A link at `path` itself is followed, as the rest of the read follows the
+    /// repository folder, so this must only be called on the listed repository folder. Empty when
+    /// the folder cannot be listed.
     fn names(&self, path: &Path, most: usize) -> Vec<String>;
 }
 

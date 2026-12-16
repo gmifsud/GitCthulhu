@@ -1,13 +1,14 @@
 //! Floating context menu for commits, local branches, and WIP change rows.
 
 use crate::app::{GitApp, Message};
-use crate::context_menu::{context_actions, ListFacts};
+use crate::context_menu::{context_actions, view_choice_ticked, ListFacts};
+use crate::icons::Icon;
 use crate::reachability::session_head_tip;
 use crate::theme::DesignTokens;
-use iced::widget::{button, column, container, mouse_area, opaque, text};
-use iced::{Background, Border, Element, Length, Padding, Shadow, Size, Theme};
+use iced::widget::{button, column, container, mouse_area, opaque, row, text, Space};
+use iced::{Alignment, Background, Border, Element, Length, Padding, Shadow, Size, Theme};
 
-use super::chrome::{one_line_height, Reading};
+use super::chrome::{glyph, one_line_height, Reading};
 
 const PANEL_WIDTH: f32 = 280.0;
 const ITEM_SPACING: f32 = 2.0;
@@ -52,6 +53,14 @@ pub(super) fn context_menu_overlay<'a>(
         crate::context_menu::ContextTarget::Set { id } => sets.iter().position(|set| set.id == id),
         _ => None,
     };
+    let lists = ListFacts {
+        repositories_manual: app.settings.sidebar.repository_sort == core_domain::ListSort::Manual,
+        worktrees_manual: app.settings.sidebar.worktree_sort == core_domain::ListSort::Manual,
+        // A workspace is never grouped.
+        group_by_kind: app.sidebar.picked_set.is_none().then_some(!app.settings.sidebar.group_by_kind_off),
+        set_is_first: set_at == Some(0),
+        set_is_last: set_at.is_some_and(|at| at + 1 == sets.len()),
+    };
     let actions = context_actions(
         &menu.target,
         &app.worktree_catalogue,
@@ -60,12 +69,7 @@ pub(super) fn context_menu_overlay<'a>(
         session.head_is_merge(),
         session.state.loading,
         session.state.current_status.as_ref().is_some_and(|status| status.tracking.is_none()),
-        ListFacts {
-            repositories_manual: app.settings.sidebar.repository_sort == core_domain::ListSort::Manual,
-            worktrees_manual: app.settings.sidebar.worktree_sort == core_domain::ListSort::Manual,
-            set_is_first: set_at == Some(0),
-            set_is_last: set_at.is_some_and(|at| at + 1 == sets.len()),
-        },
+        lists,
     );
     let items = actions.len();
     let mut list = column![].spacing(ITEM_SPACING).padding(tokens.space.popup_inset);
@@ -73,13 +77,23 @@ pub(super) fn context_menu_overlay<'a>(
         let kind = action.kind.clone();
         let enabled = action.enabled;
         let ink = if enabled { tokens.text_primary } else { tokens.text_muted };
+        let label = text(action.label.clone())
+            .font(reading.font)
+            .size(reading.size)
+            .style(move |_| text::Style { color: Some(ink) });
+        // The menu of the list's order ticks the choices in force.
+        let label: Element<'a, Message> = match view_choice_ticked(&kind, lists) {
+            Some(ticked) => row![
+                container(if ticked { glyph(Icon::Check, reading.size, tokens.accent_primary, &reading) } else { Space::new(0, 0).into() })
+                    .width(Length::Fixed(reading.size + 4.0)),
+                label,
+            ]
+            .align_y(Alignment::Center)
+            .into(),
+            None => label.into(),
+        };
         list = list.push(
-            button(
-                text(action.label.clone())
-                    .font(reading.font)
-                    .size(reading.size)
-                    .style(move |_| text::Style { color: Some(ink) }),
-            )
+            button(label)
             .width(Length::Fill)
             .padding(ITEM_PADDING)
             .on_press_maybe(enabled.then_some(Message::ContextMenuAction(kind)))

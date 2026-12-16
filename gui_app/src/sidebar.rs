@@ -4,8 +4,9 @@
 //! built here, never inside `view` (ADR 0007).
 
 use core_domain::{
-    folder_name, repository_key, same_repository_path, Branch, GlanceHead, ListSort, PinnedWorktree, RepositoryGlance,
-    SetColour, SidebarSettings, Worktree, WorktreeArrangement, WorkingSet, WorkingSetItem, WorktreeGlance,
+    folder_name, repository_key, same_repository_path, Branch, GlanceHead, KindChoice, ListSort, PinnedWorktree,
+    RepoKind, RepositoryGlance, SetColour, SidebarSettings, Worktree, WorktreeArrangement, WorkingSet, WorkingSetItem,
+    WorktreeGlance,
 };
 use iced::Color;
 use std::collections::{HashMap, HashSet};
@@ -145,6 +146,17 @@ pub(crate) struct RepositoryRow {
     pub is_worktree: bool,
     /// A worktree that git no longer lists.
     pub missing: bool,
+    /// The kind of the repository it belongs to: his choice, else what its names say.
+    pub kind: RepoKind,
+}
+
+/// One group of the Repositories list under All: the rows of one kind, which are the `rows` range of
+/// `SidebarModel::repositories` (that list is in kind order, so each group is one run of it).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct KindGroup {
+    pub kind: RepoKind,
+    pub rows: std::ops::Range<usize>,
+    pub folded: bool,
 }
 
 /// One chip of the title row: All, or a working set.
@@ -206,6 +218,9 @@ pub(crate) fn forget_question(name: &str, arranged: core_domain::Arranged) -> (S
 pub(crate) struct SidebarModel {
     /// Every listed repository in the drawn order (the saved one, or by name), not filtered.
     pub repositories: Vec<RepositoryRow>,
+    /// Under All with grouping on: the kinds that have a repository, in the table's order, each over
+    /// its run of `repositories`. Empty when grouping is off or a workspace is picked.
+    pub kind_groups: Vec<KindGroup>,
     /// Every pin, any repository, in pin order.
     pub pinned: Vec<WorktreeRow>,
     /// The open repository's worktrees that are not hidden, in order.
@@ -390,10 +405,9 @@ pub(crate) fn fingerprint(source: &ModelSource) -> u64 {
         arrangements,
         sets,
         picked,
-        // Task 3 hashes these.
-        group_by_kind_off: _,
-        kinds: _,
-        folded_kinds: _,
+        group_by_kind_off,
+        kinds,
+        folded_kinds,
         // Which parts are folded: the views read it, `build` does not.
         folds: _,
     } = settings;
@@ -402,6 +416,16 @@ pub(crate) fn fingerprint(source: &ModelSource) -> u64 {
     hash.number(*active);
     hash.number(*repository_sort as usize);
     hash.number(*worktree_sort as usize);
+    hash.number(usize::from(*group_by_kind_off));
+    hash.number(kinds.len());
+    for KindChoice { repository, kind, .. } in kinds {
+        hash.text(repository);
+        hash.number(*kind as usize);
+    }
+    hash.number(folded_kinds.len());
+    for kind in folded_kinds {
+        hash.number(*kind as usize);
+    }
     for PinnedWorktree { repository, path } in pinned {
         hash.text(repository);
         hash.text(path);
@@ -623,12 +647,13 @@ pub(crate) fn build(source: &ModelSource) -> SidebarModel {
     }
 
     let picked = source.settings.picked_set();
-    let repositories = match picked {
-        Some(set) => set_rows(source, set),
+    let (repositories, kind_groups) = match picked {
+        Some(set) => (set_rows(source, set), Vec::new()),
         None => repository_rows(source),
     };
     SidebarModel {
         repositories,
+        kind_groups,
         pinned,
         shown,
         hidden,
@@ -870,9 +895,10 @@ fn foreign_pin(source: &ModelSource, pin: &core_domain::PinnedWorktree) -> Workt
     row
 }
 
-/// The Repositories list as rows: the saved order, or by name ignoring case. The open repository
+/// The Repositories list as rows: the saved order, or by name ignoring case; with grouping on, in
+/// the kinds' order and that order inside each kind, and the groups over them. The open repository
 /// is read from what is loaded; a closed one from its glance, if one has come.
-fn repository_rows(source: &ModelSource) -> Vec<RepositoryRow> {
+fn repository_rows(source: &ModelSource) -> (Vec<RepositoryRow>, Vec<KindGroup>) {
     let rows = source
         .repositories
         .iter()
@@ -880,10 +906,30 @@ fn repository_rows(source: &ModelSource) -> Vec<RepositoryRow> {
             let name = folder_name(path).to_string();
             let current = source.repository.is_some_and(|open| same_repository_path(open, path));
             let facts = folder_facts(source, path, path);
-            row_of(path, path, name, facts, current)
+            let top_names = glance_in(source.glances, path).map_or(&[][..], |glance| glance.top_names.as_slice());
+            let mut row = row_of(path, path, name, facts, current);
+            row.kind = source.settings.kind_of(path, top_names);
+            row
         })
         .collect();
-    sorted_by_name_if_asked(source, rows)
+    let mut rows = sorted_by_name_if_asked(source, rows);
+    if source.settings.group_by_kind_off {
+        return (rows, Vec::new());
+    }
+    // Stable: inside a kind the order just made stands.
+    rows.sort_by_key(|row| row.kind);
+    let mut groups: Vec<KindGroup> = Vec::new();
+    for (at, row) in rows.iter().enumerate() {
+        match groups.last_mut() {
+            Some(group) if group.kind == row.kind => group.rows.end = at + 1,
+            _ => groups.push(KindGroup {
+                kind: row.kind,
+                rows: at..at + 1,
+                folded: source.settings.folded_kinds.contains(&row.kind),
+            }),
+        }
+    }
+    (rows, groups)
 }
 
 /// A working set's rows, in its own order or by the names shown. Only the row the window is on
@@ -898,7 +944,10 @@ fn set_rows(source: &ModelSource, set: &WorkingSet) -> Vec<RepositoryRow> {
             let folder = item.folder();
             let facts = folder_facts(source, &item.repository, folder);
             let current = outlined.is_some_and(|outlined| same_repository_path(outlined, folder));
-            row_of(&item.repository, folder, item.shown_name().to_string(), facts, current)
+            let top_names = glance_in(source.glances, &item.repository).map_or(&[][..], |glance| glance.top_names.as_slice());
+            let mut row = row_of(&item.repository, folder, item.shown_name().to_string(), facts, current);
+            row.kind = source.settings.kind_of(&item.repository, top_names);
+            row
         })
         .collect();
     sorted_by_name_if_asked(source, rows)
@@ -930,6 +979,8 @@ fn row_of(repository: &str, folder: &str, name: String, facts: FolderFacts, curr
         repository: repository.to_string(),
         is_worktree,
         missing,
+        // Set by the caller that knows the glance's names.
+        kind: RepoKind::default(),
     }
 }
 
@@ -1301,6 +1352,7 @@ mod tests {
                 repository: FIRST.to_string(),
                 is_worktree: false,
                 missing: false,
+                kind: RepoKind::Other,
             }]
         );
         assert!(app.glances.is_empty(), "no glance was needed");
@@ -1355,11 +1407,11 @@ mod tests {
         app.rebuild_sidebar();
         assert_eq!(names(&app), vec!["charlie", "Alpha", "bravo"], "the saved order");
 
-        let _ = app.update(Message::RepositorySortToggled);
+        let _ = app.update(Message::RepositorySortChosen(core_domain::ListSort::Name));
         assert_eq!(names(&app), vec!["Alpha", "bravo", "charlie"]);
         assert_eq!(app.settings.recent_repositories, saved, "the saved order is not rewritten by sorting");
 
-        let _ = app.update(Message::RepositorySortToggled);
+        let _ = app.update(Message::RepositorySortChosen(core_domain::ListSort::Manual));
         assert_eq!(names(&app), vec!["charlie", "Alpha", "bravo"]);
     }
 
@@ -1943,12 +1995,12 @@ mod tests {
     }
 
     #[test]
-    fn toggling_the_repository_sort_flips_it_and_saves() {
+    fn choosing_the_repository_sort_sets_it_and_saves() {
         let mut app = repositories_app();
         let saved = counting_saves(&mut app);
-        let _ = app.update(Message::RepositorySortToggled);
+        let _ = app.update(Message::RepositorySortChosen(core_domain::ListSort::Name));
         assert_eq!(app.settings.sidebar.repository_sort, core_domain::ListSort::Name);
-        let _ = app.update(Message::RepositorySortToggled);
+        let _ = app.update(Message::RepositorySortChosen(core_domain::ListSort::Manual));
         assert_eq!(app.settings.sidebar.repository_sort, core_domain::ListSort::Manual);
         assert_eq!(listed(&app), vec![r"D:\a", r"D:\b", r"D:\c"], "the saved order is never touched");
         assert_eq!(saves(&saved, 2), 2);
@@ -3832,5 +3884,343 @@ mod tests {
 
         let _ = app.update(Message::ContextMenuAction(ContextActionKind::RemoveFromSet { set: id, folder: SECOND.to_string() }));
         assert_eq!(set_folders(&app, id), vec![FIRST]);
+    }
+
+    // ---- The Repositories list in groups by kind ----
+
+    use core_domain::RepoKind;
+
+    const BACKEND: &str = r"D:\Repos\Backend";
+    const ISL_BACKEND: &str = r"D:\Repos\ISL\ISL-Backend";
+    const FRONTEND: &str = r"D:\Repos\Frontend";
+    const DUNDAS: &str = r"D:\Repos\Dundas";
+    const SECOND_FRONTEND: &str = r"D:\Repos\ISL\ISL-Frontend";
+
+    /// Listed in no kind's order: FIRST is Other, then a frontend, a backend, a second backend, a second
+    /// frontend and an analytics repository.
+    fn kinded_app() -> GitApp {
+        let mut app = catalogued_app();
+        app.settings.recent_repositories =
+            [FIRST, FRONTEND, ISL_BACKEND, DUNDAS, BACKEND, SECOND_FRONTEND].map(str::to_string).to_vec();
+        app.rebuild_sidebar();
+        app
+    }
+
+    fn row_names(app: &GitApp) -> Vec<&str> {
+        app.sidebar.repositories.iter().map(|row| row.name.as_str()).collect()
+    }
+
+    fn group_summary(app: &GitApp) -> Vec<(RepoKind, std::ops::Range<usize>, bool)> {
+        app.sidebar.kind_groups.iter().map(|group| (group.kind, group.rows.clone(), group.folded)).collect()
+    }
+
+    #[test]
+    fn under_all_rows_are_grouped_by_kind_in_order() {
+        let app = kinded_app();
+        assert_eq!(row_names(&app), ["ISL-Backend", "Backend", "Frontend", "ISL-Frontend", "Dundas", "first"], "his order within a kind");
+        assert_eq!(
+            group_summary(&app),
+            [
+                (RepoKind::Backend, 0..2, false),
+                (RepoKind::Frontend, 2..4, false),
+                (RepoKind::Analytics, 4..5, false),
+                (RepoKind::Other, 5..6, false),
+            ],
+            "the table's order, and no group for a kind with no repository"
+        );
+        let kinds: Vec<RepoKind> = app.sidebar.repositories.iter().map(|row| row.kind).collect();
+        assert_eq!(
+            kinds,
+            [RepoKind::Backend, RepoKind::Backend, RepoKind::Frontend, RepoKind::Frontend, RepoKind::Analytics, RepoKind::Other]
+        );
+        assert_eq!(
+            app.settings.recent_repositories,
+            [FIRST, FRONTEND, ISL_BACKEND, DUNDAS, BACKEND, SECOND_FRONTEND],
+            "the saved order is not rewritten"
+        );
+    }
+
+    #[test]
+    fn within_a_kind_a_to_z_sorts_when_asked() {
+        let mut app = kinded_app();
+        let _ = app.update(Message::RepositorySortChosen(core_domain::ListSort::Name));
+        assert_eq!(row_names(&app), ["Backend", "ISL-Backend", "Frontend", "ISL-Frontend", "Dundas", "first"]);
+    }
+
+    #[test]
+    fn a_group_folds_and_its_fold_is_saved() {
+        let mut app = kinded_app();
+        let saved = counting_saves(&mut app);
+
+        let _ = app.update(Message::KindFoldToggled(RepoKind::Frontend));
+        assert_eq!(app.settings.sidebar.folded_kinds, [RepoKind::Frontend]);
+        assert_eq!(saves(&saved, 1), 1);
+        let folded: Vec<(RepoKind, bool)> = app.sidebar.kind_groups.iter().map(|group| (group.kind, group.folded)).collect();
+        assert_eq!(
+            folded,
+            [(RepoKind::Backend, false), (RepoKind::Frontend, true), (RepoKind::Analytics, false), (RepoKind::Other, false)]
+        );
+        assert_eq!(app.sidebar.repositories.len(), 6, "a folded group's rows are still in the model: the view skips them");
+
+        let _ = app.update(Message::KindFoldToggled(RepoKind::Frontend));
+        assert!(app.settings.sidebar.folded_kinds.is_empty());
+        assert_eq!(saves(&saved, 2), 2);
+        assert!(app.sidebar.kind_groups.iter().all(|group| !group.folded));
+    }
+
+    #[test]
+    fn grouping_off_gives_the_old_list() {
+        let mut app = kinded_app();
+        let saved = counting_saves(&mut app);
+
+        let _ = app.update(Message::GroupByKindToggled);
+        assert!(app.settings.sidebar.group_by_kind_off);
+        assert_eq!(saves(&saved, 1), 1);
+        assert!(app.sidebar.kind_groups.is_empty());
+        assert_eq!(row_names(&app), ["first", "Frontend", "ISL-Backend", "Dundas", "Backend", "ISL-Frontend"], "his order, as before");
+
+        let _ = app.update(Message::GroupByKindToggled);
+        assert!(!app.settings.sidebar.group_by_kind_off);
+        assert_eq!(app.sidebar.kind_groups.len(), 4);
+        assert_eq!(saves(&saved, 2), 2);
+    }
+
+    #[test]
+    fn a_workspace_is_never_grouped() {
+        let mut app = kinded_app();
+        let id = pick_a_set(&mut app, vec![whole(FRONTEND), whole(FIRST), whole(BACKEND)]);
+        assert!(app.sidebar.kind_groups.is_empty());
+        assert_eq!(row_names(&app), ["Frontend", "first", "Backend"], "the workspace's own order");
+
+        let _ = app.update(Message::WorkingSetPicked(None));
+        assert_eq!(app.sidebar.kind_groups.len(), 4, "back under All, grouped again");
+        assert!(app.settings.sidebar.set(id).is_some());
+    }
+
+    #[test]
+    fn choosing_a_kind_moves_the_row_and_automatic_moves_it_back() {
+        let mut app = kinded_app();
+        let saved = counting_saves(&mut app);
+
+        let _ = app.update(Message::KindChosen { repository: DUNDAS.to_string(), kind: Some(RepoKind::Backend) });
+        assert_eq!(saves(&saved, 1), 1);
+        assert_eq!(app.settings.sidebar.chosen_kind(DUNDAS), Some(RepoKind::Backend));
+        assert_eq!(row_names(&app), ["ISL-Backend", "Dundas", "Backend", "Frontend", "ISL-Frontend", "first"], "in his order among the backends");
+        assert_eq!(group_summary(&app)[0], (RepoKind::Backend, 0..3, false));
+        assert!(app.sidebar.kind_groups.iter().all(|group| group.kind != RepoKind::Analytics), "its old group is gone");
+
+        // The same choice again changes nothing and saves nothing (the count below would be 3).
+        let _ = app.update(Message::KindChosen { repository: DUNDAS.to_string(), kind: Some(RepoKind::Backend) });
+
+        let _ = app.update(Message::KindChosen { repository: DUNDAS.to_string(), kind: None });
+        assert_eq!(saves(&saved, 2), 2);
+        assert_eq!(app.settings.sidebar.chosen_kind(DUNDAS), None);
+        assert_eq!(row_names(&app), ["ISL-Backend", "Backend", "Frontend", "ISL-Frontend", "Dundas", "first"]);
+    }
+
+    #[test]
+    fn a_kind_is_only_chosen_for_a_listed_repository() {
+        let mut app = kinded_app();
+        let _ = app.update(Message::KindChosen { repository: r"D:\nowhere".to_string(), kind: Some(RepoKind::Tools) });
+        assert!(app.settings.sidebar.kinds.is_empty());
+    }
+
+    #[test]
+    fn the_names_a_read_found_decide_the_kind_until_he_chooses() {
+        let mut app = kinded_app();
+        let plain = r"D:\Repos\plain";
+        app.settings.recent_repositories.push(plain.to_string());
+        glanced(
+            &mut app,
+            plain,
+            Some(core_domain::RepositoryGlance { top_names: vec![".obsidian".to_string()], ..Default::default() }),
+        );
+        let kind_of = |app: &GitApp| app.sidebar.repositories.iter().find(|row| row.path == plain).map(|row| row.kind);
+        assert_eq!(kind_of(&app), Some(RepoKind::Vaults));
+
+        let _ = app.update(Message::KindChosen { repository: plain.to_string(), kind: Some(RepoKind::Mobile) });
+        assert_eq!(kind_of(&app), Some(RepoKind::Mobile), "his choice wins");
+    }
+
+    #[test]
+    fn every_kind_input_rebuilds_the_model() {
+        let mut app = kinded_app();
+        let plain = r"D:\Repos\plain";
+        app.settings.recent_repositories.push(plain.to_string());
+        app.rebuild_sidebar();
+        let before = app.sidebar.clone();
+
+        // A read's names.
+        glanced(&mut app, plain, Some(core_domain::RepositoryGlance { top_names: vec!["Dundas.BI.slnx".to_string()], ..Default::default() }));
+        assert_ne!(app.sidebar, before, "a glance's names");
+        let after_names = app.sidebar.clone();
+        glanced(&mut app, plain, Some(core_domain::RepositoryGlance { top_names: vec!["Cargo.toml".to_string()], ..Default::default() }));
+        assert_ne!(app.sidebar, after_names, "other names, the same count");
+
+        // A choice, a fold, the switch: set on the settings, then the model asked for again without
+        // the message that would normally say so, as the window does after any message.
+        let settled = app.sidebar.clone();
+        app.settings.sidebar.choose_kind(plain, Some(RepoKind::Harness));
+        app.rebuild_sidebar();
+        assert_ne!(app.sidebar, settled, "a choice");
+        let settled = app.sidebar.clone();
+        app.settings.sidebar.toggle_kind_fold(RepoKind::Harness);
+        app.rebuild_sidebar();
+        assert_ne!(app.sidebar, settled, "a fold");
+        let settled = app.sidebar.clone();
+        app.settings.sidebar.group_by_kind_off = true;
+        app.rebuild_sidebar();
+        assert_ne!(app.sidebar, settled, "the switch");
+    }
+
+    #[test]
+    fn a_drag_stays_in_its_group() {
+        let mut app = kinded_app();
+        // Drag ISL-Backend onto Frontend: another kind, so nothing is recorded and nothing moves.
+        let order = app.settings.recent_repositories.clone();
+        press(&mut app, ListId::Repositories, ISL_BACKEND, ListClick::OpenRepository);
+        over(&mut app, FRONTEND);
+        assert_eq!(
+            app.list_drag.as_ref().map(|drag| (drag.over.clone(), drag.moved)),
+            Some((None, true)),
+            "no landing there, and it is a drag: letting go is neither a drop nor a click"
+        );
+        release(&mut app);
+        assert_eq!(app.settings.recent_repositories, order);
+        assert!(!app.opening, "not a click");
+
+        // Onto the other backend, past a frontend and an analytics row in the saved order: it lands there.
+        press(&mut app, ListId::Repositories, ISL_BACKEND, ListClick::OpenRepository);
+        over(&mut app, DUNDAS);
+        over(&mut app, BACKEND);
+        release(&mut app);
+        let backends: Vec<&str> =
+            app.settings.recent_repositories.iter().map(String::as_str).filter(|path| [BACKEND, ISL_BACKEND].contains(path)).collect();
+        assert_eq!(backends, [BACKEND, ISL_BACKEND]);
+        let others: Vec<&str> = app
+            .settings
+            .recent_repositories
+            .iter()
+            .map(String::as_str)
+            .filter(|path| ![BACKEND, ISL_BACKEND].contains(path))
+            .collect();
+        assert_eq!(others, [FIRST, FRONTEND, DUNDAS, SECOND_FRONTEND], "the other kinds keep their relative order");
+        assert_eq!(row_names(&app), ["Backend", "ISL-Backend", "Frontend", "ISL-Frontend", "Dundas", "first"]);
+    }
+
+    #[test]
+    fn a_menu_step_stays_in_its_group() {
+        let mut app = kinded_app();
+        // ISL-Backend is first of the backends: Down goes past Backend, whatever sits between them in the saved order.
+        let _ = app.update(Message::ListMoved { list: ListId::Repositories, item: ISL_BACKEND.to_string(), to: core_domain::ListMove::Down });
+        assert_eq!(row_names(&app), ["Backend", "ISL-Backend", "Frontend", "ISL-Frontend", "Dundas", "first"]);
+        let _ = app.update(Message::ListMoved { list: ListId::Repositories, item: ISL_BACKEND.to_string(), to: core_domain::ListMove::Down });
+        assert_eq!(row_names(&app)[..2], ["Backend", "ISL-Backend"], "already last in its group");
+        let _ = app.update(Message::ListMoved { list: ListId::Repositories, item: ISL_BACKEND.to_string(), to: core_domain::ListMove::Top });
+        assert_eq!(row_names(&app)[..2], ["ISL-Backend", "Backend"]);
+    }
+
+    #[test]
+    fn the_open_repositorys_row_keeps_its_loaded_branch_and_count_when_its_glance_disagrees() {
+        let mut app = catalogued_app();
+        app.settings.recent_repositories = vec![FIRST.to_string()];
+        app.sessions[0].state.branches = vec![branch("trunk", true, 0, 0)];
+        app.rebuild_sidebar();
+        let before = app.sidebar.repositories.clone();
+
+        glanced(&mut app, FIRST, Some(glance_of_branch(core_domain::GlanceHead::Branch("elsewhere".to_string()), 7)));
+
+        let row = &app.sidebar.repositories[0];
+        assert_eq!((row.second_line.as_str(), row.worktrees), ("trunk", 3), "what is loaded, not what the read says");
+        assert_eq!(row, &before[0]);
+    }
+
+    // ---- Asking for a kind ----
+
+    fn asking_kind_of(app: &mut GitApp, repository: &str) {
+        let _ = app.update(Message::AskKind(repository.to_string()));
+    }
+
+    #[test]
+    fn the_kind_list_has_automatic_first_then_the_ten_with_the_current_one_marked() {
+        use crate::palette::{PalettePurpose, PaletteTarget};
+        let mut app = kinded_app();
+        asking_kind_of(&mut app, ISL_BACKEND);
+        let palette = app.palette.as_ref().expect("the list is open");
+        assert_eq!(palette.purpose, PalettePurpose::Kind);
+        assert_eq!(palette.kind_of.as_deref(), Some(ISL_BACKEND));
+
+        let rows = listed_rows(&app);
+        let labels: Vec<&str> = rows.iter().map(|row| row.0.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Automatic (Backend)",
+                "Backend",
+                "Frontend",
+                "Mobile",
+                "Integration",
+                "Infrastructure",
+                "Analytics",
+                "Harness",
+                "Tools",
+                "Vaults",
+                "Other"
+            ]
+        );
+        assert_eq!(rows[0].1, "current", "no choice of his: Automatic is the current one");
+        assert!(rows[1..].iter().all(|row| row.1.is_empty()));
+
+        let (items, ranked) = app.palette_results();
+        assert_eq!(items[ranked[0]].target, PaletteTarget::KindIs { repository: ISL_BACKEND.to_string(), kind: None });
+        assert_eq!(items[ranked[2]].target, PaletteTarget::KindIs { repository: ISL_BACKEND.to_string(), kind: Some(RepoKind::Frontend) });
+    }
+
+    #[test]
+    fn the_kind_list_marks_his_choice_and_names_what_automatic_would_be() {
+        let mut app = kinded_app();
+        app.settings.sidebar.choose_kind(DUNDAS, Some(RepoKind::Tools));
+        asking_kind_of(&mut app, DUNDAS);
+        let rows = listed_rows(&app);
+        assert_eq!(rows[0], ("Automatic (Analytics)".to_string(), String::new()));
+        let marked: Vec<&str> = rows.iter().filter(|row| row.1 == "current").map(|row| row.0.as_str()).collect();
+        assert_eq!(marked, ["Tools"]);
+    }
+
+    #[test]
+    fn a_pick_in_the_kind_list_chooses_and_closes() {
+        let mut app = kinded_app();
+        asking_kind_of(&mut app, DUNDAS);
+        let at = row_with_label(&app, "Harness");
+        let _ = app.update(Message::PaletteActivate(at));
+        assert!(app.palette.is_none());
+        assert_eq!(app.settings.sidebar.chosen_kind(DUNDAS), Some(RepoKind::Harness));
+
+        asking_kind_of(&mut app, DUNDAS);
+        let _ = app.update(Message::PaletteActivate(row_with_label(&app, "Automatic (Analytics)")));
+        assert_eq!(app.settings.sidebar.chosen_kind(DUNDAS), None);
+    }
+
+    #[test]
+    fn a_repositorys_menu_sends_kind_to_its_list() {
+        use crate::context_menu::{ContextActionKind, ContextTarget};
+        let mut app = kinded_app();
+        let _ = app.update(Message::OpenContextMenu { target: ContextTarget::Repository { path: DUNDAS.to_string(), current: false } });
+        let _ = app.update(Message::ContextMenuAction(ContextActionKind::AskKind { repository: DUNDAS.to_string() }));
+        assert_eq!(app.palette.as_ref().map(|palette| palette.purpose), Some(crate::palette::PalettePurpose::Kind));
+    }
+
+    #[test]
+    fn the_sort_menus_choices_set_the_sort_and_the_grouping() {
+        use crate::context_menu::ContextActionKind;
+        let mut app = kinded_app();
+        let _ = app.update(Message::ContextMenuAction(ContextActionKind::SetRepositorySort(core_domain::ListSort::Name)));
+        assert_eq!(app.settings.sidebar.repository_sort, core_domain::ListSort::Name);
+        let _ = app.update(Message::ContextMenuAction(ContextActionKind::SetRepositorySort(core_domain::ListSort::Name)));
+        assert_eq!(app.settings.sidebar.repository_sort, core_domain::ListSort::Name, "a choice, not a toggle");
+        let _ = app.update(Message::ContextMenuAction(ContextActionKind::SetRepositorySort(core_domain::ListSort::Manual)));
+        assert_eq!(app.settings.sidebar.repository_sort, core_domain::ListSort::Manual);
+        let _ = app.update(Message::ContextMenuAction(ContextActionKind::ToggleGroupByKind));
+        assert!(app.settings.sidebar.group_by_kind_off);
     }
 }

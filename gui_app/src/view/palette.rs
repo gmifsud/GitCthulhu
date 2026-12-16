@@ -55,7 +55,13 @@ pub(super) fn palette_overlay<'a>(
         .starts_with(COMMAND_SCOPE)
         .then(|| app.palette_action_context());
 
-    let field = text_input(palette.purpose.placeholder(), &palette.query)
+    // The kind list says whose kind it is asking for.
+    let kind_placeholder = palette
+        .kind_of
+        .as_deref()
+        .filter(|_| palette.purpose == PalettePurpose::Kind)
+        .map(|repository| format!("Which kind is {}?", core_domain::folder_name(repository)));
+    let field = text_input(kind_placeholder.as_deref().unwrap_or_else(|| palette.purpose.placeholder()), &palette.query)
         .id(PALETTE_INPUT_ID)
         .on_input(Message::PaletteQueryChanged)
         .on_submit(Message::PaletteSubmit)

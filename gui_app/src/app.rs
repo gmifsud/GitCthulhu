@@ -100,6 +100,8 @@ pub(crate) struct PaletteState {
     pub filing: Option<core_domain::WorkingSetItem>,
     /// What the Add window offers, worked out once when it opened (`AddToSet` only).
     pub places: Vec<crate::sidebar::Place>,
+    /// The repository folder whose kind is being chosen, while the purpose is `Kind`.
+    pub kind_of: Option<String>,
 }
 
 /// The list the arrow keys walk: the one the user last picked a row in. A fresh window starts
@@ -666,8 +668,16 @@ pub(crate) enum Message {
     ListDragLeft,
     /// A menu's "Move up", "Move down" or "Move to top".
     ListMoved { list: crate::sidebar::ListId, item: String, to: core_domain::ListMove },
-    /// Switch the Repositories list between the user's order and A–Z.
-    RepositorySortToggled,
+    /// Choose the Repositories list's order: his own, or A–Z. Saved.
+    RepositorySortChosen(core_domain::ListSort),
+    /// Fold or unfold one kind's group of the Repositories list. Saved.
+    KindFoldToggled(core_domain::RepoKind),
+    /// Group the Repositories list by kind, or stop. Saved.
+    GroupByKindToggled,
+    /// Open the Kind list for this repository folder.
+    AskKind(String),
+    /// His choice of kind for a repository; `None` is Automatic. Saved.
+    KindChosen { repository: String, kind: Option<core_domain::RepoKind> },
     /// Fold or unfold a part of the sidebar. Saved.
     SidebarFoldToggled(crate::sidebar::SidebarFold),
     /// The pointer left the Worktrees header after a press on it. Sent once per press.
@@ -3796,7 +3806,7 @@ impl GitApp {
                 // Opened from the welcome screen: a window saved as on starts now there is a
                 // repository (and a top bar to turn it off). One already on or starting stays.
                 let saved_window = self.start_saved_diff_window();
-                // The open repository changed, so the others to read changed with it.
+                // A repository was opened, and may be newly listed: every listed one is read, this one too.
                 let glanced = self.glance_sidebar();
                 let filed = if filed { self.persist_settings(self.settings.clone()) } else { Task::none() };
                 // The rebuilt window has lost the keys: a carried dialog's field takes them again.
@@ -4301,7 +4311,15 @@ impl GitApp {
                 // A list that cannot be reordered right now (sorted, or filtered) still records the
                 // press, so the release clicks; the pointer crossing rows never makes it a drag.
                 let draggable = self.list_drag.as_ref().is_some_and(|drag| self.can_drag(drag.list));
+                // In groups, a row lands only among its own kind: over another kind's row there is
+                // no landing, and letting go drops nothing (and is not a click either).
+                let strays = self.list_drag.as_ref().is_some_and(|drag| self.in_another_group(drag, &path));
                 if let Some(drag) = &mut self.list_drag {
+                    if strays {
+                        drag.moved |= draggable;
+                        drag.over = None;
+                        return Task::none();
+                    }
                     if draggable {
                         drag.moved |= !core_domain::same_repository_path(&path, &drag.item);
                     }
@@ -4318,13 +4336,40 @@ impl GitApp {
                 Task::none()
             }
             Message::ListMoved { list, item, to } => self.move_listed(list, &item, to),
-            Message::RepositorySortToggled => {
-                let sidebar = &mut self.settings.sidebar;
-                sidebar.repository_sort = match sidebar.repository_sort {
-                    core_domain::ListSort::Manual => core_domain::ListSort::Name,
-                    core_domain::ListSort::Name => core_domain::ListSort::Manual,
-                };
+            Message::RepositorySortChosen(sort) => {
+                if self.settings.sidebar.repository_sort == sort {
+                    return Task::none();
+                }
+                self.settings.sidebar.repository_sort = sort;
                 self.persist_settings(self.settings.clone())
+            }
+            Message::KindFoldToggled(kind) => {
+                self.settings.sidebar.toggle_kind_fold(kind);
+                self.persist_settings(self.settings.clone())
+            }
+            Message::GroupByKindToggled => {
+                let sidebar = &mut self.settings.sidebar;
+                sidebar.group_by_kind_off = !sidebar.group_by_kind_off;
+                self.persist_settings(self.settings.clone())
+            }
+            Message::AskKind(repository) => {
+                // A repository that is not listed has no row to move: its choice would only be tidied away.
+                if !self.settings.recent_repositories.iter().any(|known| core_domain::same_repository_path(known, &repository)) {
+                    return Task::none();
+                }
+                let opened = self.open_palette(String::new(), crate::palette::PalettePurpose::Kind);
+                if let Some(palette) = &mut self.palette {
+                    palette.kind_of = Some(repository);
+                }
+                opened
+            }
+            Message::KindChosen { repository, kind } => {
+                let listed = self.settings.recent_repositories.iter().any(|known| core_domain::same_repository_path(known, &repository));
+                if listed && self.settings.sidebar.choose_kind(&repository, kind) {
+                    self.persist_settings(self.settings.clone())
+                } else {
+                    Task::none()
+                }
             }
             Message::SidebarFoldToggled(fold) => {
                 use crate::sidebar::SidebarFold;
@@ -5464,7 +5509,7 @@ impl GitApp {
             Message::GlanceSidebar => self.glance_sidebar(),
             Message::SidebarGlanced(found) => {
                 // Good for a window that has since switched repository: it is about the listed
-                // repositories, not the open one.
+                // repositories, the open one included (its row still shows what is loaded).
                 for (key, glance) in found {
                     match self.glances.iter_mut().find(|(kept, _)| *kept == key) {
                         Some(entry) => entry.1 = glance,
@@ -5794,6 +5839,38 @@ impl GitApp {
         }
     }
 
+    /// Whether `over` is a row of another kind than the Repositories row `drag` holds, while the list
+    /// is in groups. Any other list, or no groups, has no such thing.
+    fn in_another_group(&self, drag: &crate::sidebar::ListDrag, over: &str) -> bool {
+        if drag.list != crate::sidebar::ListId::Repositories || self.sidebar.kind_groups.is_empty() {
+            return false;
+        }
+        let kind_of = |path: &str| {
+            self.sidebar.repositories.iter().find(|row| core_domain::same_repository_path(&row.path, path)).map(|row| row.kind)
+        };
+        match (kind_of(&drag.item), kind_of(over)) {
+            (Some(held), Some(over)) => held != over,
+            _ => false,
+        }
+    }
+
+    /// The row a menu's step or move to the top would put the Repositories row `item` before or after,
+    /// among the rows of its own kind. `None` when it is as far as it goes in its group.
+    fn kind_neighbour(&self, item: &str, to: core_domain::ListMove) -> Option<String> {
+        let rows = &self.sidebar.repositories;
+        let at = rows.iter().position(|row| core_domain::same_repository_path(&row.path, item))?;
+        let kind = rows[at].kind;
+        let mut mates = rows.iter().filter(|row| row.kind == kind);
+        let place = mates.clone().position(|row| core_domain::same_repository_path(&row.path, item))?;
+        let target = match to {
+            core_domain::ListMove::Up => place.checked_sub(1)?,
+            core_domain::ListMove::Down => place + 1,
+            core_domain::ListMove::Top if place > 0 => 0,
+            core_domain::ListMove::Top => return None,
+        };
+        mates.nth(target).map(|row| row.path.clone())
+    }
+
     /// Let go of a held row. Over another row of its own list, it takes that row's place and the
     /// new order is saved once. Never moved off its own row, it was a click: what a click on that
     /// kind of row does. A row the list no longer has (reloaded or forgotten mid-drag) moves
@@ -6052,6 +6129,12 @@ impl GitApp {
         use crate::sidebar::ListId;
         let sorted = |sort: core_domain::ListSort| sort != core_domain::ListSort::Manual;
         let changed = match list {
+            // In groups a step is among the kind's own rows: one step in the saved order could be
+            // past a row of another kind, which looks like nothing happening.
+            ListId::Repositories if !self.sidebar.kind_groups.is_empty() => {
+                !sorted(self.settings.sidebar.repository_sort)
+                    && self.kind_neighbour(item, to).is_some_and(|onto| self.settings.move_repository(item, &onto))
+            }
             ListId::Repositories => {
                 !sorted(self.settings.sidebar.repository_sort) && self.settings.move_repository_to(item, to)
             }
@@ -6086,8 +6169,8 @@ impl GitApp {
         self.load_catalogue_for(&key)
     }
 
-    /// Read, off the window's thread, the branch and worktrees of every listed repository but the
-    /// open one; one [`Message::SidebarGlanced`] answers.
+    /// Read, off the window's thread, the branch, worktrees and top-level names of every listed
+    /// repository, the open one too; one [`Message::SidebarGlanced`] answers.
     /// Only one runs at a time: one asked for meanwhile is remembered and started on the answer.
     fn glance_sidebar(&mut self) -> Task<Message> {
         if self.glance_in_flight {
@@ -8728,6 +8811,9 @@ impl GitApp {
             Kind::MoveSet { id, to } => self.update(Message::SetMoved { id, to }),
             Kind::DeleteSet { id } => self.update(Message::AskDeleteSet(id)),
             Kind::AddToSet { item } => self.update(Message::AskFileInSet(item)),
+            Kind::AskKind { repository } => self.update(Message::AskKind(repository)),
+            Kind::SetRepositorySort(sort) => self.update(Message::RepositorySortChosen(sort)),
+            Kind::ToggleGroupByKind => self.update(Message::GroupByKindToggled),
             Kind::RenameInSet { set, folder } => self.update(Message::AskRenameSetRow { set, folder }),
             Kind::RemoveFromSet { set, folder } => self.update(Message::RemoveFromSet { set, folder }),
             Kind::StashApply { index, message } => {
@@ -9470,6 +9556,7 @@ fn palette_message(target: crate::palette::PaletteTarget) -> Message {
         PaletteTarget::OtherFolder { set } => Message::ChooseFolderForSet(set),
         PaletteTarget::FileIn { set: None, item } => Message::AskNewSet { filing: Some(item) },
         PaletteTarget::PickSet(set) => Message::WorkingSetPicked(set),
+        PaletteTarget::KindIs { repository, kind } => Message::KindChosen { repository, kind },
     }
 }
 
@@ -9577,7 +9664,15 @@ impl GitApp {
     /// Open the palette for `purpose` with `query` typed, its field focused.
     fn open_palette(&mut self, query: String, purpose: crate::palette::PalettePurpose) -> Task<Message> {
         self.context_menu = None;
-        self.palette = Some(PaletteState { query, selected: 0, purpose, scroll: 0.0, filing: None, places: Vec::new() });
+        self.palette = Some(PaletteState {
+            query,
+            selected: 0,
+            purpose,
+            scroll: 0.0,
+            filing: None,
+            places: Vec::new(),
+            kind_of: None,
+        });
         // The lookup for a font opens on the one in use; any other list on its first row. One
         // scroll, not two: a batch runs its tasks in no set order.
         let (current, count) = if matches!(purpose, crate::palette::PalettePurpose::Font(_)) {
@@ -9623,6 +9718,22 @@ impl GitApp {
                     None => Vec::new(),
                 };
                 let ranked = crate::palette::rank_with_last(&items, &palette.query);
+                return (items, ranked);
+            }
+            PalettePurpose::Kind => {
+                let items = match &palette.kind_of {
+                    Some(repository) => {
+                        let top_names = crate::sidebar::glance_in(&self.glances, repository)
+                            .map_or(&[][..], |glance| glance.top_names.as_slice());
+                        crate::palette::kind_items(
+                            repository,
+                            core_domain::classify(repository, top_names),
+                            self.settings.sidebar.chosen_kind(repository),
+                        )
+                    }
+                    None => Vec::new(),
+                };
+                let ranked = crate::palette::rank_all(&items, &palette.query);
                 return (items, ranked);
             }
             _ => {}
