@@ -315,6 +315,9 @@ pub(crate) struct GitApp {
     /// Repositories left for another one this run, each with its tabs exactly as they were.
     /// Opening one again takes it back instead of starting from scratch.
     parked: Vec<ParkedWorkspace>,
+    /// The repository just come back to warm, and its tab in front, whose first quiet refresh
+    /// tells whether the kept connections still work. Ended by that refresh and by any switch.
+    warm_check: Option<(String, crate::session::SessionId)>,
     /// Scroll the history and diff back to where the active tab left them, after this update.
     scroll_restore: bool,
     /// The Activity tab lists failures only.
@@ -1622,6 +1625,7 @@ impl GitApp {
             history_x: 0.0,
             key_list: KeyList::Graph,
             parked: Vec::new(),
+            warm_check: None,
             scroll_restore: false,
             activity_failures_only: false,
             shell_last_error: None,
@@ -2836,7 +2840,13 @@ impl GitApp {
             .iter()
             .map(|key| {
                 crate::perf::mark("tab-shown-load", &key.path);
-                self.begin_refresh_for(key, false)
+                // A tab of a repository come back to warm keeps what it shows while git is read.
+                let quiet = self.session_mut_for(key).is_some_and(|session| session.quiet_on_show);
+                let load = self.begin_refresh_for(key, false);
+                if let Some(session) = self.session_mut_for(key).filter(|_| quiet) {
+                    session.quiet_load = session.state.loading;
+                }
+                load
             })
             .collect();
         Task::batch(loads)
@@ -2877,8 +2887,12 @@ impl GitApp {
                 session.history_generation = session.history_generation.wrapping_add(1);
                 session.reconcile_selection();
                 session.retain_marks();
+                let failed = saw_error.is_some();
                 if let Some(message) = saw_error {
                     self.error.get_or_insert(message);
+                }
+                if let Some(reopen) = self.settle_warm_check(&path, failed) {
+                    return reopen;
                 }
                 // Older history streams in behind the first page, without waiting to be asked.
                 let stream = self.stream_history(&path, false);
@@ -3688,6 +3702,11 @@ impl GitApp {
                     self.error = Some("Choose a repository folder.".to_string());
                     return Task::none();
                 }
+                // Left earlier this run: its tabs and connections were kept, so no opener runs.
+                // The switch is done within this update, so `opening` is never set for it.
+                if self.parked_adapter(&path).is_some() {
+                    return self.switch_to_parked(path);
+                }
                 self.opening = true;
                 self.open_progress = Some(crate::opening::OpenProgress::new(path.clone()));
                 self.open_failure = None;
@@ -3705,7 +3724,7 @@ impl GitApp {
                 let (returning, carried) = self.switch_repository(path, Arc::clone(&repo));
                 // A window already on follows this repository's tab in front: see `update`.
                 if let Some(workspace) = returning {
-                    return Task::batch([carried, self.take_back(workspace, repo, events)]);
+                    return Task::batch([carried, self.take_back(workspace, Some((repo, events)))]);
                 }
                 let key = self.session().key();
                 let loaded = self.update(Message::RepositoryLoaded(key, events));
@@ -5820,6 +5839,9 @@ impl GitApp {
     /// Take a repository off the Repositories list, with its order, hidden marks and pins, and
     /// save. The folder is left alone.
     fn forget_repository(&mut self, path: &str) -> Task<Message> {
+        // Its kept tabs go too: coming back to it is a full open again.
+        let key = core_domain::repository_key(path);
+        self.parked.retain(|entry| entry.key != key);
         if self.settings.forget_recent(path) {
             self.persist_settings(self.settings.clone())
         } else {
@@ -6890,6 +6912,7 @@ impl GitApp {
         let limit = session.history_limit;
         session.state.loading = true;
         session.load_on_show = false;
+        session.quiet_on_show = false;
         session.load_generation = session.load_generation.wrapping_add(1);
         session.extras_after_graph = true;
         session.changes_pending = true;
@@ -7361,7 +7384,7 @@ impl GitApp {
         let initialise = Arc::clone(&self.initialise);
         let clone_repository = Arc::clone(&self.clone_repository);
         let save_settings = Arc::clone(&self.save_settings);
-        // The opener already stored this on disk; keep the window's copy in step.
+        // The opener stored this on disk when it opened it; keep the window's copy in step.
         let mut settings = self.settings.clone();
         settings.remember_recent(&path);
         // A folder chosen in a workspace's Add window joins that workspace, as the whole
@@ -7395,8 +7418,19 @@ impl GitApp {
             .iter()
             .position(|entry| entry.key == core_domain::repository_key(&path))
             .map(|at| parked.remove(at));
-        while parked.len() > MAX_PARKED_REPOSITORIES {
-            parked.remove(0);
+        // The picked workspace's repositories stay warm while it is picked; the limit is the
+        // others', oldest dropped first.
+        let kept: Vec<String> = settings
+            .sidebar
+            .picked_set()
+            .map(|set| set.items.iter().map(|item| core_domain::repository_key(&item.repository)).collect())
+            .unwrap_or_default();
+        let droppable = |entry: &ParkedWorkspace| !kept.contains(&entry.key);
+        while parked.iter().filter(|entry| droppable(entry)).count() > MAX_PARKED_REPOSITORIES {
+            let Some(oldest) = parked.iter().position(droppable) else {
+                break;
+            };
+            parked.remove(oldest);
         }
         // Every repository's log stays: switching back shows it again.
         let activity = std::mem::take(&mut self.activity);
@@ -7468,6 +7502,53 @@ impl GitApp {
         (returning, Task::batch([saved_window, glanced, filed, refocused]))
     }
 
+    /// The connection kept by the own-folder tab of `path`, when that repository was left
+    /// earlier this run with that tab open: what a warm return needs.
+    fn parked_adapter(&self, path: &str) -> Option<SharedRepository> {
+        let key = core_domain::repository_key(path);
+        let workspace = self.parked.iter().find(|entry| entry.key == key)?;
+        let own = workspace.sessions.iter().find(|session| core_domain::same_repository_path(&session.path, path))?;
+        Some(Arc::clone(&own.adapter))
+    }
+
+    /// Come back to a repository left earlier this run without opening it again: its tabs,
+    /// drafts, selections and git connections are put back as they were, then each tab is read
+    /// again quietly when it is shown, the one in front at once. Should that first read fail
+    /// (the folder has gone), the repository is opened from scratch: see `warm_check`.
+    fn switch_to_parked(&mut self, path: String) -> Task<Message> {
+        let Some(repo) = self.parked_adapter(&path) else {
+            return Task::none();
+        };
+        let (returning, carried) = self.switch_repository(path.clone(), repo);
+        let Some(workspace) = returning else {
+            return carried;
+        };
+        let taken = self.take_back(workspace, None);
+        self.warm_check = self.active_session().map(|session| (path, session.id));
+        Task::batch([carried, taken])
+    }
+
+    /// The graph part of a load of `key` landed. If it is the first read after a warm return,
+    /// it ends the check: read, the kept connections work. Failed: the kept tabs are dropped and
+    /// the full open runs, with that tab put in front; should that fail too, its failure shows
+    /// as for any open. The task of that open, or `None` when nothing more is to be done.
+    fn settle_warm_check(&mut self, key: &SessionKey, failed: bool) -> Option<Task<Message>> {
+        if !self.warm_check.as_ref().is_some_and(|(_, id)| *id == key.id) {
+            return None;
+        }
+        let (repository, _) = self.warm_check.take()?;
+        if !failed {
+            return None;
+        }
+        let gone = core_domain::repository_key(&repository);
+        self.parked.retain(|entry| entry.key != gone);
+        drop(self.park_current());
+        self.active = 0;
+        self.reset_transient_ui();
+        self.front_after_open = Some((repository.clone(), key.path.clone()));
+        Some(self.update(Message::OpenRepository(repository)))
+    }
+
     /// The open repository's tabs and what goes with them, for [`Self::parked`].
     fn park_current(&mut self) -> Option<ParkedWorkspace> {
         let root = self.repository_root()?;
@@ -7481,16 +7562,17 @@ impl GitApp {
         })
     }
 
-    /// Put a parked repository back on screen. The tab on the repository's own folder gets the
-    /// adapter just opened and the status just read (and is made again, in front of the others,
-    /// if it was closed while parked); every other tab reloads when it is next shown, so what
-    /// was remembered is checked against git before it is seen: a gone commit or file drops its
-    /// selection, and nothing is checked out.
+    /// Put a parked repository back on screen. After a full open (`opened`), the tab on the
+    /// repository's own folder gets the adapter just opened and the status just read (and is
+    /// made again, in front of the others, if it was closed while parked); every other tab
+    /// reloads when it is next shown. After a warm return (`None`), every tab keeps its own
+    /// adapter and reloads, quietly, when it is next shown: the one in front at once. Either way
+    /// what was remembered is checked against git before it is relied on: a gone commit or file
+    /// drops its selection, and nothing is checked out.
     fn take_back(
         &mut self,
         workspace: ParkedWorkspace,
-        repo: SharedRepository,
-        events: Vec<ViewEvent>,
+        opened: Option<(SharedRepository, Vec<ViewEvent>)>,
     ) -> Task<Message> {
         // `Self::new` made one tab on the folder just opened. It is only used when the
         // parked tabs have none of their own: the repository's tab was closed while parked.
@@ -7514,18 +7596,24 @@ impl GitApp {
             }
         }
         let mut tasks = Vec::new();
-        if let Some(own) = root.and_then(|index| self.sessions.get_mut(index)) {
-            own.adapter = repo;
-            own.state.loading = false;
-            let key = own.key();
-            tasks.push(self.update(Message::RepositoryLoaded(key, events)));
+        let warm = opened.is_none();
+        let mut loaded = None;
+        if let Some((repo, events)) = opened {
+            if let Some(own) = root.and_then(|index| self.sessions.get_mut(index)) {
+                own.adapter = repo;
+                own.state.loading = false;
+                let key = own.key();
+                tasks.push(self.update(Message::RepositoryLoaded(key, events)));
+                loaded = root;
+            }
         }
         // The other tabs are checked against git when each is next shown; the one in front
         // is, at once, by the load-on-show in `update`.
         for (index, session) in self.sessions.iter_mut().enumerate() {
-            if Some(index) != root {
+            if Some(index) != loaded {
                 session.state.loading = false;
                 session.load_on_show = true;
+                session.quiet_on_show = warm;
             }
         }
         // The repository's own tab may have just been made: it goes where its worktree is.
@@ -12887,6 +12975,233 @@ pub(crate) mod tests {
         assert!(Arc::ptr_eq(&app.sessions[own].adapter, &reopened), "and it holds the new adapter");
         assert!(app.sessions.iter().any(|session| session.path == A_LINKED), "the linked tab is kept");
         assert!(app.active < app.sessions.len());
+    }
+
+    // ---- The warm switch: coming back to a repository left this run ----
+
+    const WARM_A: &str = r"D:\Repos\A";
+    const WARM_A_LINKED: &str = r"D:\Repos\A-linked";
+    const WARM_B: &str = r"D:\Repos\B";
+
+    /// An opener that counts its calls; each works or fails as `works` says.
+    fn counting_opener(calls: &Arc<std::sync::atomic::AtomicUsize>, works: bool) -> RepositoryOpener {
+        let calls = Arc::clone(calls);
+        Arc::new(move |_| {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if works {
+                Ok(Arc::new(populated_repo()) as SharedRepository)
+            } else {
+                Err(DomainError::Unknown("the folder has gone".to_string()))
+            }
+        })
+    }
+
+    /// How many times the opener has run, once it has run `at_least` times or `wait` is up. It
+    /// runs on the thread an open starts, which the test never polls.
+    fn opener_calls(calls: &std::sync::atomic::AtomicUsize, at_least: usize, wait: std::time::Duration) -> usize {
+        let deadline = std::time::Instant::now() + wait;
+        while calls.load(std::sync::atomic::Ordering::SeqCst) < at_least && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// A opened, with a linked worktree's tab behind its own, then B: A is parked.
+    fn a_left_for_b(open_repository: RepositoryOpener) -> GitApp {
+        let mut app = GitApp::welcome_with(
+            open_repository,
+            unavailable_opener(),
+            unavailable_initialiser(),
+            unavailable_cloner(),
+            AppSettings::default(),
+            ignore_settings(),
+        );
+        let _ = app.update(Message::RepositoryOpened(WARM_A.to_string(), Ok(opened(Arc::new(populated_repo())))));
+        app.sessions.push(WorktreeSession::new(WARM_A_LINKED.to_string(), Arc::new(populated_repo()), AppSettings::default()));
+        let _ = app.update(Message::RepositoryOpened(WARM_B.to_string(), Ok(opened(Arc::new(populated_repo())))));
+        assert!(app.is_current_repository(WARM_B));
+        app
+    }
+
+    fn is_parked(app: &GitApp, path: &str) -> bool {
+        app.parked.iter().any(|entry| entry.key == core_domain::repository_key(path))
+    }
+
+    #[test]
+    fn a_warm_return_runs_no_opener() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut app = GitApp::welcome_with(
+            counting_opener(&calls, true),
+            unavailable_opener(),
+            unavailable_initialiser(),
+            unavailable_cloner(),
+            AppSettings::default(),
+            ignore_settings(),
+        );
+        for (path, count) in [(WARM_A, 1), (WARM_B, 2)] {
+            let _ = app.update(Message::OpenRepository(path.to_string()));
+            assert_eq!(opener_calls(&calls, count, std::time::Duration::from_secs(5)), count, "{path} is opened");
+            let _ = app.update(Message::RepositoryOpened(path.to_string(), Ok(opened(Arc::new(populated_repo())))));
+        }
+
+        let _ = app.update(Message::OpenRepository(WARM_A.to_string()));
+
+        assert_eq!(
+            opener_calls(&calls, 3, std::time::Duration::from_millis(300)),
+            2,
+            "A → B → A runs the opener twice, not three times"
+        );
+        assert!(app.is_current_repository(WARM_A));
+        assert!(!app.opening && app.open_progress.is_none(), "done in one step: nothing is left opening");
+    }
+
+    #[test]
+    fn a_warm_return_keeps_the_draft_selection_and_connections() {
+        let mut app = GitApp::welcome();
+        let _ = app.update(Message::RepositoryOpened(WARM_A.to_string(), Ok(opened(Arc::new(populated_repo())))));
+        let _ = app.update(Message::Select(Selection::Commit { id: "bbbbbbb2".into() }));
+        let _ = app.update(Message::CommitMessageChanged("half-written message".into()));
+        app.sessions.push(WorktreeSession::new(WARM_A_LINKED.to_string(), Arc::new(populated_repo()), AppSettings::default()));
+        let kept: Vec<_> = app.sessions.iter().map(|session| (session.id, Arc::clone(&session.adapter))).collect();
+        let _ = app.update(Message::RepositoryOpened(WARM_B.to_string(), Ok(opened(Arc::new(populated_repo())))));
+
+        let _ = app.update(Message::OpenRepository(WARM_A.to_string()));
+
+        assert!(app.is_current_repository(WARM_A), "back at once: the welcome window has no opener");
+        assert_eq!(app.sessions.len(), kept.len());
+        for (id, adapter) in &kept {
+            let session = app.sessions.iter().find(|session| session.id == *id).expect("every tab came back");
+            assert!(Arc::ptr_eq(&session.adapter, adapter), "{} keeps its own connection", session.path);
+        }
+        assert_eq!(app.session().commit_message, "half-written message");
+        assert_eq!(app.session().selection, Some(Selection::Commit { id: "bbbbbbb2".into() }));
+    }
+
+    #[test]
+    fn the_front_tab_refreshes_quietly_after_a_warm_return() {
+        let mut app = a_left_for_b(unavailable_opener());
+
+        let _ = app.update(Message::OpenRepository(WARM_A.to_string()));
+
+        let front = app.session();
+        assert_eq!(front.path, WARM_A);
+        assert!(front.state.loading, "checked against git at once, and git actions wait for it");
+        assert!(front.quiet_load, "quietly");
+        assert_eq!(app.holding_label(), None, "no cover: what was kept stays on screen");
+        assert_eq!(app.warm_check, Some((WARM_A.to_string(), front.id)));
+
+        let key = app.active_key();
+        let _ = app.update(Message::RepositoryLoaded(key, load_repository(&populated_repo())));
+        assert!(app.warm_check.is_none(), "the kept connection works: nothing more to check");
+        assert!(!app.session().state.loading && !app.session().quiet_load);
+        assert!(app.is_current_repository(WARM_A));
+    }
+
+    #[test]
+    fn other_tabs_reload_quietly_when_shown() {
+        let mut app = a_left_for_b(unavailable_opener());
+        let _ = app.update(Message::OpenRepository(WARM_A.to_string()));
+        let linked = app.sessions.iter().position(|session| session.path == WARM_A_LINKED).expect("kept");
+        let behind = &app.sessions[linked];
+        assert!(behind.load_on_show && behind.quiet_on_show, "read when shown, quietly");
+        assert!(!behind.state.loading, "not before");
+        let key = app.active_key();
+        let _ = app.update(Message::RepositoryLoaded(key, load_repository(&populated_repo())));
+
+        let _ = app.update(Message::SelectWorktreeTab(linked));
+
+        let shown = app.session();
+        assert_eq!(shown.path, WARM_A_LINKED);
+        assert!(shown.state.loading && shown.quiet_load);
+        assert!(!shown.quiet_on_show, "used once");
+        assert_eq!(app.holding_label(), None, "no cover");
+    }
+
+    #[test]
+    fn a_gone_folder_falls_back_to_the_full_open() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut app = a_left_for_b(counting_opener(&calls, false));
+        let _ = app.update(Message::OpenRepository(WARM_A.to_string()));
+        assert_eq!(opener_calls(&calls, 1, std::time::Duration::from_millis(300)), 0, "warm: no opener");
+        let key = app.active_key();
+        let kept = app.sessions.iter().map(|session| session.id).collect::<Vec<_>>();
+
+        // The quiet refresh fails: the folder has gone.
+        let gone = DomainError::Unknown("the folder has gone".to_string());
+        let _ = app.update(Message::RepositoryLoaded(key, vec![ViewEvent::ErrorOccurred(gone)]));
+
+        assert_eq!(opener_calls(&calls, 1, std::time::Duration::from_secs(5)), 1, "the full open runs");
+        assert!(app.opening);
+        assert!(app.warm_check.is_none());
+        assert!(app.sessions.iter().all(|session| !kept.contains(&session.id)), "the kept tabs are dropped");
+        assert!(!is_parked(&app, WARM_A), "and kept nowhere");
+        assert_eq!(app.front_after_open, Some((WARM_A.to_string(), WARM_A.to_string())), "its tab in front");
+        assert_eq!(app.error, None, "the open's banner tells it");
+
+        // The full open fails too: the open-failure banner, as for any failed open.
+        let _ = app.update(Message::RepositoryOpened(WARM_A.to_string(), Err(open_failure(WARM_A, "the folder has gone"))));
+        assert!(app.open_failure.is_some());
+        assert!(!app.opening);
+        assert!(is_parked(&app, WARM_B), "the repository left for it is still warm");
+    }
+
+    #[test]
+    fn the_picked_workspaces_repositories_are_never_dropped() {
+        let mut app = GitApp::welcome();
+        let workspace: Vec<String> = (0..9).map(|index| format!(r"D:\Repos\W{index}")).collect();
+        let others: Vec<String> = (0..=MAX_PARKED_REPOSITORIES + 1).map(|index| format!(r"D:\Repos\O{index}")).collect();
+        app.settings.recent_repositories = workspace.iter().chain(&others).cloned().collect();
+        let sidebar = &mut app.settings.sidebar;
+        let (colour, icon) = sidebar.unused_look();
+        let id = sidebar.create_set("Nine", colour, icon).expect("a free name");
+        for path in &workspace {
+            assert!(sidebar.add_to_set(id, core_domain::WorkingSetItem::new(path, path)));
+        }
+        assert!(sidebar.pick_set(Some(id)));
+
+        for path in workspace.iter().chain(&others) {
+            let _ = app.update(Message::RepositoryOpened(path.clone(), Ok(opened(Arc::new(populated_repo())))));
+        }
+
+        for path in &workspace {
+            assert!(is_parked(&app, path), "{path} stays warm while its workspace is picked");
+        }
+        // The last other is open; of the nine left, the oldest is dropped.
+        assert!(!is_parked(&app, &others[0]), "the limit of eight holds for the others");
+        assert!(others[1..others.len() - 1].iter().all(|path| is_parked(&app, path)));
+        assert_eq!(app.parked.len(), workspace.len() + MAX_PARKED_REPOSITORIES);
+    }
+
+    #[test]
+    fn forgetting_drops_a_warm_repository() {
+        let mut app = a_left_for_b(unavailable_opener());
+        assert!(is_parked(&app, WARM_A));
+
+        let _ = app.update(Message::ForgetRepository(WARM_A.to_string()));
+
+        assert!(!app.settings.recent_repositories.iter().any(|path| path == WARM_A));
+        assert!(!is_parked(&app, WARM_A), "its kept tabs go with it");
+        let _ = app.update(Message::OpenRepository(WARM_A.to_string()));
+        assert!(app.opening, "so opening it again is the full open");
+    }
+
+    #[test]
+    fn nothing_runs_for_a_parked_repository() {
+        let mut app = a_left_for_b(unavailable_opener());
+        app.settings.git.auto_fetch_minutes = 5;
+        let origin = || ViewEvent::RemotesUpdated(vec!["origin".into()]);
+        app.session_mut().state.apply_event(origin());
+        for session in app.parked.iter_mut().flat_map(|entry| entry.sessions.iter_mut()) {
+            session.state.apply_event(origin());
+        }
+
+        let _ = app.update(Message::AutoFetchTick);
+
+        assert!(app.session().state.loading, "the open repository fetches");
+        assert!(
+            app.parked.iter().flat_map(|entry| &entry.sessions).all(|session| !session.state.loading),
+            "a parked one starts nothing"
+        );
     }
 
     #[test]

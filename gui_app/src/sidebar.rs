@@ -2329,16 +2329,15 @@ mod tests {
         // Park FIRST again (its catalogue is kept with it) and click its pin from ELSEWHERE.
         open_elsewhere(&mut app);
         assert!(app.is_current_repository(ELSEWHERE));
+        // A warm return: no open to wait for.
         clicked(&mut app, FIRST, SECOND);
-        assert_eq!(app.front_after_open, Some((FIRST.to_string(), SECOND.to_string())));
-        let _ = app.update(Message::RepositoryOpened(FIRST.to_string(), Ok(opened(Arc::new(populated_repo())))));
+        assert!(!app.opening);
         assert!(app.front_after_open.is_none(), "consumed by the return");
         assert_eq!(app.sessions[app.active].path, SECOND);
 
         // A parked repository whose pin has no tab opens one.
         open_elsewhere(&mut app);
         clicked(&mut app, FIRST, THIRD);
-        let _ = app.update(Message::RepositoryOpened(FIRST.to_string(), Ok(opened(Arc::new(populated_repo())))));
         assert!(app.front_after_open.is_none());
         assert_eq!(app.worktree_opening.as_deref(), Some(THIRD));
     }
@@ -3322,6 +3321,36 @@ mod tests {
         assert_eq!(app.front_after_open, Some((ELSEWHERE.to_string(), ELSEWHERE_WT.to_string())));
     }
 
+    #[test]
+    fn a_press_on_another_repositorys_row_tab_switches_with_that_tab_in_front() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        pick_a_set(
+            &mut app,
+            vec![whole(FIRST), WorkingSetItem::new(FIRST, SECOND), WorkingSetItem::new(ELSEWHERE, ELSEWHERE_WT)],
+        );
+
+        // Cold: never opened this run. The full open runs, and the pressed tab is in front when it lands.
+        click_row(&mut app, ELSEWHERE_WT);
+        assert!(app.opening);
+        open_elsewhere(&mut app);
+        load_catalogue_list(&mut app, elsewhere_list());
+        land(&mut app, ELSEWHERE_WT);
+        assert!(app.is_current_repository(ELSEWHERE));
+        assert_eq!(app.sessions[app.active].path, ELSEWHERE_WT);
+
+        // Warm: left this run. No open runs, and the pressed tab is in front at once.
+        click_row(&mut app, SECOND);
+        assert!(!app.opening, "no opener");
+        assert!(app.is_current_repository(FIRST));
+        assert_eq!(app.sessions[app.active].path, SECOND);
+        assert!(app.front_after_open.is_none(), "nothing left pending");
+
+        click_row(&mut app, ELSEWHERE_WT);
+        assert!(!app.opening);
+        assert!(app.is_current_repository(ELSEWHERE));
+        assert_eq!(app.sessions[app.active].path, ELSEWHERE_WT);
+    }
+
     /// A worktree of the open repository added to the picked set.
     fn pick_a_set_row_added(app: &mut GitApp, folder: &str) {
         let id = app.settings.sidebar.picked.expect("a picked set");
@@ -3409,9 +3438,9 @@ mod tests {
         assert!(app.is_current_repository(ELSEWHERE));
         assert!(app.session().commit_message.is_empty(), "the other repository starts as itself");
 
+        // Left this run: the pick switches back warm, with no open to wait for.
         pick(&mut app, Some(back));
-        assert!(app.opening);
-        let _ = app.update(Message::RepositoryOpened(FIRST.to_string(), Ok(opened(Arc::new(populated_repo())))));
+        assert!(!app.opening);
         assert!(app.is_current_repository(FIRST));
         assert_eq!(app.session().commit_message, "half-written message");
         assert_eq!(app.settings.sidebar.picked, Some(back));

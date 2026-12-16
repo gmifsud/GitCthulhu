@@ -270,6 +270,9 @@ pub(crate) struct WorktreeSession {
     /// it. It keeps git actions waiting like any other, but never covers the window: the user
     /// did not ask for it. Cleared once `loading` ends.
     pub(crate) quiet_load: bool,
+    /// The next `load_on_show` load is quiet (`quiet_load`): set for the tabs of a repository
+    /// come back to warm, whose kept history stays on screen while git is read again.
+    pub(crate) quiet_on_show: bool,
 }
 
 impl WorktreeSession {
@@ -327,6 +330,7 @@ impl WorktreeSession {
             load_on_show: false,
             changes_pending: false,
             quiet_load: false,
+            quiet_on_show: false,
         }
     }
 
