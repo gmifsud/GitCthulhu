@@ -1,12 +1,16 @@
-//! The tab strip: one tab per open worktree session, and nothing else.
+//! The tab strip. Under All: one tab per open worktree session. Under a picked workspace: one tab
+//! per row of it, from whichever repositories, then past a divider the open repository's sessions
+//! that are no row. Every tab starts with its repository's badge.
 //!
-//! `×` closes the session only; the worktree on disk is never touched from here.
-//! `+` lists the catalogue entries that are not open yet.
+//! `×` closes the session only; the worktree on disk is never touched from here. A row has no
+//! `×`: it leaves the strip by leaving the workspace.
+//! `+` lists the catalogue entries that are not open yet and are no row.
 
 use crate::app::{GitApp, Message};
 use crate::session::{basename, same_path, shown_path, WorktreeSession};
 use crate::icons::Icon;
-use crate::sidebar::{landing_side, Landing, ListClick, ListDrag, ListId, TabFacts, DETACHED};
+use crate::context_menu::{ContextTarget, WorktreeMarks};
+use crate::sidebar::{landing_side, Landing, ListClick, ListDrag, ListId, RowTab, Strip, TabFacts, DETACHED};
 use crate::theme::DesignTokens;
 use iced::widget::button::Status;
 use iced::widget::text::Wrapping;
@@ -16,6 +20,7 @@ use iced::{alignment, Alignment, Background, Border, Color, Element, Length, Pad
 
 use super::chrome::{glyph, hairline, Reading};
 use super::hover_row::hover_row;
+use super::repositories::TILE_SIZE;
 
 const PICKER_MAX_HEIGHT: f32 = 200.0;
 /// The width of the line that shows where a dropped tab will land.
@@ -28,8 +33,13 @@ pub(super) fn tab_strip<'a>(
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
-    // A drag counts here only while the worktrees can reorder.
+    let picked = app.sidebar.picked_set.as_ref().map(|(id, name)| (*id, name.as_str()));
+    // A drag counts here only while the list it began in can reorder: the worktrees' tabs, or
+    // the picked workspace's rows.
     let drag = app.list_drag.as_ref().filter(|drag| drag.list == ListId::Worktrees && app.can_drag(ListId::Worktrees));
+    let row_drag = picked.and_then(|(id, _)| {
+        app.list_drag.as_ref().filter(|drag| drag.list == ListId::Set(id) && app.can_drag(ListId::Set(id)))
+    });
     // The landing line needs the whole order, and is worked out only while a drag is on.
     let order: Vec<&str> = if drag.is_some() {
         app.worktree_catalogue.iter().map(|entry| entry.path.as_str()).collect()
@@ -38,14 +48,43 @@ pub(super) fn tab_strip<'a>(
     };
     let mut strip = row![].align_y(Alignment::Center).spacing(4);
     // What each tab shows besides its name is worked out once per message, in the model.
-    for (index, (session, facts)) in app.sessions.iter().zip(&app.sidebar.tabs).enumerate() {
-        let landing = drag.and_then(|drag| landing_side(&order, drag, &session.path));
-        strip = strip.push(tab(app, index, session, facts, drag, landing, tokens, reading));
+    match (&app.sidebar.strip, picked) {
+        (Strip::Set { rows, extras }, Some(workspace)) => {
+            let row_order: Vec<&str> = if row_drag.is_some() {
+                rows.iter().map(|row| row.folder.as_str()).collect()
+            } else {
+                Vec::new()
+            };
+            for row in rows {
+                let landing = row_drag.and_then(|drag| landing_side(&row_order, drag, &row.folder));
+                strip = strip.push(row_tab(app, row, workspace, row_drag, landing, tokens, reading));
+            }
+            // Past a thin divider, the open repository's tabs that are no row of the workspace.
+            if !extras.is_empty() {
+                strip = strip.push(divider(tokens));
+            }
+            for &index in extras {
+                let (Some(session), Some(facts)) = (app.sessions.get(index), app.sidebar.tabs.get(index)) else {
+                    continue;
+                };
+                let landing = drag.and_then(|drag| landing_side(&order, drag, &session.path));
+                strip = strip.push(session_tab(app, index, session, facts, drag, landing, Some(workspace), tokens, reading));
+            }
+        }
+        _ => {
+            for (index, (session, facts)) in app.sessions.iter().zip(&app.sidebar.tabs).enumerate() {
+                let landing = drag.and_then(|drag| landing_side(&order, drag, &session.path));
+                strip = strip.push(session_tab(app, index, session, facts, drag, landing, None, tokens, reading));
+            }
+        }
     }
     strip = strip.push(add_button(app.tab_picker_open, tokens, reading));
     // Leaving the strip while dragging means "not here": letting go then drops nothing.
-    let strip: Element<'a, Message> = if drag.is_some() {
-        mouse_area(strip).on_exit(Message::ListDragLeft).interaction(super::repositories::drag_pointer(drag)).into()
+    let strip: Element<'a, Message> = if drag.is_some() || row_drag.is_some() {
+        mouse_area(strip)
+            .on_exit(Message::ListDragLeft)
+            .interaction(super::repositories::drag_pointer(drag.or(row_drag)))
+            .into()
     } else {
         strip.into()
     };
@@ -86,129 +125,157 @@ pub(super) fn tab_strip<'a>(
         .into()
 }
 
-/// One tab. The worktree mark and branch are in the worktree's colour, as in the Explorer and
-/// the history; the accent border alone says which tab is active. The whole tab, but its `×`, is
-/// the handle: press to select it, or to drag it when the worktrees can reorder.
-#[allow(clippy::too_many_arguments)]
-fn tab<'a>(
-    app: &'a GitApp,
-    index: usize,
-    session: &'a WorktreeSession,
-    facts: &'a TabFacts,
-    drag: Option<&ListDrag>,
+/// The thin rule between the workspace's rows and the tabs that are none.
+fn divider<'a>(tokens: DesignTokens) -> Element<'a, Message> {
+    container(Space::new(Length::Fixed(1.0), Length::Fixed(TILE_SIZE)))
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(Background::Color(tokens.border)),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// What a tab says about itself, whatever kind of tab it is.
+struct Look<'a> {
+    /// The repository's two letters.
+    badge: &'a str,
+    name: String,
+    /// The line under the name, and its ink.
+    second: String,
+    second_ink: Color,
+    active: bool,
+    /// Drawn in muted ink: being carried, missing, or a tab that is no row.
+    faded: bool,
+    close: Close,
+}
+
+/// A tab's `×`.
+enum Close {
+    /// Not drawn: a row leaves the strip by leaving the workspace.
+    None,
+    /// Drawn dim: this tab cannot be closed now.
+    Disabled,
+    Press(Message),
+}
+
+/// What a press, a right-click and the pointer do on a tab.
+struct Wiring {
+    /// What a press sends; `None` for a tab a press does nothing on.
+    press: Option<Message>,
+    /// A press does something the pointer should say with its hand.
+    hand: bool,
+    /// What the pointer entering sends while a drag is on.
+    over: Message,
+    menu: ContextTarget,
     landing: Option<Landing>,
-    tokens: DesignTokens,
-    reading: Reading,
-) -> Element<'a, Message> {
-    let active = index == app.active;
-    let dragging = drag.is_some();
-    let carried = drag.is_some_and(|drag| same_path(&drag.item, &session.path));
-    let colour = facts.colour;
-    // The last tab stays, and a tab with a job running has nowhere to land its finish.
-    let can_close = app.sessions.len() > 1 && !session.state.loading;
-    let branch = facts.branch.clone();
-    let ink = if carried {
+    dragging: bool,
+    /// The whole path and the branch, under the pointer.
+    tip: String,
+}
+
+/// The tab's face: the repository's badge, the name over a second line, and its `×`.
+fn tab_cell<'a>(app: &GitApp, look: Look<'a>, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let Look { badge, name, second, second_ink, active, faded, close } = look;
+    let ink = if faded && !active {
         tokens.text_muted
     } else if active {
         tokens.text_primary
     } else {
         tokens.text_secondary
     };
-    let branch_ink = if carried { tokens.text_muted } else { colour };
-
     let label = column![
-        text(basename(&session.path).to_string())
+        text(name)
             .font(reading.font)
             .size(reading.size)
             .wrapping(Wrapping::None)
             .style(move |_| text::Style { color: Some(ink) }),
-        text(branch)
+        text(second)
             .font(reading.font)
             .size(crate::appearance::step_down(reading.size, 2.0, 10.0))
             .wrapping(Wrapping::None)
-            .style(move |_| text::Style { color: Some(branch_ink) }),
+            .style(move |_| text::Style { color: Some(second_ink) }),
     ]
     .spacing(1);
-    let label = row![glyph(Icon::Worktree, crate::appearance::step_down(reading.size, 2.0, 9.0), colour, &reading), label]
+    let label = row![super::repositories::badge(badge, active, faded && !active, tokens, reading), label]
         .spacing(6)
         .align_y(Alignment::Center);
 
-    let close = button(glyph(
-        Icon::Close,
-        reading.size,
-        if can_close {
-            tokens.text_secondary
-        } else {
-            tokens.text_muted
-        },
-        &reading,
-    ))
-    .padding([2, 6])
-    .on_press_maybe(can_close.then_some(Message::CloseWorktreeTab(index)))
-    .style(move |_theme, status| {
-        let hot = can_close && matches!(status, Status::Hovered | Status::Pressed);
-        iced::widget::button::Style {
-            background: Some(Background::Color(if hot {
-                tokens.border
-            } else {
-                Color::TRANSPARENT
-            })),
-            text_color: tokens.text_secondary,
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: tokens.radius.row.into(),
-            },
-            shadow: Shadow::default(),
+    let mut face = row![label].spacing(6).align_y(Alignment::Center);
+    let can_close = matches!(close, Close::Press(_));
+    match close {
+        Close::None => {}
+        Close::Disabled | Close::Press(_) => {
+            let on_press = match close {
+                Close::Press(message) => Some(message),
+                _ => None,
+            };
+            face = face.push(
+                button(glyph(
+                    Icon::Close,
+                    reading.size,
+                    if can_close { tokens.text_secondary } else { tokens.text_muted },
+                    &reading,
+                ))
+                .padding([2, 6])
+                .on_press_maybe(on_press)
+                .style(move |_theme, status| {
+                    let hot = can_close && matches!(status, Status::Hovered | Status::Pressed);
+                    iced::widget::button::Style {
+                        background: Some(Background::Color(if hot { tokens.border } else { Color::TRANSPARENT })),
+                        text_color: tokens.text_secondary,
+                        border: Border {
+                            color: Color::TRANSPARENT,
+                            width: 0.0,
+                            radius: tokens.radius.row.into(),
+                        },
+                        shadow: Shadow::default(),
+                    }
+                }),
+            );
         }
-    });
+    }
 
     // The border is drawn over the fills: the resting fill below the row, the lit one in it.
-    let body = container(row![label, close].spacing(6).align_y(Alignment::Center))
-        .padding([5, 8])
-        .style(move |_theme: &Theme| container::Style {
-            border: Border {
-                color: if active { tokens.accent_primary } else { tokens.chip_border },
-                width: 1.0,
-                radius: tokens.radius.tab.into(),
-            },
-            ..container::Style::default()
-        });
+    let body = container(face).padding([5, 8]).style(move |_theme: &Theme| container::Style {
+        border: Border {
+            color: if active { tokens.accent_primary } else { tokens.chip_border },
+            width: 1.0,
+            radius: tokens.radius.tab.into(),
+        },
+        ..container::Style::default()
+    });
     let mut lit = hover_row(body).still(app.pointer_is_carrying());
     if !active {
         lit = lit.fill(tokens.bg_raised, tokens.radius.tab);
     }
     let shade = if active { tokens.bg_raised } else { tokens.bg_sidebar };
-    let cell = container(lit).style(move |_theme: &Theme| container::Style {
-        background: Some(Background::Color(shade)),
-        border: Border { radius: tokens.radius.tab.into(), ..Border::default() },
-        ..container::Style::default()
-    });
-
-    // The worktree's menu on a right-click (copy its path or branch, open its folder…); a press
-    // selects the tab, or holds it for a drag.
-    let target = crate::context_menu::ContextTarget::Worktree {
-        path: session.path.clone(),
-        branch: Some(facts.branch.clone()).filter(|name| name != DETACHED).unwrap_or_default(),
-        is_main: facts.is_default,
-        repository: app.repository_root().unwrap_or_default(),
-        marks: crate::context_menu::WorktreeMarks { pinned: facts.pinned, hidden: facts.hidden, ..Default::default() },
-    };
-    let draggable = app.can_drag(ListId::Worktrees);
-    let mut area = mouse_area(cell).on_right_press(Message::OpenContextMenu { target });
-    area = if draggable {
-        area.on_press(Message::ListPressed {
-            list: ListId::Worktrees,
-            item: session.path.clone(),
-            click: ListClick::SelectTab,
+    container(lit)
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(Background::Color(shade)),
+            border: Border { radius: tokens.radius.tab.into(), ..Border::default() },
+            ..container::Style::default()
         })
-    } else {
-        area.on_press(Message::SelectWorktreeTab(index))
-    };
+        .into()
+}
+
+/// A tab's face with what a pointer does on it: the menu on a right-click, a press that selects it
+/// or holds it for a drag, the landing line over a drop, and the tip.
+fn wired<'a>(
+    app: &GitApp,
+    face: Element<'a, Message>,
+    wiring: Wiring,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
+    let Wiring { press, hand, over, menu, landing, dragging, tip } = wiring;
+    let mut area = mouse_area(face).on_right_press(Message::OpenContextMenu { target: menu });
+    if let Some(message) = press {
+        area = area.on_press(message);
+    }
     // Tabs report the pointer entering only while a drag is on: never a message per move.
     if dragging {
-        area = area.on_enter(Message::ListDragOver(session.path.clone()));
-    } else {
+        area = area.on_enter(over);
+    } else if hand {
         // A click selects it. Windows has no open hand: the grab cursor shows there as the
         // four-way move arrow.
         area = area.interaction(iced::mouse::Interaction::Pointer);
@@ -234,7 +301,7 @@ fn tab<'a>(
     tooltip(
         cell,
         container(
-            text(tooltip_text(session, facts))
+            text(tip)
                 .font(reading.mono)
                 .size(crate::appearance::step_down(reading.size, 1.0, 10.0)),
         )
@@ -252,6 +319,146 @@ fn tab<'a>(
         tooltip::Position::Bottom,
     )
     .into()
+}
+
+/// One session's tab. The branch is in the worktree's colour, as in the Explorer and the history;
+/// the accent border alone says which tab is active. The whole tab, but its `×`, is the handle:
+/// press to select it, or to drag it when the worktrees can reorder. `workspace` is the picked
+/// workspace when the tab is one of the open repository's that is no row of it: drawn muted, with
+/// "Add to ‹workspace›" in its menu.
+#[allow(clippy::too_many_arguments)]
+fn session_tab<'a>(
+    app: &'a GitApp,
+    index: usize,
+    session: &'a WorktreeSession,
+    facts: &'a TabFacts,
+    drag: Option<&ListDrag>,
+    landing: Option<Landing>,
+    workspace: Option<(u32, &'a str)>,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
+    let active = index == app.active;
+    let carried = drag.is_some_and(|drag| same_path(&drag.item, &session.path));
+    // The last tab stays, and a tab with a job running has nowhere to land its finish.
+    let can_close = app.sessions.len() > 1 && !session.state.loading;
+    let muted = workspace.is_some() && !active;
+    let look = Look {
+        badge: &facts.badge,
+        name: basename(&session.path).to_string(),
+        second: facts.branch.clone(),
+        second_ink: if carried || muted { tokens.text_muted } else { facts.colour },
+        active,
+        faded: carried || muted,
+        close: if can_close { Close::Press(Message::CloseWorktreeTab(index)) } else { Close::Disabled },
+    };
+    let face = tab_cell(app, look, tokens, reading);
+
+    // The worktree's menu on a right-click (copy its path or branch, open its folder…); a press
+    // selects the tab, or holds it for a drag.
+    let worktree = worktree_menu(app, &session.path, facts);
+    let menu = match workspace {
+        Some((set, name)) => ContextTarget::StripTab {
+            tab: Box::new(worktree),
+            set,
+            set_name: name.to_string(),
+            row: false,
+        },
+        None => worktree,
+    };
+    let press = if app.can_drag(ListId::Worktrees) {
+        Message::ListPressed { list: ListId::Worktrees, item: session.path.clone(), click: ListClick::SelectTab }
+    } else {
+        Message::SelectWorktreeTab(index)
+    };
+    let wiring = Wiring {
+        press: Some(press),
+        hand: true,
+        over: Message::ListDragOver(session.path.clone()),
+        menu,
+        landing,
+        dragging: drag.is_some(),
+        tip: tooltip_text(&session.path, &facts.branch),
+    };
+    wired(app, face, wiring, tokens, reading)
+}
+
+/// The worktree menu of the open repository's tab at `path`.
+fn worktree_menu(app: &GitApp, path: &str, facts: &TabFacts) -> ContextTarget {
+    ContextTarget::Worktree {
+        path: path.to_string(),
+        branch: Some(facts.branch.clone()).filter(|name| name != DETACHED).unwrap_or_default(),
+        is_main: facts.is_default,
+        repository: app.repository_root().unwrap_or_default(),
+        marks: WorktreeMarks { pinned: facts.pinned, hidden: facts.hidden, ..Default::default() },
+    }
+}
+
+/// One row of the picked workspace. A press brings its folder's tab forward (opening the
+/// repository first when it is another one), or drags the row when the rows can reorder; there is
+/// no `×`, since a row leaves the strip by leaving the workspace. A missing row does nothing.
+fn row_tab<'a>(
+    app: &'a GitApp,
+    row: &'a RowTab,
+    workspace: (u32, &'a str),
+    drag: Option<&ListDrag>,
+    landing: Option<Landing>,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
+    let carried = drag.is_some_and(|drag| same_path(&drag.item, &row.folder));
+    let faded = carried || row.missing;
+    let look = Look {
+        badge: &row.badge,
+        name: row.name.clone(),
+        second: if row.missing { "missing".to_string() } else { row.branch.clone() },
+        second_ink: if faded { tokens.text_muted } else { row.colour.unwrap_or(tokens.text_secondary) },
+        active: row.in_front,
+        faded,
+        close: Close::None,
+    };
+    let face = tab_cell(app, look, tokens, reading);
+
+    // The open repository's tab keeps the worktree menu; any other row has none to offer, and
+    // gets the workspace row's.
+    let facts = row.session.and_then(|index| app.sidebar.tabs.get(index));
+    let (set, set_name) = workspace;
+    let menu = match facts {
+        Some(facts) if !row.missing => ContextTarget::StripTab {
+            tab: Box::new(worktree_menu(app, &row.folder, facts)),
+            set,
+            set_name: set_name.to_string(),
+            row: true,
+        },
+        _ => ContextTarget::SetRow {
+            set,
+            set_name: set_name.to_string(),
+            item: core_domain::WorkingSetItem::new(&row.repository, &row.folder),
+        },
+    };
+    let opens = !row.in_front && !row.missing && !app.opening;
+    let press = if row.missing {
+        None
+    } else if app.can_drag(ListId::Set(set)) {
+        Some(Message::ListPressed { list: ListId::Set(set), item: row.folder.clone(), click: ListClick::OpenSetRow })
+    } else {
+        opens.then(|| Message::SetRowClicked { folder: row.folder.clone() })
+    };
+    let tip = if row.missing {
+        format!("{}\nmissing", shown_path(&row.folder))
+    } else {
+        tooltip_text(&row.folder, &row.branch)
+    };
+    let wiring = Wiring {
+        press,
+        hand: opens,
+        over: Message::ListDragOver(row.folder.clone()),
+        menu,
+        landing,
+        dragging: drag.is_some(),
+        tip,
+    };
+    wired(app, face, wiring, tokens, reading)
 }
 
 /// The line drawn where a dropped tab will go: 6 px wide, round ended, as tall as the tab.
@@ -302,8 +509,8 @@ fn busy_chip<'a>(label: String, tokens: DesignTokens, reading: Reading) -> Eleme
 }
 
 /// Full path, then the branch checked out there.
-fn tooltip_text(session: &WorktreeSession, facts: &TabFacts) -> String {
-    format!("{}\n{}", shown_path(&session.path), facts.branch)
+fn tooltip_text(path: &str, branch: &str) -> String {
+    format!("{}\n{branch}", shown_path(path))
 }
 
 fn add_button<'a>(open: bool, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {

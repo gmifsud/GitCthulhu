@@ -195,21 +195,15 @@ impl WorkingSet {
             .position(|item| same_repository_path(item.folder(), folder))
     }
 
-    /// The one row the window is on: the row whose folder is `front`, else the
-    /// whole-repository row of `repository`.
-    pub fn outlined(&self, repository: Option<&str>, front: Option<&str>) -> Option<&WorkingSetItem> {
-        if let Some(item) = front.and_then(|folder| self.item(folder)) {
-            return Some(item);
-        }
-        let repository = repository?;
-        self.items
-            .iter()
-            .find(|item| item.worktree.is_none() && same_repository_path(&item.repository, repository))
+    /// The one row the window is on: the row whose own folder is `front`. A tab that is no row
+    /// outlines nothing, not even its repository's whole row.
+    pub fn outlined(&self, front: Option<&str>) -> Option<&WorkingSetItem> {
+        front.and_then(|folder| self.item(folder))
     }
 
     /// What picking this set opens: nothing when a row is outlined; else `last`, else the first row.
-    pub fn to_open(&self, repository: Option<&str>, front: Option<&str>) -> Option<&WorkingSetItem> {
-        if self.outlined(repository, front).is_some() {
+    pub fn to_open(&self, front: Option<&str>) -> Option<&WorkingSetItem> {
+        if self.outlined(front).is_some() {
             return None;
         }
         self.last
@@ -218,14 +212,10 @@ impl WorkingSet {
             .or_else(|| self.items.first())
     }
 
-    /// A whole-repository row with a worktree of the same repository also in the set: it means
-    /// its own folder.
+    /// Whether the row is its own folder's tab: true for every whole-repository row (the folder of
+    /// a worktree's row is the worktree, which is its own folder by itself).
     pub fn means_own_folder(&self, item: &WorkingSetItem) -> bool {
         item.worktree.is_none()
-            && self
-                .items
-                .iter()
-                .any(|other| other.worktree.is_some() && same_repository_path(&other.repository, &item.repository))
     }
 }
 
@@ -499,22 +489,22 @@ mod tests {
     }
 
     #[test]
-    fn one_row_is_outlined() {
+    fn only_a_row_whose_folder_is_in_front_is_outlined() {
         let (settings, id) = with_set(vec![whole(REPO), WorkingSetItem::new(REPO, WT)]);
         let set = settings.set(id).expect("set");
         let folder_of = |item: Option<&WorkingSetItem>| item.map(|item| item.folder().to_string());
 
-        assert_eq!(folder_of(set.outlined(Some(REPO), Some(WT))), Some(WT.to_string()));
-        assert_eq!(folder_of(set.outlined(Some(REPO), Some(REPO))), Some(REPO.to_string()));
-        assert_eq!(
-            folder_of(set.outlined(Some(REPO), Some("/r/back.worktrees/other"))),
-            Some(REPO.to_string())
-        );
-        assert_eq!(folder_of(set.outlined(Some(OTHER), Some(OTHER))), None);
+        assert_eq!(folder_of(set.outlined(Some(WT))), Some(WT.to_string()));
+        assert_eq!(folder_of(set.outlined(Some(REPO))), Some(REPO.to_string()));
+        assert_eq!(folder_of(set.outlined(Some(OTHER))), None, "a folder that is no row");
+        assert_eq!(folder_of(set.outlined(None)), None, "nothing in front");
+        // A tab of the open repository that is no row (an extra): the repository's whole row is
+        // not outlined in its place.
+        assert_eq!(folder_of(set.outlined(Some("/r/back.worktrees/other"))), None);
 
         let (settings, id) = with_set(vec![WorkingSetItem::new(REPO, WT)]);
         let set = settings.set(id).expect("set");
-        assert!(set.outlined(Some(REPO), Some("/r/back.worktrees/other")).is_none());
+        assert!(set.outlined(Some("/r/back.worktrees/other")).is_none());
     }
 
     #[test]
@@ -524,7 +514,7 @@ mod tests {
             settings
                 .set(id)
                 .expect("set")
-                .to_open(None, None)
+                .to_open(None)
                 .map(|item| item.folder().to_string())
         };
         assert_eq!(opens(&settings), Some(OTHER.to_string()));
@@ -534,26 +524,27 @@ mod tests {
         assert_eq!(opens(&settings), Some(WT.to_string()));
 
         let set = settings.set(id).expect("set");
-        assert!(set.to_open(Some(OTHER), Some(OTHER)).is_none(), "a row is outlined");
+        assert!(set.to_open(Some(OTHER)).is_none(), "a row is outlined");
 
         assert!(settings.remove_from_set(id, WT));
         assert_eq!(settings.set(id).expect("set").last, None);
         assert_eq!(opens(&settings), Some(OTHER.to_string()));
 
         let (empty, empty_id) = with_set(Vec::new());
-        assert!(empty.set(empty_id).expect("set").to_open(None, None).is_none());
+        assert!(empty.set(empty_id).expect("set").to_open(None).is_none());
     }
 
     #[test]
-    fn a_repository_beside_its_worktree_means_its_own_folder() {
+    fn a_whole_row_always_means_its_own_folder() {
         let (settings, id) = with_set(vec![whole(REPO), WorkingSetItem::new(REPO, WT)]);
         let set = settings.set(id).expect("set");
-        assert!(set.means_own_folder(&set.items[0]));
-        assert!(!set.means_own_folder(&set.items[1]));
+        assert!(set.means_own_folder(&set.items[0]), "beside one of its worktrees");
+        assert!(!set.means_own_folder(&set.items[1]), "a worktree's row is its worktree");
 
         let (settings, id) = with_set(vec![whole(REPO), whole(OTHER)]);
         let set = settings.set(id).expect("set");
-        assert!(!set.means_own_folder(&set.items[0]));
+        assert!(set.means_own_folder(&set.items[0]), "alone in the set too");
+        assert!(set.means_own_folder(&set.items[1]));
     }
 
     #[test]

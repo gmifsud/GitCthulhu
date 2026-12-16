@@ -6023,7 +6023,7 @@ impl GitApp {
             return;
         };
         let front = self.sessions.get(self.active).map(|session| session.path.as_str());
-        let Some(folder) = set.outlined(self.repository_root_path(), front).map(|item| item.folder().to_string()) else {
+        let Some(folder) = set.outlined(front).map(|item| item.folder().to_string()) else {
             return;
         };
         let id = set.id;
@@ -6046,7 +6046,7 @@ impl GitApp {
         let saved = self.persist_settings(self.settings.clone());
         let to_open = self.settings.sidebar.picked_set().and_then(|set| {
             let front = self.sessions.get(self.active).map(|session| session.path.as_str());
-            Some((set.id, set.to_open(self.repository_root_path(), front)?.folder().to_string()))
+            Some((set.id, set.to_open(front)?.folder().to_string()))
         });
         match to_open {
             Some((set, folder)) => Task::batch([saved, self.open_set_row(set, &folder)]),
@@ -6054,31 +6054,20 @@ impl GitApp {
         }
     }
 
-    /// Open the row of workspace `set` whose folder is `folder`, as a click on it does. Nothing for
-    /// the outlined row and for a missing one. A worktree's row, a whole repository's row that
-    /// means its own folder (the workspace also holds a worktree of it), and a whole row of the
-    /// open repository bring that folder's tab forward; any other whole row opens the repository.
+    /// Open the row of workspace `set` whose folder is `folder`, as a click on it does: that
+    /// folder's own tab comes forward, and a row of another repository opens the repository with
+    /// that tab in front. A whole-repository row always means its own folder. Nothing for the
+    /// outlined row and for a missing one.
     fn open_set_row(&mut self, set: u32, folder: &str) -> Task<Message> {
         let Some(row) = self.sidebar.repositories.iter().find(|row| core_domain::same_repository_path(&row.path, folder))
         else {
             return Task::none();
         };
-        if row.current || row.missing {
+        if row.current || row.missing || self.settings.sidebar.set(set).and_then(|set| set.item(folder)).is_none() {
             return Task::none();
         }
         let repository = row.repository.clone();
-        let own_folder = row.is_worktree
-            || self.is_current_repository(&repository)
-            || self
-                .settings
-                .sidebar
-                .set(set)
-                .is_some_and(|set| set.item(folder).is_some_and(|item| set.means_own_folder(item)));
-        if own_folder {
-            self.update(Message::SidebarWorktreeClicked { repository, path: folder.to_string() })
-        } else {
-            self.update(Message::OpenRepository(repository))
-        }
+        self.update(Message::SidebarWorktreeClicked { repository, path: folder.to_string() })
     }
 
     /// Whether the repositories take the room a folded Worktrees section leaves. A long list
@@ -8811,6 +8800,7 @@ impl GitApp {
             Kind::MoveSet { id, to } => self.update(Message::SetMoved { id, to }),
             Kind::DeleteSet { id } => self.update(Message::AskDeleteSet(id)),
             Kind::AddToSet { item } => self.update(Message::AskFileInSet(item)),
+            Kind::AddToWorkspace { set, item } => self.update(Message::AddToSet { set, item }),
             Kind::AskKind { repository } => self.update(Message::AskKind(repository)),
             Kind::SetRepositorySort(sort) => self.update(Message::RepositorySortChosen(sort)),
             Kind::ToggleGroupByKind => self.update(Message::GroupByKindToggled),

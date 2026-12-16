@@ -30,6 +30,10 @@ pub(crate) enum ContextTarget {
     /// A row of the picked workspace. `set_name` is the workspace's name, for the labels; `item` is
     /// the row as it would be filed under another workspace.
     SetRow { set: u32, set_name: String, item: WorkingSetItem },
+    /// A tab of the strip under a picked workspace, which offers `tab`'s menu and one more choice:
+    /// "Remove from ‹workspace›" when the tab is one of its rows (`row`), else "Add to ‹workspace›".
+    /// `tab` is the tab's worktree menu.
+    StripTab { tab: Box<ContextTarget>, set: u32, set_name: String, row: bool },
     /// A file or folder row in the working-tree changes list.
     ChangePath {
         path: String,
@@ -154,6 +158,8 @@ pub(crate) enum ContextActionKind {
     DeleteSet { id: u32 },
     /// Choose a workspace to file this row under (or make one).
     AddToSet { item: WorkingSetItem },
+    /// Add this row to the workspace `set` at once, as its last row.
+    AddToWorkspace { set: u32, item: WorkingSetItem },
     /// Choose the kind of this repository folder, or Automatic.
     AskKind { repository: String },
     /// Put the Repositories list in his own order, or A–Z.
@@ -507,6 +513,25 @@ pub(crate) fn context_actions(
                 action("Open folder", true, ContextActionKind::OpenFolder { path: folder.to_string() }),
                 action("Copy path", true, ContextActionKind::CopyText { text: folder.to_string() }),
             ]);
+            actions
+        }
+        ContextTarget::StripTab { tab, set, set_name, row } => {
+            let mut actions = context_actions(tab, catalogue, branches, active_head, head_is_merge, loading, current_lacks_upstream, lists);
+            if let ContextTarget::Worktree { path, repository, .. } = &**tab {
+                actions.push(if *row {
+                    action(
+                        format!("Remove from {set_name}"),
+                        true,
+                        ContextActionKind::RemoveFromSet { set: *set, folder: path.clone() },
+                    )
+                } else {
+                    action(
+                        format!("Add to {set_name}"),
+                        true,
+                        ContextActionKind::AddToWorkspace { set: *set, item: WorkingSetItem::new(repository, path) },
+                    )
+                });
+            }
             actions
         }
         ContextTarget::Set { id } => {
@@ -921,6 +946,29 @@ mod tests {
         let by_name = with_lists(&target, sorted());
         assert!(by_name[..3].iter().all(|action| !action.enabled));
         assert!(by_name[3..].iter().all(|action| action.enabled));
+    }
+
+    #[test]
+    fn a_strip_tabs_menu_is_the_worktrees_with_one_more_choice() {
+        let worktree = || worktree_target(WorktreeMarks::default());
+        let base = with_lists(&worktree(), manual());
+
+        let row = ContextTarget::StripTab { tab: Box::new(worktree()), set: 3, set_name: "CIM Wolt".into(), row: true };
+        let actions = with_lists(&row, manual());
+        assert_eq!(&actions[..base.len()], &base[..], "the worktree menu, as it is");
+        assert_eq!(actions.len(), base.len() + 1);
+        let last = actions.last().expect("a last choice");
+        assert_eq!(last.label, "Remove from CIM Wolt");
+        assert_eq!(last.kind, ContextActionKind::RemoveFromSet { set: 3, folder: "/r/wt".into() });
+        assert!(last.enabled);
+
+        let extra = ContextTarget::StripTab { tab: Box::new(worktree()), set: 3, set_name: "CIM Wolt".into(), row: false };
+        let actions = with_lists(&extra, manual());
+        assert_eq!(&actions[..base.len()], &base[..]);
+        let last = actions.last().expect("a last choice");
+        assert_eq!(last.label, "Add to CIM Wolt");
+        assert_eq!(last.kind, ContextActionKind::AddToWorkspace { set: 3, item: WorkingSetItem::new("/r", "/r/wt") });
+        assert!(last.enabled);
     }
 
     #[test]

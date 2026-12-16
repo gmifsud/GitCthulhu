@@ -1,7 +1,7 @@
 use crate::app::{GitApp, Message};
 use crate::palette::REPOSITORY_SCOPE;
 use crate::theme::DesignTokens;
-use iced::widget::{column, container, row, text};
+use iced::widget::{column, container, row, text, Space};
 use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Theme};
 
 use super::chrome::{branch_chip, quiet_button, Reading};
@@ -117,6 +117,7 @@ fn branch_row<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> El
     // window's centre line whatever the branch name or path. Each side clips rather than push.
     let left = container(
         row![
+            repository_label(&app.sidebar.repository_name, tokens, reading),
             branch_chip(
                 branch_name,
                 Message::ToggleBranchList,
@@ -162,6 +163,20 @@ fn branch_row<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> El
         .spacing(COMMAND_SPACING)
         .align_y(Alignment::Center)
         .width(Length::Fill)
+        .into()
+}
+
+/// The open repository's name at the start of the branch row, so a branch is never read without
+/// the repository it is in. Nothing on the welcome screen, which has no repository.
+fn repository_label<'a>(name: &str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    if name.is_empty() {
+        return Space::new(Length::Shrink, Length::Shrink).into();
+    }
+    text(name.to_string())
+        .font(reading.font)
+        .size(reading.size)
+        .wrapping(iced::widget::text::Wrapping::None)
+        .style(move |_| iced::widget::text::Style { color: Some(tokens.text_secondary) })
         .into()
 }
 
