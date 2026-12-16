@@ -83,6 +83,9 @@ struct RecordingDisk {
     reads: RefCell<usize>,
     /// Every `is_real_dir` and `subdirs` question, in the order asked.
     order: RefCell<Vec<(&'static str, PathBuf)>>,
+    /// The names the top folder holds, and every `names` question asked: where, and how many.
+    top: Vec<String>,
+    listed: RefCell<Vec<(PathBuf, usize)>>,
 }
 
 impl GlanceDisk for RecordingDisk {
@@ -108,6 +111,11 @@ impl GlanceDisk for RecordingDisk {
         self.most.borrow_mut().push(most);
         self.order.borrow_mut().push(("subdirs", path.to_path_buf()));
         (0..self.entries.min(most)).map(|number| path.join(format!("entry{number}"))).collect()
+    }
+
+    fn names(&self, path: &Path, most: usize) -> Vec<String> {
+        self.listed.borrow_mut().push((path.to_path_buf(), most));
+        self.top.iter().take(most).cloned().collect()
     }
 }
 
@@ -283,4 +291,74 @@ fn a_head_that_is_a_named_pipe_reads_as_unknown_at_once() {
         .expect("the glance returned within a second")
         .expect("a repository");
     assert_eq!(found.head, GlanceHead::Unknown);
+}
+
+#[test]
+fn top_level_names_are_listed() {
+    let fixture = TestRepo::with_feature_branch();
+    std::fs::write(fixture.workdir().join("Cargo.toml"), "").expect("a file");
+    std::fs::create_dir(fixture.workdir().join("src")).expect("a folder");
+    let mut names = glance(fixture.workdir()).expect("a repository").top_names;
+    names.sort();
+    assert!(names.contains(&"Cargo.toml".to_string()) && names.contains(&"src".to_string()), "{names:?}");
+    assert!(names.contains(&".git".to_string()), "names only, nothing is left out by kind: {names:?}");
+}
+
+#[test]
+fn at_most_200_names() {
+    let fixture = TestRepo::with_feature_branch();
+    for number in 0..250 {
+        std::fs::write(fixture.workdir().join(format!("file{number}")), "").expect("a file");
+    }
+    assert_eq!(glance(fixture.workdir()).expect("a repository").top_names.len(), 200);
+
+    // And the disk is asked for no more than that, whatever it holds.
+    let git = PathBuf::from("R").join(".git");
+    let disk = RecordingDisk {
+        dirs: vec![git],
+        top: (0..5_000).map(|number| format!("n{number}")).collect(),
+        ..RecordingDisk::default()
+    };
+    let found = glance_in(Path::new("R"), &disk).expect("a repository");
+    assert_eq!(found.top_names.len(), 200);
+    assert_eq!(*disk.listed.borrow(), vec![(PathBuf::from("R"), 200)]);
+}
+
+#[test]
+fn a_name_that_is_a_link_is_listed_but_not_followed() {
+    // Through the recording disk: the names come from one question about the top folder, and no
+    // question is asked about any entry, so nothing behind a link is touched.
+    let git = PathBuf::from("R").join(".git");
+    let disk = RecordingDisk {
+        dirs: vec![git.clone()],
+        top: vec!["linked-out".to_string(), "src".to_string()],
+        ..RecordingDisk::default()
+    };
+    let found = glance_in(Path::new("R"), &disk).expect("a repository");
+    assert_eq!(found.top_names, vec!["linked-out".to_string(), "src".to_string()]);
+    assert!(
+        disk.asked.borrow().iter().all(|path| path.starts_with(&git)),
+        "something below the top folder was asked about: {:?}",
+        disk.asked
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_junction_in_the_top_folder_is_named_and_not_entered() {
+    let fixture = TestRepo::with_feature_branch();
+    let outside = tempfile::tempdir().expect("temp dir");
+    std::fs::write(outside.path().join("secret.txt"), "").expect("a file");
+    links::junction(&fixture.workdir().join("elsewhere"), outside.path());
+    let names = glance(fixture.workdir()).expect("a repository").top_names;
+    assert!(names.contains(&"elsewhere".to_string()), "{names:?}");
+    assert!(!names.contains(&"secret.txt".to_string()), "{names:?}");
+}
+
+#[test]
+fn a_missing_folder_gives_no_names() {
+    let parent = tempfile::tempdir().expect("temp dir");
+    assert_eq!(glance(&parent.path().join("nothing-here")), None);
+    let disk = crate::glance::RealDisk;
+    assert!(disk.names(&parent.path().join("nothing-here"), 200).is_empty());
 }

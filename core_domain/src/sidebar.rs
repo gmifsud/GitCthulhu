@@ -480,11 +480,13 @@ pub struct WorktreeGlance {
 }
 
 /// What can be read of a repository without opening it: the branch it has checked out and the
-/// worktrees linked to it.
+/// worktrees linked to it, and the names in its top folder (at most 200, in listing order).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RepositoryGlance {
     pub head: GlanceHead,
     pub linked: Vec<WorktreeGlance>,
+    /// Names only: nothing was opened or looked behind any of them.
+    pub top_names: Vec<String>,
 }
 
 impl RepositoryGlance {

@@ -275,7 +275,7 @@ impl ConfigStore for ConfyConfigStore {
 mod tests {
     use super::*;
     use core_domain::{
-        ListSort, PinnedWorktree, SetColour, SetIcon, SidebarFolds, SidebarSettings, WorkingSet, WorkingSetItem,
+        KindChoice, ListSort, PinnedWorktree, RepoKind, SetColour, SetIcon, SidebarFolds, SidebarSettings, WorkingSet, WorkingSetItem,
         WorktreeArrangement,
     };
 
@@ -403,6 +403,68 @@ mod tests {
             };
             store.save_settings(&settings).expect("save");
             assert_eq!(store.load_settings().expect("reload").sidebar, settings.sidebar);
+        });
+    }
+
+    #[test]
+    fn kinds_folds_and_the_switch_survive_save_and_load() {
+        with_store("kinds", |store| {
+            let mut settings = store.load_settings().expect("default");
+            assert!(!settings.sidebar.group_by_kind_off, "grouping starts on");
+            settings.sidebar.group_by_kind_off = true;
+            settings.sidebar.folded_kinds = vec![RepoKind::Vaults, RepoKind::Other];
+            settings.sidebar.kinds =
+                vec![KindChoice::new(r"D:\Repos\a", RepoKind::Tools), KindChoice::new(r"D:\Repos\b", RepoKind::Mobile)];
+            // Written beside the other tables: none may swallow another.
+            settings.sidebar.pin(r"D:\Repos\a", r"D:\Repos\wt\x");
+            settings.history_columns.refs = Some(200);
+            store.save_settings(&settings).expect("save");
+            assert_eq!(store.load_settings().expect("reload"), settings);
+        });
+    }
+
+    #[test]
+    fn an_old_file_loads_as_grouping_on_with_nothing_chosen() {
+        with_store("kinds_old", |store| {
+            let path = store.path().expect("config path");
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("config dir");
+            }
+            std::fs::write(&path, "theme = \"DeepFocus\"\nrepository_shortcuts = []\n\n[sidebar]\npicked = 2\n")
+                .expect("write settings from before kinds");
+            let settings = store.load_settings().expect("load");
+            assert!(!settings.sidebar.group_by_kind_off);
+            assert!(settings.sidebar.folded_kinds.is_empty());
+            assert!(settings.sidebar.kinds.is_empty());
+            assert_eq!(settings.sidebar.picked, Some(2), "the rest is kept");
+        });
+    }
+
+    #[test]
+    fn an_unknown_kind_loads_and_the_rest_of_the_file_is_kept() {
+        with_store("kinds_unknown", |store| {
+            let path = store.path().expect("config path");
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("config dir");
+            }
+            std::fs::write(
+                &path,
+                "theme = \"DeepFocus\"\nui_size = 7\nrepository_shortcuts = []\n\n\
+                 [sidebar]\nfolded_kinds = [\"vaults\", \"spaceships\"]\n\n\
+                 [[sidebar.kinds]]\nrepository = \"D:\\\\Repos\\\\a\"\nkind = \"tools\"\n\n\
+                 [[sidebar.kinds]]\nrepository = \"D:\\\\Repos\\\\b\"\nkind = \"spaceships\"\n",
+            )
+            .expect("write settings from a newer version");
+            let settings = store.load_settings().expect("load");
+            assert_eq!(settings.ui_size, 7, "the rest of the file is kept");
+            assert_eq!(settings.sidebar.kinds.len(), 2, "the unknown kind loads: {:?}", settings.sidebar.kinds);
+            assert_eq!(settings.sidebar.chosen_kind(r"D:\Repos\a"), Some(RepoKind::Tools));
+
+            // Saved again, what this version does not know is left out, and the rest stays.
+            store.save_settings(&settings).expect("save");
+            let again = store.load_settings().expect("reload");
+            assert_eq!(again.sidebar.kinds, vec![KindChoice::new(r"D:\Repos\a", RepoKind::Tools)]);
+            assert_eq!(again.ui_size, 7);
         });
     }
 

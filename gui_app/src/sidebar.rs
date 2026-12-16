@@ -455,8 +455,12 @@ pub(crate) fn fingerprint(source: &ModelSource) -> u64 {
         hash.text(key);
         match glance {
             None => hash.number(0),
-            Some(RepositoryGlance { head, linked }) => {
+            Some(RepositoryGlance { head, linked, top_names }) => {
                 hash.head(head);
+                hash.number(top_names.len());
+                for name in top_names {
+                    hash.text(name);
+                }
                 hash.number(linked.len());
                 for WorktreeGlance { path, head } in linked {
                     hash.text(path);
@@ -1272,6 +1276,7 @@ mod tests {
             linked: (0..linked)
                 .map(|n| core_domain::WorktreeGlance { path: format!(r"D:\wt\{n}"), head: core_domain::GlanceHead::Unknown })
                 .collect(),
+            ..Default::default()
         }
     }
 
@@ -2213,6 +2218,7 @@ mod tests {
             Some(core_domain::RepositoryGlance {
                 head: GlanceHead::Branch("main".to_string()),
                 linked: vec![WorktreeGlance { path: ELSEWHERE_WT.to_string(), head: GlanceHead::Branch("topic".to_string()) }],
+                ..Default::default()
             }),
         );
         let linked_row = pin(&app, ELSEWHERE_WT);
@@ -2233,6 +2239,7 @@ mod tests {
             Some(core_domain::RepositoryGlance {
                 head: GlanceHead::Detached,
                 linked: vec![WorktreeGlance { path: ELSEWHERE_WT.to_string(), head: GlanceHead::Unknown }],
+                ..Default::default()
             }),
         );
         assert_eq!(pin(&app, ELSEWHERE).branch, DETACHED);
@@ -2273,6 +2280,7 @@ mod tests {
         let answer = |path: &str, head: &str| core_domain::RepositoryGlance {
             head: GlanceHead::Branch("main".to_string()),
             linked: vec![WorktreeGlance { path: path.to_string(), head: GlanceHead::Branch(head.to_string()) }],
+            ..Default::default()
         };
         glanced(&mut app, ELSEWHERE, Some(answer(ELSEWHERE_WT, "one")));
         assert_eq!(app.sidebar.pinned[0].branch, "one");
@@ -2477,6 +2485,7 @@ mod tests {
         RepositoryGlance {
             head: GlanceHead::Branch("trunk".to_string()),
             linked: vec![WorktreeGlance { path: ELSEWHERE_WT.to_string(), head: GlanceHead::Branch("topic".to_string()) }],
+            ..Default::default()
         }
     }
 
@@ -2528,7 +2537,7 @@ mod tests {
         // A closed repository: a read that does not list it.
         let mut app = first_open_with_a_pin_of_elsewhere();
         pick_a_set(&mut app, vec![WorkingSetItem::new(ELSEWHERE, ELSEWHERE_WT)]);
-        glanced(&mut app, ELSEWHERE, Some(RepositoryGlance { head: GlanceHead::Branch("trunk".to_string()), linked: vec![] }));
+        glanced(&mut app, ELSEWHERE, Some(RepositoryGlance { head: GlanceHead::Branch("trunk".to_string()), ..Default::default() }));
         assert!(app.sidebar.repositories[0].missing);
         assert_eq!(app.sidebar.repositories[0].second_line, "");
         glanced(&mut app, ELSEWHERE, Some(elsewhere_glance()));
@@ -2974,7 +2983,7 @@ mod tests {
         let mut app = first_open_with_a_pin_of_elsewhere();
         let id = make_set(&mut app, "CIM Wolt", vec![WorkingSetItem::new(ELSEWHERE, ELSEWHERE_WT)]);
         assert!(app.settings.sidebar.note_last(id, ELSEWHERE_WT));
-        glanced(&mut app, ELSEWHERE, Some(RepositoryGlance { head: GlanceHead::Branch("trunk".to_string()), linked: vec![] }));
+        glanced(&mut app, ELSEWHERE, Some(RepositoryGlance { head: GlanceHead::Branch("trunk".to_string()), ..Default::default() }));
         pick(&mut app, Some(id));
         assert!(!app.opening);
         assert!(app.front_after_open.is_none());

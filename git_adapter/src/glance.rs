@@ -2,7 +2,7 @@
 //!
 //! The repositories listed in the sidebar may be other people's clones, so nothing here is steered
 //! by what their files say: no git process is started, only the listed repository's own `.git`
-//! folder is read, a `gitdir:` pointer is never followed, and the folder a worktree's `gitdir`
+//! folder is read (and the names, never the contents, of its top folder), a `gitdir:` pointer is never followed, and the folder a worktree's `gitdir`
 //! file names is taken as text and never statted, opened or canonicalised (it may be a network
 //! share). Every read is capped, and so is the number of worktrees looked at.
 //!
@@ -22,6 +22,8 @@ use core_domain::{GlanceHead, RepositoryGlance, RepositoryGlancer, WorktreeGlanc
 const FILE_CAP: usize = 4_096;
 /// The most entries of `.git/worktrees` that are read.
 const MOST_WORKTREES: usize = 1_000;
+/// The most names of the repository's top folder that are read.
+const MOST_TOP_NAMES: usize = 200;
 
 /// The one way the disk is touched, so that tests can see every question asked of it.
 pub(crate) trait GlanceDisk {
@@ -32,10 +34,14 @@ pub(crate) trait GlanceDisk {
     /// Real folders directly under `path` (none when `path` is not one itself): of its first
     /// `most` entries in listing order, those that are real folders, sorted by name.
     fn subdirs(&self, path: &Path, most: usize) -> Vec<PathBuf>;
+    /// The first `most` entry names of the folder `path`, in listing order. Names only: no entry
+    /// is opened, statted, read or followed, so a link is listed by its name and nothing behind it
+    /// is touched. None when the folder cannot be listed.
+    fn names(&self, path: &Path, most: usize) -> Vec<String>;
 }
 
 /// The real disk.
-struct RealDisk;
+pub(crate) struct RealDisk;
 
 /// Whether `meta` is a link of any kind, or on Windows any reparse point (a junction, a mount
 /// point, a cloud placeholder): the standard library calls the first two links and not the rest.
@@ -103,6 +109,14 @@ impl GlanceDisk for RealDisk {
         found.sort();
         found
     }
+
+    fn names(&self, path: &Path, most: usize) -> Vec<String> {
+        // `DirEntry::file_name` is the name the listing gave: it asks the disk nothing more.
+        let Ok(entries) = std::fs::read_dir(path) else {
+            return Vec::new();
+        };
+        entries.take(most).filter_map(Result::ok).map(|entry| entry.file_name().to_string_lossy().into_owned()).collect()
+    }
 }
 
 /// The port, on the real disk.
@@ -132,7 +146,8 @@ pub(crate) fn glance_in(repository: &Path, disk: &dyn GlanceDisk) -> Option<Repo
         };
         linked.push(WorktreeGlance { path, head: read_head(disk, &entry.join("HEAD")) });
     }
-    Some(RepositoryGlance { head, linked })
+    let top_names = disk.names(repository, MOST_TOP_NAMES);
+    Some(RepositoryGlance { head, linked, top_names })
 }
 
 /// The file at `path` as text, capped; `None` when it is missing, as long as the cap (so not a

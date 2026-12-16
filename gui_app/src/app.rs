@@ -6094,13 +6094,9 @@ impl GitApp {
             self.glance_again = true;
             return Task::none();
         }
-        let targets: Vec<String> = self
-            .settings
-            .recent_repositories
-            .iter()
-            .filter(|path| !self.is_current_repository(path))
-            .cloned()
-            .collect();
+        // Every listed repository, the open one too: its row still draws its branch and count from
+        // what is loaded (`sidebar::folder_facts`), and only its top-level names come from the read.
+        let targets: Vec<String> = self.settings.recent_repositories.clone();
         if targets.is_empty() {
             return Task::none();
         }
@@ -18024,7 +18020,11 @@ mod glance_tests {
         fn glance(&self, repository: &str) -> Option<RepositoryGlance> {
             std::thread::sleep(self.delay);
             self.asked.lock().expect("unpoisoned").push(repository.to_string());
-            Some(RepositoryGlance { head: GlanceHead::Branch(format!("on-{repository}")), linked: Vec::new() })
+            Some(RepositoryGlance {
+                head: GlanceHead::Branch(format!("on-{repository}")),
+                linked: Vec::new(),
+                top_names: Vec::new(),
+            })
         }
     }
 
@@ -18047,18 +18047,25 @@ mod glance_tests {
     fn the_sidebar_read_runs_at_start_and_after_the_worktrees_load() {
         let glancer = FakeGlancer::new(0);
         let mut app = listing(&glancer);
-        let wanted = vec![CLOSED_ONE.to_string(), CLOSED_TWO.to_string()];
+        let wanted = vec![CLOSED_ONE.to_string(), CLOSED_TWO.to_string(), OPEN.to_string()];
 
         // At the start: the first task of both run functions sends this message.
         let _ = app.update(Message::GlanceSidebar);
-        assert_eq!(sorted(glancer.asked_after(2)), wanted, "every listed repository but the open one");
+        assert_eq!(sorted(glancer.asked_after(3)), wanted, "every listed repository, the open one too");
 
         // After the worktrees load (once the first read has answered).
         let _ = app.update(Message::SidebarGlanced(Vec::new()));
         let key = app.active_key();
         let _ = app.update(Message::WorktreesLoaded(key, Ok(Vec::new())));
-        assert_eq!(sorted(glancer.asked_after(4)).len(), 4);
-        assert!(!glancer.asked().iter().any(|asked| asked == OPEN));
+        assert_eq!(sorted(glancer.asked_after(6)).len(), 6);
+    }
+
+    #[test]
+    fn the_open_repository_is_read_for_its_names() {
+        let glancer = FakeGlancer::new(0);
+        let mut app = listing(&glancer);
+        let _ = app.update(Message::GlanceSidebar);
+        assert!(glancer.asked_after(3).iter().any(|asked| asked == OPEN), "{:?}", glancer.asked());
     }
 
     #[test]
@@ -18076,7 +18083,7 @@ mod glance_tests {
         let glancer = FakeGlancer::new(0);
         let mut app = listing(&glancer);
         let key = core_domain::repository_key(CLOSED_ONE);
-        let first = RepositoryGlance { head: GlanceHead::Detached, linked: Vec::new() };
+        let first = RepositoryGlance { head: GlanceHead::Detached, ..RepositoryGlance::default() };
         let _ = app.update(Message::SidebarGlanced(vec![(key.clone(), Some(first.clone()))]));
         assert_eq!(crate::sidebar::glance_in(&app.glances, CLOSED_ONE), Some(&first));
 
@@ -18092,19 +18099,19 @@ mod glance_tests {
         for _ in 0..3 {
             let _ = app.update(Message::GlanceSidebar);
         }
-        assert_eq!(sorted(glancer.asked_after(2)).len(), 2, "one batch: the two closed repositories");
+        assert_eq!(sorted(glancer.asked_after(3)).len(), 3, "one batch: the three listed repositories");
         std::thread::sleep(std::time::Duration::from_millis(100));
-        assert_eq!(glancer.asked().len(), 2, "no second batch while one is in flight");
+        assert_eq!(glancer.asked().len(), 3, "no second batch while one is in flight");
 
         // The answer lands: exactly one more read starts, for what was asked meanwhile.
         let _ = app.update(Message::SidebarGlanced(Vec::new()));
-        assert_eq!(glancer.asked_after(4).len(), 4);
+        assert_eq!(glancer.asked_after(6).len(), 6);
         std::thread::sleep(std::time::Duration::from_millis(100));
 
         // And its answer starts none.
         let _ = app.update(Message::SidebarGlanced(Vec::new()));
         std::thread::sleep(std::time::Duration::from_millis(100));
-        assert_eq!(glancer.asked().len(), 4);
+        assert_eq!(glancer.asked().len(), 6);
         assert!(!app.glance_in_flight && !app.glance_again);
     }
 
@@ -18113,7 +18120,7 @@ mod glance_tests {
         let glancer = FakeGlancer::new(0);
         let mut app = listing(&glancer);
         let key = core_domain::repository_key(CLOSED_ONE);
-        let answer = RepositoryGlance { head: GlanceHead::Branch("main".into()), linked: Vec::new() };
+        let answer = RepositoryGlance { head: GlanceHead::Branch("main".into()), ..RepositoryGlance::default() };
         let _ = app.update(Message::SidebarGlanced(vec![(key, Some(answer.clone()))]));
 
         let repo: crate::jobs::SharedRepository = Arc::new(FakeGitRepository::ok());
@@ -18126,8 +18133,8 @@ mod glance_tests {
         assert_eq!(app.repository_root().as_deref(), Some(CLOSED_TWO));
         assert_eq!(crate::sidebar::glance_in(&app.glances, CLOSED_ONE), Some(&answer));
         assert!(Arc::ptr_eq(&(Arc::clone(&glancer) as crate::GlanceKeeper), &app.glancer));
-        // And the switch asked again, for every repository but the one now open.
+        // And the switch asked again, for every listed repository.
         let asked = glancer.asked_after(1);
-        assert!(!asked.is_empty() && !asked.iter().any(|path| path == CLOSED_TWO), "{asked:?}");
+        assert!(!asked.is_empty(), "{asked:?}");
     }
 }

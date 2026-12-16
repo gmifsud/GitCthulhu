@@ -204,10 +204,16 @@ mod tests {
             .expect("name");
         assert!(incoming.sidebar.add_to_set(set, core_domain::WorkingSetItem::new(r"D:\last", r"D:\wt\x")));
         assert!(incoming.sidebar.pick_set(Some(set)));
+        incoming.sidebar.group_by_kind_off = true;
+        incoming.sidebar.choose_kind(r"D:\last", Some(core_domain::RepoKind::Tools));
+        incoming.sidebar.toggle_kind_fold(core_domain::RepoKind::Vaults);
 
         merge_window_settings(&mut stored, incoming.clone());
 
         assert_eq!(stored.sidebar, incoming.sidebar);
+        assert!(stored.sidebar.group_by_kind_off, "the grouping switch is kept");
+        assert_eq!(stored.sidebar.chosen_kind(r"D:\last"), Some(core_domain::RepoKind::Tools), "a chosen kind is kept");
+        assert_eq!(stored.sidebar.folded_kinds, vec![core_domain::RepoKind::Vaults], "a folded kind is kept");
     }
 
     #[test]
