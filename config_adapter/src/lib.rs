@@ -459,11 +459,13 @@ mod tests {
             assert_eq!(settings.ui_size, 7, "the rest of the file is kept");
             assert_eq!(settings.sidebar.kinds.len(), 2, "the unknown kind loads: {:?}", settings.sidebar.kinds);
             assert_eq!(settings.sidebar.chosen_kind(r"D:\Repos\a"), Some(RepoKind::Tools));
+            assert_eq!(settings.sidebar.folded_kinds, vec![RepoKind::Vaults], "an unknown folded kind folds nothing");
 
             // Saved again, what this version does not know is left out, and the rest stays.
             store.save_settings(&settings).expect("save");
             let again = store.load_settings().expect("reload");
             assert_eq!(again.sidebar.kinds, vec![KindChoice::new(r"D:\Repos\a", RepoKind::Tools)]);
+            assert_eq!(again.sidebar.folded_kinds, vec![RepoKind::Vaults], "never written back as other");
             assert_eq!(again.ui_size, 7);
         });
     }

@@ -7,12 +7,17 @@ mod editor;
 mod kilo;
 mod startup;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use config_adapter::{ConfyConfigStore, JsonlActivityStore};
 use core_domain::ConfigStore;
 use git_adapter::GitoxideAdapter;
-use startup::{launch_path, remember};
+use startup::{launch_path, remember, remember_locked, save_window_settings};
+
+/// Held around every load-modify-save of the settings file once the window runs: the opener, the
+/// rememberer and the window's own save each load the file, change it and save it, and two of them
+/// can run at once (a workspace pick that lands on a warm repository).
+type SettingsLock = Arc<Mutex<()>>;
 
 const APP_NAME: &str = "git_cthulhu";
 
@@ -34,42 +39,37 @@ fn worktree_opener() -> gui_app::WorktreeOpener {
     Arc::new(|path| Ok(Arc::new(GitoxideAdapter::discover(path)?)))
 }
 
-fn opener(store: Arc<ConfyConfigStore>) -> gui_app::RepositoryOpener {
+fn opener(store: Arc<ConfyConfigStore>, lock: SettingsLock) -> gui_app::RepositoryOpener {
     Arc::new(move |path| {
         // Validate first: a folder that is not a repository must not become the one
         // reopened at launch, nor join the recent list.
         let adapter = GitoxideAdapter::discover(path)?;
-        remember(store.as_ref(), path);
+        remember_locked(store.as_ref(), &lock, path);
         Ok(Arc::new(adapter))
     })
 }
 
 /// Stores a repository the window came back to without opening it again, as the opener
 /// does on every full open: it is the one reopened at launch.
-fn rememberer(store: Arc<ConfyConfigStore>) -> gui_app::RepositoryRememberer {
-    Arc::new(move |path| remember(store.as_ref(), path))
+fn rememberer(store: Arc<ConfyConfigStore>, lock: SettingsLock) -> gui_app::RepositoryRememberer {
+    Arc::new(move |path| remember_locked(store.as_ref(), &lock, path))
 }
 
 /// Write only what the window may change, so a remembered path saved by [`remember`] stays put.
-fn save_appearance(store: Arc<ConfyConfigStore>) -> gui_app::SettingsSaver {
-    Arc::new(move |incoming| {
-        let Ok(mut stored) = store.load_settings() else {
-            return;
-        };
-        startup::merge_window_settings(&mut stored, incoming);
-        let _ = store.save_settings(&stored);
-    })
+fn save_appearance(store: Arc<ConfyConfigStore>, lock: SettingsLock) -> gui_app::SettingsSaver {
+    Arc::new(move |incoming| save_window_settings(store.as_ref(), &lock, incoming))
 }
 
 fn main() -> iced::Result {
     crash_report::install(APP_NAME);
     let store = Arc::new(ConfyConfigStore::new(APP_NAME));
-    let open = opener(Arc::clone(&store));
+    let settings_lock: SettingsLock = Arc::new(Mutex::new(()));
+    let open = opener(Arc::clone(&store), Arc::clone(&settings_lock));
     let open_worktree = worktree_opener();
     let initialise = initialiser();
     let clone_repository = cloner();
-    let save_settings = save_appearance(Arc::clone(&store));
-    let remember_repository = rememberer(Arc::clone(&store));
+    let save_settings = save_appearance(Arc::clone(&store), Arc::clone(&settings_lock));
+    let remember_repository = rememberer(Arc::clone(&store), Arc::clone(&settings_lock));
     let list_models = kilo::lister();
     let suggest_commit = kilo::suggester();
     let activity = activity_keeper();

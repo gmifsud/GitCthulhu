@@ -217,6 +217,13 @@ pub(crate) fn save_known_choices<S: serde::Serializer>(kinds: &[KindChoice], out
     out.collect_seq(kinds.iter().filter(|choice| !choice.unknown))
 }
 
+/// Reads a list of kinds, leaving out every name this version does not know, so an unknown one
+/// never stands for `Other` and is never written back as `other`.
+pub(crate) fn load_known_kinds<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<RepoKind>, D::Error> {
+    let names = Vec::<String>::deserialize(input)?;
+    Ok(names.iter().filter_map(|name| RepoKind::parse(name)).collect())
+}
+
 impl SidebarSettings {
     /// The kind the user chose for `repository`; `None` is Automatic.
     pub fn chosen_kind(&self, repository: &str) -> Option<RepoKind> {
@@ -419,13 +426,15 @@ mod tests {
 
     #[test]
     fn tidy_keeps_one_choice_for_each_listed_repository() {
-        let mut settings = SidebarSettings::default();
-        settings.kinds = vec![
-            KindChoice::new("/r/a", RepoKind::Tools),
-            KindChoice::new("/r/a/", RepoKind::Vaults),
-            KindChoice::new("/r/gone", RepoKind::Mobile),
-        ];
-        settings.folded_kinds = vec![RepoKind::Tools, RepoKind::Tools, RepoKind::Vaults];
+        let mut settings = SidebarSettings {
+            kinds: vec![
+                KindChoice::new("/r/a", RepoKind::Tools),
+                KindChoice::new("/r/a/", RepoKind::Vaults),
+                KindChoice::new("/r/gone", RepoKind::Mobile),
+            ],
+            folded_kinds: vec![RepoKind::Tools, RepoKind::Tools, RepoKind::Vaults],
+            ..SidebarSettings::default()
+        };
         assert!(settings.tidy(&names(&["/r/a"])));
         assert_eq!(settings.kinds, vec![KindChoice::new("/r/a", RepoKind::Tools)], "the first stays");
         assert_eq!(settings.folded_kinds, vec![RepoKind::Tools, RepoKind::Vaults]);

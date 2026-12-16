@@ -65,6 +65,8 @@ pub struct SidebarSettings {
     /// The Repositories list is grouped by kind unless this is set; `false` is the starting state.
     pub group_by_kind_off: bool,
     /// The kinds whose group is folded, each once. A list of plain values, so before the tables.
+    /// A name this version does not know is dropped as it loads: it folds nothing.
+    #[serde(deserialize_with = "crate::kind::load_known_kinds")]
     pub folded_kinds: Vec<RepoKind>,
     pub pinned: Vec<PinnedWorktree>,
     pub arrangements: Vec<WorktreeArrangement>,

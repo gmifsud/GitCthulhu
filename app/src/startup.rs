@@ -1,6 +1,8 @@
 //! Choose which repository the process opens, and remember that choice.
 //! The window never sees the config store.
 
+use std::sync::{Mutex, PoisonError};
+
 use core_domain::{AppSettings, ConfigStore};
 
 /// Argument wins. Otherwise the remembered path, when `is_repository` accepts it.
@@ -34,6 +36,26 @@ pub fn remember(store: &impl ConfigStore, path: &str) {
     }
     settings.last_repo_path = Some(path.to_string());
     let _ = store.save_settings(&settings);
+}
+
+/// [`remember`], holding `lock` from the load to the save: the settings file has more than one
+/// writer, and each loads it, changes it and saves it. Without the one lock a workspace pick that
+/// lands on a warm repository saves the window's settings and the remembered path at once, and
+/// either change can be lost on disk.
+pub fn remember_locked(store: &impl ConfigStore, lock: &Mutex<()>, path: &str) {
+    let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    remember(store, path);
+}
+
+/// The window's save: what it may change, folded into the settings on disk, holding `lock` from
+/// the load to the save (see [`remember_locked`]).
+pub fn save_window_settings(store: &impl ConfigStore, lock: &Mutex<()>, incoming: AppSettings) {
+    let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let Ok(mut stored) = store.load_settings() else {
+        return;
+    };
+    merge_window_settings(&mut stored, incoming);
+    let _ = store.save_settings(&stored);
 }
 
 /// Fold what the window may change into the settings on disk. Everything else on disk stays,
@@ -75,6 +97,8 @@ mod tests {
         loaded: Mutex<Result<AppSettings, DomainError>>,
         saved: Mutex<Option<AppSettings>>,
         saves: Mutex<u32>,
+        /// How long a load takes after it has read: a slow disk, so two writers overlap.
+        slow: std::time::Duration,
     }
 
     impl MemoryStore {
@@ -83,26 +107,40 @@ mod tests {
                 loaded: Mutex::new(Ok(settings)),
                 saved: Mutex::new(None),
                 saves: Mutex::new(0),
+                slow: std::time::Duration::ZERO,
             }
         }
 
         fn broken() -> Self {
             Self {
                 loaded: Mutex::new(Err(DomainError::Unknown("unreadable".into()))),
-                saved: Mutex::new(None),
-                saves: Mutex::new(0),
+                ..Self::holding(AppSettings::default())
             }
+        }
+
+        /// A store whose every load takes `slow` once it has read the file.
+        fn slow(settings: AppSettings, slow: std::time::Duration) -> Self {
+            Self { slow, ..Self::holding(settings) }
+        }
+
+        /// What a load would read now.
+        fn on_disk(&self) -> AppSettings {
+            self.loaded.lock().expect("settings lock").clone().expect("readable")
         }
     }
 
     impl ConfigStore for MemoryStore {
         fn load_settings(&self) -> Result<AppSettings, DomainError> {
-            self.loaded.lock().expect("settings lock").clone()
+            let read = self.loaded.lock().expect("settings lock").clone();
+            std::thread::sleep(self.slow);
+            read
         }
 
+        /// The next load reads what was saved, as from a file.
         fn save_settings(&self, settings: &AppSettings) -> Result<(), DomainError> {
             *self.saves.lock().expect("save count") += 1;
             *self.saved.lock().expect("saved settings") = Some(settings.clone());
+            *self.loaded.lock().expect("settings lock") = Ok(settings.clone());
             Ok(())
         }
 
@@ -214,6 +252,42 @@ mod tests {
         assert!(stored.sidebar.group_by_kind_off, "the grouping switch is kept");
         assert_eq!(stored.sidebar.chosen_kind(r"D:\last"), Some(core_domain::RepoKind::Tools), "a chosen kind is kept");
         assert_eq!(stored.sidebar.folded_kinds, vec![core_domain::RepoKind::Vaults], "a folded kind is kept");
+    }
+
+    /// A workspace pick that lands on a warm repository saves the window's settings and remembers
+    /// the repository at the same moment, on two threads. Each loads, changes and saves the file:
+    /// with the one lock neither change is lost.
+    #[test]
+    fn a_window_save_and_a_remembered_path_at_once_both_reach_the_disk() {
+        use std::sync::{Arc, Barrier};
+        let store = Arc::new(MemoryStore::slow(settings_with(Some(r"D:\old")), std::time::Duration::from_millis(60)));
+        let lock = Arc::new(Mutex::new(()));
+        let start = Arc::new(Barrier::new(2));
+        let mut incoming = settings_with(Some(r"D:\old"));
+        incoming.ui_size = AppSettings::MAX_UI_SIZE;
+        incoming.sidebar.toggle_kind_fold(core_domain::RepoKind::Vaults);
+
+        let remembering = {
+            let (store, lock, start) = (Arc::clone(&store), Arc::clone(&lock), Arc::clone(&start));
+            std::thread::spawn(move || {
+                start.wait();
+                remember_locked(store.as_ref(), &lock, r"D:\new");
+            })
+        };
+        let saving = {
+            let (store, lock, start) = (Arc::clone(&store), Arc::clone(&lock), Arc::clone(&start));
+            std::thread::spawn(move || {
+                start.wait();
+                save_window_settings(store.as_ref(), &lock, incoming);
+            })
+        };
+        remembering.join().expect("remembered");
+        saving.join().expect("saved");
+
+        let disk = store.on_disk();
+        assert_eq!(disk.last_repo_path.as_deref(), Some(r"D:\new"), "the remembered repository is kept");
+        assert_eq!(disk.ui_size, AppSettings::MAX_UI_SIZE, "the window's settings are kept");
+        assert_eq!(disk.sidebar.folded_kinds, vec![core_domain::RepoKind::Vaults], "and its sidebar");
     }
 
     #[test]

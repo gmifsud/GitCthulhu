@@ -211,12 +211,6 @@ impl WorkingSet {
             .and_then(|folder| self.item(folder))
             .or_else(|| self.items.first())
     }
-
-    /// Whether the row is its own folder's tab: true for every whole-repository row (the folder of
-    /// a worktree's row is the worktree, which is its own folder by itself).
-    pub fn means_own_folder(&self, item: &WorkingSetItem) -> bool {
-        item.worktree.is_none()
-    }
 }
 
 fn cut(name: &str) -> String {
@@ -532,19 +526,6 @@ mod tests {
 
         let (empty, empty_id) = with_set(Vec::new());
         assert!(empty.set(empty_id).expect("set").to_open(None).is_none());
-    }
-
-    #[test]
-    fn a_whole_row_always_means_its_own_folder() {
-        let (settings, id) = with_set(vec![whole(REPO), WorkingSetItem::new(REPO, WT)]);
-        let set = settings.set(id).expect("set");
-        assert!(set.means_own_folder(&set.items[0]), "beside one of its worktrees");
-        assert!(!set.means_own_folder(&set.items[1]), "a worktree's row is its worktree");
-
-        let (settings, id) = with_set(vec![whole(REPO), whole(OTHER)]);
-        let set = settings.set(id).expect("set");
-        assert!(set.means_own_folder(&set.items[0]), "alone in the set too");
-        assert!(set.means_own_folder(&set.items[1]));
     }
 
     #[test]
