@@ -175,7 +175,7 @@ impl PalettePurpose {
             Self::AddToSet(_) => "Add a repository or a worktree",
             Self::FileInSet => "Add to which workspace?",
             Self::Kind => "Which kind is it?",
-            Self::Organisation => "Which organisation is it?",
+            Self::Organisation => "Which organisation is it? Type a new name to add it",
         }
     }
 
@@ -189,13 +189,25 @@ impl PalettePurpose {
             Self::Font(FontRole::Ui) => "",
             Self::Font(_) => "mono: columns line up",
             Self::AddToSet(_) => "r: repositories \u{b7} w: worktrees",
-            Self::FileInSet | Self::Kind | Self::Organisation => "",
+            Self::Organisation => "type a new name to add it",
+            Self::FileInSet | Self::Kind => "",
         }
     }
 
     /// Whether this palette picks for the Compare window, and so closes with it.
     pub(crate) fn for_compare(self) -> bool {
         matches!(self, Self::CompareSide { .. } | Self::CompareFile)
+    }
+}
+
+/// What the kind and organisation lists ask, naming the repository `name` they ask about; `None`
+/// for the other lists. The organisation list shows only names already in use, so it says a new
+/// one can be typed; the kinds are a fixed list.
+pub(crate) fn asking_for(purpose: PalettePurpose, name: &str) -> Option<String> {
+    match purpose {
+        PalettePurpose::Kind => Some(format!("Which kind is {name}?")),
+        PalettePurpose::Organisation => Some(format!("Which organisation is {name}? Type a new name to add it")),
+        _ => None,
     }
 }
 
@@ -1130,5 +1142,20 @@ mod tests {
         let ranked = rank_organisations(&items, "q");
         assert_eq!(items[*ranked.first().expect("a row")].label, "QWK");
         assert_eq!(items[*ranked.last().expect("a row")].label, "New: q");
+    }
+
+    #[test]
+    fn the_organisation_list_says_a_new_name_can_be_typed() {
+        // The list shows only the names already in use, so it says how to add one.
+        assert_eq!(
+            asking_for(PalettePurpose::Organisation, "Frontend").as_deref(),
+            Some("Which organisation is Frontend? Type a new name to add it")
+        );
+        assert_eq!(PalettePurpose::Organisation.placeholder(), "Which organisation is it? Type a new name to add it");
+        assert_eq!(PalettePurpose::Organisation.hint(), "type a new name to add it");
+        // The kind list is fixed, so it asks plainly.
+        assert_eq!(asking_for(PalettePurpose::Kind, "Frontend").as_deref(), Some("Which kind is Frontend?"));
+        assert_eq!(PalettePurpose::Kind.hint(), "");
+        assert_eq!(asking_for(PalettePurpose::Go, "Frontend"), None);
     }
 }
