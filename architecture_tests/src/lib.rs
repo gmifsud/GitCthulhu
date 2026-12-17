@@ -6,7 +6,7 @@
 //!
 //! | Rule | Says | From |
 //! |---|---|---|
-//! | D1 | the window names no adapter and no library an adapter wraps | ADR 0001 |
+//! | D1 | the window reaches no adapter and no library an adapter wraps, itself or through another of our crates | ADR 0001 |
 //! | D2 | the domain depends on serde and nothing else | ADR 0002 |
 //! | D3 | an adapter knows the domain and no other crate of ours | ADR 0001 |
 //! | D4 | the test fakes are a dev-dependency only | ADR 0001 |
@@ -103,16 +103,28 @@ pub fn check(workspace: &Workspace) -> Vec<Violation> {
     let is_adapter = |name: &str| name.ends_with(ADAPTER_SUFFIX);
     let mut broken = vec![];
 
-    for package in workspace.packages.iter().filter(|package| package.name == WINDOW) {
+    // D1 follows the window's dependencies through our own crates, so a wrapped library cannot
+    // arrive by way of a crate that is not called an adapter. It stops at an adapter: naming
+    // one is the fault, and what the adapter wraps is its own business.
+    let mut seen = vec![WINDOW];
+    let mut next = 0;
+    while let Some(&via) = seen.get(next) {
+        next += 1;
+        let Some(package) = workspace.packages.iter().find(|package| package.name == via) else { continue };
         for dependency in &package.normal {
             if is_adapter(dependency) || WRAPPED_BY_ADAPTERS.contains(&dependency.as_str()) {
+                let how = if via == WINDOW {
+                    format!("{WINDOW} depends on {dependency}")
+                } else {
+                    format!("{WINDOW} reaches {dependency} through {via}")
+                };
                 broken.push(Violation {
                     rule: "D1",
                     adr: ADR_WINDOW,
-                    message: format!(
-                        "{WINDOW} depends on {dependency}. The window speaks to a port in {DOMAIN}; the {COMPOSITION_ROOT} crate wires the adapter."
-                    ),
+                    message: format!("{how}. The window speaks to a port in {DOMAIN}; the {COMPOSITION_ROOT} crate wires the adapter."),
                 });
+            } else if is_member(dependency) && !seen.contains(&dependency.as_str()) {
+                seen.push(dependency);
             }
         }
     }
@@ -235,9 +247,39 @@ mod tests {
     }
 
     #[test]
+    fn a_crate_the_window_uses_naming_gix_fails_d1() {
+        let broken = with("terminal_widget", |widget| widget.normal.push("gix".into()));
+        assert_eq!(rules(&broken), ["D1"]);
+        let violation = check(&broken).remove(0).to_string();
+        assert!(violation.contains("gui_app reaches gix through terminal_widget"), "{violation}");
+    }
+
+    #[test]
+    fn a_crate_the_window_uses_naming_an_adapter_fails_d1() {
+        let broken = with("terminal_widget", |widget| widget.normal.push("keyring_adapter".into()));
+        assert_eq!(rules(&broken), ["D1"]);
+    }
+
+    #[test]
+    fn a_wrapper_under_another_name_fails_d1() {
+        let mut broken = with("gui_app", |window| window.normal.push("git_backend".into()));
+        broken.packages.push(package("git_backend", &["core_domain", "gix"]));
+        assert_eq!(rules(&broken), ["D1"]);
+    }
+
+    #[test]
+    fn an_adapter_is_reported_once_not_for_what_it_wraps() {
+        let broken = with("gui_app", |window| window.normal.push("cache_adapter".into()));
+        assert_eq!(rules(&broken), ["D1"]);
+    }
+
+    #[test]
     fn the_domain_gaining_a_dependency_fails_d2() {
         let broken = with("core_domain", |domain| domain.normal.push("gix".into()));
-        assert_eq!(rules(&broken), ["D2"]);
+        // The window uses the domain, so it now reaches gix as well.
+        assert_eq!(rules(&broken), ["D1", "D2"]);
+        let harmless = with("core_domain", |domain| domain.normal.push("regex".into()));
+        assert_eq!(rules(&harmless), ["D2"]);
     }
 
     #[test]

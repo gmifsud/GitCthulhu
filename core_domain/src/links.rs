@@ -34,6 +34,7 @@ pub enum Way {
 /// Where `relative` (plain names) leads below `root`, by every link on the way to it and in the
 /// links those lead to. `real_root` is `root`'s canonical path: a link with a full target may
 /// name either.
+#[expect(clippy::disallowed_methods, reason = "C2: predates the rule. Reads each link's own text and follows none, for the window and the Git adapter alike; see the module comment.")]
 pub fn way(root: &Path, real_root: &Path, relative: &Path) -> Way {
     let Some((0, names)) = names_of(relative) else {
         return Way::Outside;

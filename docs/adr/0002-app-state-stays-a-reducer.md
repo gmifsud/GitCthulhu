@@ -31,4 +31,4 @@ A new user action is a `Message` and a task in `gui_app`, not a new variant the 
 Since 2026-12-17 (`docs/superpowers/specs/2026-12-17-fitness-tests-and-ci-design.md`):
 
 - `architecture_tests`, rule D2: `core_domain` depends on `serde` and nothing else.
-- `core_domain/clippy.toml`, rule C2: the domain reads no file, starts no process or thread and opens no connection.
+- `core_domain/clippy.toml`, rule C2: the domain reads no file, starts no process or thread and opens no connection. One function predates it and says so: `links::way` reads the text of links.

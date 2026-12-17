@@ -89,7 +89,7 @@ Dependency rules, checked against normal (non-dev, non-build) dependencies:
 
 | Id | Rule | Source |
 |---|---|---|
-| D1 | `gui_app` depends on no `*_adapter` crate, nor on `gix`, `confy`, `redb`, `keyring` or `ureq`. | ADR 0001 §2 |
+| D1 | `gui_app` depends on no `*_adapter` crate, nor on `gix`, `confy`, `redb`, `keyring` or `ureq`, itself or through another workspace crate that is not an adapter. | ADR 0001 §2 |
 | D2 | `core_domain` depends on `serde` and nothing else. | ADR 0002; crate doc "no UI framework and no Git implementation" |
 | D3 | An adapter crate depends on `core_domain` and on no other workspace crate. | Hexagon: adapters do not know each other |
 | D4 | `test_support` appears only under `[dev-dependencies]`. | ADR 0001 §5 |
@@ -99,8 +99,8 @@ Call rules:
 
 | Id | Rule | Existing exceptions to annotate |
 |---|---|---|
-| C1 | `gui_app` does not call `std::process::Command::new`. | Shell launch in `jobs.rs`; open-folder in `app.rs` (three platform arms). Reason text points at the future port. |
-| C2 | `core_domain` does not use `std::process`, `std::fs`, `std::net` or `std::thread::spawn`. | None found by search. |
+| C1 | `gui_app` does not call `std::process::Command::new`. | `shell_command` and `stop_shell` in `jobs.rs`; `open_in_file_manager` in `app.rs`; the test helper `link_folder` in `diff_window.rs` (Windows only). |
+| C2 | `core_domain` does not use `std::process`, `std::net`, threads, or the file system (`std::fs` and the `Path` methods that touch the disk). Clippy matches paths one by one, so `core_domain/clippy.toml` lists each call. | `links::way`, which reads each link's own text (`symlink_metadata`, `read_link`). The first search missed it; the widened rule found it. |
 
 D1 forbids by name instead of allowing by name, so adding an ordinary UI dependency needs no
 edit to the test.
@@ -116,7 +116,8 @@ edit to the test.
 ## Decisions
 
 1. **Fitness tests live in a new crate, `architecture_tests`.** A rule about the whole workspace
-   has no natural home inside one member. The crate has no library code and one dependency,
+   has no natural home inside one member. The rules are its library (`src/lib.rs`), tested on
+   made-up graphs; one test holds them against the real workspace. One dependency,
    `serde_json`, already in `Cargo.lock`.
 2. **Tests gate on Windows; lint gates on Linux and Windows.** The application is Windows-first
    and three tests encode that. Amended while planning: clippy checks only the code the current
@@ -127,8 +128,9 @@ edit to the test.
    breaks `git blame` and collides with every branch in flight. Revisit as its own change, with
    a `rustfmt.toml` chosen to minimise the diff and the commit listed in `.git-blame-ignore-revs`.
 4. **Clippy is gated at `-D warnings` after the 23 are fixed.** They are small (a missing
-   `Default`, a redundant closure, two never-constructed `Message` variants). Fixing them is in
-   scope; it is the only product code this work touches besides `#[expect]` attributes.
+   `Default`, a redundant closure). Four `Message` variants of the old line console are never
+   sent; they are marked `#[expect(dead_code)]`, not removed, since removing them orphans that
+   console. Fixing the warnings is in scope; it is the only product code this work touches besides `#[expect]` attributes.
 5. **The toolchain is pinned to an exact stable version** in `rust-toolchain.toml`, with
    `clippy` and `rustfmt` components. Clippy gains lints each release; an unpinned gate goes red
    without a code change. Assumed version: 1.97.0, the one measured here. Change it at sign-off

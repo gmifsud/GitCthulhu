@@ -1,11 +1,12 @@
 name: rust
 
 # The Rust workspace only. Cthulhu Resolve (.NET) is built by resolver.yml.
+# design/ is not ignored: gui_app tests read design/system/tokens.json and icons.md.
 on:
   push:
-    paths-ignore: ["resolver/**", "docs/**", "design/**", "**.md", ".github/workflows/resolver.yml"]
+    paths-ignore: ["resolver/**", "docs/**", ".github/workflows/resolver.yml"]
   pull_request:
-    paths-ignore: ["resolver/**", "docs/**", "design/**", "**.md", ".github/workflows/resolver.yml"]
+    paths-ignore: ["resolver/**", "docs/**", ".github/workflows/resolver.yml"]
 
 permissions:
   contents: read

@@ -189,13 +189,13 @@ pub(crate) struct GraphCell {
     pub leader: Option<Color>,
 }
 
+/// Everything a row's drawing depends on: the cached geometry is good while this is unchanged.
+type Drawn = (GraphRow, NodeMark, RowInks, Option<Color>);
+
 /// Tessellated geometry kept between frames, with the row it was built from.
 ///
 /// `GraphCell` is rebuilt on every `view`, so the cache lives in the widget state,
 /// which iced keeps per position in the tree. It is thrown away when the row changes.
-/// Everything a row's drawing depends on: the cached geometry is good while this is unchanged.
-type Drawn = (GraphRow, NodeMark, RowInks, Option<Color>);
-
 #[derive(Default)]
 pub(crate) struct GraphCache {
     geometry: canvas::Cache,
