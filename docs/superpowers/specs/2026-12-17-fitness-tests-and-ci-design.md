@@ -1,5 +1,5 @@
 ---
-status: pending
+status: built
 type: prd
 date: 2026-12-17
 language: en
@@ -7,7 +7,7 @@ related: [ADR 0001, ADR 0002, ADR 0007]
 ---
 # Fitness tests and Rust CI
 
-**Status:** Draft, awaiting sign-off. No code is written until it is approved.
+**Status:** Approved 2026-12-17 and built the same day. Plan: `docs/superpowers/plans/2026-12-17-fitness-tests-and-ci.md`.
 
 ## Problem
 
@@ -70,7 +70,7 @@ developed. The first CI run is what settles it.
 ```
 push / PR ──> .github/workflows/rust.yml
                 ├─ test     (windows-latest)   cargo test --workspace --locked
-                ├─ lint     (ubuntu-latest)    cargo clippy --workspace --all-targets --locked -- -D warnings
+                ├─ lint     (ubuntu + windows) cargo clippy --workspace --all-targets --locked -- -D warnings
                 └─ fitness  runs inside both, as ordinary tests and lints
 
 rust-toolchain.toml ─ one compiler and clippy for every machine
@@ -118,8 +118,10 @@ edit to the test.
 1. **Fitness tests live in a new crate, `architecture_tests`.** A rule about the whole workspace
    has no natural home inside one member. The crate has no library code and one dependency,
    `serde_json`, already in `Cargo.lock`.
-2. **Tests gate on Windows; lint gates on Linux.** The application is Windows-first and three
-   tests encode that. Clippy does not run tests, and Linux runners are faster and cheaper.
+2. **Tests gate on Windows; lint gates on Linux and Windows.** The application is Windows-first
+   and three tests encode that. Amended while planning: clippy checks only the code the current
+   platform compiles (on Linux it saw 3 of the 8 `Command::new` sites in `gui_app`), so a
+   Linux-only lint would pass a new Windows-only process spawn.
    The Linux test failures are listed above as a follow-up, not fixed here.
 3. **No format gate yet.** 3,497 hunks means one commit that rewrites most of `gui_app`, which
    breaks `git blame` and collides with every branch in flight. Revisit as its own change, with
