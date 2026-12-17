@@ -76,9 +76,13 @@ Asked only when the workspace has rows; an empty one goes at once. The Dialog: h
 
 On a workspace's chip only; All has no menu. In this order: `Edit…`, `Move left` (greyed on the first workspace), `Move right` (greyed on the last), `Delete…`. It is the same context menu every other right-click opens.
 
+## The tab strip follows the workspace
+
+Picking a workspace makes the tab strip show its rows, whichever repositories they belong to, and a press on another repository's tab switches to it (see Tab). Picking one opens the row last in front. Coming back to a repository visited earlier in the session is a warm switch: its tabs, history, selections and half-written messages are put back as they were, nothing is reopened, and the tab in front is refreshed quietly, with no cover drawn. The repositories of the picked workspace are kept warm while it is picked. Only the first visit opens a repository in full.
+
 ## The window's title
 
-`GitCthulhu | ‹workspace› | ‹place›`: the picked workspace, then the tab in front, by the user's own name for it when its folder is a row of the workspace, else by its folder's name. Under All it is `GitCthulhu | ‹folder›`; with nothing open, `GitCthulhu`. The chips take the place of the folder name and path that the title row showed, so the title and the tab say which folder is open, and the whole folder is in the tips of the sidebar row and the tab.
+`GitCthulhu | ‹workspace› | ‹repository› › ‹place›`: the picked workspace, the open repository, then the tab in front, by the user's own name for it when its folder is a row of the workspace, else by its folder's name. Under All it is `GitCthulhu | ‹repository› › ‹place›`; with nothing open, `GitCthulhu`. For the repository's own folder with no name of his the part after `›` is dropped. The chips take the place of the folder name and path that the title row showed, so the title, the tab's badge and the branch row say which repository is open, and the whole folder is in the tips of the sidebar row and the tab.
 
 ## Tokens
 

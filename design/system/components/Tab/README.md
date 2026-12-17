@@ -2,7 +2,15 @@
 
 A worktree session in the strip under the header: the folder name over its branch, with a close button and, at the end, an add button that opens the picker. Hand-written from `gui_app/src/view/tabs.rs`.
 
-**Anatomy.** A `worktree` glyph in the worktree's own colour (`worktree-0` to `worktree-9`), then two lines 1 px apart: the folder's basename in `body` and the branch in `compact` (body − 2) in that same colour. A `close` glyph at `2px 6px`, `radius-row`. The cell is `5px 8px`, `radius-tab`, `hairline` border; tabs sit `pane-gap` apart in a `bg-chrome` bar padded `6px 8px` with a hairline under it. The bar scrolls sideways when the tabs do not fit, and its 4 px scroll bar is drawn only then.
+**Anatomy.** The badge of the tab's repository (24 px, as on a sidebar row, its two letters; drawn on every tab, under All too), then two lines 1 px apart: the folder's basename in `body` and the branch in `compact` (body − 2) in that same colour. A `close` glyph at `2px 6px`, `radius-row`. The cell is `5px 8px`, `radius-tab`, `hairline` border; tabs sit `pane-gap` apart in a `bg-chrome` bar padded `6px 8px` with a hairline under it. The bar scrolls sideways when the tabs do not fit, and its 4 px scroll bar is drawn only then.
+
+**A picked workspace.** With a workspace picked (see WorkspaceChips) the strip is that workspace: one tab per row, in the workspace's order, from whichever repositories they belong to. A whole-repository row is the tab on its repository's own folder. A tab shows the user's own name for its row, else the folder's, with the badge of its repository.
+
+- **Row tabs have no `×`**: a row leaves the strip by leaving the workspace. A press on the tab of the open repository brings it to the front; a press on another repository's row switches to that repository, with that tab in front (a repository visited before comes back warm, see WorkspaceChips). Dragging a row tab reorders the workspace's rows, with the same upright landing line, and the sidebar follows; it drags only while the rows can reorder (Manual, no filter).
+- **A missing row** (its folder is gone) is drawn muted, `missing` in place of the branch; a press does nothing.
+- **Past a 1 px `border` divider**, drawn only when there are any, come the open repository's other tabs, those that are no row of the workspace (opened from the Explorer, the `+` list, a pin or Ctrl+P), drawn muted with their `×`. Another repository's other tabs are not drawn: they come back with it.
+- **Menus.** A row tab's right-click menu is the worktree menu with `Remove from ‹workspace›` last; an extra tab's has `Add to ‹workspace›` last, which makes it a row. A row tab of another repository, which is not open, has the workspace row's menu (see Sidebar).
+- **In view.** The strip scrolls the tab in front into view, with a little room beside it, whenever the tab in front changes (a press, a switch of repository, a new tab); a tab already whole in view does not move it.
 
 **Order.** Tabs follow the repository's worktree order, the one the Sidebar's Open group, the Explorer's Worktrees group and the `+` list follow, so a newly opened tab appears at its worktree's place and not at the end. The repository's own folder has no special place. A tab can be dragged to a new place in that order (Manual sort only; in A–Z the strip follows the names). The carried tab dims: its name and branch go to `text-muted`. The landing line is upright, `accent-primary`, 6 px wide with round ends, on the left edge of the tab under the pointer when the drag came from the right and on its right edge when it came from the left; tabs do not move during the drag, and nothing follows the pointer. Letting go outside the strip, or on the tab's own place, moves nothing; a press and release without leaving the tab selects it. Hovering shows no tab's tip while a drag or a menu is on.
 
@@ -10,6 +18,6 @@ A worktree session in the strip under the header: the folder name over its branc
 
 Hover on a tab shows its full path and branch in a `mono-caption` tooltip, unless a menu or a drag is on. The right-click menu is the worktree menu described in Sidebar.
 
-**What the consumer provides.** The sessions (path, branch, colour, loading), in the repository's worktree order, which is active, whether the picker is open.
+**What the consumer provides.** The sessions (path, branch, colour, loading, badge), in the repository's worktree order, which is active, whether the picker is open; with a workspace picked, its row tabs (name, badge, branch, colour, in front, missing) and the extra tabs, worked out in the model.
 
 **Don't** show a tab without its branch line, or let the strip wrap.
