@@ -63,8 +63,6 @@ pub(crate) const DIFF_SCROLL_ID: &str = "diff-scroll";
 /// Scrollable id of the history list, for putting it back where a tab left it.
 pub(crate) const HISTORY_SCROLL_ID: &str = "history-scroll";
 pub(crate) const COMPARE_DIFF_SCROLL_ID: &str = "compare-diff-scroll";
-/// Scrollable id of the tab strip, for bringing the tab in front into view.
-pub(crate) const TAB_STRIP_SCROLL_ID: &str = "tab-strip-scroll";
 /// Repositories kept parked (tabs, drafts, selections) after another one is opened.
 const MAX_PARKED_REPOSITORIES: usize = 8;
 /// Text-input id of the stash dialog's message.
@@ -159,6 +157,8 @@ pub(crate) struct GitApp {
     pub(crate) worktree_busy: bool,
     /// The path being opened into a tab; further opens are ignored until it lands.
     pub(crate) worktree_opening: Option<String>,
+    /// He asked for that tab himself: it lands marked `opened_by_hand`.
+    worktree_opening_by_hand: bool,
     /// A click on a pin of another repository, while that repository opens: (repository,
     /// worktree). Set by `SidebarWorktreeClicked`, consumed once when the repository's tabs are
     /// put back (`begin_tab_restore`) or taken back (`take_back`), cleared when the open fails.
@@ -312,14 +312,6 @@ pub(crate) struct GitApp {
     /// How far the history list is scrolled sideways. The columns are the same in every tab,
     /// so this is too.
     pub(crate) history_x: f32,
-    /// Where the tab strip is scrolled and how wide it is, as it last said: `None` until its tabs
-    /// are first wider than it (it says nothing while they fit).
-    pub(crate) tab_strip_view: Option<(f32, f32)>,
-    /// The tab in front when the strip was last looked at: the picked workspace and the folder.
-    tab_strip_front: Option<(Option<u32>, String)>,
-    /// The tab in front changed while the strip had not said how wide it is: it is brought into
-    /// view when it does.
-    tab_strip_reveal: bool,
     /// Which list the arrow keys walk. Picking a commit sets `Graph`, picking a file `Changes`.
     pub(crate) key_list: KeyList,
     /// Repositories left for another one this run, each with its tabs exactly as they were.
@@ -693,6 +685,8 @@ pub(crate) enum Message {
     RepositorySortChosen(core_domain::ListSort),
     /// Fold or unfold one kind's group of the Repositories list. Saved.
     KindFoldToggled(core_domain::RepoKind),
+    /// Fold or unfold one group of a kind split by organisation (`None`: the one with none). Saved.
+    OrgFoldToggled { kind: core_domain::RepoKind, org: Option<String> },
     /// Group the Repositories list by kind, or stop. Saved.
     GroupByKindToggled,
     /// Open the Kind list for this repository folder.
@@ -1098,9 +1092,6 @@ pub(crate) enum Message {
     /// Arrow keys: move the highlighted palette row by this many rows.
     PaletteMove(i32),
     PaletteScrolled(f32),
-    /// The tab strip was scrolled, resized or given more or fewer tabs: where it is scrolled
-    /// (`x`) and how wide it is. Sent only when one of them changes.
-    TabStripScrolled { x: f32, width: f32 },
     /// An arrow key nothing else claimed: walk the graph or the changes list.
     ListKey { key: ListKeyName, shift: bool },
     /// Enter in the palette field: activate the highlighted row.
@@ -1126,8 +1117,9 @@ pub(crate) struct SidebarEdge {
 enum TabRestore {
     /// Waiting for the worktree list: only worktrees git still knows are reopened.
     Waiting,
-    /// Opening these one at a time, in tab order; then `active` goes in front.
-    Opening { queue: Vec<String>, active: String },
+    /// Opening these one at a time, in tab order; then `active` goes in front, marked opened by
+    /// hand when `by_hand` (a pin or row he pressed for this repository).
+    Opening { queue: Vec<String>, active: String, by_hand: bool },
     Done,
 }
 
@@ -1576,6 +1568,7 @@ impl GitApp {
             worktree_prompt: None,
             worktree_busy: false,
             worktree_opening: None,
+            worktree_opening_by_hand: false,
             front_after_open: None,
             add_after_open: None,
             workspace_path,
@@ -1656,9 +1649,6 @@ impl GitApp {
             history_scroll: 0.0,
             history_viewport: 0.0,
             history_x: 0.0,
-            tab_strip_view: None,
-            tab_strip_front: None,
-            tab_strip_reveal: false,
             key_list: KeyList::Graph,
             parked: Vec::new(),
             warm_check: None,
@@ -2880,7 +2870,6 @@ impl GitApp {
         }
         self.rebuild_sidebar();
         self.note_last_in_front();
-        let revealed = self.reveal_front_tab();
         let remembered = self.remember_open_tabs();
         let previewed = self.sync_merge_preview();
         // Before the hold is judged, so a tab brought forward unloaded is covered at once.
@@ -2903,38 +2892,7 @@ impl GitApp {
         } else {
             Task::none()
         };
-        Task::batch([saved, handled, followed, closed, remembered, previewed, shown, probes, loaded, restored, revealed])
-    }
-
-    /// When the tab in front is another one than last time (a press, a warm switch, a new tab from
-    /// the Explorer, `+` or Ctrl+P, a workspace pick), scroll the strip so that it shows. Where the
-    /// tab sits comes from the sizes the strip is drawn with; where the strip is scrolled and how
-    /// wide it is, from the strip itself, which says so only once its tabs are wider than it: until
-    /// then every tab shows, and the scroll waits for it to speak.
-    fn reveal_front_tab(&mut self) -> Task<Message> {
-        use iced::widget::scrollable;
-        let front = self
-            .active_session()
-            .map(|session| (self.settings.sidebar.picked, session.path.clone()));
-        if front != self.tab_strip_front {
-            self.tab_strip_front = front;
-            self.tab_strip_reveal = true;
-        }
-        if !self.tab_strip_reveal {
-            return Task::none();
-        }
-        let Some((offset, width)) = self.tab_strip_view else {
-            return Task::none();
-        };
-        self.tab_strip_reveal = false;
-        let Some(span) = crate::view::front_tab_span(self) else {
-            return Task::none();
-        };
-        let Some(x) = strip_offset_to_show(offset, width, span) else {
-            return Task::none();
-        };
-        self.tab_strip_view = Some((x, width));
-        scrollable::scroll_to(scrollable::Id::new(TAB_STRIP_SCROLL_ID), scrollable::AbsoluteOffset { x, y: 0.0 })
+        Task::batch([saved, handled, followed, closed, remembered, previewed, shown, probes, loaded, restored])
     }
 
     /// Load the tabs waiting to be shown that now are: the one in front and the one inspected.
@@ -3372,10 +3330,6 @@ impl GitApp {
                 }
                 // The best match is first: it must show, wherever the list was.
                 self.show_palette_row(0, 0)
-            }
-            Message::TabStripScrolled { x, width } => {
-                self.tab_strip_view = Some((x, width));
-                Task::none()
             }
             Message::PaletteScrolled(scroll) => {
                 if let Some(palette) = &mut self.palette {
@@ -4399,6 +4353,10 @@ impl GitApp {
             }
             Message::KindFoldToggled(kind) => {
                 self.settings.sidebar.toggle_kind_fold(kind);
+                self.persist_settings(self.settings.clone())
+            }
+            Message::OrgFoldToggled { kind, org } => {
+                self.settings.sidebar.toggle_org_fold(kind, org.as_deref());
                 self.persist_settings(self.settings.clone())
             }
             Message::GroupByKindToggled => {
@@ -5544,7 +5502,7 @@ impl GitApp {
                 self.tab_picker_open = !self.tab_picker_open;
                 Task::none()
             }
-            Message::OpenWorktree(path) => self.open_worktree_tab(path),
+            Message::OpenWorktree(path) => self.open_worktree_tab(path, true),
             Message::WorktreeOpened(path, result) => self.worktree_opened(path, result),
             Message::WorktreesLoaded(path, result) => {
                 // A result for a closed tab or a replaced repository is dropped.
@@ -5943,28 +5901,39 @@ impl GitApp {
         }
     }
 
-    /// Whether `over` is a row of another kind than the Repositories row `drag` holds, while the list
-    /// is in groups. Any other list, or no groups, has no such thing.
+    /// Whether `over` is in another group than the row `drag` holds: another group of the
+    /// Repositories list while it is in groups (a kind, or one organisation of a split kind), or
+    /// another group of the strip (the pinned row is a place of its own) for a tab held there. Any
+    /// other list, or no groups, has no such thing.
     fn in_another_group(&self, drag: &crate::sidebar::ListDrag, over: &str) -> bool {
-        if drag.list != crate::sidebar::ListId::Repositories || self.sidebar.kind_groups.is_empty() {
+        use crate::sidebar::{ListClick, ListId};
+        if matches!(drag.click, ListClick::SelectTab | ListClick::OpenRowTab) {
+            let strip = &self.sidebar.strip;
+            return match (strip.place_of(&drag.item), strip.place_of(over)) {
+                (Some(held), Some(over)) => held != over,
+                _ => false,
+            };
+        }
+        if drag.list != ListId::Repositories || self.sidebar.kind_groups.is_empty() {
             return false;
         }
-        let kind_of = |path: &str| {
-            self.sidebar.repositories.iter().find(|row| core_domain::same_repository_path(&row.path, path)).map(|row| row.kind)
-        };
-        match (kind_of(&drag.item), kind_of(over)) {
+        match (self.repository_group(&drag.item), self.repository_group(over)) {
             (Some(held), Some(over)) => held != over,
             _ => false,
         }
     }
 
+    /// The group of the Repositories list the row on `path` is drawn in: the rows' range.
+    fn repository_group(&self, path: &str) -> Option<std::ops::Range<usize>> {
+        let at = self.sidebar.repositories.iter().position(|row| core_domain::same_repository_path(&row.path, path))?;
+        self.sidebar.kind_groups.iter().find(|group| group.rows.contains(&at)).map(|group| group.rows.clone())
+    }
+
     /// The row a menu's step or move to the top would put the Repositories row `item` before or after,
-    /// among the rows of its own kind. `None` when it is as far as it goes in its group.
+    /// among the rows of its own group. `None` when it is as far as it goes in its group.
     fn kind_neighbour(&self, item: &str, to: core_domain::ListMove) -> Option<String> {
-        let rows = &self.sidebar.repositories;
-        let at = rows.iter().position(|row| core_domain::same_repository_path(&row.path, item))?;
-        let kind = rows[at].kind;
-        let mut mates = rows.iter().filter(|row| row.kind == kind);
+        let group = self.repository_group(item)?;
+        let mut mates = self.sidebar.repositories[group].iter();
         let place = mates.clone().position(|row| core_domain::same_repository_path(&row.path, item))?;
         let target = match to {
             core_domain::ListMove::Up => place.checked_sub(1)?,
@@ -6001,7 +5970,7 @@ impl GitApp {
                     }
                 }
                 ListClick::InspectWorktree => self.update(Message::WorktreeClicked(drag.item)),
-                ListClick::OpenSetRow => self.update(Message::SetRowClicked { folder: drag.item }),
+                ListClick::OpenSetRow | ListClick::OpenRowTab => self.update(Message::SetRowClicked { folder: drag.item }),
             };
         }
         let Some(onto) = drag.over else {
@@ -6295,14 +6264,17 @@ impl GitApp {
         })
     }
 
-    /// Focus the tab for `path`, or build an adapter for it off-thread.
-    fn open_worktree_tab(&mut self, path: String) -> Task<Message> {
+    /// Focus the tab for `path`, or build an adapter for it off-thread. `by_hand` when he asked
+    /// for it (the Explorer, `+`, Ctrl+P, a menu, a pin or a row, a new worktree): the tab is
+    /// marked so, and shows in every workspace from then on. Never when the app puts tabs back.
+    fn open_worktree_tab(&mut self, path: String, by_hand: bool) -> Task<Message> {
         self.tab_picker_open = false;
         if let Some(index) = self
             .sessions
             .iter()
             .position(|session| same_path(&session.path, &path))
         {
+            self.sessions[index].opened_by_hand |= by_hand;
             self.activate(index);
             return Task::none();
         }
@@ -6310,6 +6282,7 @@ impl GitApp {
             return Task::none();
         }
         self.worktree_opening = Some(path.clone());
+        self.worktree_opening_by_hand = by_hand;
         self.error = None;
         let open = Arc::clone(&self.open_worktree);
         Task::perform(
@@ -6668,13 +6641,14 @@ impl GitApp {
                 }
             },
         };
+        let by_hand = wanted.is_some();
         if let Some(wanted) = wanted {
             if !queue.iter().any(|path| same_path(path, &wanted)) {
                 queue.push(wanted.clone());
             }
             active = wanted;
         }
-        self.tab_restore = TabRestore::Opening { queue, active };
+        self.tab_restore = TabRestore::Opening { queue, active, by_hand };
         if let TabRestore::Opening { queue, .. } = &self.tab_restore {
             crate::perf::mark("tab-restore-start", format_args!("{} tabs", queue.len()));
         }
@@ -6698,14 +6672,15 @@ impl GitApp {
             return Task::none();
         }
         loop {
-            let TabRestore::Opening { queue, active } = &mut self.tab_restore else {
+            let TabRestore::Opening { queue, active, by_hand } = &mut self.tab_restore else {
                 return Task::none();
             };
             if queue.is_empty() {
-                let active = std::mem::take(active);
+                let (active, by_hand) = (std::mem::take(active), *by_hand);
                 self.tab_restore = TabRestore::Done;
                 crate::perf::mark("tab-restore-done", &active);
                 if let Some(index) = self.sessions.iter().position(|session| same_path(&session.path, &active)) {
+                    self.sessions[index].opened_by_hand |= by_hand;
                     self.activate(index);
                 }
                 return Task::none();
@@ -6715,7 +6690,7 @@ impl GitApp {
                 continue;
             }
             crate::perf::mark("tab-restore-open", &next);
-            return self.open_worktree_tab(next);
+            return self.open_worktree_tab(next, false);
         }
     }
 
@@ -6763,6 +6738,7 @@ impl GitApp {
             return Task::none();
         }
         self.worktree_opening = None;
+        let by_hand = std::mem::take(&mut self.worktree_opening_by_hand);
         if self.sessions.is_empty() {
             return Task::none();
         }
@@ -6773,12 +6749,14 @@ impl GitApp {
                     .iter()
                     .position(|session| same_path(&session.path, &path))
                 {
+                    self.sessions[index].opened_by_hand |= by_hand;
                     self.activate(index);
                     return Task::none();
                 }
                 // Its tab reads it from now on.
                 self.worktree_probes.retain(|probe| !same_path(&probe.path, &path));
                 let mut session = WorktreeSession::new(path, repo, self.settings.clone());
+                session.opened_by_hand = by_hand;
                 let key = session.key();
                 // A tab being put back behind the remembered front one loads when first shown;
                 // the front one loads now, behind the tab on screen, and is brought forward
@@ -7653,8 +7631,6 @@ impl GitApp {
         let window = self.window_size();
         // So may be the sidebar's edge, held while the repository opened.
         let (sidebar_px, sidebar_drag) = (self.sidebar_px, self.sidebar_drag);
-        // And the tab strip, which stays where it is scrolled until the tab in front is shown.
-        let tab_strip_view = self.tab_strip_view;
         // Settings is open beside the work: it stays, with what was typed in it.
         let settings_panel = std::mem::take(&mut self.settings_panel);
         let settings_unsaved = self.settings_unsaved;
@@ -7680,7 +7656,6 @@ impl GitApp {
         self.window_height = window.height;
         self.sidebar_px = sidebar_px;
         self.sidebar_drag = sidebar_drag;
-        self.tab_strip_view = tab_strip_view;
         self.front_after_open = front_after_open;
         self.set_prompt = set_prompt;
         self.set_prompt_fault = set_prompt_fault;
@@ -7847,7 +7822,7 @@ impl GitApp {
         self.scroll_restore = true;
         // A pin of this repository was clicked: its tab comes forward, or opens if it has none.
         if let Some(path) = self.take_front_after_open() {
-            tasks.push(self.open_worktree_tab(path));
+            tasks.push(self.open_worktree_tab(path, true));
         }
         tasks.push(self.load_catalogue());
         Task::batch(tasks)
@@ -10138,20 +10113,6 @@ fn unavailable_initialiser() -> RepositoryInitialiser {
 #[cfg(test)]
 fn unavailable_cloner() -> RepositoryCloner {
     Arc::new(|_, _, _| Err(DomainError::Unknown("no cloner".into())))
-}
-
-/// Room kept beside a tab brought into view, so its edge is not flush with the strip's.
-const STRIP_MARGIN: f32 = 8.0;
-
-/// Where to scroll a strip `width` wide, scrolled to `offset`, so the tab spanning `left..right`
-/// shows whole: `None` when it already does. A tab wider than the strip shows from its left edge.
-fn strip_offset_to_show(offset: f32, width: f32, (left, right): (f32, f32)) -> Option<f32> {
-    let start = (left - STRIP_MARGIN).max(0.0);
-    if left < offset || right - left + 2.0 * STRIP_MARGIN > width {
-        return (start != offset).then_some(start);
-    }
-    let end = right + STRIP_MARGIN;
-    (end > offset + width).then_some(end - width)
 }
 
 #[cfg(test)]
@@ -13757,95 +13718,6 @@ pub(crate) mod tests {
 
         assert!(app.warm_check.is_none(), "the check is over: the other open replaces A anyway");
         assert_eq!(app.front_after_open, wanted, "the other open still brings its own tab forward");
-    }
-
-    // ---- The tab strip keeps the tab in front in view ----
-
-    /// FIRST's tabs and eleven more, wider together than a 300 px strip.
-    fn a_long_strip() -> GitApp {
-        let mut app = catalogued_app();
-        for index in 0..11 {
-            push_session(&mut app, &format!(r"D:\wt\a-worktree-with-a-long-name-{index}"));
-        }
-        let _ = app.update(Message::RefreshSession(app.key_of(FIRST)));
-        app
-    }
-
-    /// The tab in front shows whole in the strip as it was last scrolled.
-    fn front_shows(app: &GitApp) -> bool {
-        let (left, right) = crate::view::front_tab_span(app).expect("a tab in front");
-        let (x, width) = app.tab_strip_view.expect("the strip has said how wide it is");
-        x <= left && right <= x + width
-    }
-
-    #[test]
-    fn the_strip_scrolls_to_the_tab_brought_forward() {
-        let mut app = a_long_strip();
-        let _ = app.update(Message::TabStripScrolled { x: 0.0, width: 300.0 });
-        assert!(front_shows(&app), "the first tab, unscrolled");
-
-        let last = app.sessions.len() - 1;
-        let _ = app.update(Message::SelectWorktreeTab(last));
-        assert!(app.tab_strip_view.is_some_and(|(x, _)| x > 0.0), "scrolled along");
-        assert!(front_shows(&app), "the last tab shows");
-
-        let _ = app.update(Message::SelectWorktreeTab(0));
-        assert_eq!(app.tab_strip_view, Some((0.0, 300.0)), "back to the start for the first");
-
-        // A tab already in view leaves the strip where it is.
-        let _ = app.update(Message::SelectWorktreeTab(1));
-        assert_eq!(app.tab_strip_view, Some((0.0, 300.0)));
-        // As does any other message.
-        let _ = app.update(Message::TabStripScrolled { x: 120.0, width: 300.0 });
-        let _ = app.update(Message::RefreshSession(app.key_of(FIRST)));
-        assert_eq!(app.tab_strip_view, Some((120.0, 300.0)), "his own scroll is left alone");
-    }
-
-    #[test]
-    fn a_new_tab_shows_once_the_strip_no_longer_fits() {
-        let mut app = a_long_strip();
-        // Until now every tab fitted, so the strip has said nothing. A tab opens at the end.
-        let path = r"D:\wt\opened-from-the-explorer";
-        let _ = app.update(Message::OpenWorktree(path.to_string()));
-        land(&mut app, path);
-        assert_eq!(app.sessions[app.active].path, path);
-        assert!(app.tab_strip_view.is_none());
-
-        // Its tabs now overflow: the strip says so, and the new tab is brought into view.
-        let _ = app.update(Message::TabStripScrolled { x: 0.0, width: 300.0 });
-        assert!(front_shows(&app), "the new tab at the end shows");
-
-        // Said once: his own scroll after that is his.
-        let _ = app.update(Message::TabStripScrolled { x: 10.0, width: 300.0 });
-        assert_eq!(app.tab_strip_view, Some((10.0, 300.0)));
-    }
-
-    #[test]
-    fn a_warm_switch_brings_its_tab_into_view() {
-        let mut app = a_left_for_b(unavailable_opener());
-        for index in 0..11 {
-            app.sessions.push(WorktreeSession::new(
-                format!(r"D:\Repos\B-a-worktree-with-a-long-name-{index}"),
-                Arc::new(populated_repo()),
-                AppSettings::default(),
-            ));
-        }
-        let _ = app.update(Message::SelectWorktreeTab(app.sessions.len() - 1));
-        let _ = app.update(Message::TabStripScrolled { x: 2_000.0, width: 300.0 });
-
-        let _ = app.update(Message::OpenRepository(WARM_A.to_string()));
-
-        assert!(app.is_current_repository(WARM_A));
-        assert!(front_shows(&app), "A's tab in front shows, wherever B's strip was scrolled");
-    }
-
-    #[test]
-    fn a_tab_is_brought_into_view_only_as_far_as_it_needs() {
-        assert_eq!(strip_offset_to_show(0.0, 300.0, (100.0, 200.0)), None, "already in view");
-        assert_eq!(strip_offset_to_show(0.0, 300.0, (400.0, 500.0)), Some(500.0 + STRIP_MARGIN - 300.0), "to its right edge");
-        assert_eq!(strip_offset_to_show(400.0, 300.0, (100.0, 200.0)), Some(100.0 - STRIP_MARGIN), "to its left edge");
-        assert_eq!(strip_offset_to_show(0.0, 100.0, (200.0, 400.0)), Some(200.0 - STRIP_MARGIN), "too wide: from its left");
-        assert_eq!(strip_offset_to_show(400.0, 300.0, (4.0, 100.0)), Some(0.0), "never before the start");
     }
 
     #[test]

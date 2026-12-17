@@ -443,16 +443,22 @@ fn repositories_section<'a>(app: &'a GitApp, share: Share, tokens: DesignTokens,
     };
     let groups = visible_groups(&app.sidebar.repositories, &app.sidebar.kind_groups, &app.repository_filter);
     if in_set.is_none() && !app.sidebar.kind_groups.is_empty() {
-        // In groups: each kind's header, and its rows unless it is folded. A group with nothing
+        // In groups: each group's header, and its rows unless it is folded. A group with nothing
         // left after the filter is not drawn; while the filter has text every group is drawn open.
+        // A kind split by organisation folds each of its groups on its own.
         for (group, rows) in groups {
             let folded = drawn_folded(group, &app.repository_filter);
+            let toggle = if group.split {
+                Message::OrgFoldToggled { kind: group.kind, org: group.org.clone() }
+            } else {
+                Message::KindFoldToggled(group.kind)
+            };
             list = list.push(
                 container(fold_toggle_with(
-                    group.kind.label().to_uppercase(),
+                    group.label.clone(),
                     rows.len().to_string(),
                     folded,
-                    Message::KindFoldToggled(group.kind),
+                    toggle,
                     app.shown_sidebar_width(),
                     tokens,
                     reading,
@@ -896,10 +902,18 @@ mod tests {
         for (row, kind) in listed.iter_mut().zip([RepoKind::Backend, RepoKind::Backend, RepoKind::Frontend, RepoKind::Other]) {
             row.kind = kind;
         }
+        let group = |kind: RepoKind, rows: std::ops::Range<usize>, folded: bool| KindGroup {
+            kind,
+            org: None,
+            split: false,
+            label: kind.label().to_uppercase(),
+            rows,
+            folded,
+        };
         let groups = vec![
-            KindGroup { kind: RepoKind::Backend, rows: 0..2, folded: false },
-            KindGroup { kind: RepoKind::Frontend, rows: 2..3, folded: true },
-            KindGroup { kind: RepoKind::Other, rows: 3..4, folded: false },
+            group(RepoKind::Backend, 0..2, false),
+            group(RepoKind::Frontend, 2..3, true),
+            group(RepoKind::Other, 3..4, false),
         ];
         let seen = |filter: &str| -> Vec<(RepoKind, usize)> {
             visible_groups(&listed, &groups, filter).iter().map(|(group, rows)| (group.kind, rows.len())).collect()
@@ -919,6 +933,8 @@ mod tests {
         let mut app = crate::app::tests::catalogued_app();
         app.settings.recent_repositories =
             [r"D:\Repos\Backend", r"D:\Repos\ISL\ISL-Backend", r"D:\Repos\Frontend"].map(str::to_string).to_vec();
+        // No organisation for ISL-Backend either: one Backend group, not split.
+        app.settings.sidebar.choose_org(r"D:\Repos\ISL\ISL-Backend", Some(None));
         let _ = app.update(Message::KindFoldToggled(RepoKind::Backend));
         let _ = app.update(Message::RepositoryFilterChanged("back".to_string()));
 

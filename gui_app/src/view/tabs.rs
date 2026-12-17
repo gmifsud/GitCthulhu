@@ -1,35 +1,33 @@
-//! The tab strip. Under All: one tab per open worktree session. Under a picked workspace: one tab
-//! per row of it, from whichever repositories, then past a divider the open repository's sessions
-//! that are no row. Every tab starts with its repository's badge.
+//! The tab strip: the pinned row (one tab per pinned worktree, any repository), then the other tabs
+//! in groups, each group on a line of its own under its label when there is more than one. Under
+//! All the groups hold the open repository's tabs; under a picked workspace, its rows and the tabs
+//! he opened himself (`sidebar::Strip`). Every tab is its repository's badge and its branch.
 //!
 //! `×` closes the session only; the worktree on disk is never touched from here. A row has no
-//! `×`: it leaves the strip by leaving the workspace.
+//! `×`: it leaves the strip by leaving the workspace. A pinned tab's `×` closes its open tab and
+//! keeps the pin.
 //! `+` lists the catalogue entries that are not open yet and are no row.
 
 use crate::app::{GitApp, Message};
-use crate::session::{basename, same_path, shown_path, WorktreeSession};
+use crate::session::{basename, same_path, shown_path};
 use crate::icons::Icon;
 use crate::context_menu::{ContextTarget, WorktreeMarks};
-use crate::sidebar::{landing_side, Landing, ListClick, ListDrag, ListId, RowTab, Strip, TabFacts, DETACHED};
+use crate::sidebar::{landing_side, Landing, ListClick, ListDrag, ListId, StripTab, TabFacts, WorktreeRow, DETACHED};
 use crate::theme::DesignTokens;
 use iced::widget::button::Status;
 use iced::widget::text::Wrapping;
-use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::{button, column, container, mouse_area, row, scrollable, stack, text, tooltip, Space};
 use iced::{alignment, Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Theme};
 
 use super::chrome::{glyph, hairline, Reading};
 use super::hover_row::hover_row;
-use super::repositories::TILE_SIZE;
 
 const PICKER_MAX_HEIGHT: f32 = 200.0;
 /// The width of the line that shows where a dropped tab will land.
 const LANDING_WIDTH: f32 = 6.0;
-/// Room under the tabs for the sideways scroll bar (4 px) and a gap above it (2 px).
-const BAR_ROOM: f32 = 6.0;
-/// Between two tabs of the strip.
+/// Between two tabs of the strip, and between its lines.
 const TAB_SPACING: f32 = 4.0;
-/// Inside a tab's border, left and right; and between its badge, its name and its `×`.
+/// Inside a tab's border, left and right; and between its badge, its label and its `×`.
 const TAB_INSET: f32 = 8.0;
 const TAB_GAP: f32 = 6.0;
 /// Left and right of the `×` glyph inside its button.
@@ -40,57 +38,56 @@ pub(super) fn tab_strip<'a>(
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
-    let picked = app.sidebar.picked_set.as_ref().map(|(id, name)| (*id, name.as_str()));
-    // A drag counts here only while the list it began in can reorder: the worktrees' tabs, or
-    // the picked workspace's rows.
-    let drag = app.list_drag.as_ref().filter(|drag| drag.list == ListId::Worktrees && app.can_drag(ListId::Worktrees));
-    let row_drag = picked.and_then(|(id, _)| {
-        app.list_drag.as_ref().filter(|drag| drag.list == ListId::Set(id) && app.can_drag(ListId::Set(id)))
-    });
-    // The landing line needs the whole order, and is worked out only while a drag is on.
-    let order: Vec<&str> = if drag.is_some() {
-        app.worktree_catalogue.iter().map(|entry| entry.path.as_str()).collect()
-    } else {
-        Vec::new()
+    let strip = &app.sidebar.strip;
+    let workspace = app.sidebar.picked_set.as_ref().map(|(id, name)| (*id, name.as_str()));
+    // A drag counts here only while the list it began in can reorder.
+    let drag = app.list_drag.as_ref().filter(|drag| app.can_drag(drag.list));
+    // The landing line needs the whole order of the held row's list, and is worked out only while
+    // a drag is on.
+    let order: Vec<&str> = match drag.map(|drag| drag.list) {
+        Some(ListId::Worktrees) => app.worktree_catalogue.iter().map(|entry| entry.path.as_str()).collect(),
+        Some(ListId::Pinned) => app.settings.sidebar.pinned.iter().map(|pin| pin.path.as_str()).collect(),
+        Some(ListId::Set(id)) => app
+            .settings
+            .sidebar
+            .set(id)
+            .map(|set| set.items.iter().map(|item| item.folder()).collect())
+            .unwrap_or_default(),
+        _ => Vec::new(),
     };
-    let mut strip = row![].align_y(Alignment::Center).spacing(TAB_SPACING);
-    // What each tab shows besides its name is worked out once per message, in the model.
-    match (&app.sidebar.strip, picked) {
-        (Strip::Set { rows, extras }, Some(workspace)) => {
-            let row_order: Vec<&str> = if row_drag.is_some() {
-                rows.iter().map(|row| row.folder.as_str()).collect()
-            } else {
-                Vec::new()
-            };
-            for row in rows {
-                let landing = row_drag.and_then(|drag| landing_side(&row_order, drag, &row.folder));
-                strip = strip.push(row_tab(app, row, workspace, row_drag, landing, tokens, reading));
-            }
-            // Past a thin divider, the open repository's tabs that are no row of the workspace.
-            if !extras.is_empty() {
-                strip = strip.push(divider(tokens));
-            }
-            for &index in extras {
-                let (Some(session), Some(facts)) = (app.sessions.get(index), app.sidebar.tabs.get(index)) else {
-                    continue;
-                };
-                let landing = drag.and_then(|drag| landing_side(&order, drag, &session.path));
-                strip = strip.push(session_tab(app, index, session, facts, drag, landing, Some(workspace), tokens, reading));
-            }
+
+    let mut lines = column![].spacing(TAB_SPACING);
+    // What each tab shows is worked out once per message, in the model. The pinned tabs are the
+    // sidebar's pins, in the same order.
+    if !strip.pinned.is_empty() {
+        let mut line = row![].spacing(TAB_SPACING).align_y(Alignment::Center);
+        for (tab, pin) in strip.pinned.iter().zip(&app.sidebar.pinned) {
+            line = line.push(strip_tab(app, tab, pin_menu(pin), drag, &order, tokens, reading));
         }
-        _ => {
-            for (index, (session, facts)) in app.sessions.iter().zip(&app.sidebar.tabs).enumerate() {
-                let landing = drag.and_then(|drag| landing_side(&order, drag, &session.path));
-                strip = strip.push(session_tab(app, index, session, facts, drag, landing, None, tokens, reading));
-            }
-        }
+        lines = lines.push(line);
     }
-    strip = strip.push(add_button(app.tab_picker_open, tokens, reading));
+    for group in &strip.groups {
+        let mut line = row![].spacing(TAB_SPACING).align_y(Alignment::Center);
+        if strip.labels {
+            line = line.push(
+                text(group.label.clone())
+                    .font(reading.font)
+                    .size(crate::appearance::step_down(reading.size, 2.0, 10.0))
+                    .wrapping(Wrapping::None)
+                    .style(move |_| text::Style { color: Some(tokens.text_muted) }),
+            );
+        }
+        for tab in &group.tabs {
+            line = line.push(strip_tab(app, tab, tab_menu(app, tab, workspace), drag, &order, tokens, reading));
+        }
+        lines = lines.push(line);
+    }
+    let strip = row![lines, add_button(app.tab_picker_open, tokens, reading)].spacing(TAB_SPACING);
     // Leaving the strip while dragging means "not here": letting go then drops nothing.
-    let strip: Element<'a, Message> = if drag.is_some() || row_drag.is_some() {
+    let strip: Element<'a, Message> = if drag.is_some() {
         mouse_area(strip)
             .on_exit(Message::ListDragLeft)
-            .interaction(super::repositories::drag_pointer(drag.or(row_drag)))
+            .interaction(super::repositories::drag_pointer(drag))
             .into()
     } else {
         strip.into()
@@ -98,30 +95,12 @@ pub(super) fn tab_strip<'a>(
 
     // Full-width chrome bar; tabs stay content-sized chips on the left, and what the window
     // is working on is named on the right, where it never moves the tabs or the panes.
-    // More tabs than fit scroll sideways. Squeezed instead, a tab wrapped its name one letter
-    // per line, and that height took the whole window from the workspace.
-    //
-    // The bar is not given a `spacing`: iced reads that as "reserve the bar's place and draw it
-    // whether or not the content overflows" (audit W5). Without it the bar is drawn only when
-    // the tabs are wider than the strip, over the strip's own bottom padding, which is where the
-    // reserved place used to be.
-    //
-    // The strip says where it is scrolled and how wide it is whenever that changes (never per
-    // pointer move), so `update` can bring the tab in front into view: see `front_tab_span`.
-    let tabs = scrollable(container(strip).padding(Padding { bottom: BAR_ROOM, ..Padding::ZERO }))
-        .direction(Direction::Horizontal(Scrollbar::new().width(4).scroller_width(4)))
-        .id(scrollable::Id::new(crate::app::TAB_STRIP_SCROLL_ID))
-        .on_scroll(|viewport| Message::TabStripScrolled {
-            x: viewport.absolute_offset().x,
-            width: viewport.bounds().width,
-        })
-        .width(Length::Fill);
-    let mut top = row![tabs].align_y(Alignment::Center).spacing(12);
+    let mut top = row![container(strip).width(Length::Fill)].align_y(Alignment::Center).spacing(12);
     if let Some(label) = app.busy_label() {
         top = top.push(busy_chip(label, tokens, reading));
     }
     let mut bar = column![container(top)
-        .padding(Padding { top: 6.0, right: 8.0, bottom: 0.0, left: 8.0 })
+        .padding(Padding { top: 6.0, right: 8.0, bottom: 6.0, left: 8.0 })
         .width(Length::Fill)];
     if app.tab_picker_open {
         bar = bar.push(hairline(tokens));
@@ -140,33 +119,22 @@ pub(super) fn tab_strip<'a>(
         .into()
 }
 
-/// The thin rule between the workspace's rows and the tabs that are none.
-fn divider<'a>(tokens: DesignTokens) -> Element<'a, Message> {
-    container(Space::new(Length::Fixed(1.0), Length::Fixed(TILE_SIZE)))
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(tokens.border)),
-            ..container::Style::default()
-        })
-        .into()
-}
-
 /// What a tab says about itself, whatever kind of tab it is.
 struct Look<'a> {
-    /// The repository's two letters.
+    /// The repository's two letters, after its organisation in the pinned row.
     badge: &'a str,
-    name: String,
-    /// The line under the name, and its ink.
-    second: String,
-    second_ink: Color,
+    org_prefix: Option<&'a str>,
+    label: &'a str,
+    label_ink: Color,
     active: bool,
-    /// Drawn in muted ink: being carried, missing, or a tab that is no row.
+    /// Drawn in muted ink: being carried, or missing.
     faded: bool,
     close: Close,
 }
 
 /// A tab's `×`.
 enum Close {
-    /// Not drawn: a row leaves the strip by leaving the workspace.
+    /// Not drawn: a row leaves the strip by leaving the workspace; a pin with no open tab.
     None,
     /// Drawn dim: this tab cannot be closed now.
     Disabled,
@@ -185,38 +153,31 @@ struct Wiring {
     menu: ContextTarget,
     landing: Option<Landing>,
     dragging: bool,
-    /// The whole path and the branch, under the pointer.
+    /// The row's name, the folder's, the whole path and the branch, under the pointer.
     tip: String,
 }
 
-/// The tab's face: the repository's badge, the name over a second line, and its `×`.
+/// The tab's face, on one line: the repository's badge, the label, and its `×`.
 fn tab_cell<'a>(app: &GitApp, look: Look<'a>, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    let Look { badge, name, second, second_ink, active, faded, close } = look;
-    let ink = if faded && !active {
-        tokens.text_muted
-    } else if active {
-        tokens.text_primary
-    } else {
-        tokens.text_secondary
-    };
-    let label = column![
-        text(name)
+    let Look { badge, org_prefix, label, label_ink, active, faded, close } = look;
+    let mut face = row![].spacing(TAB_GAP).align_y(Alignment::Center);
+    if let Some(org) = org_prefix {
+        face = face.push(
+            text(format!("{org}\u{b7}"))
+                .font(reading.font)
+                .size(crate::appearance::step_down(reading.size, 2.0, 10.0))
+                .wrapping(Wrapping::None)
+                .style(move |_| text::Style { color: Some(tokens.text_muted) }),
+        );
+    }
+    face = face.push(super::repositories::badge(badge, active, faded && !active, tokens, reading));
+    face = face.push(
+        text(label.to_string())
             .font(reading.font)
             .size(reading.size)
             .wrapping(Wrapping::None)
-            .style(move |_| text::Style { color: Some(ink) }),
-        text(second)
-            .font(reading.font)
-            .size(crate::appearance::step_down(reading.size, 2.0, 10.0))
-            .wrapping(Wrapping::None)
-            .style(move |_| text::Style { color: Some(second_ink) }),
-    ]
-    .spacing(1);
-    let label = row![super::repositories::badge(badge, active, faded && !active, tokens, reading), label]
-        .spacing(TAB_GAP)
-        .align_y(Alignment::Center);
-
-    let mut face = row![label].spacing(TAB_GAP).align_y(Alignment::Center);
+            .style(move |_| text::Style { color: Some(label_ink) }),
+    );
     let can_close = matches!(close, Close::Press(_));
     match close {
         Close::None => {}
@@ -252,7 +213,7 @@ fn tab_cell<'a>(app: &GitApp, look: Look<'a>, tokens: DesignTokens, reading: Rea
     }
 
     // The border is drawn over the fills: the resting fill below the row, the lit one in it.
-    let body = container(face).padding([5.0, TAB_INSET]).style(move |_theme: &Theme| container::Style {
+    let body = container(face).padding([3.0, TAB_INSET]).style(move |_theme: &Theme| container::Style {
         border: Border {
             color: if active { tokens.accent_primary } else { tokens.chip_border },
             width: 1.0,
@@ -337,116 +298,117 @@ fn wired<'a>(
     .into()
 }
 
-/// One session's tab. The branch is in the worktree's colour, as in the Explorer and the history;
-/// the accent border alone says which tab is active. The whole tab, but its `×`, is the handle:
-/// press to select it, or to drag it when the worktrees can reorder. `workspace` is the picked
-/// workspace when the tab is one of the open repository's that is no row of it: drawn muted, with
-/// "Add to ‹workspace›" in its menu.
-#[allow(clippy::too_many_arguments)]
-fn session_tab<'a>(
+/// One tab of the strip. The label is in the worktree's colour for the open repository's folders,
+/// as in the Explorer and the history; the accent border alone says which tab is in front. The
+/// whole tab, but its `×`, is the handle: press to select or open it, or to drag it within its
+/// group when its list can reorder. A missing row does nothing.
+fn strip_tab<'a>(
     app: &'a GitApp,
-    index: usize,
-    session: &'a WorktreeSession,
-    facts: &'a TabFacts,
+    tab: &'a StripTab,
+    menu: ContextTarget,
     drag: Option<&ListDrag>,
-    landing: Option<Landing>,
-    workspace: Option<(u32, &'a str)>,
+    order: &[&str],
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
-    let active = index == app.active;
-    let carried = drag.is_some_and(|drag| same_path(&drag.item, &session.path));
-    // The last tab stays, and a tab with a job running has nowhere to land its finish.
-    let can_close = app.sessions.len() > 1 && !session.state.loading;
-    let muted = workspace.is_some() && !active;
+    let held = drag.filter(|drag| drag.list == tab.drag);
+    let carried = held.is_some_and(|drag| same_path(&drag.item, &tab.folder));
+    let faded = carried || tab.missing;
+    let close = match (tab.closable, tab.session.and_then(|index| app.sessions.get(index).map(|session| (index, session)))) {
+        // The last tab stays, and a tab with a job running has nowhere to land its finish.
+        (true, Some((index, session))) if app.sessions.len() > 1 && !session.state.loading => Close::Press(index),
+        (true, Some(_)) => Close::Disabled,
+        _ => Close::None,
+    };
     let look = Look {
-        badge: &facts.badge,
-        name: basename(&session.path).to_string(),
-        second: facts.branch.clone(),
-        second_ink: if carried || muted { tokens.text_muted } else { facts.colour },
-        active,
-        faded: carried || muted,
-        close: if can_close { Close::Press(index) } else { Close::Disabled },
+        badge: &tab.badge,
+        org_prefix: tab.org_prefix.as_deref(),
+        label: &tab.label,
+        label_ink: if faded { tokens.text_muted } else { tab.colour.unwrap_or(tokens.text_secondary) },
+        active: tab.in_front,
+        faded,
+        close,
     };
     let face = tab_cell(app, look, tokens, reading);
 
-    // The worktree's menu on a right-click (copy its path or branch, open its folder…); a press
-    // selects the tab, or holds it for a drag.
-    let worktree = worktree_menu(app, &session.path, facts);
-    let menu = match workspace {
-        Some((set, name)) => ContextTarget::StripTab {
-            tab: Box::new(worktree),
-            set,
-            set_name: name.to_string(),
-            row: false,
+    let item = tab.folder.clone();
+    let (press, hand) = match tab.drag {
+        ListId::Pinned => {
+            let click = ListClick::OpenWorktree { repository: tab.repository.clone() };
+            (Some(Message::ListPressed { list: ListId::Pinned, item, click }), true)
+        }
+        ListId::Set(set) if !tab.missing => {
+            let opens = !tab.in_front && !app.opening;
+            if app.can_drag(ListId::Set(set)) {
+                (Some(Message::ListPressed { list: ListId::Set(set), item, click: ListClick::OpenRowTab }), opens)
+            } else {
+                (opens.then(|| Message::SetRowClicked { folder: item }), opens)
+            }
+        }
+        ListId::Set(_) => (None, false),
+        _ => match tab.session {
+            Some(_) if app.can_drag(ListId::Worktrees) => {
+                (Some(Message::ListPressed { list: ListId::Worktrees, item, click: ListClick::SelectTab }), true)
+            }
+            Some(index) => (Some(Message::SelectWorktreeTab(index)), true),
+            None => (None, false),
         },
-        None => worktree,
-    };
-    let press = if app.can_drag(ListId::Worktrees) {
-        Message::ListPressed { list: ListId::Worktrees, item: session.path.clone(), click: ListClick::SelectTab }
-    } else {
-        Message::SelectWorktreeTab(index)
     };
     let wiring = Wiring {
-        press: Some(press),
-        hand: true,
-        over: Message::ListDragOver(session.path.clone()),
+        press,
+        hand,
+        over: Message::ListDragOver(tab.folder.clone()),
         menu,
-        landing,
-        dragging: drag.is_some(),
-        tip: tooltip_text(&session.path, &facts.branch),
+        landing: held.and_then(|drag| landing_side(order, drag, &tab.folder)),
+        dragging: held.is_some(),
+        tip: tab.tip.clone(),
     };
     wired(app, face, wiring, tokens, reading)
 }
 
-/// How wide a tab is drawn, from the sizes [`tab_cell`] uses: its badge, the wider of its name and
-/// its second line, and its `×` when it has one. A codicon is as wide as its size.
-fn tab_width(name: &str, second: &str, closes: bool, reading: Reading) -> f32 {
-    let small = crate::appearance::step_down(reading.size, 2.0, 10.0);
-    let label = crate::text_measure::width(name, reading.font, reading.size)
-        .max(crate::text_measure::width(second, reading.font, small));
-    let close = if closes { TAB_GAP + reading.size + 2.0 * CLOSE_INSET } else { 0.0 };
-    2.0 * TAB_INSET + TILE_SIZE + TAB_GAP + label + close
+/// The menu of a tab below the pinned row. The open repository's tab keeps the worktree menu
+/// (with the workspace's choices while one is picked); any other row has none to offer, and gets
+/// the workspace row's.
+fn tab_menu(app: &GitApp, tab: &StripTab, workspace: Option<(u32, &str)>) -> ContextTarget {
+    let facts = tab.session.and_then(|index| app.sidebar.tabs.get(index));
+    match (tab.drag, workspace, facts) {
+        (ListId::Set(set), Some((_, name)), Some(facts)) if !tab.missing => ContextTarget::StripTab {
+            tab: Box::new(worktree_menu(app, &tab.folder, facts)),
+            set,
+            set_name: name.to_string(),
+            row: true,
+        },
+        (ListId::Set(set), Some((_, name)), _) => ContextTarget::SetRow {
+            set,
+            set_name: name.to_string(),
+            item: core_domain::WorkingSetItem::new(&tab.repository, &tab.folder),
+        },
+        (_, Some((set, name)), Some(facts)) => ContextTarget::StripTab {
+            tab: Box::new(worktree_menu(app, &tab.folder, facts)),
+            set,
+            set_name: name.to_string(),
+            row: false,
+        },
+        (_, None, Some(facts)) => worktree_menu(app, &tab.folder, facts),
+        _ => ContextTarget::Worktree {
+            path: tab.folder.clone(),
+            branch: String::new(),
+            is_main: false,
+            repository: tab.repository.clone(),
+            marks: WorktreeMarks::default(),
+        },
+    }
 }
 
-/// Where the tab in front sits along the strip, in px from its start: its left and right edges,
-/// worked out from what the strip draws. `None` when no tab is in front. Asked by `update` only
-/// when the tab in front changes, so the strip can be scrolled to show it.
-pub(crate) fn front_tab_span(app: &GitApp) -> Option<(f32, f32)> {
-    let reading = super::chrome::reading(&app.settings);
-    let mut cells: Vec<(f32, bool)> = Vec::new();
-    let session_cell = |index: usize, session: &WorktreeSession, facts: &TabFacts| {
-        (tab_width(basename(&session.path), &facts.branch, true, reading), index == app.active)
-    };
-    match (&app.sidebar.strip, &app.sidebar.picked_set) {
-        (Strip::Set { rows, extras }, Some(_)) => {
-            for row in rows {
-                let second = if row.missing { "missing" } else { row.branch.as_str() };
-                cells.push((tab_width(&row.name, second, false, reading), row.in_front));
-            }
-            if !extras.is_empty() {
-                cells.push((1.0, false));
-            }
-            for &index in extras {
-                if let (Some(session), Some(facts)) = (app.sessions.get(index), app.sidebar.tabs.get(index)) {
-                    cells.push(session_cell(index, session, facts));
-                }
-            }
-        }
-        _ => {
-            for (index, (session, facts)) in app.sessions.iter().zip(&app.sidebar.tabs).enumerate() {
-                cells.push(session_cell(index, session, facts));
-            }
-        }
+/// A pinned tab's menu: the sidebar's pinned row's.
+fn pin_menu(pin: &WorktreeRow) -> ContextTarget {
+    ContextTarget::Worktree {
+        path: pin.path.clone(),
+        branch: if pin.branch == DETACHED { String::new() } else { pin.branch.clone() },
+        is_main: pin.is_default,
+        repository: pin.repository.clone(),
+        marks: WorktreeMarks { pinned: true, in_pinned_list: true, foreign: pin.foreign, ..Default::default() },
     }
-    let mut left = 0.0;
-    for (width, front) in cells {
-        if front {
-            return Some((left, left + width));
-        }
-        left += width + TAB_SPACING;
-    }
-    None
 }
 
 /// The worktree menu of the open repository's tab at `path`.
@@ -458,73 +420,6 @@ fn worktree_menu(app: &GitApp, path: &str, facts: &TabFacts) -> ContextTarget {
         repository: app.repository_root().unwrap_or_default(),
         marks: WorktreeMarks { pinned: facts.pinned, hidden: facts.hidden, ..Default::default() },
     }
-}
-
-/// One row of the picked workspace. A press brings its folder's tab forward (opening the
-/// repository first when it is another one), or drags the row when the rows can reorder; there is
-/// no `×`, since a row leaves the strip by leaving the workspace. A missing row does nothing.
-fn row_tab<'a>(
-    app: &'a GitApp,
-    row: &'a RowTab,
-    workspace: (u32, &'a str),
-    drag: Option<&ListDrag>,
-    landing: Option<Landing>,
-    tokens: DesignTokens,
-    reading: Reading,
-) -> Element<'a, Message> {
-    let carried = drag.is_some_and(|drag| same_path(&drag.item, &row.folder));
-    let faded = carried || row.missing;
-    let look = Look {
-        badge: &row.badge,
-        name: row.name.clone(),
-        second: if row.missing { "missing".to_string() } else { row.branch.clone() },
-        second_ink: if faded { tokens.text_muted } else { row.colour.unwrap_or(tokens.text_secondary) },
-        active: row.in_front,
-        faded,
-        close: Close::None,
-    };
-    let face = tab_cell(app, look, tokens, reading);
-
-    // The open repository's tab keeps the worktree menu; any other row has none to offer, and
-    // gets the workspace row's.
-    let facts = row.session.and_then(|index| app.sidebar.tabs.get(index));
-    let (set, set_name) = workspace;
-    let menu = match facts {
-        Some(facts) if !row.missing => ContextTarget::StripTab {
-            tab: Box::new(worktree_menu(app, &row.folder, facts)),
-            set,
-            set_name: set_name.to_string(),
-            row: true,
-        },
-        _ => ContextTarget::SetRow {
-            set,
-            set_name: set_name.to_string(),
-            item: core_domain::WorkingSetItem::new(&row.repository, &row.folder),
-        },
-    };
-    let opens = !row.in_front && !row.missing && !app.opening;
-    let press = if row.missing {
-        None
-    } else if app.can_drag(ListId::Set(set)) {
-        Some(Message::ListPressed { list: ListId::Set(set), item: row.folder.clone(), click: ListClick::OpenSetRow })
-    } else {
-        opens.then(|| Message::SetRowClicked { folder: row.folder.clone() })
-    };
-    let tip = if row.missing {
-        format!("{}\nmissing", shown_path(&row.folder))
-    } else {
-        tooltip_text(&row.folder, &row.branch)
-    };
-    let wiring = Wiring {
-        press,
-        hand: opens,
-        over: Message::ListDragOver(row.folder.clone()),
-        menu,
-        landing,
-        dragging: drag.is_some(),
-        tip,
-    };
-    wired(app, face, wiring, tokens, reading)
 }
 
 /// The line drawn where a dropped tab will go: 6 px wide, round ended, as tall as the tab.
@@ -572,11 +467,6 @@ fn busy_chip<'a>(label: String, tokens: DesignTokens, reading: Reading) -> Eleme
         shadow: Shadow::default(),
     })
     .into()
-}
-
-/// Full path, then the branch checked out there.
-fn tooltip_text(path: &str, branch: &str) -> String {
-    format!("{}\n{branch}", shown_path(path))
 }
 
 fn add_button<'a>(open: bool, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {

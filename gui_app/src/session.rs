@@ -273,6 +273,11 @@ pub(crate) struct WorktreeSession {
     /// The next `load_on_show` load is quiet (`quiet_load`): set for the tabs of a repository
     /// come back to warm, whose kept history stays on screen while git is read again.
     pub(crate) quiet_on_show: bool,
+    /// He opened this tab himself (the Explorer, the `+` list, Ctrl+P, a menu, a pin or a row, the
+    /// tab a new worktree opens), rather than the app (the repository's own folder on open, a tab
+    /// put back). With a workspace picked, only such tabs show besides its rows. Kept while the tab
+    /// is open, parked or not; never saved.
+    pub(crate) opened_by_hand: bool,
 }
 
 impl WorktreeSession {
@@ -331,6 +336,7 @@ impl WorktreeSession {
             changes_pending: false,
             quiet_load: false,
             quiet_on_show: false,
+            opened_by_hand: false,
         }
     }
 

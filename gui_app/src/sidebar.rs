@@ -4,9 +4,9 @@
 //! built here, never inside `view` (ADR 0007).
 
 use core_domain::{
-    folder_name, repository_key, same_repository_path, Branch, GlanceHead, KindChoice, ListSort, PinnedWorktree,
-    RepoKind, RepositoryGlance, SetColour, SidebarSettings, Worktree, WorktreeArrangement, WorkingSet, WorkingSetItem,
-    WorktreeGlance,
+    folder_name, repository_key, same_repository_path, Branch, GlanceHead, KindChoice, ListSort, OrgChoice, OrgFold,
+    PinnedWorktree, RepoKind, RepositoryGlance, SetColour, SidebarSettings, Worktree, WorktreeArrangement, WorkingSet,
+    WorkingSetItem, WorktreeGlance,
 };
 use iced::Color;
 use std::collections::{HashMap, HashSet};
@@ -49,6 +49,9 @@ pub(crate) enum ListClick {
     InspectWorktree,
     /// A row of the picked workspace (`Message::SetRowClicked`).
     OpenSetRow,
+    /// A tab of the strip that is a row of the picked workspace: a click opens it as the row does
+    /// (`Message::SetRowClicked`); a drag stays in its group.
+    OpenRowTab,
 }
 
 /// A part of the sidebar that folds. The choice is saved with the sidebar settings.
@@ -95,6 +98,10 @@ pub(crate) fn landing_side(order: &[&str], drag: &ListDrag, row: &str) -> Option
 
 /// What a worktree on a detached HEAD reads as.
 pub(crate) const DETACHED: &str = "(detached)";
+/// What a tab on a folder nothing lists any more reads as.
+pub(crate) const MISSING: &str = "missing";
+/// How many characters of a commit's id a detached tab shows.
+const SHORT_ID: usize = 7;
 
 /// One worktree as a row shows it.
 #[derive(Debug, Clone, PartialEq)]
@@ -153,10 +160,18 @@ pub(crate) struct RepositoryRow {
 }
 
 /// One group of the Repositories list under All: the rows of one kind, which are the `rows` range of
-/// `SidebarModel::repositories` (that list is in kind order, so each group is one run of it).
+/// `SidebarModel::repositories` (that list is in kind order, so each group is one run of it). A
+/// Backend or Frontend kind whose repositories do not share one organisation is split: one group per
+/// organisation, by name, and the one with none last.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct KindGroup {
     pub kind: RepoKind,
+    /// The organisation of a split group; `None` for a whole kind and for a split one's last group.
+    pub org: Option<String>,
+    /// One of the groups of a split kind: its fold is a split fold, not the kind's.
+    pub split: bool,
+    /// `BACKEND · ISL`, or the kind alone, in capitals.
+    pub label: String,
     pub rows: std::ops::Range<usize>,
     pub folded: bool,
 }
@@ -218,40 +233,68 @@ pub(crate) fn forget_question(name: &str, arranged: core_domain::Arranged) -> (S
     (format!("Forget {name}?"), format!("Its {named} {verb} with it. Nothing on disk changes."))
 }
 
-/// What the tab strip holds.
+/// What the tab strip holds: the pinned row, then the other tabs in groups.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub(crate) enum Strip {
-    /// Under All: every session, in order.
-    #[default]
-    All,
-    /// A workspace picked: its rows, then the open repository's sessions that are not rows.
-    Set {
-        rows: Vec<RowTab>,
-        /// Indices into `sessions`, in tab order.
-        extras: Vec<usize>,
-    },
+pub(crate) struct Strip {
+    /// One tab per pin, any repository, in pin order. A pinned worktree is drawn here only.
+    pub pinned: Vec<StripTab>,
+    /// By kind (and organisation, for Backend and Frontend) in the kinds' order; one group with
+    /// "Group by kind" off.
+    pub groups: Vec<TabGroup>,
+    /// The groups' labels are drawn: only when there is more than one.
+    pub labels: bool,
 }
 
-/// One row of the picked workspace as a tab of the strip.
+impl Strip {
+    /// Where the tab on `folder` is drawn: `Some(None)` in the pinned row, `Some(Some(at))` in group
+    /// `at`, `None` when the strip does not draw it.
+    pub(crate) fn place_of(&self, folder: &str) -> Option<Option<usize>> {
+        if self.pinned.iter().any(|tab| same_path(&tab.folder, folder)) {
+            return Some(None);
+        }
+        self.groups.iter().position(|group| group.tabs.iter().any(|tab| same_path(&tab.folder, folder))).map(Some)
+    }
+}
+
+/// One group of the strip.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct RowTab {
-    /// The row's own folder: a worktree's, or the repository's.
+pub(crate) struct TabGroup {
+    /// `Other` with "Group by kind" off, when the one group holds every kind.
+    pub kind: RepoKind,
+    /// For Backend and Frontend only, as first spelt.
+    pub org: Option<String>,
+    /// `BACKEND · ISL`, or the kind alone, in capitals; empty with "Group by kind" off.
+    pub label: String,
+    pub tabs: Vec<StripTab>,
+}
+
+/// One tab of the strip: a pin, a row of the picked workspace, or an open tab of the open repository.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct StripTab {
+    /// The tab's own folder: a worktree's, or the repository's.
     pub folder: String,
     /// The repository it belongs to.
     pub repository: String,
-    /// His name for the row, else the folder's.
-    pub name: String,
     /// The repository's two letters.
     pub badge: String,
-    /// `(detached)`, or empty when nothing is known of it.
-    pub branch: String,
-    /// The worktree's colour: for a row of the open repository only.
+    /// The branch, `(detached)`, `(detached) abc1234` or `missing`; the folder's name while nothing
+    /// is known of its branch.
+    pub label: String,
+    /// His name for the row if he gave one, the folder's name, the whole path and the branch.
+    pub tip: String,
+    /// The worktree's colour: for a folder of the open repository only.
     pub colour: Option<Color>,
-    /// The tab on this folder; only the open repository has any.
+    /// The open tab on this folder; only the open repository has any.
     pub session: Option<usize>,
     pub in_front: bool,
     /// Nothing lists the folder any more.
     pub missing: bool,
+    /// The repository's organisation, in the pinned row only (it has no group labels).
+    pub org_prefix: Option<String>,
+    /// It has a `×`: an open tab that is no workspace row, or a pin whose worktree has one.
+    pub closable: bool,
+    /// The list a drag of it reorders.
+    pub drag: ListId,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -325,11 +368,21 @@ pub(crate) struct SessionFacts<'a> {
     pub branches: &'a [Branch],
     /// The status header's counts for the checked-out branch, when it has them.
     pub tracking: Option<(usize, usize)>,
+    /// The commit its status read for `HEAD`: a detached tab names it.
+    pub head_commit: Option<&'a str>,
+    /// He opened it himself: shown in a workspace.
+    pub opened_by_hand: bool,
 }
 
 impl<'a> SessionFacts<'a> {
     fn of(session: &'a WorktreeSession) -> Self {
-        SessionFacts { path: &session.path, branches: &session.state.branches, tracking: session.tracking_counts() }
+        SessionFacts {
+            path: &session.path,
+            branches: &session.state.branches,
+            tracking: session.tracking_counts(),
+            head_commit: session.state.current_status.as_ref().and_then(|status| status.head_commit_id.as_deref()),
+            opened_by_hand: session.opened_by_hand,
+        }
     }
 
     /// The local branch that is checked out.
@@ -452,9 +505,8 @@ pub(crate) fn fingerprint(source: &ModelSource) -> u64 {
         group_by_kind_off,
         kinds,
         folded_kinds,
-        // Task 2 hashes these.
-        orgs: _,
-        folded_orgs: _,
+        orgs,
+        folded_orgs,
         // Which parts are folded: the views read it, `build` does not.
         folds: _,
     } = settings;
@@ -472,6 +524,16 @@ pub(crate) fn fingerprint(source: &ModelSource) -> u64 {
     hash.number(folded_kinds.len());
     for kind in folded_kinds {
         hash.number(*kind as usize);
+    }
+    hash.number(orgs.len());
+    for OrgChoice { repository, org } in orgs {
+        hash.text(repository);
+        hash.optional(org.as_deref());
+    }
+    hash.number(folded_orgs.len());
+    for OrgFold { kind, org } in folded_orgs {
+        hash.number(*kind as usize);
+        hash.optional(org.as_deref());
     }
     for PinnedWorktree { repository, path } in pinned {
         hash.text(repository);
@@ -547,8 +609,12 @@ pub(crate) fn fingerprint(source: &ModelSource) -> u64 {
         hash.number(usize::from(*is_main) + 2 * usize::from(*locked));
     }
     hash.number(sessions.len());
-    for SessionFacts { path, branches, tracking } in sessions.iter() {
+    for SessionFacts { path, branches, tracking, head_commit, opened_by_hand } in sessions.iter() {
         hash.text(path);
+        hash.number(usize::from(opened_by_hand));
+        // Read only for a tab with no branch checked out: a commit on a branch rebuilds nothing.
+        let on_branch = branches.iter().any(|branch| !branch.is_remote && branch.is_head);
+        hash.optional(if on_branch { None } else { head_commit });
         match tracking {
             None => hash.number(0),
             Some((ahead, behind)) => {
@@ -702,10 +768,7 @@ pub(crate) fn build(source: &ModelSource) -> SidebarModel {
         Some(set) => (set_rows(source, set), Vec::new()),
         None => repository_rows(source),
     };
-    let strip = match picked {
-        Some(set) => strip_of(source, set, &tabs, &inks),
-        None => Strip::All,
-    };
+    let strip = strip_of(source, &tabs, &inks);
     SidebarModel {
         repositories,
         kind_groups,
@@ -722,38 +785,130 @@ pub(crate) fn build(source: &ModelSource) -> SidebarModel {
     }
 }
 
-/// The strip under a picked workspace: a tab per row, in the workspace's order, then the open
-/// repository's tabs that are no row. A row of the open repository takes the tab on its folder, if
-/// there is one; any other row has none, since only the open repository has tabs.
-fn strip_of(source: &ModelSource, set: &WorkingSet, tabs: &[TabFacts], inks: &WorktreeInks) -> Strip {
-    let front = source.sessions.get(source.active).map(|session| session.path);
-    let rows: Vec<RowTab> = set
-        .items
-        .iter()
-        .map(|item| {
-            let folder = item.folder();
-            let open = source.repository.is_some_and(|open| same_repository_path(open, &item.repository));
-            let session = open.then(|| source.sessions.iter().position(|session| same_path(session.path, folder))).flatten();
-            let facts = folder_facts(source, &item.repository, folder);
-            let branch = match session {
-                Some(index) => tabs[index].branch.clone(),
-                None => facts.branch.unwrap_or_default(),
-            };
-            RowTab {
-                folder: folder.to_string(),
-                repository: item.repository.clone(),
-                name: item.shown_name().to_string(),
-                badge: badge_letters(folder_name(&item.repository)),
-                branch,
-                colour: open.then(|| inks.colour(folder)),
-                session,
-                in_front: front.is_some_and(|front| same_path(front, folder)),
-                missing: facts.missing,
+/// The kind of a repository, his choice else what its names say, and its organisation (for
+/// Backend and Frontend only).
+fn kind_and_org(source: &ModelSource, repository: &str) -> (RepoKind, Option<String>) {
+    let top_names = glance_in(source.glances, repository).map_or(&[][..], |glance| glance.top_names.as_slice());
+    let kind = source.settings.kind_of(repository, top_names);
+    (kind, source.settings.org_of(repository, kind))
+}
+
+/// Two organisations are one ignoring case; no organisation is a value of its own.
+fn same_org(one: Option<&str>, other: Option<&str>) -> bool {
+    match (one, other) {
+        (None, None) => true,
+        (Some(one), Some(other)) => one.to_lowercase() == other.to_lowercase(),
+        _ => false,
+    }
+}
+
+/// A group's label: `BACKEND · ISL`, or the kind alone, in capitals.
+fn group_label(kind: RepoKind, org: Option<&str>) -> String {
+    match org {
+        Some(org) => format!("{} \u{b7} {org}", kind.label()).to_uppercase(),
+        None => kind.label().to_uppercase(),
+    }
+}
+
+/// The strip: the pinned row, then the groups. Under All the groups hold the open repository's
+/// tabs. With a workspace picked (option A) they hold its rows, then the open repository's tabs he
+/// opened himself, and the tab in front whoever opened it: the panes never show a tab the strip
+/// does not draw. A pinned worktree is drawn in the pinned row only, so no tab is drawn twice.
+fn strip_of(source: &ModelSource, tabs: &[TabFacts], inks: &WorktreeInks) -> Strip {
+    let settings = source.settings;
+    let open = source.repository.unwrap_or_default();
+    let is_open = |repository: &str| source.repository.is_some_and(|open| same_repository_path(open, repository));
+    let tab_of = |repository: &str, folder: &str, name: Option<&str>, drag: ListId| -> StripTab {
+        let session = is_open(repository)
+            .then(|| source.sessions.iter().position(|session| same_path(session.path, folder)))
+            .flatten();
+        let facts = folder_facts(source, repository, folder);
+        let missing = session.is_none() && facts.missing;
+        // The branch, when anything is known of it.
+        let branch = match session {
+            Some(index) => {
+                let head = source.sessions.get(index).and_then(|session| session.head_commit);
+                Some(match head {
+                    Some(id) if tabs[index].branch == DETACHED => {
+                        format!("{DETACHED} {}", id.chars().take(SHORT_ID).collect::<String>())
+                    }
+                    _ => tabs[index].branch.clone(),
+                })
             }
+            None if missing => Some(MISSING.to_string()),
+            None => facts.branch,
+        };
+        let folder_label = folder_name(folder).to_string();
+        let mut tip: Vec<String> = name.map(str::to_string).into_iter().collect();
+        tip.push(folder_label.clone());
+        tip.push(crate::session::shown_path(folder));
+        tip.extend(branch.clone());
+        StripTab {
+            folder: folder.to_string(),
+            repository: repository.to_string(),
+            badge: badge_letters(folder_name(repository)),
+            label: branch.unwrap_or(folder_label),
+            tip: tip.join("\n"),
+            colour: is_open(repository).then(|| inks.colour(folder)),
+            session,
+            in_front: session == Some(source.active),
+            missing,
+            org_prefix: None,
+            closable: false,
+            drag,
+        }
+    };
+
+    let pinned = settings
+        .pinned
+        .iter()
+        .map(|pin| {
+            let tab = tab_of(&pin.repository, &pin.path, None, ListId::Pinned);
+            StripTab { org_prefix: kind_and_org(source, &pin.repository).1, closable: tab.session.is_some(), ..tab }
         })
         .collect();
-    let extras = (0..source.sessions.len()).filter(|index| !rows.iter().any(|row| row.session == Some(*index))).collect();
-    Strip::Set { rows, extras }
+
+    // The tabs below the pinned row, in the order they are drawn within a group.
+    let session_tab = |path: &str| StripTab { closable: true, ..tab_of(open, path, None, ListId::Worktrees) };
+    let mut below: Vec<StripTab> = Vec::new();
+    match settings.picked_set() {
+        Some(set) => {
+            for item in set.items.iter().filter(|item| !settings.is_pinned(item.folder())) {
+                below.push(tab_of(&item.repository, item.folder(), item.name.as_deref(), ListId::Set(set.id)));
+            }
+            for (index, session) in source.sessions.iter().enumerate() {
+                let shown = session.opened_by_hand || index == source.active;
+                if shown && set.item(session.path).is_none() && !settings.is_pinned(session.path) {
+                    below.push(session_tab(session.path));
+                }
+            }
+        }
+        None => {
+            for session in source.sessions.iter().filter(|session| !settings.is_pinned(session.path)) {
+                below.push(session_tab(session.path));
+            }
+        }
+    }
+
+    let groups = if below.is_empty() {
+        Vec::new()
+    } else if settings.group_by_kind_off {
+        vec![TabGroup { kind: RepoKind::Other, org: None, label: String::new(), tabs: below }]
+    } else {
+        let mut groups: Vec<TabGroup> = Vec::new();
+        for tab in below {
+            let (kind, org) = kind_and_org(source, &tab.repository);
+            match groups.iter_mut().find(|group| group.kind == kind && same_org(group.org.as_deref(), org.as_deref())) {
+                Some(group) => group.tabs.push(tab),
+                None => groups.push(TabGroup { kind, label: group_label(kind, org.as_deref()), org, tabs: vec![tab] }),
+            }
+        }
+        // Stable: the kinds' order, organisations by name, the group with none last in its kind.
+        groups.sort_by_cached_key(|group| (group.kind, group.org.is_none(), group.org.as_deref().map(str::to_lowercase)));
+        groups
+    };
+    let labels = groups.len() > 1;
+    Strip { pinned, groups, labels }
 }
 
 /// The title row's chips: none while there is no set, else All and then the sets in order.
@@ -1015,24 +1170,57 @@ fn repository_rows(source: &ModelSource) -> (Vec<RepositoryRow>, Vec<KindGroup>)
             row
         })
         .collect();
-    let mut rows = sorted_by_name_if_asked(source, rows);
+    let rows = sorted_by_name_if_asked(source, rows);
     if source.settings.group_by_kind_off {
         return (rows, Vec::new());
     }
-    // Stable: inside a kind the order just made stands.
-    rows.sort_by_key(|row| row.kind);
+    let settings = source.settings;
+    let mut rows: Vec<(RepositoryRow, Option<String>)> = rows
+        .into_iter()
+        .map(|row| {
+            let org = settings.org_of(&row.repository, row.kind);
+            (row, org)
+        })
+        .collect();
+    // A kind is split when its repositories do not share one organisation (none counts as one);
+    // only Backend and Frontend have any.
+    let split: Vec<RepoKind> = RepoKind::ALL
+        .into_iter()
+        .filter(|kind| {
+            let mut orgs = rows.iter().filter(|(row, _)| row.kind == *kind).map(|(_, org)| org.as_deref());
+            orgs.next().is_some_and(|first| orgs.any(|org| !same_org(org, first)))
+        })
+        .collect();
+    let shown_org = |kind: RepoKind, org: &Option<String>| if split.contains(&kind) { org.clone() } else { None };
+    // Stable: inside a group the order just made stands.
+    rows.sort_by_cached_key(|(row, org)| {
+        let org = shown_org(row.kind, org);
+        (row.kind, split.contains(&row.kind) && org.is_none(), org.map(|org| org.to_lowercase()))
+    });
     let mut groups: Vec<KindGroup> = Vec::new();
-    for (at, row) in rows.iter().enumerate() {
+    for (at, (row, org)) in rows.iter().enumerate() {
+        let org = shown_org(row.kind, org);
         match groups.last_mut() {
-            Some(group) if group.kind == row.kind => group.rows.end = at + 1,
-            _ => groups.push(KindGroup {
-                kind: row.kind,
-                rows: at..at + 1,
-                folded: source.settings.folded_kinds.contains(&row.kind),
-            }),
+            Some(group) if group.kind == row.kind && same_org(group.org.as_deref(), org.as_deref()) => group.rows.end = at + 1,
+            _ => {
+                let is_split = split.contains(&row.kind);
+                let folded = if is_split {
+                    settings.folded_orgs.iter().any(|fold| fold.kind == row.kind && same_org(fold.org.as_deref(), org.as_deref()))
+                } else {
+                    settings.folded_kinds.contains(&row.kind)
+                };
+                groups.push(KindGroup {
+                    kind: row.kind,
+                    label: group_label(row.kind, org.as_deref()),
+                    org,
+                    split: is_split,
+                    rows: at..at + 1,
+                    folded,
+                });
+            }
         }
     }
-    (rows, groups)
+    (rows.into_iter().map(|(row, _)| row).collect(), groups)
 }
 
 /// A working set's rows, in its own order or by the names shown. Only the row the window is on
@@ -2850,18 +3038,13 @@ mod tests {
         app
     }
 
-    fn strip_rows(app: &GitApp) -> &[RowTab] {
-        match &app.sidebar.strip {
-            Strip::Set { rows, .. } => rows,
-            Strip::All => panic!("no workspace is picked"),
-        }
+    /// Every tab the strip draws below the pinned row, group after group.
+    fn strip_tabs(app: &GitApp) -> Vec<&StripTab> {
+        app.sidebar.strip.groups.iter().flat_map(|group| &group.tabs).collect()
     }
 
-    fn strip_extras(app: &GitApp) -> &[usize] {
-        match &app.sidebar.strip {
-            Strip::Set { extras, .. } => extras,
-            Strip::All => panic!("no workspace is picked"),
-        }
+    fn strip_tab<'a>(app: &'a GitApp, folder: &str) -> &'a StripTab {
+        strip_tabs(app).into_iter().find(|tab| same_path(&tab.folder, folder)).unwrap_or_else(|| panic!("{folder} is not drawn"))
     }
 
     #[test]
@@ -2871,7 +3054,8 @@ mod tests {
         app.rebuild_sidebar();
         let badges: Vec<&str> = app.sidebar.tabs.iter().map(|tab| tab.badge.as_str()).collect();
         assert_eq!(badges, vec!["FI", "FI", "FI"], "a worktree's tab wears its repository's letters, not its own");
-        assert_eq!(app.sidebar.strip, Strip::All, "no workspace: the strip is every tab");
+        let drawn: Vec<(&str, &str)> = strip_tabs(&app).iter().map(|tab| (tab.folder.as_str(), tab.badge.as_str())).collect();
+        assert_eq!(drawn, [(FIRST, "FI"), (SECOND, "FI"), (THIRD, "FI")], "no workspace: the strip is every tab");
 
         // Another repository opened: its own letters.
         let mut app = open_with_recent(&[FIRST, ELSEWHERE]);
@@ -2883,62 +3067,39 @@ mod tests {
     fn the_strip_follows_the_picked_workspace() {
         let mut app = open_with_recent(&[FIRST, ELSEWHERE, OTHER]);
         glanced(&mut app, ELSEWHERE, Some(elsewhere_glance()));
-        pick_a_set(&mut app, vec![whole(ELSEWHERE), named(whole(FIRST), "Core"), whole(OTHER)]);
+        let id = pick_a_set(&mut app, vec![whole(ELSEWHERE), named(whole(FIRST), "Core"), whole(OTHER)]);
 
-        let rows = strip_rows(&app);
-        assert_eq!(rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), vec!["elsewhere", "Core", "other"]);
-        assert_eq!(rows.iter().map(|row| row.badge.as_str()).collect::<Vec<_>>(), vec!["EL", "FI", "OT"]);
-        assert_eq!(rows.iter().map(|row| row.folder.as_str()).collect::<Vec<_>>(), vec![ELSEWHERE, FIRST, OTHER]);
-        assert_eq!(rows.iter().map(|row| row.repository.as_str()).collect::<Vec<_>>(), vec![ELSEWHERE, FIRST, OTHER]);
+        let tabs = strip_tabs(&app);
+        assert_eq!(tabs.iter().map(|tab| tab.folder.as_str()).collect::<Vec<_>>(), vec![ELSEWHERE, FIRST, OTHER]);
+        assert_eq!(tabs.iter().map(|tab| tab.badge.as_str()).collect::<Vec<_>>(), vec!["EL", "FI", "OT"]);
+        assert_eq!(tabs.iter().map(|tab| tab.repository.as_str()).collect::<Vec<_>>(), vec![ELSEWHERE, FIRST, OTHER]);
         assert_eq!(
-            rows.iter().map(|row| row.session).collect::<Vec<_>>(),
+            tabs.iter().map(|tab| tab.session).collect::<Vec<_>>(),
             vec![None, Some(0), None],
             "the open repository's tab is on its row, the others have none"
         );
         assert_eq!(
-            rows.iter().map(|row| row.branch.as_str()).collect::<Vec<_>>(),
-            vec!["trunk", "main", ""],
-            "from the glance, from the tab, and not yet known"
+            tabs.iter().map(|tab| tab.label.as_str()).collect::<Vec<_>>(),
+            vec!["trunk", "main", "other"],
+            "from the glance, from the tab, and the folder's name while nothing is known"
         );
-        assert_eq!(rows.iter().map(|row| row.colour.is_some()).collect::<Vec<_>>(), vec![false, true, false]);
-        assert_eq!(rows.iter().map(|row| row.in_front).collect::<Vec<_>>(), vec![false, true, false]);
-        assert!(rows.iter().all(|row| !row.missing));
+        assert_eq!(tabs.iter().map(|tab| tab.colour.is_some()).collect::<Vec<_>>(), vec![false, true, false]);
+        assert_eq!(tabs.iter().map(|tab| tab.in_front).collect::<Vec<_>>(), vec![false, true, false]);
+        assert!(tabs.iter().all(|tab| !tab.missing && !tab.closable && tab.drag == ListId::Set(id)), "a row has no ×");
 
         // His order is the strip's order.
-        let id = app.settings.sidebar.picked.expect("picked");
         assert!(app.settings.sidebar.move_in_set_to(id, OTHER, core_domain::ListMove::Top));
         app.rebuild_sidebar();
         assert_eq!(
-            strip_rows(&app).iter().map(|row| row.folder.as_str()).collect::<Vec<_>>(),
+            strip_tabs(&app).iter().map(|tab| tab.folder.as_str()).collect::<Vec<_>>(),
             vec![OTHER, ELSEWHERE, FIRST]
         );
 
         // Back to All: the strip is every tab again.
         pick(&mut app, None);
-        assert_eq!(app.sidebar.strip, Strip::All);
-    }
-
-    #[test]
-    fn extras_are_the_open_repositorys_other_tabs() {
-        let mut app = open_with_recent(&[FIRST, ELSEWHERE]);
-        push_session(&mut app, THIRD);
-        pick_a_set(&mut app, vec![whole(ELSEWHERE), whole(FIRST)]);
-        assert_eq!(strip_extras(&app), &[1, 2], "the two worktrees' tabs are no row");
-
-        let id = app.settings.sidebar.picked.expect("picked");
-        assert!(app.settings.sidebar.add_to_set(id, WorkingSetItem::new(FIRST, SECOND)));
-        app.rebuild_sidebar();
-        assert_eq!(strip_extras(&app), &[2], "a tab that is a row is no extra");
-        assert_eq!(
-            strip_rows(&app).iter().map(|row| row.session).collect::<Vec<_>>(),
-            vec![None, Some(0), Some(1)]
-        );
-
-        // A row of the open repository with no tab yet has none to show.
-        assert!(app.settings.sidebar.add_to_set(id, WorkingSetItem::new(FIRST, r"D:\fourth")));
-        app.rebuild_sidebar();
-        assert_eq!(strip_rows(&app).last().map(|row| row.session), Some(None));
-        assert_eq!(strip_extras(&app), &[2]);
+        let tabs = strip_tabs(&app);
+        assert_eq!(tabs.iter().map(|tab| tab.folder.as_str()).collect::<Vec<_>>(), vec![FIRST, SECOND]);
+        assert!(tabs.iter().all(|tab| tab.closable && tab.drag == ListId::Worktrees));
     }
 
     #[test]
@@ -2950,14 +3111,14 @@ mod tests {
             vec![WorkingSetItem::new(FIRST, SECOND), WorkingSetItem::new(FIRST, r"D:\gone"), WorkingSetItem::new(ELSEWHERE, ELSEWHERE_WT)],
         );
 
-        let rows = strip_rows(&app);
-        assert_eq!(rows.iter().map(|row| row.missing).collect::<Vec<_>>(), vec![false, true, true]);
-        assert_eq!(rows[1].session, None);
-        assert_eq!(rows[1].branch, "", "nothing to name");
+        let missing: Vec<bool> = [SECOND, r"D:\gone", ELSEWHERE_WT].iter().map(|folder| strip_tab(&app, folder).missing).collect();
+        assert_eq!(missing, vec![false, true, true]);
+        assert_eq!(strip_tab(&app, r"D:\gone").session, None);
 
         // Listed again by a read: no longer missing.
         glanced(&mut app, ELSEWHERE, Some(elsewhere_glance()));
-        assert!(!strip_rows(&app)[2].missing);
+        assert!(!strip_tab(&app, ELSEWHERE_WT).missing);
+        assert_eq!(strip_tab(&app, ELSEWHERE_WT).label, "topic");
     }
 
     #[test]
@@ -2971,8 +3132,9 @@ mod tests {
         app.active = 1;
         app.rebuild_sidebar();
         assert_eq!(outlined(&app), vec![false], "not the repository's whole row in its place");
-        assert!(strip_rows(&app).iter().all(|row| !row.in_front));
-        assert_eq!(strip_extras(&app), &[1]);
+        assert!(!strip_tab(&app, FIRST).in_front);
+        assert!(strip_tab(&app, SECOND).in_front);
+        assert_eq!(strip_tab(&app, SECOND).drag, ListId::Worktrees);
         assert_eq!(app.window_title(), "GitCthulhu | CIM Wolt | first \u{203a} second", "the title names that folder");
     }
 
@@ -3041,16 +3203,17 @@ mod tests {
         use crate::context_menu::ContextActionKind;
         let mut app = open_with_recent(&[FIRST]);
         let id = pick_a_set(&mut app, vec![whole(FIRST)]);
-        assert_eq!(strip_extras(&app), &[1], "SECOND is an extra");
+        let _ = app.update(Message::SelectWorktreeTab(1));
+        assert_eq!(strip_tab(&app, SECOND).drag, ListId::Worktrees, "SECOND is no row");
 
         let item = WorkingSetItem::new(FIRST, SECOND);
         let _ = app.update(Message::ContextMenuAction(ContextActionKind::AddToWorkspace { set: id, item }));
         assert_eq!(set_folders(&app, id), vec![FIRST, SECOND], "a new row, last");
-        assert!(strip_extras(&app).is_empty(), "it moved before the divider");
-        assert_eq!(strip_rows(&app)[1].session, Some(1));
+        let row = strip_tab(&app, SECOND);
+        assert_eq!((row.drag, row.session, row.closable), (ListId::Set(id), Some(1), false), "a row now, on its tab");
 
         let _ = app.update(Message::ContextMenuAction(ContextActionKind::RemoveFromSet { set: id, folder: SECOND.to_string() }));
-        assert_eq!(strip_extras(&app), &[1], "and back past it, its tab still open");
+        assert_eq!(strip_tab(&app, SECOND).drag, ListId::Worktrees, "no row again, its tab still open");
         assert_eq!(app.sessions.len(), 2);
     }
 
@@ -4249,10 +4412,13 @@ mod tests {
 
     /// Listed in no kind's order: FIRST is Other, then a frontend, a backend, a second backend, a second
     /// frontend and an analytics repository.
+    /// No organisation for the ISL repositories either, so no kind is split: these are the kinds' rules.
     fn kinded_app() -> GitApp {
         let mut app = catalogued_app();
         app.settings.recent_repositories =
             [FIRST, FRONTEND, ISL_BACKEND, DUNDAS, BACKEND, SECOND_FRONTEND].map(str::to_string).to_vec();
+        app.settings.sidebar.choose_org(ISL_BACKEND, Some(None));
+        app.settings.sidebar.choose_org(SECOND_FRONTEND, Some(None));
         app.rebuild_sidebar();
         app
     }
@@ -4573,5 +4739,431 @@ mod tests {
         assert_eq!(app.settings.sidebar.repository_sort, core_domain::ListSort::Manual);
         let _ = app.update(Message::ContextMenuAction(ContextActionKind::ToggleGroupByKind));
         assert!(app.settings.sidebar.group_by_kind_off);
+    }
+
+    // ---- The tab strip, round three: a pinned row, groups by kind and organisation, option A ----
+
+    mod strip {
+        use super::*;
+
+        /// A worktree of ISL-Backend.
+        const ISL_WT: &str = r"D:\Repos\ISL\ISL-Backend-24727";
+
+        /// Every tab the strip draws, the pinned row first, by folder.
+        fn drawn(app: &GitApp) -> Vec<&str> {
+            let strip = &app.sidebar.strip;
+            strip.pinned.iter().chain(strip.groups.iter().flat_map(|group| &group.tabs)).map(|tab| tab.folder.as_str()).collect()
+        }
+
+        fn tab<'a>(app: &'a GitApp, folder: &str) -> &'a StripTab {
+            let strip = &app.sidebar.strip;
+            strip
+                .pinned
+                .iter()
+                .chain(strip.groups.iter().flat_map(|group| &group.tabs))
+                .find(|tab| same_path(&tab.folder, folder))
+                .unwrap_or_else(|| panic!("{folder} is not drawn"))
+        }
+
+        /// Each group's label and its tabs' folders.
+        fn groups(app: &GitApp) -> Vec<(&str, Vec<&str>)> {
+            app.sidebar
+                .strip
+                .groups
+                .iter()
+                .map(|group| (group.label.as_str(), group.tabs.iter().map(|tab| tab.folder.as_str()).collect()))
+                .collect()
+        }
+
+        fn status_at(head: Option<&str>) -> core_domain::RepoStatus {
+            core_domain::RepoStatus {
+                staged_files: vec![],
+                unstaged_files: vec![],
+                untracked_files: vec![],
+                tracking: None,
+                head_commit_id: head.map(str::to_string),
+                kinds: Default::default(),
+                operation: None,
+                conflicted_files: vec![],
+            }
+        }
+
+        fn index_of(app: &GitApp, path: &str) -> usize {
+            app.sessions.iter().position(|session| same_path(&session.path, path)).expect("a tab")
+        }
+
+        /// `FIRST` open, a workspace of six repositories picked: Frontend (QWK), first (Tools),
+        /// Backend (QWK), other (a Backend with no organisation), Dundas (a Backend, "qwk") and
+        /// ISL-Backend (ISL from its name).
+        fn kinded_workspace() -> (GitApp, u32) {
+            let mut app = open_with_recent(&[FIRST, FRONTEND, BACKEND, OTHER, DUNDAS, ISL_BACKEND]);
+            let sidebar = &mut app.settings.sidebar;
+            sidebar.choose_kind(FIRST, Some(RepoKind::Tools));
+            sidebar.choose_kind(OTHER, Some(RepoKind::Backend));
+            sidebar.choose_kind(DUNDAS, Some(RepoKind::Backend));
+            sidebar.choose_org(BACKEND, Some(Some("QWK".to_string())));
+            sidebar.choose_org(DUNDAS, Some(Some("qwk".to_string())));
+            sidebar.choose_org(FRONTEND, Some(Some("QWK".to_string())));
+            let rows = vec![whole(FRONTEND), whole(FIRST), whole(BACKEND), whole(OTHER), whole(DUNDAS), whole(ISL_BACKEND)];
+            let id = pick_a_set(&mut app, rows);
+            (app, id)
+        }
+
+        #[test]
+        fn a_tab_label_is_the_branch() {
+            let mut app = open_with_recent(&[FIRST, ELSEWHERE]);
+            assert_eq!(tab(&app, FIRST).label, "main");
+            assert_eq!(tab(&app, SECOND).label, "feature");
+
+            // SECOND on a detached HEAD: its open tab names the commit its status read.
+            load_catalogue_list(&mut app, vec![linked(FIRST, "main", true), linked(SECOND, "", false), linked(THIRD, "other", false)]);
+            app.sessions[1].state.current_status = Some(status_at(Some("abc1234def5678")));
+            app.rebuild_sidebar();
+            assert_eq!(tab(&app, SECOND).label, "(detached) abc1234");
+            app.sessions[1].state.current_status = Some(status_at(None));
+            app.rebuild_sidebar();
+            assert_eq!(tab(&app, SECOND).label, "(detached)", "no id read: none shown");
+
+            // A closed repository's row knows no id; a worktree that has gone is missing.
+            let glance = RepositoryGlance {
+                head: GlanceHead::Branch("trunk".to_string()),
+                linked: vec![WorktreeGlance { path: ELSEWHERE_WT.to_string(), head: GlanceHead::Detached }],
+                ..Default::default()
+            };
+            glanced(&mut app, ELSEWHERE, Some(glance));
+            pick_a_set(&mut app, vec![WorkingSetItem::new(ELSEWHERE, ELSEWHERE_WT), WorkingSetItem::new(FIRST, r"D:\gone")]);
+            assert_eq!(tab(&app, ELSEWHERE_WT).label, "(detached)");
+            let gone = tab(&app, r"D:\gone");
+            assert_eq!((gone.label.as_str(), gone.missing), ("missing", true));
+        }
+
+        #[test]
+        fn the_tip_names_the_row_folder_and_path() {
+            let mut app = open_with_recent(&[FIRST]);
+            let shown = crate::session::shown_path;
+            assert_eq!(tab(&app, SECOND).tip, format!("second\n{}\nfeature", shown(SECOND)));
+
+            pick_a_set(&mut app, vec![named(WorkingSetItem::new(FIRST, SECOND), "CIM Backend"), WorkingSetItem::new(FIRST, r"D:\gone")]);
+            assert_eq!(tab(&app, SECOND).tip, format!("CIM Backend\nsecond\n{}\nfeature", shown(SECOND)), "his name first");
+            assert_eq!(tab(&app, r"D:\gone").tip, format!("gone\n{}\nmissing", shown(r"D:\gone")));
+        }
+
+        #[test]
+        fn the_pinned_row() {
+            let mut app = open_with_recent(&[FIRST, ELSEWHERE, ISL_BACKEND]);
+            app.settings.sidebar.pin(ISL_BACKEND, ISL_WT);
+            app.settings.sidebar.pin(FIRST, THIRD);
+            app.settings.sidebar.pin(ELSEWHERE, ELSEWHERE_WT);
+            app.rebuild_sidebar();
+
+            let pinned: Vec<(&str, &str, Option<&str>)> = app
+                .sidebar
+                .strip
+                .pinned
+                .iter()
+                .map(|tab| (tab.folder.as_str(), tab.badge.as_str(), tab.org_prefix.as_deref()))
+                .collect();
+            assert_eq!(
+                pinned,
+                [(ISL_WT, "IB", Some("ISL")), (THIRD, "FI", None), (ELSEWHERE_WT, "EL", None)],
+                "in pin order, from any repository, an organisation only where there is one"
+            );
+            assert!(app.sidebar.strip.pinned.iter().all(|tab| tab.drag == ListId::Pinned));
+            let colours: Vec<bool> = app.sidebar.strip.pinned.iter().map(|tab| tab.colour.is_some()).collect();
+            assert_eq!(colours, [false, true, false], "the open repository's worktree colour only");
+            assert_eq!(drawn(&app), [ISL_WT, THIRD, ELSEWHERE_WT, FIRST, SECOND], "above the groups");
+
+            // A press on another repository's pin: the switch, with that tab in front, opened by hand.
+            press(&mut app, ListId::Pinned, ELSEWHERE_WT, ListClick::OpenWorktree { repository: ELSEWHERE.to_string() });
+            release(&mut app);
+            assert!(app.opening);
+            open_elsewhere(&mut app);
+            load_catalogue_list(&mut app, elsewhere_list());
+            land(&mut app, ELSEWHERE_WT);
+            assert_eq!(app.sessions[app.active].path, ELSEWHERE_WT);
+            assert!(app.sessions[app.active].opened_by_hand);
+            let front = tab(&app, ELSEWHERE_WT);
+            assert_eq!((front.in_front, front.session), (true, Some(app.active)));
+
+            // No pins, no row.
+            app.settings.sidebar.pinned.clear();
+            app.rebuild_sidebar();
+            assert!(app.sidebar.strip.pinned.is_empty());
+        }
+
+        #[test]
+        fn a_pinned_row_tab_is_drawn_once() {
+            let mut app = open_with_recent(&[FIRST]);
+            pin_toggled(&mut app, FIRST, SECOND);
+            assert_eq!(drawn(&app), [SECOND, FIRST], "under All: in the pinned row only");
+            let pinned = &app.sidebar.strip.pinned[0];
+            assert_eq!((pinned.session, pinned.closable), (Some(1), true), "with its ×");
+
+            pick_a_set(&mut app, vec![whole(FIRST), WorkingSetItem::new(FIRST, SECOND)]);
+            assert_eq!(drawn(&app), [SECOND, FIRST], "a workspace row and an open tab: still once");
+            let _ = app.update(Message::SelectWorktreeTab(1));
+            assert_eq!(drawn(&app), [SECOND, FIRST], "in front: still once");
+            assert!(app.sidebar.strip.pinned[0].in_front);
+        }
+
+        #[test]
+        fn a_pinned_tab_closes_its_tab_and_keeps_the_pin() {
+            let mut app = open_with_recent(&[FIRST]);
+            pin_toggled(&mut app, FIRST, SECOND);
+
+            let _ = app.update(Message::CloseWorktreeTab(1));
+
+            assert_eq!(paths(&app), [FIRST]);
+            assert!(app.settings.sidebar.is_pinned(SECOND), "the pin stays");
+            let pinned = &app.sidebar.strip.pinned[0];
+            assert_eq!((pinned.folder.as_str(), pinned.session, pinned.closable), (SECOND, None, false), "no tab, no ×");
+        }
+
+        #[test]
+        fn groups_in_order_with_labels_only_above_one() {
+            let (mut app, _) = kinded_workspace();
+            assert_eq!(
+                groups(&app),
+                [
+                    ("BACKEND \u{b7} ISL", vec![ISL_BACKEND]),
+                    ("BACKEND \u{b7} QWK", vec![BACKEND, DUNDAS]),
+                    ("BACKEND", vec![OTHER]),
+                    ("FRONTEND \u{b7} QWK", vec![FRONTEND]),
+                    ("TOOLS", vec![FIRST]),
+                ],
+                "kinds in order, organisations by name ignoring case, none last; rows in his order"
+            );
+            assert!(app.sidebar.strip.labels);
+            let kinds: Vec<(RepoKind, Option<&str>)> =
+                app.sidebar.strip.groups.iter().map(|group| (group.kind, group.org.as_deref())).collect();
+            assert_eq!(kinds[1], (RepoKind::Backend, Some("QWK")), "the first spelling");
+            assert_eq!(kinds[2], (RepoKind::Backend, None));
+
+            // One group: no label.
+            let tools = make_set(&mut app, "Tools only", vec![whole(FIRST)]);
+            app.settings.sidebar.pick_set(Some(tools));
+            app.rebuild_sidebar();
+            assert_eq!(app.sidebar.strip.groups.len(), 1);
+            assert!(!app.sidebar.strip.labels);
+            // Under All the strip is the open repository's: one group.
+            app.settings.sidebar.pick_set(None);
+            app.rebuild_sidebar();
+            assert_eq!(groups(&app), [("TOOLS", vec![FIRST, SECOND])]);
+            assert!(!app.sidebar.strip.labels);
+        }
+
+        #[test]
+        fn group_by_kind_off_gives_one_group() {
+            let (mut app, _) = kinded_workspace();
+            app.settings.sidebar.group_by_kind_off = true;
+            app.rebuild_sidebar();
+            assert_eq!(groups(&app), [("", vec![FRONTEND, FIRST, BACKEND, OTHER, DUNDAS, ISL_BACKEND])], "his order, no label");
+            assert!(!app.sidebar.strip.labels);
+        }
+
+        #[test]
+        fn option_a_hides_what_the_app_opened() {
+            // FIRST's own tab is made as it opens; SECOND and THIRD are put back from the last launch.
+            let mut settings = AppSettings {
+                recent_repositories: vec![FIRST.to_string(), ELSEWHERE.to_string()],
+                ..AppSettings::default()
+            };
+            settings.remember_tabs(FIRST, &[FIRST.to_string(), SECOND.to_string(), THIRD.to_string()], FIRST);
+            let mut app = app_opened_with(FIRST, settings);
+            load_catalogue_list(&mut app, all_three());
+            land(&mut app, SECOND);
+            land(&mut app, THIRD);
+            assert_eq!(paths(&app), [FIRST, SECOND, THIRD]);
+            assert!(app.sessions.iter().all(|session| !session.opened_by_hand), "the app opened all three");
+            assert_eq!(drawn(&app), [FIRST, SECOND, THIRD], "under All: every tab");
+
+            pick_a_set(&mut app, vec![whole(ELSEWHERE)]);
+            assert_eq!(drawn(&app), [ELSEWHERE, FIRST], "the row, and the tab in front; the others hidden");
+            assert_eq!(app.sessions.len(), 3, "still open");
+
+            app.settings.sidebar.pick_set(None);
+            app.rebuild_sidebar();
+            assert_eq!(drawn(&app), [FIRST, SECOND, THIRD], "and shown under All");
+        }
+
+        #[test]
+        fn a_tab_opened_by_hand_is_shown_in_every_workspace() {
+            let mut app = open_with_recent(&[FIRST, ELSEWHERE]);
+            let one = make_set(&mut app, "One", vec![whole(FIRST)]);
+            let two = make_set(&mut app, "Two", vec![whole(ELSEWHERE)]);
+            app.settings.sidebar.pick_set(Some(one));
+            app.rebuild_sidebar();
+
+            let _ = app.update(Message::OpenWorktree(THIRD.to_string()));
+            land(&mut app, THIRD);
+            assert!(app.sessions[index_of(&app, THIRD)].opened_by_hand);
+            let _ = app.update(Message::SelectWorktreeTab(index_of(&app, FIRST)));
+            assert_eq!(drawn(&app), [FIRST, THIRD], "SECOND, put there by the app, stays hidden");
+
+            app.settings.sidebar.pick_set(Some(two));
+            app.rebuild_sidebar();
+            assert_eq!(drawn(&app), [ELSEWHERE, FIRST, THIRD], "one mark per tab, not per workspace");
+
+            // A tab already open, brought forward by hand, is shown from then on.
+            let _ = app.update(Message::OpenWorktree(SECOND.to_string()));
+            assert!(app.sessions[index_of(&app, SECOND)].opened_by_hand);
+            let _ = app.update(Message::SelectWorktreeTab(index_of(&app, FIRST)));
+            assert_eq!(drawn(&app), [ELSEWHERE, FIRST, SECOND, THIRD]);
+        }
+
+        #[test]
+        fn the_tab_in_front_is_always_drawn() {
+            let mut app = open_with_recent(&[FIRST, ELSEWHERE]);
+            pick_a_set(&mut app, vec![whole(ELSEWHERE)]);
+            assert_eq!(drawn(&app), [ELSEWHERE, FIRST]);
+
+            let _ = app.update(Message::SelectWorktreeTab(1));
+            assert_eq!(drawn(&app), [ELSEWHERE, SECOND], "the app put SECOND there; in front, it is drawn");
+            assert!(tab(&app, SECOND).in_front);
+
+            // The one tab he opened is closed: whichever the app brings forward is drawn.
+            let _ = app.update(Message::OpenWorktree(THIRD.to_string()));
+            land(&mut app, THIRD);
+            assert_eq!(drawn(&app), [ELSEWHERE, THIRD]);
+            let _ = app.update(Message::CloseWorktreeTab(index_of(&app, THIRD)));
+            let front = app.sessions[app.active].path.clone();
+            assert!(!app.sessions[app.active].opened_by_hand);
+            assert_eq!(drawn(&app), [ELSEWHERE, front.as_str()]);
+            assert!(tab(&app, &front).in_front);
+            assert_eq!(tab(&app, &front).session, Some(app.active));
+        }
+
+        #[test]
+        fn a_new_worktrees_tab_is_shown() {
+            let new = r"D:\first-new";
+            let mut app = open_with_recent(&[FIRST, ELSEWHERE]);
+            pick_a_set(&mut app, vec![whole(ELSEWHERE)]);
+            let key = app.sessions[0].key();
+
+            // `git worktree add` finished: the window asks for the new worktree's tab.
+            let _ = app.update(Message::WorktreeCreated { session: key, path: new.to_string(), result: Ok(()) });
+            let _ = app.update(Message::OpenWorktree(new.to_string()));
+            land(&mut app, new);
+            load_catalogue_list(
+                &mut app,
+                vec![linked(FIRST, "main", true), linked(SECOND, "feature", false), linked(THIRD, "other", false), linked(new, "topic", false)],
+            );
+            let _ = app.update(Message::SelectWorktreeTab(index_of(&app, FIRST)));
+
+            assert_eq!(drawn(&app), [ELSEWHERE, FIRST, new], "behind, it is still drawn");
+            assert_eq!(tab(&app, new).label, "topic");
+        }
+
+        #[test]
+        fn a_drag_stays_in_its_group() {
+            let (mut app, id) = kinded_workspace();
+            let order = set_folders(&app, id);
+
+            // Backend (QWK) onto other (no organisation): another group, so no landing and no click.
+            press(&mut app, ListId::Set(id), BACKEND, ListClick::OpenRowTab);
+            over(&mut app, OTHER);
+            assert_eq!(app.list_drag.as_ref().map(|drag| (drag.over.clone(), drag.moved)), Some((None, true)));
+            release(&mut app);
+            assert_eq!(set_folders(&app, id), order);
+            assert!(!app.opening, "not a click");
+
+            // Onto Dundas, in its own group: it lands there.
+            press(&mut app, ListId::Set(id), BACKEND, ListClick::OpenRowTab);
+            over(&mut app, DUNDAS);
+            release(&mut app);
+            assert_eq!(groups(&app)[1], ("BACKEND \u{b7} QWK", vec![DUNDAS, BACKEND]));
+        }
+
+        #[test]
+        fn the_sidebar_splits_backend_by_organisation_and_only_then() {
+            let settings = AppSettings {
+                recent_repositories: [FIRST, FRONTEND, ISL_BACKEND, DUNDAS, BACKEND, SECOND_FRONTEND].map(str::to_string).to_vec(),
+                ..AppSettings::default()
+            };
+            let mut app = app_opened_with(FIRST, settings);
+            let summary = |app: &GitApp| -> Vec<(String, Vec<String>, bool)> {
+                app.sidebar
+                    .kind_groups
+                    .iter()
+                    .map(|group| {
+                        let names = app.sidebar.repositories[group.rows.clone()].iter().map(|row| row.name.clone()).collect();
+                        (group.label.clone(), names, group.folded)
+                    })
+                    .collect()
+            };
+            let group = |label: &str, names: &[&str], folded: bool| {
+                (label.to_string(), names.iter().map(|name| name.to_string()).collect::<Vec<_>>(), folded)
+            };
+
+            // Before he tags anything, ISL-Backend's name gives ISL and Backend has none.
+            app.rebuild_sidebar();
+            assert_eq!(
+                summary(&app),
+                [
+                    group("BACKEND \u{b7} ISL", &["ISL-Backend"], false),
+                    group("BACKEND", &["Backend"], false),
+                    group("FRONTEND \u{b7} ISL", &["ISL-Frontend"], false),
+                    group("FRONTEND", &["Frontend"], false),
+                    group("ANALYTICS", &["Dundas"], false),
+                    group("OTHER", &["first"], false),
+                ]
+            );
+
+            // One organisation for every backend: no split.
+            app.settings.sidebar.choose_org(BACKEND, Some(Some("isl".to_string())));
+            app.rebuild_sidebar();
+            assert_eq!(summary(&app)[0], group("BACKEND", &["ISL-Backend", "Backend"], false));
+
+            // Tagged QWK: split again, by name.
+            app.settings.sidebar.choose_org(BACKEND, Some(Some("QWK".to_string())));
+            // Only Backend and Frontend: an organisation chosen for Tools never shows.
+            app.settings.sidebar.choose_kind(DUNDAS, Some(RepoKind::Tools));
+            app.settings.sidebar.choose_org(DUNDAS, Some(Some("QWK".to_string())));
+            app.rebuild_sidebar();
+            let labels: Vec<String> = summary(&app).into_iter().map(|(label, _, _)| label).collect();
+            assert_eq!(labels, ["BACKEND \u{b7} ISL", "BACKEND \u{b7} QWK", "FRONTEND \u{b7} ISL", "FRONTEND", "TOOLS", "OTHER"]);
+
+            // A split group folds on its own, saved as a split fold.
+            let _ = app.update(Message::OrgFoldToggled { kind: RepoKind::Backend, org: Some("qwk".to_string()) });
+            assert_eq!(summary(&app)[1], group("BACKEND \u{b7} QWK", &["Backend"], true));
+            assert!(!summary(&app)[0].2, "ISL stays open");
+            assert_eq!(app.settings.sidebar.folded_orgs, [core_domain::OrgFold::new(RepoKind::Backend, Some("qwk".to_string()))]);
+            assert!(app.settings.sidebar.folded_kinds.is_empty());
+
+            // A drag stays in its split group.
+            press(&mut app, ListId::Repositories, ISL_BACKEND, ListClick::OpenRepository);
+            over(&mut app, BACKEND);
+            assert_eq!(app.list_drag.as_ref().map(|drag| (drag.over.clone(), drag.moved)), Some((None, true)));
+            release(&mut app);
+        }
+
+        #[test]
+        fn every_strip_input_rebuilds_the_model() {
+            let (mut app, _) = kinded_workspace();
+            let settled = app.sidebar.clone();
+            app.settings.sidebar.choose_org(OTHER, Some(Some("ISL".to_string())));
+            app.rebuild_sidebar();
+            assert_ne!(app.sidebar, settled, "an organisation choice");
+
+            let settled = app.sidebar.clone();
+            app.sessions[1].opened_by_hand = true;
+            app.rebuild_sidebar();
+            assert_ne!(app.sidebar, settled, "a tab opened by hand");
+
+            load_catalogue_list(&mut app, vec![linked(FIRST, "main", true), linked(SECOND, "", false), linked(THIRD, "other", false)]);
+            app.sessions[1].state.current_status = Some(status_at(Some("aaaaaaa1")));
+            app.rebuild_sidebar();
+            let settled = app.sidebar.clone();
+            app.sessions[1].state.current_status = Some(status_at(Some("bbbbbbb2")));
+            app.rebuild_sidebar();
+            assert_ne!(app.sidebar, settled, "a detached tab's commit");
+
+            app.settings.sidebar.pick_set(None);
+            app.rebuild_sidebar();
+            let settled = app.sidebar.clone();
+            app.settings.sidebar.toggle_org_fold(RepoKind::Backend, Some("ISL"));
+            app.rebuild_sidebar();
+            assert_ne!(app.sidebar, settled, "a split fold");
+        }
     }
 }
