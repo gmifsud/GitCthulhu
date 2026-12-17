@@ -193,6 +193,11 @@ group he changes its kind. The filter hides groups with no match. A workspace's 
 
 A "Group by kind" item in the sort control's choices turns the grouping off and back on; it starts on.
 
+## Changed while building
+
+- **A failed warm return keeps the tabs** (2026-12-16, ruling 12 in `../plans/2026-12-16-workspaces-round-two-rulings.md`): the fallback bullet above says the kept tabs are dropped; that would lose half-written commit messages, which this spec's anti-goals forbid. The tabs stay, the full open runs, and a failed full open shows over them.
+- **The last repository is remembered on a warm return** through a new port in `app/`, since only the full open wrote it.
+
 ## What is saved
 
 In `core_domain::SidebarSettings`, through the existing path (`SidebarSettings` is copied whole by
