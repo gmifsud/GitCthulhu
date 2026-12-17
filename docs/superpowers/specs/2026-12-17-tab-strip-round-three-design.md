@@ -33,7 +33,7 @@ His calls, 2026-12-17:
 
 He was shown the strip below and the tagging below and corrected only the organisation's reach.
 
-**Status: waiting for grego's approval. Nothing is built.**
+**Approved by grego on 2026-12-17 ("Approve, plan it"), including the calls under "Calls made for him".**
 
 ## Why
 
