@@ -21,12 +21,6 @@ jobs:
   test:
     # The application is Windows-first, and some tests assert Windows path rules.
     runs-on: windows-latest
-    env:
-      # The runner's own temp folder is under C:\Users\RUNNER~1, an 8.3 short name, and git
-      # answers with the long one (runneradmin). Two worktree tests compare a path they made
-      # with the one git lists, so they need a temp folder with one spelling.
-      TEMP: ${{ runner.temp }}
-      TMP: ${{ runner.temp }}
     steps:
       - uses: actions/checkout@v4
       # Installs the toolchain rust-toolchain.toml names.
@@ -34,6 +28,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: git --version
       - run: cargo test --workspace --locked
+        env:
+          # The runner's own temp folder is under C:\Users\RUNNER~1, an 8.3 short name, and git
+          # answers with the long one (runneradmin). Two worktree tests compare a path they made
+          # with the one git lists, so they need a temp folder with one spelling.
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
 
   lint:
     strategy:
