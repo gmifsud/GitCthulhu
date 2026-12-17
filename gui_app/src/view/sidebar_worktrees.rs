@@ -372,6 +372,7 @@ fn worktree_row<'a>(
         hidden: which == Group::Hidden,
         in_pinned_list: which == Group::Pinned,
         foreign: entry.foreign,
+        tab: false,
     };
     let mut area = mouse_area(lit).on_right_press(Message::OpenContextMenu {
         target: crate::context_menu::ContextTarget::Worktree {

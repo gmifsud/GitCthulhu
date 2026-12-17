@@ -8,8 +8,8 @@ use crate::appearance::{Catalogue, FontRole};
 use crate::compare::{self, CompareSide};
 use crate::sidebar::Place;
 use core_domain::{
-    folder_name, Branch, Commit, FileDisposition, RepoKind, RepoStatus, Stash, Tag, WorkingSet, WorkingSetItem,
-    Worktree,
+    folder_name, Branch, Commit, FileDisposition, OrgChoice, RepoKind, RepoStatus, Stash, Tag, WorkingSet,
+    WorkingSetItem, Worktree, MAX_ORG_NAME,
 };
 
 /// Most rows the palette draws. Ranking still considers every item.
@@ -37,6 +37,8 @@ pub(crate) enum PaletteKind {
     WorkingSet,
     /// A kind to give a repository.
     Kind,
+    /// An organisation to give a repository.
+    Organisation,
     Command,
 }
 
@@ -57,6 +59,7 @@ impl PaletteKind {
             Self::Repository => "repo",
             Self::WorkingSet => "workspace",
             Self::Kind => "kind",
+            Self::Organisation => "org",
             Self::Command => "command",
         }
     }
@@ -130,6 +133,8 @@ pub(crate) enum PaletteTarget {
     PickSet(Option<u32>),
     /// Give `repository` this kind, or let its names decide again with `None` (Automatic).
     KindIs { repository: String, kind: Option<RepoKind> },
+    /// Give `repository` this organisation: `None` is Automatic, `Some(None)` a deliberate "None".
+    OrganisationIs { repository: String, choice: Option<Option<String>> },
 }
 
 /// What the palette is open for: going somewhere (Ctrl+P), or picking for the Compare window.
@@ -152,6 +157,8 @@ pub(crate) enum PalettePurpose {
     FileInSet,
     /// The kind to give a repository. The repository is `PaletteState::kind_of`.
     Kind,
+    /// The organisation to give a repository. The repository is `PaletteState::kind_of`, as for the kind.
+    Organisation,
 }
 
 impl PalettePurpose {
@@ -168,6 +175,7 @@ impl PalettePurpose {
             Self::AddToSet(_) => "Add a repository or a worktree",
             Self::FileInSet => "Add to which workspace?",
             Self::Kind => "Which kind is it?",
+            Self::Organisation => "Which organisation is it?",
         }
     }
 
@@ -181,7 +189,7 @@ impl PalettePurpose {
             Self::Font(FontRole::Ui) => "",
             Self::Font(_) => "mono: columns line up",
             Self::AddToSet(_) => "r: repositories \u{b7} w: worktrees",
-            Self::FileInSet | Self::Kind => "",
+            Self::FileInSet | Self::Kind | Self::Organisation => "",
         }
     }
 
@@ -604,6 +612,60 @@ pub(crate) fn kind_items(repository: &str, classified: RepoKind, chosen: Option<
         .collect()
 }
 
+/// The label of the row that offers the name he typed, ahead of its name.
+const NEW_ORGANISATION: &str = "New: ";
+
+/// What the window that gives `repository` an organisation lists: "Automatic (the name its folder
+/// gives)" when one is detected, then every organisation already in use, then "None", then "New:
+/// ‹typed›" when what he typed is none of those. The one in force is marked "current": his choice,
+/// else Automatic.
+pub(crate) fn organisation_items(
+    repository: &str,
+    detected: Option<&str>,
+    known: &[String],
+    chosen: Option<&OrgChoice>,
+    typed: &str,
+) -> Vec<PaletteItem> {
+    let row = |label: String, choice: Option<Option<String>>| {
+        let current = match (&choice, chosen) {
+            (None, None) => true,
+            (Some(None), Some(chosen)) => chosen.org.is_none(),
+            (Some(Some(name)), Some(chosen)) => {
+                chosen.org.as_ref().is_some_and(|org| org.to_lowercase() == name.to_lowercase())
+            }
+            _ => false,
+        };
+        PaletteItem {
+            kind: PaletteKind::Organisation,
+            label,
+            detail: if current { "current".to_string() } else { String::new() },
+            target: PaletteTarget::OrganisationIs { repository: repository.to_string(), choice },
+        }
+    };
+    let mut items: Vec<PaletteItem> = detected
+        .map(|name| row(format!("Automatic ({name})"), None))
+        .into_iter()
+        .chain(known.iter().map(|name| row(name.clone(), Some(Some(name.clone())))))
+        .chain(std::iter::once(row("None".to_string(), Some(None))))
+        .collect();
+    let new: String = typed.trim().chars().take(MAX_ORG_NAME).collect::<String>().trim_end().to_string();
+    let listed = |label: &str| items.iter().any(|item| item.label.to_lowercase() == label.to_lowercase());
+    if !new.is_empty() && !listed(&new) {
+        items.push(row(format!("{NEW_ORGANISATION}{new}"), Some(Some(new))));
+    }
+    items
+}
+
+/// [`rank`] for the organisation list: the "New: …" row, when there is one, comes last whatever is
+/// typed, as the way out of the others.
+pub(crate) fn rank_organisations(items: &[PaletteItem], query: &str) -> Vec<usize> {
+    if items.last().is_some_and(|item| item.label.starts_with(NEW_ORGANISATION)) {
+        rank_with_last(items, query)
+    } else {
+        rank_all(items, query)
+    }
+}
+
 /// Last path segment, or the whole path when it has none.
 pub(crate) fn repository_name(path: &str) -> &str {
     path.trim_end_matches(['/', '\\'])
@@ -1008,5 +1070,65 @@ mod tests {
         assert!(listed.iter().filter(|item| matches!(item.target, PaletteTarget::PickSet(_))).all(|item| item.kind == PaletteKind::Command));
         let ranked = rank(&listed, ">switch to workspace: co");
         assert_eq!(listed[ranked[0]].label, "Switch to workspace: Core");
+    }
+
+    fn org_rows(items: &[PaletteItem]) -> Vec<(&str, &str)> {
+        items.iter().map(|item| (item.label.as_str(), item.detail.as_str())).collect()
+    }
+
+    #[test]
+    fn the_organisation_list() {
+        let known = ["ISL".to_string(), "QWK".to_string()];
+        let repository = r"D:\Repos\ISL\ISL-Backend";
+
+        // Automatic first when a name gives one, then the used names, then None.
+        let items = organisation_items(repository, Some("ISL"), &known, None, "");
+        assert_eq!(
+            org_rows(&items),
+            [("Automatic (ISL)", "current"), ("ISL", ""), ("QWK", ""), ("None", "")],
+            "no choice of his: Automatic is the current one"
+        );
+        assert_eq!(items[0].target, PaletteTarget::OrganisationIs { repository: repository.to_string(), choice: None });
+        assert_eq!(
+            items[3].target,
+            PaletteTarget::OrganisationIs { repository: repository.to_string(), choice: Some(None) }
+        );
+        assert!(items.iter().all(|item| item.kind == PaletteKind::Organisation));
+
+        // Nothing detected: no Automatic row.
+        let items = organisation_items(r"D:\Repos\Backend", None, &known, None, "");
+        assert_eq!(org_rows(&items), [("ISL", ""), ("QWK", ""), ("None", "")]);
+
+        // His choices are marked, a deliberate None too, ignoring case.
+        let chosen = OrgChoice::new(repository, Some("qwk".to_string()));
+        let items = organisation_items(repository, Some("ISL"), &known, Some(&chosen), "");
+        assert_eq!(org_rows(&items), [("Automatic (ISL)", ""), ("ISL", ""), ("QWK", "current"), ("None", "")]);
+        let none = OrgChoice::new(repository, None);
+        let items = organisation_items(repository, None, &known, Some(&none), "");
+        assert_eq!(org_rows(&items), [("ISL", ""), ("QWK", ""), ("None", "current")]);
+
+        // A typed name that is not listed is offered last; a listed one, in any case, is not.
+        let items = organisation_items(repository, Some("ISL"), &known, None, " qwk2 ");
+        assert_eq!(items.last().map(|item| item.label.as_str()), Some("New: qwk2"));
+        assert_eq!(
+            items.last().map(|item| item.target.clone()),
+            Some(PaletteTarget::OrganisationIs { repository: repository.to_string(), choice: Some(Some("qwk2".to_string())) })
+        );
+        for typed in ["qwk", "ISL", "none", "", "   "] {
+            let items = organisation_items(repository, Some("ISL"), &known, None, typed);
+            assert!(items.iter().all(|item| !item.label.starts_with("New: ")), "{typed:?} is listed or empty");
+        }
+        let long = organisation_items(repository, None, &known, None, "Quarterwatch Holdings");
+        assert_eq!(long.last().map(|item| item.label.as_str()), Some("New: Quarterwatch"), "cut to what is kept");
+
+        // It stays last whatever is typed, even when nothing else matches.
+        let items = organisation_items(repository, Some("ISL"), &known, None, "zzz");
+        let ranked = rank_organisations(&items, "zzz");
+        assert_eq!(ranked.len(), 1);
+        assert_eq!(items[ranked[0]].label, "New: zzz");
+        let items = organisation_items(repository, Some("ISL"), &known, None, "q");
+        let ranked = rank_organisations(&items, "q");
+        assert_eq!(items[*ranked.first().expect("a row")].label, "QWK");
+        assert_eq!(items[*ranked.last().expect("a row")].label, "New: q");
     }
 }

@@ -346,6 +346,15 @@ impl SidebarModel {
     pub(crate) fn unopened(&self) -> impl Iterator<Item = &WorktreeRow> {
         self.shown.iter().filter(|row| !row.has_tab && !row.in_set)
     }
+
+    /// Open, and not drawn by the strip: the app's own tabs under a picked workspace. The `+` list
+    /// offers them, marked "open".
+    pub(crate) fn hidden_tabs(&self) -> impl Iterator<Item = &WorktreeRow> {
+        self.shown
+            .iter()
+            .chain(&self.hidden)
+            .filter(|row| row.has_tab && self.strip.place_of(&row.path).is_none())
+    }
 }
 
 /// Everything the model is worked out from, so the rules need no `GitApp`.
@@ -4405,7 +4414,7 @@ mod tests {
         let item = WorkingSetItem::new(FIRST, SECOND);
 
         let _ = app.update(Message::OpenContextMenu {
-            target: ContextTarget::SetRow { set: id, set_name: "CIM Wolt".to_string(), item: item.clone() },
+            target: ContextTarget::SetRow { set: id, set_name: "CIM Wolt".to_string(), item: item.clone(), tab: false },
         });
         let _ = app.update(Message::ContextMenuAction(ContextActionKind::RenameInSet { set: id, folder: SECOND.to_string() }));
         assert!(matches!(&app.set_prompt, Some(SetPrompt::RenameRow { set, folder, .. }) if *set == id && folder == SECOND));
@@ -5251,6 +5260,83 @@ mod tests {
             app.settings.sidebar.toggle_org_fold(RepoKind::Backend, Some("ISL"));
             app.rebuild_sidebar();
             assert_ne!(app.sidebar, settled, "a split fold");
+        }
+
+        // ---- Tagging an organisation ----
+
+        #[test]
+        fn choosing_an_organisation_regroups_the_strip() {
+            use crate::palette::{PalettePurpose, PaletteTarget};
+            let (mut app, _) = kinded_workspace();
+
+            // A repository that is no Backend or Frontend is offered no organisation.
+            let _ = app.update(Message::AskOrganisation(FIRST.to_string()));
+            assert!(app.palette.is_none(), "Tools has none");
+
+            let _ = app.update(Message::AskOrganisation(OTHER.to_string()));
+            let palette = app.palette.as_ref().expect("the list is open");
+            assert_eq!((palette.purpose, palette.kind_of.as_deref()), (PalettePurpose::Organisation, Some(OTHER)));
+            assert_eq!(
+                listed_rows(&app),
+                [("QWK".to_string(), String::new()), ("None".to_string(), String::new())],
+                "no name to detect; the organisation in use; Automatic is the current one but is not offered"
+            );
+
+            // A new one is typed and picked.
+            let _ = app.update(Message::PaletteQueryChanged("isl".to_string()));
+            let (items, ranked) = app.palette_results();
+            assert_eq!(items[*ranked.last().expect("a row")].label, "New: isl");
+            assert_eq!(
+                items[*ranked.last().expect("a row")].target,
+                PaletteTarget::OrganisationIs { repository: OTHER.to_string(), choice: Some(Some("isl".to_string())) }
+            );
+            let _ = app.update(Message::PaletteActivate(row_with_label(&app, "New: isl")));
+            assert!(app.palette.is_none());
+            assert_eq!(
+                groups(&app),
+                [
+                    ("BACKEND \u{b7} ISL", vec![OTHER, ISL_BACKEND]),
+                    ("BACKEND \u{b7} QWK", vec![BACKEND, DUNDAS]),
+                    ("FRONTEND \u{b7} QWK", vec![FRONTEND]),
+                    ("TOOLS", vec![FIRST]),
+                ],
+                "isl and ISL are one group; the one with none is gone"
+            );
+
+            // Asked again, the choice is the current one and the other names are listed.
+            let _ = app.update(Message::AskOrganisation(OTHER.to_string()));
+            let rows = listed_rows(&app);
+            assert_eq!(rows[0], ("isl".to_string(), "current".to_string()), "known names first, as first spelt");
+            let _ = app.update(Message::PaletteActivate(row_with_label(&app, "None")));
+            assert_eq!(groups(&app)[0], ("BACKEND \u{b7} ISL", vec![ISL_BACKEND]), "a deliberate None leaves ISL");
+            assert_eq!(groups(&app)[2], ("BACKEND", vec![OTHER]));
+        }
+
+        #[test]
+        fn the_plus_list_offers_hidden_tabs_marked_open() {
+            let mut settings = AppSettings {
+                recent_repositories: vec![FIRST.to_string(), ELSEWHERE.to_string()],
+                ..AppSettings::default()
+            };
+            settings.remember_tabs(FIRST, &[FIRST.to_string(), SECOND.to_string()], FIRST);
+            let mut app = app_opened_with(FIRST, settings);
+            load_catalogue_list(&mut app, all_three());
+            land(&mut app, SECOND);
+            let folders = |rows: Vec<&WorktreeRow>| -> Vec<String> { rows.into_iter().map(|row| row.path.clone()).collect() };
+            assert!(app.sidebar.hidden_tabs().next().is_none(), "under All every tab is drawn");
+
+            pick_a_set(&mut app, vec![whole(ELSEWHERE)]);
+            assert_eq!(drawn(&app), [ELSEWHERE, FIRST], "SECOND is open but hidden");
+            assert_eq!(folders(app.sidebar.hidden_tabs().collect()), [SECOND]);
+            assert_eq!(folders(app.sidebar.unopened().collect()), [THIRD], "the list's other entries are as before");
+
+            // A pick brings it forward and marks it his.
+            let _ = app.update(Message::OpenWorktree(SECOND.to_string()));
+            assert_eq!(app.sessions[app.active].path, SECOND);
+            assert!(app.sessions[app.active].opened_by_hand);
+            let _ = app.update(Message::SelectWorktreeTab(index_of(&app, FIRST)));
+            assert_eq!(drawn(&app), [ELSEWHERE, FIRST, SECOND], "now drawn, though it is not in front");
+            assert!(app.sidebar.hidden_tabs().next().is_none());
         }
     }
 }

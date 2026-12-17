@@ -695,6 +695,11 @@ pub(crate) enum Message {
     AskKind(String),
     /// His choice of kind for a repository; `None` is Automatic. Saved.
     KindChosen { repository: String, kind: Option<core_domain::RepoKind> },
+    /// Open the Organisation list for this repository folder (a Backend or a Frontend).
+    AskOrganisation(String),
+    /// His choice of organisation for a repository: `None` is Automatic, `Some(None)` a deliberate
+    /// "None". Saved.
+    OrganisationChosen { repository: String, choice: Option<Option<String>> },
     /// Fold or unfold a part of the sidebar. Saved.
     SidebarFoldToggled(crate::sidebar::SidebarFold),
     /// The pointer left the Worktrees header after a press on it. Sent once per press.
@@ -4376,6 +4381,28 @@ impl GitApp {
                     palette.kind_of = Some(repository);
                 }
                 opened
+            }
+            Message::AskOrganisation(repository) => {
+                let listed = self.settings.recent_repositories.iter().any(|known| core_domain::same_repository_path(known, &repository));
+                // Only a Backend or a Frontend has one.
+                let organisable =
+                    matches!(self.repository_kind(&repository), core_domain::RepoKind::Backend | core_domain::RepoKind::Frontend);
+                if !listed || !organisable {
+                    return Task::none();
+                }
+                let opened = self.open_palette(String::new(), crate::palette::PalettePurpose::Organisation);
+                if let Some(palette) = &mut self.palette {
+                    palette.kind_of = Some(repository);
+                }
+                opened
+            }
+            Message::OrganisationChosen { repository, choice } => {
+                let listed = self.settings.recent_repositories.iter().any(|known| core_domain::same_repository_path(known, &repository));
+                if listed && self.settings.sidebar.choose_org(&repository, choice) {
+                    self.persist_settings(self.settings.clone())
+                } else {
+                    Task::none()
+                }
             }
             Message::KindChosen { repository, kind } => {
                 let listed = self.settings.recent_repositories.iter().any(|known| core_domain::same_repository_path(known, &repository));
@@ -9109,6 +9136,7 @@ impl GitApp {
             Kind::AddToSet { item } => self.update(Message::AskFileInSet(item)),
             Kind::AddToWorkspace { set, item } => self.update(Message::AddToSet { set, item }),
             Kind::AskKind { repository } => self.update(Message::AskKind(repository)),
+            Kind::AskOrganisation { repository } => self.update(Message::AskOrganisation(repository)),
             Kind::SetRepositorySort(sort) => self.update(Message::RepositorySortChosen(sort)),
             Kind::ToggleGroupByKind => self.update(Message::GroupByKindToggled),
             Kind::RenameInSet { set, folder } => self.update(Message::AskRenameSetRow { set, folder }),
@@ -9854,6 +9882,7 @@ fn palette_message(target: crate::palette::PaletteTarget) -> Message {
         PaletteTarget::FileIn { set: None, item } => Message::AskNewSet { filing: Some(item) },
         PaletteTarget::PickSet(set) => Message::WorkingSetPicked(set),
         PaletteTarget::KindIs { repository, kind } => Message::KindChosen { repository, kind },
+        PaletteTarget::OrganisationIs { repository, choice } => Message::OrganisationChosen { repository, choice },
     }
 }
 
@@ -9989,6 +10018,12 @@ impl GitApp {
         ])
     }
 
+    /// The kind of a listed repository: his choice, else what its names say.
+    pub(crate) fn repository_kind(&self, repository: &str) -> core_domain::RepoKind {
+        let top_names = crate::sidebar::glance_in(&self.glances, repository).map_or(&[][..], |glance| glance.top_names.as_slice());
+        self.settings.sidebar.kind_of(repository, top_names)
+    }
+
     /// Palette index and its ranking for the current query: for the active session, or when
     /// picking for Compare, for the tab Compare was opened from. Built from what that tab has
     /// loaded each time it is asked, so new branches and changed files are there at once.
@@ -10031,6 +10066,23 @@ impl GitApp {
                     None => Vec::new(),
                 };
                 let ranked = crate::palette::rank_all(&items, &palette.query);
+                return (items, ranked);
+            }
+            PalettePurpose::Organisation => {
+                let items = match &palette.kind_of {
+                    Some(repository) => {
+                        let sidebar = &self.settings.sidebar;
+                        crate::palette::organisation_items(
+                            repository,
+                            core_domain::detect_organisation(repository, self.repository_kind(repository)).as_deref(),
+                            &sidebar.known_orgs(),
+                            sidebar.chosen_org(repository),
+                            &palette.query,
+                        )
+                    }
+                    None => Vec::new(),
+                };
+                let ranked = crate::palette::rank_organisations(&items, &palette.query);
                 return (items, ranked);
             }
             _ => {}

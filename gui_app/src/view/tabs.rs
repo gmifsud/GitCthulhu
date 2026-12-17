@@ -1,12 +1,15 @@
-//! The tab strip: the pinned row (one tab per pinned worktree, any repository), then the other tabs
-//! in groups, each group on a line of its own under its label when there is more than one. Under
-//! All the groups hold the open repository's tabs; under a picked workspace, its rows and the tabs
-//! he opened himself (`sidebar::Strip`). Every tab is its repository's badge and its branch.
+//! The tab strip: a column of lines that wrap. The pinned row first (a star, then one tab per pinned
+//! worktree, any repository), then one line per group of the other tabs, each starting with its
+//! label when there is more than one group, its tabs wrapping under it. Under All the groups hold the
+//! open repository's tabs; under a picked workspace, its rows and the tabs he opened himself
+//! (`sidebar::Strip`). Every tab is one line: its repository's badge and its branch, cut so that the
+//! tab is never wider than [`MAX_TAB`]. The strip never scrolls sideways.
 //!
 //! `×` closes the session only; the worktree on disk is never touched from here. A row has no
 //! `×`: it leaves the strip by leaving the workspace. A pinned tab's `×` closes its open tab and
 //! keeps the pin.
-//! `+` lists the catalogue entries that are not open yet and are no row.
+//! `+` lists the catalogue entries that are not open yet and are no row, and the open tabs the strip
+//! does not draw (marked "open").
 
 use crate::app::{GitApp, Message};
 use crate::session::{basename, same_path, shown_path};
@@ -16,13 +19,16 @@ use crate::sidebar::{landing_side, Landing, ListClick, ListDrag, ListId, StripTa
 use crate::theme::DesignTokens;
 use iced::widget::button::Status;
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, mouse_area, row, scrollable, stack, text, tooltip, Space};
+use iced::widget::{button, column, container, mouse_area, row, scrollable, stack, text, Column, Row, Space};
 use iced::{alignment, Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Theme};
 
 use super::chrome::{glyph, hairline, Reading};
+use super::history::hover_tip_whole;
 use super::hover_row::hover_row;
 
 const PICKER_MAX_HEIGHT: f32 = 200.0;
+/// What the `+` list says of a tab that is open already.
+const OPEN_MARK: &str = "open";
 /// The width of the line that shows where a dropped tab will land.
 const LANDING_WIDTH: f32 = 6.0;
 /// Between two tabs of the strip, and between its lines.
@@ -32,6 +38,10 @@ const TAB_INSET: f32 = 8.0;
 const TAB_GAP: f32 = 6.0;
 /// Left and right of the `×` glyph inside its button.
 const CLOSE_INSET: f32 = 6.0;
+/// The widest a tab is, whatever its branch: a longer one is cut with an ellipsis.
+pub(crate) const MAX_TAB: f32 = 280.0;
+/// Left over when a label is cut, against rounding in the text engine.
+const LABEL_MARGIN: f32 = 4.0;
 
 pub(super) fn tab_strip<'a>(
     app: &'a GitApp,
@@ -56,22 +66,22 @@ pub(super) fn tab_strip<'a>(
         _ => Vec::new(),
     };
 
-    let mut lines = column![].spacing(TAB_SPACING);
+    let mut lines: Vec<Row<'a, Message>> = Vec::new();
     // What each tab shows, and what its menu offers, is worked out once per message, in the model.
     if !strip.pinned.is_empty() {
-        let mut line = row![].spacing(TAB_SPACING).align_y(Alignment::Center);
+        let mut line = tab_line().push(glyph(Icon::StarFull, reading.size, tokens.accent_primary, &reading));
         for tab in &strip.pinned {
             line = line.push(strip_tab(app, tab, pin_menu(tab), drag, &order, tokens, reading));
         }
-        lines = lines.push(line);
+        lines.push(line);
     }
     for group in &strip.groups {
-        let mut line = row![].spacing(TAB_SPACING).align_y(Alignment::Center);
+        let mut line = tab_line();
         if strip.labels {
             line = line.push(
                 text(group.label.clone())
-                    .font(reading.font)
-                    .size(crate::appearance::step_down(reading.size, 2.0, 10.0))
+                    .font(crate::appearance::weighted(reading.font, iced::font::Weight::Semibold))
+                    .size(label_size(reading))
                     .wrapping(Wrapping::None)
                     .style(move |_| text::Style { color: Some(tokens.text_muted) }),
             );
@@ -79,9 +89,15 @@ pub(super) fn tab_strip<'a>(
         for tab in &group.tabs {
             line = line.push(strip_tab(app, tab, tab_menu(app, tab, workspace), drag, &order, tokens, reading));
         }
-        lines = lines.push(line);
+        lines.push(line);
     }
-    let strip = row![lines, add_button(app.tab_picker_open, tokens, reading)].spacing(TAB_SPACING);
+    // `+` ends the last line, so it wraps with the tabs and never runs past the edge.
+    let add = add_button(app.tab_picker_open, tokens, reading);
+    match lines.pop() {
+        Some(last) => lines.push(last.push(add)),
+        None => lines.push(tab_line().push(add)),
+    }
+    let strip = Column::with_children(lines.into_iter().map(|line| line.wrap().into())).spacing(TAB_SPACING);
     // Leaving the strip while dragging means "not here": letting go then drops nothing.
     let strip: Element<'a, Message> = if drag.is_some() {
         mouse_area(strip)
@@ -92,11 +108,16 @@ pub(super) fn tab_strip<'a>(
         strip.into()
     };
 
-    // Full-width chrome bar; tabs stay content-sized chips on the left, and what the window
-    // is working on is named on the right, where it never moves the tabs or the panes.
-    let mut top = row![container(strip).width(Length::Fill)].align_y(Alignment::Center).spacing(12);
+    // Full-width chrome bar; tabs stay content-sized chips on the left, and what the window is
+    // working on is named over its top right: beside the strip it would take room from the lines,
+    // and move every tab whenever it came and went.
+    let mut top: Element<'a, Message> = container(strip).width(Length::Fill).into();
     if let Some(label) = app.busy_label() {
-        top = top.push(busy_chip(label, tokens, reading));
+        top = stack![
+            top,
+            container(busy_chip(label, tokens, reading)).width(Length::Fill).align_x(alignment::Horizontal::Right),
+        ]
+        .into();
     }
     let mut bar = column![container(top)
         .padding(Padding { top: 6.0, right: 8.0, bottom: 6.0, left: 8.0 })
@@ -116,6 +137,42 @@ pub(super) fn tab_strip<'a>(
             shadow: Shadow::default(),
         })
         .into()
+}
+
+/// One line of the strip, to be wrapped.
+fn tab_line<'a>() -> Row<'a, Message> {
+    row![].spacing(TAB_SPACING).align_y(Alignment::Center)
+}
+
+/// A group's label, and a pinned tab's organisation.
+fn label_size(reading: Reading) -> f32 {
+    crate::appearance::step_down(reading.size, 2.0, 10.0)
+}
+
+/// What a tab takes besides its label: its insets, the badge, the organisation before it in the pinned
+/// row, the `×` after it, and the gaps between.
+fn tab_chrome(org_prefix: Option<&str>, close_drawn: bool, reading: Reading) -> f32 {
+    let mut width = 2.0 * TAB_INSET + super::repositories::TILE_SIZE + TAB_GAP;
+    if let Some(org) = org_prefix {
+        width += TAB_GAP + crate::text_measure::width(&format!("{org}\u{b7}"), reading.font, label_size(reading));
+    }
+    if close_drawn {
+        let cross = crate::text_measure::width(&Icon::Close.codepoint().to_string(), crate::icons::FONT, reading.size);
+        width += TAB_GAP + 2.0 * CLOSE_INSET + cross;
+    }
+    width
+}
+
+/// The branch as the tab shows it: whole, or cut with an ellipsis so the tab is at most [`MAX_TAB`].
+fn tab_label(label: &str, org_prefix: Option<&str>, close_drawn: bool, reading: Reading) -> String {
+    let room = MAX_TAB - tab_chrome(org_prefix, close_drawn, reading) - LABEL_MARGIN;
+    crate::text_measure::ellipsize(label, reading.font, reading.size, room)
+}
+
+/// How wide a tab is with `label` (already cut) on it.
+#[cfg(test)]
+fn tab_width(label: &str, org_prefix: Option<&str>, close_drawn: bool, reading: Reading) -> f32 {
+    tab_chrome(org_prefix, close_drawn, reading) + crate::text_measure::width(label, reading.font, reading.size)
 }
 
 /// What a tab says about itself, whatever kind of tab it is.
@@ -159,19 +216,20 @@ struct Wiring {
 /// The tab's face, on one line: the repository's badge, the label, and its `×`.
 fn tab_cell<'a>(app: &GitApp, look: Look<'a>, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let Look { badge, org_prefix, label, label_ink, active, faded, close } = look;
+    let label = tab_label(label, org_prefix, !matches!(close, Close::None), reading);
     let mut face = row![].spacing(TAB_GAP).align_y(Alignment::Center);
     if let Some(org) = org_prefix {
         face = face.push(
             text(format!("{org}\u{b7}"))
                 .font(reading.font)
-                .size(crate::appearance::step_down(reading.size, 2.0, 10.0))
+                .size(label_size(reading))
                 .wrapping(Wrapping::None)
                 .style(move |_| text::Style { color: Some(tokens.text_muted) }),
         );
     }
     face = face.push(super::repositories::badge(badge, active, faded && !active, tokens, reading));
     face = face.push(
-        text(label.to_string())
+        text(label)
             .font(reading.font)
             .size(reading.size)
             .wrapping(Wrapping::None)
@@ -274,27 +332,8 @@ fn wired<'a>(
     if !shows_tip(app) {
         return cell;
     }
-    tooltip(
-        cell,
-        container(
-            text(tip)
-                .font(reading.mono)
-                .size(crate::appearance::step_down(reading.size, 1.0, 10.0)),
-        )
-        .padding([4, 8])
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(tokens.bg_app)),
-            text_color: Some(tokens.text_primary),
-            border: Border {
-                color: tokens.border,
-                width: 1.0,
-                radius: tokens.radius.tooltip.into(),
-            },
-            shadow: Shadow::default(),
-        }),
-        tooltip::Position::Bottom,
-    )
-    .into()
+    // The whole of it: a long branch is cut on the tab, never in the tip.
+    hover_tip_whole(cell, tip, iced::widget::tooltip::Position::Bottom, tokens, reading)
 }
 
 /// One tab of the strip. The label is in the worktree's colour for the open repository's folders,
@@ -381,6 +420,7 @@ fn tab_menu(app: &GitApp, tab: &StripTab, workspace: Option<(u32, &str)>) -> Con
             set,
             set_name: name.to_string(),
             item: core_domain::WorkingSetItem::new(&tab.repository, &tab.folder),
+            tab: true,
         },
         (_, Some((set, name)), Some(facts)) => ContextTarget::StripTab {
             tab: Box::new(worktree_menu(app, &tab.folder, facts)),
@@ -394,7 +434,7 @@ fn tab_menu(app: &GitApp, tab: &StripTab, workspace: Option<(u32, &str)>) -> Con
             branch: tab.branch.clone(),
             is_main: tab.is_default,
             repository: tab.repository.clone(),
-            marks: WorktreeMarks { foreign: tab.foreign, ..Default::default() },
+            marks: WorktreeMarks { foreign: tab.foreign, tab: true, ..Default::default() },
         },
     }
 }
@@ -406,7 +446,7 @@ fn pin_menu(tab: &StripTab) -> ContextTarget {
         branch: tab.branch.clone(),
         is_main: tab.is_default,
         repository: tab.repository.clone(),
-        marks: WorktreeMarks { pinned: true, in_pinned_list: true, foreign: tab.foreign, ..Default::default() },
+        marks: WorktreeMarks { pinned: true, in_pinned_list: true, foreign: tab.foreign, tab: true, ..Default::default() },
     }
 }
 
@@ -417,7 +457,7 @@ fn worktree_menu(app: &GitApp, path: &str, facts: &TabFacts) -> ContextTarget {
         branch: Some(facts.branch.clone()).filter(|name| name != DETACHED).unwrap_or_default(),
         is_main: facts.is_default,
         repository: app.repository_root().unwrap_or_default(),
-        marks: WorktreeMarks { pinned: facts.pinned, hidden: facts.hidden, ..Default::default() },
+        marks: WorktreeMarks { pinned: facts.pinned, hidden: facts.hidden, tab: true, ..Default::default() },
     }
 }
 
@@ -505,10 +545,16 @@ fn add_button<'a>(open: bool, tokens: DesignTokens, reading: Reading) -> Element
     .into()
 }
 
-/// The `+` list: the worktrees the sidebar shows that have no tab yet.
+/// The `+` list: the worktrees the sidebar shows that have no tab yet, then the tabs that are open
+/// but not in the strip (marked "open"): a pick brings the tab forward and the strip draws it.
 fn picker<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let mut list = column![].spacing(2).padding([6, 12]);
-    let mut closed = app.sidebar.unopened().peekable();
+    let mut closed = app
+        .sidebar
+        .unopened()
+        .map(|entry| (entry, false))
+        .chain(app.sidebar.hidden_tabs().map(|entry| (entry, true)))
+        .peekable();
     if closed.peek().is_none() {
         let note = match &app.catalogue_error {
             Some(error) => format!("Could not list worktrees: {error}"),
@@ -523,34 +569,42 @@ fn picker<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Elemen
                 }),
         );
     }
-    for entry in closed {
+    for (entry, open) in closed {
         let branch = entry.branch.clone();
         let colour = entry.colour.unwrap_or(tokens.text_secondary);
+        let mut line = row![
+            glyph(Icon::Worktree, crate::appearance::step_down(reading.size, 2.0, 9.0), colour, &reading),
+            text(basename(&entry.path).to_string())
+                .font(reading.font)
+                .size(reading.size)
+                .style(move |_| text::Style {
+                    color: Some(tokens.text_primary),
+                }),
+            text(branch)
+                .font(reading.font)
+                .size(reading.size)
+                .style(move |_| text::Style { color: Some(colour) }),
+            text(shown_path(&entry.path))
+                .font(reading.mono)
+                .size(crate::appearance::step_down(reading.size, 2.0, 11.0))
+                .wrapping(Wrapping::None)
+                .style(move |_| text::Style {
+                    color: Some(tokens.text_muted),
+                }),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+        if open {
+            line = line.push(
+                text(OPEN_MARK)
+                    .font(reading.font)
+                    .size(label_size(reading))
+                    .wrapping(Wrapping::None)
+                    .style(move |_| text::Style { color: Some(tokens.text_muted) }),
+            );
+        }
         list = list.push(
-            button(
-                row![
-                    glyph(Icon::Worktree, crate::appearance::step_down(reading.size, 2.0, 9.0), colour, &reading),
-                    text(basename(&entry.path).to_string())
-                        .font(reading.font)
-                        .size(reading.size)
-                        .style(move |_| text::Style {
-                            color: Some(tokens.text_primary),
-                        }),
-                    text(branch)
-                        .font(reading.font)
-                        .size(reading.size)
-                        .style(move |_| text::Style { color: Some(colour) }),
-                    text(shown_path(&entry.path))
-                        .font(reading.mono)
-                        .size(crate::appearance::step_down(reading.size, 2.0, 11.0))
-                        .wrapping(Wrapping::None)
-                        .style(move |_| text::Style {
-                            color: Some(tokens.text_muted),
-                        }),
-                ]
-                .spacing(10)
-                .align_y(Alignment::Center),
-            )
+            button(line)
             .padding([3, 6])
             .width(Length::Fill)
             .on_press(Message::OpenWorktree(entry.path.clone()))
@@ -611,5 +665,26 @@ mod tests {
         assert!(!shows_tip(&app), "nor the sidebar's edge");
         let _ = app.update(Message::PointerReleased);
         assert!(shows_tip(&app));
+    }
+
+    #[test]
+    fn a_long_branch_is_cut() {
+        let branch = format!("feature/{}", "long-branch-name-".repeat(8));
+        assert!(branch.chars().count() >= 120);
+        for size in [12.0, 14.0, 18.0] {
+            let reading = Reading { font: iced::Font::DEFAULT, mono: iced::Font::MONOSPACE, size };
+            for (org, closable) in [(None, false), (None, true), (Some("QISL"), true)] {
+                let cut = tab_label(&branch, org, closable, reading);
+                assert!(cut.ends_with('\u{2026}'), "{cut}");
+                assert!(cut.chars().count() < branch.chars().count());
+                let wide = tab_width(&cut, org, closable, reading);
+                assert!(wide <= MAX_TAB, "{wide} at size {size}, org {org:?}, close {closable}");
+                assert!(wide > MAX_TAB - 30.0, "cut no more than it must: {wide}");
+            }
+            // One that fits is whole, and the tab is as wide as it needs.
+            let short = tab_label("main", None, true, reading);
+            assert_eq!(short, "main");
+            assert!(tab_width(&short, None, true, reading) < 160.0);
+        }
     }
 }

@@ -28,8 +28,9 @@ pub(crate) enum ContextTarget {
     /// A workspace's chip in the title row (a working set, never All).
     Set { id: u32 },
     /// A row of the picked workspace. `set_name` is the workspace's name, for the labels; `item` is
-    /// the row as it would be filed under another workspace.
-    SetRow { set: u32, set_name: String, item: WorkingSetItem },
+    /// the row as it would be filed under another workspace. `tab`: the row is drawn as a tab of the
+    /// strip, whose menu also tags its repository.
+    SetRow { set: u32, set_name: String, item: WorkingSetItem, tab: bool },
     /// A tab of the strip under a picked workspace, which offers `tab`'s menu and one more choice:
     /// "Remove from ‹workspace›" when the tab is one of its rows (`row`), else "Add to ‹workspace›".
     /// `tab` is the tab's worktree menu.
@@ -46,6 +47,20 @@ pub(crate) enum ContextTarget {
     Conflict { path: String },
 }
 
+impl ContextTarget {
+    /// The repository folder a worktree, a repository or a workspace row belongs to, for the menus
+    /// that tag it.
+    pub(crate) fn repository(&self) -> Option<&str> {
+        match self {
+            ContextTarget::Worktree { repository, .. } => Some(repository),
+            ContextTarget::Repository { path, .. } => Some(path),
+            ContextTarget::SetRow { item, .. } => Some(&item.repository),
+            ContextTarget::StripTab { tab, .. } => tab.repository(),
+            _ => None,
+        }
+    }
+}
+
 /// What the row a worktree menu opened on is, besides the worktree itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct WorktreeMarks {
@@ -55,6 +70,8 @@ pub(crate) struct WorktreeMarks {
     pub in_pinned_list: bool,
     /// A pin of a repository that is not open: only what needs no open repository is offered.
     pub foreign: bool,
+    /// The menu is a tab's: it offers the repository's kind and organisation too.
+    pub tab: bool,
 }
 
 /// Whether the lists a menu can move rows in are in the user's own order. Sorted A–Z there is
@@ -70,6 +87,8 @@ pub(crate) struct ListFacts {
     /// it left / right.
     pub set_is_first: bool,
     pub set_is_last: bool,
+    /// The repository the menu is for is a Backend or a Frontend, so it can have an organisation.
+    pub organisable: bool,
 }
 
 /// One row in the context menu.
@@ -162,6 +181,8 @@ pub(crate) enum ContextActionKind {
     AddToWorkspace { set: u32, item: WorkingSetItem },
     /// Choose the kind of this repository folder, or Automatic.
     AskKind { repository: String },
+    /// Choose the organisation of this repository folder (a Backend or a Frontend), or Automatic.
+    AskOrganisation { repository: String },
     /// Put the Repositories list in his own order, or A–Z.
     SetRepositorySort(core_domain::ListSort),
     /// Group the Repositories list by kind, or stop.
@@ -454,6 +475,7 @@ pub(crate) fn context_actions(
                 let mut actions = vec![pin];
                 actions.extend(moves);
                 actions.extend([file, open_folder, copy_path]);
+                actions.extend(tag_actions(marks.tab, repository, lists));
                 return actions;
             }
             let hide = if marks.hidden {
@@ -477,6 +499,7 @@ pub(crate) fn context_actions(
             ];
             actions.extend(moves);
             actions.push(file);
+            actions.extend(tag_actions(marks.tab, repository, lists));
             actions
         }
         ContextTarget::Repository { path, current } => {
@@ -487,6 +510,7 @@ pub(crate) fn context_actions(
                 ContextActionKind::AddToSet { item: WorkingSetItem::new(path, path) },
             ));
             actions.push(action("Kind\u{2026}", true, ContextActionKind::AskKind { repository: path.clone() }));
+            actions.extend(organisation_action(path, lists));
             actions.push(action("Forget", !current, ContextActionKind::ForgetRepository { path: path.clone() }));
             actions
         }
@@ -495,7 +519,7 @@ pub(crate) fn context_actions(
             action("A\u{2013}Z", true, ContextActionKind::SetRepositorySort(core_domain::ListSort::Name)),
             action("Group by kind", lists.group_by_kind.is_some(), ContextActionKind::ToggleGroupByKind),
         ],
-        ContextTarget::SetRow { set, set_name, item } => {
+        ContextTarget::SetRow { set, set_name, item, tab } => {
             let folder = item.folder();
             let mut actions = move_actions(crate::sidebar::ListId::Set(*set), folder, lists.repositories_manual);
             actions.extend([
@@ -513,6 +537,7 @@ pub(crate) fn context_actions(
                 action("Open folder", true, ContextActionKind::OpenFolder { path: folder.to_string() }),
                 action("Copy path", true, ContextActionKind::CopyText { text: folder.to_string() }),
             ]);
+            actions.extend(tag_actions(*tab, &item.repository, lists));
             actions
         }
         ContextTarget::StripTab { tab, set, set_name, row } => {
@@ -552,6 +577,23 @@ pub(crate) fn context_actions(
         ContextTarget::Changes { files } => selection_actions(files, loading),
         ContextTarget::Conflict { path } => conflict_actions(path, loading),
     }
+}
+
+/// What a tab's menu says of its repository's kind, and of its organisation when it is a Backend or a
+/// Frontend. Empty for a menu that is no tab's.
+fn tag_actions(tab: bool, repository: &str, lists: ListFacts) -> Vec<ContextAction> {
+    if !tab {
+        return Vec::new();
+    }
+    let kind = action("Kind\u{2026}", true, ContextActionKind::AskKind { repository: repository.to_string() });
+    std::iter::once(kind).chain(organisation_action(repository, lists)).collect()
+}
+
+/// "Organisation…", offered only for a Backend or a Frontend.
+fn organisation_action(repository: &str, lists: ListFacts) -> Option<ContextAction> {
+    lists.organisable.then(|| {
+        action("Organisation\u{2026}", true, ContextActionKind::AskOrganisation { repository: repository.to_string() })
+    })
 }
 
 /// "Move up", "Move down" and "Move to top" for `item` in `list`: the way to reorder without a drag.
@@ -888,6 +930,75 @@ mod tests {
     }
 
     #[test]
+    fn every_tab_menu_offers_kind_and_organisation_for_backend_and_frontend() {
+        let tab = |repository: &str, marks: WorktreeMarks| ContextTarget::Worktree {
+            path: "/r/wt".into(),
+            branch: "feature".into(),
+            is_main: false,
+            repository: repository.into(),
+            marks: WorktreeMarks { tab: true, ..marks },
+        };
+        let pinned = WorktreeMarks { pinned: true, in_pinned_list: true, ..WorktreeMarks::default() };
+        let foreign = WorktreeMarks { foreign: true, ..pinned };
+        let strip = |repository: &str, row: bool| ContextTarget::StripTab {
+            tab: Box::new(tab(repository, WorktreeMarks::default())),
+            set: 3,
+            set_name: "CIM Wolt".into(),
+            row,
+        };
+        let set_row = |repository: &str| ContextTarget::SetRow {
+            set: 3,
+            set_name: "CIM Wolt".into(),
+            item: WorkingSetItem::new(repository, "/r/wt"),
+            tab: true,
+        };
+        let targets = [
+            tab("/r", WorktreeMarks::default()),
+            tab("/r", pinned),
+            tab("/r", foreign),
+            strip("/r", true),
+            strip("/r", false),
+            set_row("/r"),
+        ];
+        let backend = ListFacts { organisable: true, ..manual() };
+        for target in &targets {
+            let actions = with_lists(target, backend);
+            let asked = |label: &str| actions.iter().filter(|action| action.label == label).collect::<Vec<_>>();
+            let kind = asked("Kind…");
+            assert_eq!(kind.len(), 1, "once, in {:?}", labels(&actions));
+            assert!(kind[0].enabled);
+            assert_eq!(kind[0].kind, ContextActionKind::AskKind { repository: "/r".into() });
+            let organisation = asked("Organisation…");
+            assert_eq!(organisation.len(), 1, "once, in {:?}", labels(&actions));
+            assert!(organisation[0].enabled);
+            assert_eq!(organisation[0].kind, ContextActionKind::AskOrganisation { repository: "/r".into() });
+
+            // Tools and the rest: the kind only.
+            let actions = with_lists(target, manual());
+            assert!(actions.iter().any(|action| action.label == "Kind…"));
+            assert!(actions.iter().all(|action| action.label != "Organisation…"), "{:?}", labels(&actions));
+        }
+
+        // A menu that is no tab's has neither.
+        let sidebar_row = worktree_target(WorktreeMarks::default());
+        let actions = with_lists(&sidebar_row, backend);
+        assert!(actions.iter().all(|action| action.label != "Kind…" && action.label != "Organisation…"));
+    }
+
+    #[test]
+    fn a_repository_row_offers_organisation_for_backend_and_frontend_only() {
+        let target = ContextTarget::Repository { path: "/r/other".into(), current: false };
+        let plain = with_lists(&target, manual());
+        assert!(plain.iter().all(|action| action.label != "Organisation…"));
+
+        let actions = with_lists(&target, ListFacts { organisable: true, ..manual() });
+        let at = actions.iter().position(|action| action.label == "Kind…").expect("Kind…");
+        assert_eq!(actions[at + 1].label, "Organisation…", "right after Kind…");
+        assert!(actions[at + 1].enabled);
+        assert_eq!(actions[at + 1].kind, ContextActionKind::AskOrganisation { repository: "/r/other".into() });
+    }
+
+    #[test]
     fn the_sort_menu_lists_manual_a_to_z_and_group_by_kind() {
         let target = ContextTarget::RepositoriesView;
         let grouped = ListFacts { repositories_manual: true, group_by_kind: Some(true), ..ListFacts::default() };
@@ -916,7 +1027,7 @@ mod tests {
     #[test]
     fn a_set_rows_menu() {
         let item = WorkingSetItem::new("/r", "/r/wt");
-        let target = ContextTarget::SetRow { set: 3, set_name: "CIM Wolt".into(), item: item.clone() };
+        let target = ContextTarget::SetRow { set: 3, set_name: "CIM Wolt".into(), item: item.clone(), tab: false };
         let actions = with_lists(&target, manual());
         assert_eq!(
             labels(&actions),

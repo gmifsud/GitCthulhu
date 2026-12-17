@@ -668,6 +668,7 @@ fn repository_row<'a>(
                 set,
                 set_name: set_name.clone(),
                 item: core_domain::WorkingSetItem::new(&repository.repository, &repository.path),
+                tab: false,
             },
             _ => ContextTarget::Repository { path: repository.path.clone(), current },
         },
