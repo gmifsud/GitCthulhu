@@ -763,6 +763,7 @@ mod tests {
     }
 
     /// A folder link at `link` to `target`: a junction on Windows, which needs no rights.
+    #[cfg_attr(windows, expect(clippy::disallowed_methods, reason = "C1: a test makes a junction with cmd; there is no std call for one."))]
     fn link_folder(link: &Path, target: &Path) {
         #[cfg(windows)]
         {

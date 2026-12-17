@@ -9730,6 +9730,7 @@ fn folder_is_inside(folder: &str, root: &str) -> bool {
 }
 
 /// Reveal `path` in the platform file manager. Fire and forget: a missing tool is not an error.
+#[expect(clippy::disallowed_methods, reason = "C1: predates the rule. To move behind a port; see the fitness-tests spec, Non-goals.")]
 fn open_in_file_manager(path: &std::path::Path) {
         #[cfg(windows)]
         {

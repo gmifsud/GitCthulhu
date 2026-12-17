@@ -1,0 +1,5 @@
+# C1 (ADR 0001): the window starts no process itself. Work outside the program goes through a
+# port in core_domain, as EditorLauncher and DiffWindowLauncher do; the app crate wires it.
+disallowed-methods = [
+    { path = "std::process::Command::new", reason = "C1 (ADR 0001): the window starts no process. Add a port in core_domain and implement it in an adapter or the app crate." },
+]

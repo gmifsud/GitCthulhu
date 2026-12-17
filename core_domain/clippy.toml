@@ -1,0 +1,16 @@
+# C2 (ADR 0002): the domain is rules and ports. It reads no file, starts no process or thread,
+# and opens no connection; an adapter does that behind a port.
+disallowed-methods = [
+    { path = "std::process::Command::new", reason = "C2 (ADR 0002): no I/O in core_domain." },
+    { path = "std::thread::spawn", reason = "C2 (ADR 0002): no threads in core_domain." },
+    { path = "std::fs::read", reason = "C2 (ADR 0002): no I/O in core_domain." },
+    { path = "std::fs::read_to_string", reason = "C2 (ADR 0002): no I/O in core_domain." },
+    { path = "std::fs::write", reason = "C2 (ADR 0002): no I/O in core_domain." },
+    { path = "std::fs::read_dir", reason = "C2 (ADR 0002): no I/O in core_domain." },
+    { path = "std::fs::metadata", reason = "C2 (ADR 0002): no I/O in core_domain." },
+]
+disallowed-types = [
+    { path = "std::fs::File", reason = "C2 (ADR 0002): no I/O in core_domain." },
+    { path = "std::net::TcpStream", reason = "C2 (ADR 0002): no I/O in core_domain." },
+    { path = "std::process::Command", reason = "C2 (ADR 0002): no I/O in core_domain." },
+]

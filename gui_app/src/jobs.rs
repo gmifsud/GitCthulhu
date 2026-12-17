@@ -376,6 +376,7 @@ fn run_shell(
 
 /// The shell process for one command. PowerShell 7 (`pwsh`) when installed, else Windows
 /// PowerShell; `sh` elsewhere. The script goes in encoded, so quotes in it need no escaping.
+#[expect(clippy::disallowed_methods, reason = "C1: predates the rule. To move behind a port; see the fitness-tests spec, Non-goals.")]
 fn shell_command(cwd: &str, command: &str) -> std::process::Command {
     #[cfg(windows)]
     {
@@ -480,6 +481,7 @@ fn base64(bytes: &[u8]) -> String {
 }
 
 /// End a running shell command and everything it started (git, a pager…).
+#[expect(clippy::disallowed_methods, reason = "C1: predates the rule. To move behind a port; see the fitness-tests spec, Non-goals.")]
 pub(crate) fn stop_shell(pid: u32) {
     #[cfg(windows)]
     {
