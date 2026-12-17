@@ -732,17 +732,19 @@ mod tests {
 
     #[test]
     fn tidy_keeps_one_organisation_for_each_listed_repository() {
-        let mut settings = SidebarSettings::default();
-        settings.orgs = vec![
-            OrgChoice::new("/r/a", Some("ISL".to_string())),
-            OrgChoice::new("/r/a/", Some("QWK".to_string())),
-            OrgChoice::new("/r/gone", None),
-        ];
-        settings.folded_orgs = vec![
-            OrgFold::new(RepoKind::Backend, Some("ISL".to_string())),
-            OrgFold::new(RepoKind::Backend, Some("isl".to_string())),
-            OrgFold::new(RepoKind::Backend, None),
-        ];
+        let mut settings = SidebarSettings {
+            orgs: vec![
+                OrgChoice::new("/r/a", Some("ISL".to_string())),
+                OrgChoice::new("/r/a/", Some("QWK".to_string())),
+                OrgChoice::new("/r/gone", None),
+            ],
+            folded_orgs: vec![
+                OrgFold::new(RepoKind::Backend, Some("ISL".to_string())),
+                OrgFold::new(RepoKind::Backend, Some("isl".to_string())),
+                OrgFold::new(RepoKind::Backend, None),
+            ],
+            ..SidebarSettings::default()
+        };
         assert!(settings.tidy(&names(&["/r/a"])));
         assert_eq!(settings.orgs, vec![OrgChoice::new("/r/a", Some("ISL".to_string()))]);
         assert_eq!(settings.folded_orgs.len(), 2, "ISL once, and none");

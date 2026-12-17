@@ -387,6 +387,9 @@ pub(crate) struct SessionFacts<'a> {
     pub head_commit: Option<&'a str>,
     /// He opened it himself: shown in a workspace.
     pub opened_by_hand: bool,
+    /// A job he started holds it (a pull, a push, a checkout): shown in a workspace while it runs.
+    /// An automatic fetch, which he did not ask for, is not one.
+    pub busy: bool,
 }
 
 impl<'a> SessionFacts<'a> {
@@ -397,6 +400,7 @@ impl<'a> SessionFacts<'a> {
             tracking: session.tracking_counts(),
             head_commit: session.state.current_status.as_ref().and_then(|status| status.head_commit_id.as_deref()),
             opened_by_hand: session.opened_by_hand,
+            busy: session.state.loading && !session.quiet_load,
         }
     }
 
@@ -624,9 +628,9 @@ pub(crate) fn fingerprint(source: &ModelSource) -> u64 {
         hash.number(usize::from(*is_main) + 2 * usize::from(*locked));
     }
     hash.number(sessions.len());
-    for SessionFacts { path, branches, tracking, head_commit, opened_by_hand } in sessions.iter() {
+    for SessionFacts { path, branches, tracking, head_commit, opened_by_hand, busy } in sessions.iter() {
         hash.text(path);
-        hash.number(usize::from(opened_by_hand));
+        hash.number(usize::from(opened_by_hand) + 2 * usize::from(busy));
         // Read only for a tab with no branch checked out: a commit on a branch rebuilds nothing.
         let on_branch = branches.iter().any(|branch| !branch.is_remote && branch.is_head);
         hash.optional(if on_branch { None } else { head_commit });
@@ -888,7 +892,7 @@ fn strip_of(source: &ModelSource, tabs: &[TabFacts], inks: &WorktreeInks) -> Str
         .iter()
         .map(|pin| {
             let tab = tab_of(&pin.repository, &pin.path, None, ListId::Pinned);
-            StripTab { org_prefix: kind_and_org(source, &pin.repository).1, closable: tab.session.is_some(), ..tab }
+            StripTab { org_prefix: kind_and_org(source, &pin.repository).1.map(|org| org.to_uppercase()), closable: tab.session.is_some(), ..tab }
         })
         .collect();
 
@@ -913,8 +917,9 @@ fn strip_of(source: &ModelSource, tabs: &[TabFacts], inks: &WorktreeInks) -> Str
         }
     }
     for (index, session) in source.sessions.iter().enumerate() {
-        // Option A: in a workspace, only what he opened himself, and the tab in front.
-        let shown = picked.is_none() || session.opened_by_hand || index == source.active;
+        // Option A: in a workspace, only what he opened himself, the tab in front, and a tab with
+        // a job running (it would otherwise vanish while the busy chip names the job).
+        let shown = picked.is_none() || session.opened_by_hand || session.busy || index == source.active;
         if shown && !taken[index] {
             below.push(session_tab(session.path));
         }
@@ -4993,6 +4998,49 @@ mod tests {
         }
 
         #[test]
+        fn a_pinned_tabs_organisation_prefix_is_in_capitals() {
+            let mut app = open_with_recent(&[FIRST, ISL_BACKEND]);
+            app.settings.sidebar.choose_org(ISL_BACKEND, Some(Some("qwk".to_string())));
+            app.settings.sidebar.pin(ISL_BACKEND, ISL_WT);
+            app.rebuild_sidebar();
+            let prefixes: Vec<Option<&str>> = app.sidebar.strip.pinned.iter().map(|tab| tab.org_prefix.as_deref()).collect();
+            assert_eq!(prefixes, [Some("QWK")], "as the group labels print it");
+        }
+
+        #[test]
+        fn a_tab_with_a_job_running_is_drawn_in_a_workspace() {
+            let mut settings = AppSettings {
+                recent_repositories: vec![FIRST.to_string(), ELSEWHERE.to_string()],
+                ..AppSettings::default()
+            };
+            settings.remember_tabs(FIRST, &[FIRST.to_string(), SECOND.to_string(), THIRD.to_string()], FIRST);
+            let mut app = app_opened_with(FIRST, settings);
+            load_catalogue_list(&mut app, all_three());
+            land(&mut app, SECOND);
+            land(&mut app, THIRD);
+            pick_a_set(&mut app, vec![whole(ELSEWHERE)]);
+            let second = index_of(&app, SECOND);
+            assert!(!app.sessions[second].opened_by_hand);
+            assert_eq!(drawn(&app), [ELSEWHERE, FIRST], "SECOND, put there by the app, is hidden");
+
+            // A pull starts there; he switches away. The tab stays while the job runs.
+            app.sessions[second].state.loading = true;
+            app.rebuild_sidebar();
+            assert_eq!(drawn(&app), [ELSEWHERE, FIRST, SECOND], "busy, so drawn");
+
+            // The job ends: hidden again.
+            app.sessions[second].state.loading = false;
+            app.rebuild_sidebar();
+            assert_eq!(drawn(&app), [ELSEWHERE, FIRST]);
+
+            // An automatic fetch is not his job: it holds no tab open.
+            app.sessions[second].state.loading = true;
+            app.sessions[second].quiet_load = true;
+            app.rebuild_sidebar();
+            assert_eq!(drawn(&app), [ELSEWHERE, FIRST], "a quiet load shows nothing");
+        }
+
+        #[test]
         fn option_a_hides_what_the_app_opened() {
             // FIRST's own tab is made as it opens; SECOND and THIRD are put back from the last launch.
             let mut settings = AppSettings {
@@ -5278,19 +5326,19 @@ mod tests {
             assert_eq!((palette.purpose, palette.kind_of.as_deref()), (PalettePurpose::Organisation, Some(OTHER)));
             assert_eq!(
                 listed_rows(&app),
-                [("QWK".to_string(), String::new()), ("None".to_string(), String::new())],
-                "no name to detect; the organisation in use; Automatic is the current one but is not offered"
+                [("ISL".to_string(), String::new()), ("QWK".to_string(), String::new()), ("None".to_string(), String::new())],
+                "no name to detect; the organisations in use and the one ISL-Backend's name says; Automatic is the current one but is not offered"
             );
 
-            // A new one is typed and picked.
+            // A name already there is typed and picked: it is not offered as new.
             let _ = app.update(Message::PaletteQueryChanged("isl".to_string()));
             let (items, ranked) = app.palette_results();
-            assert_eq!(items[*ranked.last().expect("a row")].label, "New: isl");
+            assert_eq!(items[*ranked.last().expect("a row")].label, "ISL");
             assert_eq!(
                 items[*ranked.last().expect("a row")].target,
-                PaletteTarget::OrganisationIs { repository: OTHER.to_string(), choice: Some(Some("isl".to_string())) }
+                PaletteTarget::OrganisationIs { repository: OTHER.to_string(), choice: Some(Some("ISL".to_string())) }
             );
-            let _ = app.update(Message::PaletteActivate(row_with_label(&app, "New: isl")));
+            let _ = app.update(Message::PaletteActivate(row_with_label(&app, "ISL")));
             assert!(app.palette.is_none());
             assert_eq!(
                 groups(&app),
@@ -5300,16 +5348,29 @@ mod tests {
                     ("FRONTEND \u{b7} QWK", vec![FRONTEND]),
                     ("TOOLS", vec![FIRST]),
                 ],
-                "isl and ISL are one group; the one with none is gone"
+                "the one with none is gone"
             );
 
             // Asked again, the choice is the current one and the other names are listed.
             let _ = app.update(Message::AskOrganisation(OTHER.to_string()));
             let rows = listed_rows(&app);
-            assert_eq!(rows[0], ("isl".to_string(), "current".to_string()), "known names first, as first spelt");
+            assert_eq!(rows[0], ("ISL".to_string(), "current".to_string()), "known names first");
             let _ = app.update(Message::PaletteActivate(row_with_label(&app, "None")));
             assert_eq!(groups(&app)[0], ("BACKEND \u{b7} ISL", vec![ISL_BACKEND]), "a deliberate None leaves ISL");
             assert_eq!(groups(&app)[2], ("BACKEND", vec![OTHER]));
+        }
+
+        #[test]
+        fn the_organisation_list_offers_a_detected_one() {
+            let (mut app, _) = kinded_workspace();
+            let _ = app.update(Message::AskOrganisation(OTHER.to_string()));
+            let labels: Vec<String> = listed_rows(&app).into_iter().map(|(label, _)| label).collect();
+            assert_eq!(labels, ["ISL", "QWK", "None"], "ISL comes from ISL-Backend's name, with no choice made");
+
+            let _ = app.update(Message::PaletteQueryChanged("isl".to_string()));
+            let labels: Vec<String> = listed_rows(&app).into_iter().map(|(label, _)| label).collect();
+            assert!(!labels.iter().any(|label| label.starts_with("New:")), "typing ISL offers the one there is: {labels:?}");
+            assert_eq!(labels, ["ISL"]);
         }
 
         #[test]

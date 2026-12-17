@@ -42,6 +42,10 @@ const CLOSE_INSET: f32 = 6.0;
 pub(crate) const MAX_TAB: f32 = 280.0;
 /// Left over when a label is cut, against rounding in the text engine.
 const LABEL_MARGIN: f32 = 4.0;
+/// The room the busy chip has after `+`, drawn or not: the chip is never wider, and when nothing is
+/// running the same room is kept empty, so the line it ends does not gain or lose a wrap when work
+/// starts or stops.
+const BUSY_SLOT: f32 = 240.0;
 
 pub(super) fn tab_strip<'a>(
     app: &'a GitApp,
@@ -111,12 +115,14 @@ pub(super) fn tab_strip<'a>(
     }
     // `+` ends the last line, so it wraps with the tabs and never runs past the edge. What the window
     // is working on follows it, in the flow: it takes real room, hides no tab and swallows no click.
-    // Not busy, an empty `Space` keeps its place, so the strip's widgets keep their shape.
+    // Its room is [`BUSY_SLOT`] wide busy or not (an empty `Space` in the same container), so the strip's
+    // widgets keep their shape and the line count never changes when work starts or stops.
     let add = add_button(app.tab_picker_open, tokens, reading);
-    let busy: Element<'a, Message> = match app.busy_label() {
+    let inside: Element<'a, Message> = match app.busy_label() {
         Some(label) => busy_chip(label, tokens, reading),
         None => Space::new(0, 0).into(),
     };
+    let busy: Element<'a, Message> = container(inside).width(Length::Fixed(BUSY_SLOT)).into();
     match lines.pop() {
         Some(last) => lines.push(last.push(add).push(busy)),
         None => lines.push(tab_line().push(add).push(busy)),
@@ -497,6 +503,9 @@ pub(super) fn shows_tip(app: &GitApp) -> bool {
 /// What the window is working on, in words: "Opening worktree feature-x…".
 fn busy_chip<'a>(label: String, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let size = crate::appearance::step_down(reading.size, 1.0, 11.0);
+    // Cut to the slot: the chip's padding, border and gap, and the icon.
+    let icon = crate::text_measure::width(&Icon::Refresh.codepoint().to_string(), crate::icons::FONT, size);
+    let label = crate::text_measure::ellipsize(&label, reading.font, size, BUSY_SLOT - 2.0 * 10.0 - 2.0 - 6.0 - icon - LABEL_MARGIN);
     container(
         row![
             glyph(Icon::Refresh, size, tokens.accent_primary, &reading),

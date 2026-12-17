@@ -10024,6 +10024,23 @@ impl GitApp {
         self.settings.sidebar.kind_of(repository, top_names)
     }
 
+    /// The organisations the Organisation list offers: every one chosen, then those the folder
+    /// names of the listed Backend and Frontend repositories say, once each ignoring case (the
+    /// first spelling kept), sorted ignoring case. Worked out when the list is built, not in view.
+    fn organisation_names(&self) -> Vec<String> {
+        let mut names = self.settings.sidebar.known_orgs();
+        for repository in &self.settings.recent_repositories {
+            let kind = self.repository_kind(repository);
+            if let Some(name) = core_domain::detect_organisation(repository, kind) {
+                if !names.iter().any(|known| known.to_lowercase() == name.to_lowercase()) {
+                    names.push(name);
+                }
+            }
+        }
+        names.sort_by_key(|name| name.to_lowercase());
+        names
+    }
+
     /// Palette index and its ranking for the current query: for the active session, or when
     /// picking for Compare, for the tab Compare was opened from. Built from what that tab has
     /// loaded each time it is asked, so new branches and changed files are there at once.
@@ -10075,7 +10092,7 @@ impl GitApp {
                         crate::palette::organisation_items(
                             repository,
                             core_domain::detect_organisation(repository, self.repository_kind(repository)).as_deref(),
-                            &sidebar.known_orgs(),
+                            &self.organisation_names(),
                             sidebar.chosen_org(repository),
                             &palette.query,
                         )
