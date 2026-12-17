@@ -1,3 +1,9 @@
+---
+status: pending
+type: reference
+word_count: 1450
+language: en
+---
 <overview>
 Gregory Mifsud (principal technical architect) wants to evolve GitCthulhu from a proof-of-concept into a production-grade Rust/iced desktop Git GUI application. The `improve-codebase-architecture` skill was invoked to surface architectural friction and propose deepening opportunities. The approach: read all crates organically, identify shallow modules and leaky seams, then generate an HTML architecture review report with candidates ranked by recommendation strength, followed by a grilling loop on the user's chosen candidate.
 </overview>

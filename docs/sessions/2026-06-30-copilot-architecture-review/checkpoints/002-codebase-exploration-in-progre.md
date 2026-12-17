@@ -1,3 +1,9 @@
+---
+status: pending
+type: research
+word_count: 1084
+language: en
+---
 <overview>
 Gregory Mifsud (principal technical architect) wants to evolve GitCthulhu from a proof-of-concept into a production-grade application. The `improve-codebase-architecture` skill was invoked, which requires: reading `CONTEXT.md` and ADRs first, organically exploring the codebase for architectural friction (shallow modules, leaky seams, testability gaps), then generating a self-contained HTML report of deepening candidates, and finally running a grilling loop on the user's chosen candidate.
 </overview>

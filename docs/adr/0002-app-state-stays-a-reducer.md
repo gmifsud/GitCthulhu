@@ -1,3 +1,9 @@
+---
+status: pending
+type: note
+word_count: 159
+language: en
+---
 # ADR 0002: AppState stays a reducer
 
 Status: Accepted

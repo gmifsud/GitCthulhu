@@ -1,12 +1,22 @@
 ---
-type: analysis
+type: reference
 title: GitCthulhu flow analysis
-status: for-decision
+status: processed
 created: 2026-10-28
 owner: grego
 evidence: ISL-shaped fixture (6 local, 103 remote, 3 linked worktrees, 2 stashes, dirty tree), origin/main 6eda178 vs feature/blissful-goldberg-rsnvfh 6dd913a
-related: [ADR-0002, ADR-0003, docs/superpowers/specs/2026-10-27-conflict-resolver-design.md]
-tags: [gitcthulhu, ux, flow, analysis]
+related:
+  - ADR-0002
+  - ADR-0003
+  - docs/superpowers/specs/2026-10-27-conflict-resolver-design.md
+tags:
+  - gitcthulhu
+  - ux
+  - flow
+  - analysis
+processed: 2026-11-12T16:42:52.940Z
+word_count: 3096
+language: en
 ---
 
 # GitCthulhu flow analysis

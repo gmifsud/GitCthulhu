@@ -1,3 +1,9 @@
+---
+status: pending
+type: note
+word_count: 317
+language: en
+---
 # ADR 0001: The window does not name the Git adapter
 
 Status: Accepted, amended by the `app` crate

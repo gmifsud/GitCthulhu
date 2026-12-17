@@ -1,3 +1,9 @@
+---
+status: pending
+type: reference
+word_count: 2432
+language: en
+---
 # ADR 0003: Reaching the GitLens target — worktree sessions, compare, and the split diff
 
 **Status:** Accepted (2026-10-25), with one implementation amendment on finish routing (see below)

@@ -1,3 +1,9 @@
+---
+status: pending
+type: reference
+word_count: 2404
+language: en
+---
 # Workspaces Round Two Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

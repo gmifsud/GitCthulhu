@@ -1,3 +1,10 @@
+---
+summary: Diff in its own window, drawn by the resolver's editor — design
+status: pending
+type: reference
+word_count: 2215
+language: en
+---
 # Diff in its own window, drawn by the resolver's editor — design
 
 Requested by grego on 2026-12-08 (triage: "Diff in a separate window"). Approved 2026-12-08.

@@ -1,3 +1,9 @@
+---
+status: pending
+type: reference
+word_count: 1540
+language: en
+---
 # Layout, explorer, fused files, graph density Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

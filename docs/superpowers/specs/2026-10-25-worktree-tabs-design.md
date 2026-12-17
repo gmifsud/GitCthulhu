@@ -1,3 +1,9 @@
+---
+status: pending
+type: note
+word_count: 1394
+language: en
+---
 # Worktree tabs — design
 
 Status: Approved for planning (2026-10-25); **amended 2026-10-25** per ADR 0003  

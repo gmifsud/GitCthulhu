@@ -1,3 +1,10 @@
+---
+summary: "Sidebar: repositories and worktrees in his own order"
+status: pending
+type: note
+word_count: 4163
+language: en
+---
 # Sidebar: repositories and worktrees in his own order
 
 Requested by grego on 2026-12-13, with a mock-up

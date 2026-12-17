@@ -1,3 +1,9 @@
+---
+status: pending
+type: reference
+word_count: 2558
+language: en
+---
 # Settings: a floating panel in VS Code's style
 
 Requested by grego on 2026-12-13: "Can we make settings a bit more presentable pls and allow for the modal move a bit not having is statically hide the application completely."

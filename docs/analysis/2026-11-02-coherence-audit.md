@@ -1,3 +1,9 @@
+---
+status: pending
+type: reference
+word_count: 1576
+language: en
+---
 # Coherence audit — 2 November 2026
 
 Scope: the ten-point coherence brief (repository open, job routing, inspect vs activate, context

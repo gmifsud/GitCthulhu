@@ -1,3 +1,9 @@
+---
+status: pending
+type: note
+word_count: 642
+language: en
+---
 # Branch focus + context menu — design
 
 Status: Approved 2026-10-25  

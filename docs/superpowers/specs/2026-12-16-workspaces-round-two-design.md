@@ -1,3 +1,10 @@
+---
+summary: "Workspaces, round two: the repository named, tabs that follow the workspace, repositories by kind"
+status: pending
+type: reference
+word_count: 3016
+language: en
+---
 # Workspaces, round two: the repository named, tabs that follow the workspace, repositories by kind
 
 Follows [`2026-12-15-workspaces-design.md`](2026-12-15-workspaces-design.md), built on 2026-12-15 (`6fcf020`..`cc782e6`).

@@ -1,3 +1,10 @@
+---
+summary: "Sidebar order and worktrees: rulings and deferred notes"
+status: pending
+type: note
+word_count: 3930
+language: en
+---
 # Sidebar order and worktrees: rulings and deferred notes
 
 Plan: `2026-12-14-sidebar-order-and-worktrees.md`. Spec: `../specs/2026-12-13-sidebar-order-and-worktrees-design.md`.

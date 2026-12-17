@@ -1,3 +1,9 @@
+---
+status: pending
+type: reference
+word_count: 1924
+language: en
+---
 # Diff Window Look Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

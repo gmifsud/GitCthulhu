@@ -1,3 +1,10 @@
+---
+summary: "Load speed: measurements and fix plan (2026-11-25)"
+status: pending
+type: note
+word_count: 1718
+language: en
+---
 # Load speed: measurements and fix plan (2026-11-25)
 
 Triage item 1 in [`2026-11-24-usability-triage.md`](2026-11-24-usability-triage.md). The measurements use the instrumentation added in `067d787`.

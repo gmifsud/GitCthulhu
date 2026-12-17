@@ -1,3 +1,9 @@
+---
+status: pending
+type: project
+word_count: 1093
+language: en
+---
 <overview>
 Gregory Mifsud (principal technical architect) is evolving GitCthulhu from a Rust/iced proof-of-concept Git GUI into a production-grade application. The chosen approach (Candidate B) is a hexagonal seam inversion: split `gui_app/src/main.rs` into a pure library (`lib.rs`) with zero `git_adapter` source import, and a thin binary compositor (`main.rs`) that wires the concrete `GitoxideAdapter`. A new `test_support` crate provides `FakeGitRepository` for testability. The implementation is complete and `cargo build` exits with code 0 (warnings clean). The commit is blocked because `target/` is missing from `.gitignore`, causing git to stage thousands of build artifacts.
 </overview>

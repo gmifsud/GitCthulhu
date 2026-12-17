@@ -1,3 +1,9 @@
+---
+status: pending
+type: note
+word_count: 1080
+language: en
+---
 # Workspaces round two: rulings and deferred notes
 
 Plan: `2026-12-16-workspaces-round-two.md`. Spec: `../specs/2026-12-16-workspaces-round-two-design.md`. Built

@@ -1,3 +1,9 @@
+---
+status: pending
+type: research
+word_count: 3079
+language: en
+---
 # Diff window: a row-based diff component — design
 
 Requested by grego on 2026-12-11 after looking at the JetBrains-look window: "not bad but too basic to have any value", then "put some effort into building a diff component that can be extended … I'm not sure we are using the right tech". Approach and round-one scope chosen by grego on 2026-12-11. Approved by grego on 2026-12-12. Plan: `docs/superpowers/plans/2026-12-12-diff-component.md`.

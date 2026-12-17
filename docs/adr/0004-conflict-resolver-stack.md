@@ -1,3 +1,9 @@
+---
+status: pending
+type: note
+word_count: 266
+language: en
+---
 # ADR 0004: Conflict resolver is .NET + Avalonia + AvaloniaEdit, editor behind a port
 
 Status: Accepted 2026-10-27. Spikes S1 (latency) and S3 (accessibility) still decide between AvaloniaEdit and the Monaco fallback.

@@ -1,3 +1,10 @@
+---
+summary: GitDesktop competitive analysis and adoption approach
+status: pending
+type: research
+word_count: 5780
+language: en
+---
 # GitDesktop competitive analysis and adoption approach
 
 Date: 2026-11-21 · **Updated 2026-11-24** with GitDesktop's 105 commits `119c5d25..0861b7c5` (v0.13.7 → v0.15.0; see §2a), and with GitCthulhu's state after the daily-driver milestone (`41a8414..9bb20a0`) · Status: proposal for review · Supersedes the "Ordered priorities (revised)" list in [`../proposals/gitdesktop-transfer.md`](../proposals/gitdesktop-transfer.md). That brief remains the stack contrast and transfer rule.

@@ -1,3 +1,10 @@
+---
+summary: "Visual audit: the Repositories area and the worktree area (2026-12-13)"
+status: pending
+type: note
+word_count: 2066
+language: en
+---
 # Visual audit: the Repositories area and the worktree area (2026-12-13)
 
 Asked for by grego on 2026-12-13, with a mock-up of where the sidebar should arrive

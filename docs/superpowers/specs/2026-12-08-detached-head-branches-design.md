@@ -1,3 +1,10 @@
+---
+summary: "Detached HEAD: create, publish and track a branch — design (short)"
+status: pending
+type: note
+word_count: 552
+language: en
+---
 # Detached HEAD: create, publish and track a branch — design (short)
 
 Requested by grego on 2026-12-06, from a worktree of `D:\Repos\Editors\kuana-editor` sitting on a detached HEAD. Approved 2026-12-08.

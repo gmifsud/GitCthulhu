@@ -1,3 +1,10 @@
+---
+summary: "Hand check: sidebar order and worktrees, in the real window"
+status: pending
+type: note
+word_count: 2082
+language: en
+---
 # Hand check: sidebar order and worktrees, in the real window
 
 2026-12-14, 08:38–08:59. Debug build of `main` at `620a104` (binary 08:34:58, newer than the last commit at 08:33:19),

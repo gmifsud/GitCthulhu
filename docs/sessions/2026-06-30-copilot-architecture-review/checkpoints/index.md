@@ -1,3 +1,9 @@
+---
+status: pending
+type: note
+word_count: 200
+language: en
+---
 # Checkpoint History
 
 Checkpoints are listed in chronological order. Checkpoint 1 is the oldest, higher numbers are more recent.

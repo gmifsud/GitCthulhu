@@ -1,3 +1,10 @@
+---
+summary: Diff Window Toolbar, Branch Headers and Jump to Source Implementation Plan
+status: pending
+type: reference
+word_count: 1955
+language: en
+---
 # Diff Window Toolbar, Branch Headers and Jump to Source Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

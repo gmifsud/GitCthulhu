@@ -1,3 +1,9 @@
+---
+status: pending
+type: note
+word_count: 436
+language: en
+---
 # ADR 0007: `view` is proportional to what is visible
 
 Status: Accepted (2026-11-07)

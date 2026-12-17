@@ -1,3 +1,10 @@
+---
+summary: "Workspaces: his own sets of repositories and worktrees"
+status: pending
+type: project
+word_count: 3497
+language: en
+---
 # Workspaces: his own sets of repositories and worktrees
 
 The two parts of grego's sidebar mock-up

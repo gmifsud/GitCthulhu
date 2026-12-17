@@ -1,3 +1,9 @@
+---
+status: pending
+type: note
+word_count: 1683
+language: en
+---
 # Copilot session — Architecture review & Candidate B (30 June 2026)
 
 Recovered from the old laptop's backup (`F:\Users\grego\.copilot\session-state\d79b1a9e-…`) on 17 October 2026.

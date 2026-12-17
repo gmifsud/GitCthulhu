@@ -1,3 +1,9 @@
+---
+status: pending
+type: note
+word_count: 267
+language: en
+---
 # ADR 0005: The git CLI is authoritative for conflict inputs, staging and continuation
 
 Status: Accepted 2026-10-27; amended by spike S2

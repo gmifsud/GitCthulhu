@@ -1,3 +1,9 @@
+---
+status: pending
+type: reference
+word_count: 1675
+language: en
+---
 # Layout, explorer, graph density, and fused files pane — design
 
 Status: **Approved for planning** (2026-10-25)  

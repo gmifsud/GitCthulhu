@@ -1,3 +1,9 @@
+---
+status: pending
+type: note
+word_count: 1312
+language: en
+---
 # Workspaces: rulings and deferred notes
 
 Plan: `2026-12-15-workspaces.md`. Spec: `../specs/2026-12-15-workspaces-design.md`. Built 2026-12-15,

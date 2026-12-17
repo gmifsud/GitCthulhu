@@ -1,3 +1,9 @@
+---
+status: pending
+type: note
+word_count: 223
+language: en
+---
 # ADR 0006: Immutable merge plan; the result is an anchored document
 
 Status: Accepted 2026-10-27

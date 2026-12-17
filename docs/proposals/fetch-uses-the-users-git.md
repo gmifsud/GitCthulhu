@@ -1,3 +1,9 @@
+---
+status: pending
+type: note
+word_count: 655
+language: en
+---
 # Fetch, pull, and push should use the user's git
 
 Status: Fetch, push, and fast-forward pull are implemented. A merge is not.

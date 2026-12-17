@@ -1,3 +1,9 @@
+---
+status: pending
+type: note
+word_count: 782
+language: en
+---
 # Kilo commit message suggestions — design (short)
 
 Triage item 5, `docs/analysis/2026-11-24-usability-triage.md`. Decided with grego on 2026-12-05.

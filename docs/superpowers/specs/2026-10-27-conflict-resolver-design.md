@@ -1,11 +1,22 @@
 ---
-type: spec
+type: research
 title: Cthulhu Resolve — standalone Git conflict resolver
-status: approved
+status: processed
 created: 2026-10-27
 owner: grego
-related: [ADR-0004, ADR-0005, ADR-0006, CONTEXT.md]
-tags: [gitcthulhu, merge-tool, prd, architecture]
+related:
+  - ADR-0004
+  - ADR-0005
+  - ADR-0006
+  - CONTEXT.md
+tags:
+  - gitcthulhu
+  - merge-tool
+  - prd
+  - architecture
+processed: 2026-11-12T16:42:53.098Z
+word_count: 10775
+language: en
 ---
 
 # Cthulhu Resolve — standalone Git conflict resolver

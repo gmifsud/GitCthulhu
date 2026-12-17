@@ -1,3 +1,9 @@
+---
+status: pending
+type: reference
+word_count: 1333
+language: en
+---
 <overview>
 Gregory Mifsud (principal technical architect) is evolving GitCthulhu from a Rust/iced proof-of-concept Git GUI into a production-grade application. The `improve-codebase-architecture` skill identified 7 architectural friction candidates (A–G); Candidate B (gui_app seam bypass — `gui_app` directly hardwires `GitoxideAdapter` violating hexagonal/ports-and-adapters boundaries) was selected, grilled through 5 design questions, and approved for implementation. Implementation has now begun: all key files have been read and the approach is fully planned.
 </overview>

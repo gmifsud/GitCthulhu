@@ -1,3 +1,9 @@
+---
+status: pending
+type: project
+word_count: 9388
+language: en
+---
 # Copilot session transcript — Architecture review (GitCthulhu)
 
 - **Session ID:** `d79b1a9e-8a31-4536-8f65-59b30a1d7942`

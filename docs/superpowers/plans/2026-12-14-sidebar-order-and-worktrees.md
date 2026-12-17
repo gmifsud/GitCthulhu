@@ -1,3 +1,9 @@
+---
+status: pending
+type: note
+word_count: 5520
+language: en
+---
 # Sidebar Order and Worktrees Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

@@ -1,3 +1,9 @@
+---
+status: pending
+type: reference
+word_count: 2942
+language: en
+---
 # Proposal: the three-column window
 
 Status: Draft, for discussion

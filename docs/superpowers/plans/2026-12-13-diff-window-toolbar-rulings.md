@@ -1,3 +1,10 @@
+---
+summary: "Diff window toolbar, branch headers, Jump to Source: rulings and deferred notes"
+status: pending
+type: reference
+word_count: 700
+language: en
+---
 # Diff window toolbar, branch headers, Jump to Source: rulings and deferred notes
 
 Built 2026-12-13 from `docs/superpowers/plans/2026-12-13-diff-window-toolbar.md` (spec `docs/superpowers/specs/2026-12-13-diff-window-toolbar-design.md`), commits `3107d70`..`8d11bcb` on main, interleaved with the Settings panel's. What the build's working ledger held: each decision made on grego's behalf while the plan ran, and each minor note left unfixed.

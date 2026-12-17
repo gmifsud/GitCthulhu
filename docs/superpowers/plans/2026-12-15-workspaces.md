@@ -1,3 +1,9 @@
+---
+status: pending
+type: reference
+word_count: 4168
+language: en
+---
 # Workspaces Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

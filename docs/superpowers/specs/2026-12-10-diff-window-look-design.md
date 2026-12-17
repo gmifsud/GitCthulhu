@@ -1,3 +1,10 @@
+---
+summary: "Diff window: a JetBrains-like look — design (short)"
+status: pending
+type: note
+word_count: 644
+language: en
+---
 # Diff window: a JetBrains-like look — design (short)
 
 Requested by grego on 2026-12-10, with a screenshot of Rider's side-by-side diff, because the diff window (`cthulhu-resolve diff-window`, built 2026-12-09) "looks very basic". Approved 2026-12-10.

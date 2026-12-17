@@ -1,3 +1,9 @@
+---
+status: pending
+type: reference
+word_count: 1610
+language: en
+---
 # GitDesktop → GitCthulhu transfer brief
 
 > **Refreshed 2026-11-21:** priorities and the feature matrix now live in [`../analysis/2026-11-21-gitdesktop-competitive-analysis.md`](../analysis/2026-11-21-gitdesktop-competitive-analysis.md). This brief keeps the stack contrast and transfer rule.

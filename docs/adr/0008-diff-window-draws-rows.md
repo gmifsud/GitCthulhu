@@ -1,3 +1,9 @@
+---
+status: pending
+type: note
+word_count: 455
+language: en
+---
 # ADR 0008: The diff window draws rows
 
 Status: Accepted (2026-12-12)

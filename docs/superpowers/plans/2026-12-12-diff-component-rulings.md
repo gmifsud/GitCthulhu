@@ -1,3 +1,10 @@
+---
+summary: "Row-based diff component: rulings and deferred notes"
+status: pending
+type: note
+word_count: 1725
+language: en
+---
 # Row-based diff component: rulings and deferred notes
 
 Built 2026-12-12 from `docs/superpowers/plans/2026-12-12-diff-component.md` (spec `docs/superpowers/specs/2026-12-11-diff-component-design.md`), commits `b17d953`..`204f7df` on main. This file keeps what the build's working ledger held: every decision made on grego's behalf while the plan ran, and every minor note a reviewer raised that was left unfixed. Rework whatever is wrong.
