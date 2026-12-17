@@ -1,0 +1,30 @@
+name: rust
+
+# The Rust workspace only. Cthulhu Resolve (.NET) is built by resolver.yml.
+on:
+  push:
+    paths-ignore: ["resolver/**", "docs/**", "design/**", "**.md", ".github/workflows/resolver.yml"]
+  pull_request:
+    paths-ignore: ["resolver/**", "docs/**", "design/**", "**.md", ".github/workflows/resolver.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    # The application is Windows-first, and some tests assert Windows path rules.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Installs the toolchain rust-toolchain.toml names.
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: git --version
+      - run: cargo test --workspace --locked
