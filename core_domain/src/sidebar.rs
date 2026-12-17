@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::working_set::free_set_id;
-use crate::{repository_key, same_repository_path, KindChoice, RepoKind, WorkingSet, Worktree};
+use crate::{repository_key, same_repository_path, KindChoice, OrgChoice, OrgFold, RepoKind, WorkingSet, Worktree};
 
 /// How a list is ordered: the user's own order, or by name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -74,6 +74,13 @@ pub struct SidebarSettings {
     /// The kinds the user chose over what the names say, one per repository.
     #[serde(serialize_with = "crate::kind::save_known_choices")]
     pub kinds: Vec<KindChoice>,
+    /// The organisation the user chose for a Backend or Frontend repository, one per repository.
+    /// Absent is Automatic; a choice with no name is a deliberate "None".
+    pub orgs: Vec<OrgChoice>,
+    /// The folded groups of a kind split by organisation. A name this version does not know for a
+    /// kind is dropped as it loads.
+    #[serde(deserialize_with = "crate::kind::load_known_org_folds")]
+    pub folded_orgs: Vec<OrgFold>,
     pub folds: SidebarFolds,
 }
 
@@ -359,8 +366,10 @@ impl SidebarSettings {
     /// went.
     pub fn forget(&mut self, repository: &str) -> bool {
         let rows = |sets: &[WorkingSet]| sets.iter().map(|set| set.items.len()).sum::<usize>();
-        let before = self.arrangements.len() + self.pinned.len() + rows(&self.sets) + self.kinds.len();
+        let before = self.arrangements.len() + self.pinned.len() + rows(&self.sets) + self.kinds.len() + self.orgs.len();
         self.kinds
+            .retain(|choice| !same_repository_path(&choice.repository, repository));
+        self.orgs
             .retain(|choice| !same_repository_path(&choice.repository, repository));
         self.arrangements
             .retain(|arrangement| !same_repository_path(&arrangement.repository, repository));
@@ -373,7 +382,7 @@ impl SidebarSettings {
                 set.last = None;
             }
         }
-        before != self.arrangements.len() + self.pinned.len() + rows(&self.sets) + self.kinds.len()
+        before != self.arrangements.len() + self.pinned.len() + rows(&self.sets) + self.kinds.len() + self.orgs.len()
     }
 
     /// One arrangement per repository, each folder once, never both pinned and hidden
@@ -384,6 +393,7 @@ impl SidebarSettings {
         let listed = |repository: &str| contains_folder(listed_repositories, repository);
 
         self.tidy_kinds(listed);
+        self.tidy_orgs(listed);
         self.pinned.retain(|pin| listed(&pin.repository));
         let mut seen: Vec<String> = Vec::new();
         self.pinned.retain(|pin| {

@@ -245,6 +245,8 @@ mod tests {
         incoming.sidebar.group_by_kind_off = true;
         incoming.sidebar.choose_kind(r"D:\last", Some(core_domain::RepoKind::Tools));
         incoming.sidebar.toggle_kind_fold(core_domain::RepoKind::Vaults);
+        incoming.sidebar.choose_org(r"D:\last", Some(Some("QWK".to_string())));
+        incoming.sidebar.toggle_org_fold(core_domain::RepoKind::Backend, Some("QWK"));
 
         merge_window_settings(&mut stored, incoming.clone());
 
@@ -252,6 +254,8 @@ mod tests {
         assert!(stored.sidebar.group_by_kind_off, "the grouping switch is kept");
         assert_eq!(stored.sidebar.chosen_kind(r"D:\last"), Some(core_domain::RepoKind::Tools), "a chosen kind is kept");
         assert_eq!(stored.sidebar.folded_kinds, vec![core_domain::RepoKind::Vaults], "a folded kind is kept");
+        assert_eq!(stored.sidebar.known_orgs(), vec!["QWK".to_string()], "a chosen organisation is kept");
+        assert_eq!(stored.sidebar.folded_orgs.len(), 1, "a folded split group is kept");
     }
 
     /// A workspace pick that lands on a warm repository saves the window's settings and remembers

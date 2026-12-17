@@ -424,6 +424,71 @@ mod tests {
     }
 
     #[test]
+    fn organisations_survive_save_and_load() {
+        with_store("orgs", |store| {
+            let mut settings = store.load_settings().expect("default");
+            settings.sidebar.choose_org(r"D:\Repos\a", Some(Some("QWK".to_string())));
+            settings.sidebar.choose_org(r"D:\Repos\b", Some(None));
+            settings.sidebar.toggle_org_fold(RepoKind::Backend, Some("QWK"));
+            settings.sidebar.toggle_org_fold(RepoKind::Frontend, None);
+            // Written beside the other tables: none may swallow another.
+            settings.sidebar.choose_kind(r"D:\Repos\a", Some(RepoKind::Backend));
+            settings.sidebar.pin(r"D:\Repos\a", r"D:\Repos\wt\x");
+            settings.history_columns.refs = Some(200);
+            store.save_settings(&settings).expect("save");
+            let again = store.load_settings().expect("reload");
+            assert_eq!(again, settings);
+            assert_eq!(again.sidebar.chosen_org(r"D:\Repos\b").map(|choice| choice.org.clone()), Some(None));
+        });
+    }
+
+    #[test]
+    fn an_old_file_loads_as_all_organisations_automatic() {
+        with_store("orgs_old", |store| {
+            let path = store.path().expect("config path");
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("config dir");
+            }
+            std::fs::write(&path, "theme = \"DeepFocus\"\nrepository_shortcuts = []\n\n[sidebar]\npicked = 2\n")
+                .expect("write settings from before organisations");
+            let settings = store.load_settings().expect("load");
+            assert!(settings.sidebar.orgs.is_empty());
+            assert!(settings.sidebar.folded_orgs.is_empty());
+            assert_eq!(settings.sidebar.picked, Some(2), "the rest is kept");
+        });
+    }
+
+    #[test]
+    fn an_unknown_kind_in_a_split_fold_is_dropped_and_the_rest_kept() {
+        with_store("orgs_unknown", |store| {
+            let path = store.path().expect("config path");
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("config dir");
+            }
+            std::fs::write(
+                &path,
+                "theme = \"DeepFocus\"\nui_size = 7\nrepository_shortcuts = []\n\n[sidebar]\n\n\
+                 [[sidebar.orgs]]\nrepository = \"D:\\\\Repos\\\\a\"\norg = \"ISL\"\n\n\
+                 [[sidebar.folded_orgs]]\nkind = \"backend\"\norg = \"ISL\"\n\n\
+                 [[sidebar.folded_orgs]]\nkind = \"spaceships\"\norg = \"X\"\n\n\
+                 [[sidebar.folded_orgs]]\nkind = \"frontend\"\n",
+            )
+            .expect("write settings from a newer version");
+            let settings = store.load_settings().expect("load");
+            assert_eq!(settings.ui_size, 7, "the rest of the file is kept");
+            assert_eq!(settings.sidebar.chosen_org(r"D:\Repos\a").and_then(|choice| choice.org.as_deref()), Some("ISL"));
+            assert_eq!(
+                settings.sidebar.folded_orgs,
+                vec![
+                    core_domain::OrgFold::new(RepoKind::Backend, Some("ISL".to_string())),
+                    core_domain::OrgFold::new(RepoKind::Frontend, None)
+                ],
+                "an unknown kind folds nothing"
+            );
+        });
+    }
+
+    #[test]
     fn an_old_file_loads_as_grouping_on_with_nothing_chosen() {
         with_store("kinds_old", |store| {
             let path = store.path().expect("config path");

@@ -224,6 +224,90 @@ pub(crate) fn load_known_kinds<'de, D: serde::Deserializer<'de>>(input: D) -> Re
     Ok(names.iter().filter_map(|name| RepoKind::parse(name)).collect())
 }
 
+/// The most characters an organisation's name keeps.
+pub const MAX_ORG_NAME: usize = 12;
+
+/// The organisation a repository's own folder name starts with, only for Backend and Frontend
+/// repositories: a leading run of two to five capitals (or digits after the first letter),
+/// followed by `-` or `.` (`ISL-Backend` gives ISL). The folder it sits in is never read.
+pub fn detect_organisation(repository: &str, kind: RepoKind) -> Option<String> {
+    if !matches!(kind, RepoKind::Backend | RepoKind::Frontend) {
+        return None;
+    }
+    let name = folder_name(repository);
+    let mut chars = name.chars();
+    if !chars.next()?.is_ascii_uppercase() {
+        return None;
+    }
+    let run = 1 + chars.clone().take_while(|letter| letter.is_ascii_uppercase() || letter.is_ascii_digit()).count();
+    let follows = name.chars().nth(run);
+    ((2..=5).contains(&run) && matches!(follows, Some('-' | '.'))).then(|| name.chars().take(run).collect())
+}
+
+/// An organisation name as it is kept: trimmed and cut to `MAX_ORG_NAME` characters. `None` when
+/// nothing is left.
+fn clean_org_name(typed: &str) -> Option<String> {
+    let cut: String = typed.trim().chars().take(MAX_ORG_NAME).collect();
+    let cut = cut.trim_end();
+    (!cut.is_empty()).then(|| cut.to_string())
+}
+
+/// The organisation the user chose for one repository, over what its name says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrgChoice {
+    pub repository: String,
+    /// `None` is a deliberate "None": no organisation, whatever the name says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org: Option<String>,
+}
+
+impl OrgChoice {
+    pub fn new(repository: impl Into<String>, org: Option<String>) -> Self {
+        OrgChoice { repository: repository.into(), org }
+    }
+}
+
+/// One folded group of a Backend or Frontend kind that is split by organisation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OrgFold {
+    pub kind: RepoKind,
+    /// `None` is the group of repositories with no organisation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub org: Option<String>,
+}
+
+impl OrgFold {
+    pub fn new(kind: RepoKind, org: Option<String>) -> Self {
+        OrgFold { kind, org }
+    }
+
+    fn is(&self, kind: RepoKind, org: Option<&str>) -> bool {
+        self.kind == kind
+            && match (&self.org, org) {
+                (None, None) => true,
+                (Some(own), Some(other)) => own.to_lowercase() == other.to_lowercase(),
+                _ => false,
+            }
+    }
+}
+
+/// How a fold is read from the file: the kind as text, so an unknown one can be left out.
+#[derive(Deserialize)]
+struct SavedOrgFold {
+    kind: String,
+    #[serde(default)]
+    org: Option<String>,
+}
+
+/// Reads the split folds, leaving out every kind this version does not know.
+pub(crate) fn load_known_org_folds<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<OrgFold>, D::Error> {
+    let saved = Vec::<SavedOrgFold>::deserialize(input)?;
+    Ok(saved
+        .into_iter()
+        .filter_map(|fold| RepoKind::parse(&fold.kind).map(|kind| OrgFold::new(kind, fold.org)))
+        .collect())
+}
+
 impl SidebarSettings {
     /// The kind the user chose for `repository`; `None` is Automatic.
     pub fn chosen_kind(&self, repository: &str) -> Option<RepoKind> {
@@ -269,6 +353,92 @@ impl SidebarSettings {
                 true
             }
         }
+    }
+
+    /// The organisation choice for `repository`, if there is one.
+    pub fn chosen_org(&self, repository: &str) -> Option<&OrgChoice> {
+        self.orgs
+            .iter()
+            .find(|choice| same_repository_path(&choice.repository, repository))
+    }
+
+    /// Choose an organisation for `repository`: `None` is Automatic (the choice is dropped),
+    /// `Some(None)` a deliberate "None", `Some(Some(name))` a name, trimmed and cut to
+    /// `MAX_ORG_NAME` characters (an empty one counts as "None"). False when nothing changed.
+    pub fn choose_org(&mut self, repository: &str, choice: Option<Option<String>>) -> bool {
+        let wanted = choice.map(|name| name.as_deref().and_then(clean_org_name));
+        if self.chosen_org(repository).map(|chosen| &chosen.org) == wanted.as_ref() {
+            return false;
+        }
+        self.orgs
+            .retain(|chosen| !same_repository_path(&chosen.repository, repository));
+        if let Some(org) = wanted {
+            self.orgs.push(OrgChoice::new(repository, org));
+        }
+        true
+    }
+
+    /// The organisation shown for a repository of `kind`: the chosen one, else what its name says;
+    /// none for any kind but Backend and Frontend (a choice is kept for when it is one again).
+    pub fn org_of(&self, repository: &str, kind: RepoKind) -> Option<String> {
+        if !matches!(kind, RepoKind::Backend | RepoKind::Frontend) {
+            return None;
+        }
+        match self.chosen_org(repository) {
+            Some(choice) => choice.org.clone(),
+            None => detect_organisation(repository, kind),
+        }
+    }
+
+    /// Every organisation saved as a choice, once each ignoring case (the first spelling kept),
+    /// sorted ignoring case.
+    pub fn known_orgs(&self) -> Vec<String> {
+        let mut found: Vec<String> = Vec::new();
+        for name in self.orgs.iter().filter_map(|choice| choice.org.as_ref()) {
+            if !found.iter().any(|known| known.to_lowercase() == name.to_lowercase()) {
+                found.push(name.clone());
+            }
+        }
+        found.sort_by_key(|name| name.to_lowercase());
+        found
+    }
+
+    /// Fold the split group of `kind` and `org` (`None`: no organisation), or open it again. True
+    /// when it is folded afterwards.
+    pub fn toggle_org_fold(&mut self, kind: RepoKind, org: Option<&str>) -> bool {
+        match self.folded_orgs.iter().position(|fold| fold.is(kind, org)) {
+            Some(at) => {
+                self.folded_orgs.remove(at);
+                false
+            }
+            None => {
+                self.folded_orgs.push(OrgFold::new(kind, org.map(str::to_string)));
+                true
+            }
+        }
+    }
+
+    /// Drop a choice for a repository that is gone and repeats; each split group folded once.
+    /// Called by `tidy`.
+    pub(crate) fn tidy_orgs(&mut self, listed: impl Fn(&str) -> bool) {
+        self.orgs.retain(|choice| listed(&choice.repository));
+        let mut seen: Vec<String> = Vec::new();
+        self.orgs.retain(|choice| {
+            let key = repository_key(&choice.repository);
+            if seen.contains(&key) {
+                false
+            } else {
+                seen.push(key);
+                true
+            }
+        });
+        let mut folded: Vec<OrgFold> = Vec::new();
+        for fold in std::mem::take(&mut self.folded_orgs) {
+            if !folded.iter().any(|known| known.is(fold.kind, fold.org.as_deref())) {
+                folded.push(fold);
+            }
+        }
+        self.folded_orgs = folded;
     }
 
     /// Drop a choice for a repository that is gone, an unknown one, and repeats; each kind
@@ -468,5 +638,141 @@ mod tests {
         assert_eq!(RepoKind::Infrastructure.label(), "Infrastructure");
         assert_eq!(RepoKind::from("quantum".to_string()), RepoKind::Other);
         assert_eq!(String::from(RepoKind::Vaults), "vaults");
+    }
+
+    #[test]
+    fn detection_reads_the_name_prefix() {
+        let backend = RepoKind::Backend;
+        assert_eq!(detect_organisation(r"D:\Repos\ISL\ISL-Backend", backend), Some("ISL".to_string()));
+        assert_eq!(detect_organisation(r"D:\Repos\ISL\ISL-Frontend", RepoKind::Frontend), Some("ISL".to_string()));
+        assert_eq!(detect_organisation(r"D:\Repos\Backend", backend), None);
+        assert_eq!(detect_organisation(r"D:\Repos\LLM\x-backend", backend), None, "never from the parent");
+        assert_eq!(detect_organisation(r"D:\Repos\isl-backend", backend), None);
+        assert_eq!(detect_organisation(r"D:\Repos\3D-backend", backend), None);
+        assert_eq!(detect_organisation(r"D:\Repos\A-backend", backend), None, "two capitals at least");
+        assert_eq!(detect_organisation(r"D:\Repos\ABCDEF-backend", backend), None, "five at most");
+        assert_eq!(detect_organisation(r"D:\Repos\AB1C2.Api", backend), Some("AB1C2".to_string()));
+        assert_eq!(detect_organisation("/r/ISL-Backend/", backend), Some("ISL".to_string()));
+        assert_eq!(
+            detect_organisation(r"D:\Repos\ISL\ISL.Azure.Infrastructure", RepoKind::Infrastructure),
+            None,
+            "only backend and frontend"
+        );
+    }
+
+    #[test]
+    fn organisation_names_are_checked() {
+        let mut settings = SidebarSettings::default();
+        assert!(settings.choose_org("/r/a", Some(Some("  qwk ".to_string()))));
+        assert_eq!(settings.chosen_org("/r/a").map(|choice| choice.org.as_deref()), Some(Some("qwk")));
+
+        assert!(settings.choose_org("/r/b", Some(Some("isl".to_string()))));
+        assert!(settings.choose_org("/r/c", Some(Some("ISL".to_string()))));
+        assert_eq!(settings.known_orgs(), vec!["isl".to_string(), "qwk".to_string()], "one ISL, the first spelling");
+
+        let long = "abcdefghijklmnopqrstuvwxyzabcd".to_string();
+        assert!(settings.choose_org("/r/d", Some(Some(long))));
+        assert_eq!(settings.chosen_org("/r/d").and_then(|choice| choice.org.as_deref()), Some("abcdefghijkl"));
+        assert!(settings.choose_org("/r/e", Some(Some("ééééééééééééééé".to_string()))));
+        assert_eq!(
+            settings.chosen_org("/r/e").and_then(|choice| choice.org.as_deref()).map(|name| name.chars().count()),
+            Some(MAX_ORG_NAME),
+            "characters, not bytes"
+        );
+
+        assert!(settings.choose_org("/r/f", Some(Some("   ".to_string()))));
+        assert_eq!(settings.chosen_org("/r/f").map(|choice| choice.org.clone()), Some(None), "empty is none");
+    }
+
+    #[test]
+    fn an_organisation_only_shows_for_backend_and_frontend() {
+        let mut settings = SidebarSettings::default();
+        let repository = r"D:\Repos\Backend";
+        assert_eq!(settings.org_of(repository, RepoKind::Backend), None);
+        settings.choose_org(repository, Some(Some("QWK".to_string())));
+        assert_eq!(settings.org_of(repository, RepoKind::Backend), Some("QWK".to_string()));
+        assert_eq!(settings.org_of(repository, RepoKind::Frontend), Some("QWK".to_string()));
+        assert_eq!(settings.org_of(repository, RepoKind::Tools), None, "not for tools");
+        assert_eq!(settings.chosen_org(repository).map(|choice| choice.org.as_deref()), Some(Some("QWK")), "kept");
+        assert_eq!(settings.org_of(repository, RepoKind::Backend), Some("QWK".to_string()), "and back again");
+    }
+
+    #[test]
+    fn a_choice_wins_none_is_kept_automatic_drops_it() {
+        let mut settings = SidebarSettings::default();
+        let repository = r"D:\Repos\ISL\ISL-Backend";
+        assert_eq!(settings.org_of(repository, RepoKind::Backend), Some("ISL".to_string()), "detected");
+
+        assert!(settings.choose_org(repository, Some(Some("QWK".to_string()))));
+        assert_eq!(settings.org_of(repository, RepoKind::Backend), Some("QWK".to_string()), "a choice wins");
+        assert!(!settings.choose_org(r"D:\Repos\ISL\ISL-Backend\", Some(Some("QWK".to_string()))), "the same choice");
+
+        assert!(settings.choose_org(repository, Some(None)));
+        assert_eq!(settings.org_of(repository, RepoKind::Backend), None, "a deliberate none beats detection");
+        assert_eq!(settings.chosen_org(repository).map(|choice| choice.org.clone()), Some(None));
+        assert_eq!(settings.orgs.len(), 1, "one choice per repository");
+        assert!(!settings.choose_org(repository, Some(None)), "already none");
+
+        assert!(settings.choose_org(repository, None));
+        assert!(!settings.choose_org(repository, None), "already automatic");
+        assert_eq!(settings.org_of(repository, RepoKind::Backend), Some("ISL".to_string()));
+        assert!(settings.orgs.is_empty());
+    }
+
+    #[test]
+    fn forgetting_drops_the_organisation() {
+        let mut settings = SidebarSettings::default();
+        settings.choose_org("/r/a", Some(Some("ISL".to_string())));
+        settings.choose_org("/r/b", Some(None));
+        assert!(settings.forget("/r/a/"));
+        assert!(settings.chosen_org("/r/a").is_none());
+        assert!(settings.chosen_org("/r/b").is_some());
+        assert!(!settings.forget("/r/a"));
+    }
+
+    #[test]
+    fn tidy_keeps_one_organisation_for_each_listed_repository() {
+        let mut settings = SidebarSettings::default();
+        settings.orgs = vec![
+            OrgChoice::new("/r/a", Some("ISL".to_string())),
+            OrgChoice::new("/r/a/", Some("QWK".to_string())),
+            OrgChoice::new("/r/gone", None),
+        ];
+        settings.folded_orgs = vec![
+            OrgFold::new(RepoKind::Backend, Some("ISL".to_string())),
+            OrgFold::new(RepoKind::Backend, Some("isl".to_string())),
+            OrgFold::new(RepoKind::Backend, None),
+        ];
+        assert!(settings.tidy(&names(&["/r/a"])));
+        assert_eq!(settings.orgs, vec![OrgChoice::new("/r/a", Some("ISL".to_string()))]);
+        assert_eq!(settings.folded_orgs.len(), 2, "ISL once, and none");
+    }
+
+    #[test]
+    fn split_folds_toggle() {
+        let mut settings = SidebarSettings::default();
+        assert!(settings.toggle_org_fold(RepoKind::Backend, Some("ISL")), "folded now");
+        assert!(settings.toggle_org_fold(RepoKind::Backend, None));
+        assert!(settings.toggle_org_fold(RepoKind::Frontend, Some("ISL")));
+        assert_eq!(settings.folded_orgs.len(), 3);
+        assert!(!settings.toggle_org_fold(RepoKind::Backend, Some("isl")), "open again, ignoring case");
+        assert_eq!(
+            settings.folded_orgs,
+            vec![OrgFold::new(RepoKind::Backend, None), OrgFold::new(RepoKind::Frontend, Some("ISL".to_string()))]
+        );
+    }
+
+    #[test]
+    fn an_unknown_kind_in_a_split_fold_is_dropped_on_load() {
+        let text = r#"{"folded_orgs":[{"kind":"backend","org":"ISL"},{"kind":"quantum","org":"X"},{"kind":"frontend"}],
+            "orgs":[{"repository":"/r/a","org":"QWK"},{"repository":"/r/b"}]}"#;
+        let settings: SidebarSettings = serde_json::from_str(text).expect("read");
+        assert_eq!(
+            settings.folded_orgs,
+            vec![OrgFold::new(RepoKind::Backend, Some("ISL".to_string())), OrgFold::new(RepoKind::Frontend, None)]
+        );
+        assert_eq!(settings.orgs, vec![OrgChoice::new("/r/a", Some("QWK".to_string())), OrgChoice::new("/r/b", None)]);
+        let again: SidebarSettings = serde_json::from_str(&serde_json::to_string(&settings).expect("write")).expect("back");
+        assert_eq!(again, settings);
     }
 }
