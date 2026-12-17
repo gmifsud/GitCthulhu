@@ -75,6 +75,8 @@ pub(crate) const BRANCH_POPUP_ID: &str = "branch-popup-filter";
 pub(crate) const PALETTE_INPUT_ID: &str = "quick-open";
 /// The palette's list of rows.
 pub(crate) const PALETTE_LIST_ID: &str = "palette-list";
+/// The tab strip's scrollable, for keeping the front tab in view.
+pub(crate) const TAB_STRIP_SCROLL_ID: &str = "tab-strip";
 /// Text-input id of the terminal's command line.
 pub(crate) const SHELL_INPUT_ID: &str = "shell-input";
 /// Text-input id of the Repositories filter.
@@ -137,6 +139,8 @@ pub(crate) struct GitApp {
     /// What `sidebar` was last built from (`sidebar::fingerprint`), so a message that changed
     /// none of it does not build it again.
     sidebar_inputs: Option<u64>,
+    /// The folder of the tab in front when the tab strip was last scrolled to it; not saved.
+    pub(crate) strip_front: Option<String>,
     pub(crate) catalogue_error: Option<String>,
     /// Worktrees without a tab, read through a transient adapter for their Working changes row.
     pub(crate) worktree_probes: Vec<WorktreeProbe>,
@@ -1565,6 +1569,7 @@ impl GitApp {
             worktree_catalogue: Vec::new(),
             sidebar: crate::sidebar::SidebarModel::default(),
             sidebar_inputs: None,
+            strip_front: None,
             catalogue_error: None,
             worktree_probes: Vec::new(),
             probe_generation: 0,
@@ -2876,6 +2881,7 @@ impl GitApp {
             self.settings_panel.shut_menu();
         }
         self.rebuild_sidebar();
+        let strip_followed = self.follow_front_tab();
         self.note_last_in_front();
         let remembered = self.remember_open_tabs();
         let previewed = self.sync_merge_preview();
@@ -2899,7 +2905,31 @@ impl GitApp {
         } else {
             Task::none()
         };
-        Task::batch([saved, handled, followed, closed, remembered, previewed, shown, probes, loaded, restored])
+        Task::batch([saved, handled, followed, strip_followed, closed, remembered, previewed, shown, probes, loaded, restored])
+    }
+
+    /// Scroll the tab strip to the tab in front when that is another tab than the one it was last
+    /// scrolled to: a press, an open, a close, a workspace pick, a warm switch. Nothing is sent while
+    /// the same tab stays in front, so a rebuild or a pointer move never moves the strip.
+    pub(crate) fn follow_front_tab(&mut self) -> Task<Message> {
+        let strip = &self.sidebar.strip;
+        let front = strip
+            .pinned
+            .iter()
+            .chain(strip.groups.iter().flat_map(|group| &group.tabs))
+            .find(|tab| tab.in_front)
+            .map(|tab| tab.folder.clone());
+        if front == self.strip_front {
+            return Task::none();
+        }
+        self.strip_front = front;
+        match strip.front_share {
+            Some(y) => iced::widget::scrollable::snap_to(
+                iced::widget::scrollable::Id::new(TAB_STRIP_SCROLL_ID),
+                iced::widget::scrollable::RelativeOffset { x: 0.0, y },
+            ),
+            None => Task::none(),
+        }
     }
 
     /// Load the tabs waiting to be shown that now are: the one in front and the one inspected.

@@ -46,6 +46,14 @@ const LABEL_MARGIN: f32 = 4.0;
 /// running the same room is kept empty, so the line it ends does not gain or lose a wrap when work
 /// starts or stops.
 const BUSY_SLOT: f32 = 240.0;
+/// The most of the window's height the strip may take; beyond it the lines scroll.
+pub(crate) const STRIP_MAX_SHARE: f32 = 0.4;
+/// The strip's scroll bar: thinner than [`STRIP_SIDE`], so it never covers a tab's close cross.
+const STRIP_BAR: f32 = 6.0;
+/// The margin right and left of the lines.
+const STRIP_SIDE: f32 = 8.0;
+/// Above and below the lines inside the strip's bar.
+const STRIP_PAD: f32 = 6.0;
 
 pub(super) fn tab_strip<'a>(
     app: &'a GitApp,
@@ -138,11 +146,24 @@ pub(super) fn tab_strip<'a>(
         strip.into()
     };
 
+    // The lines sit in a vertical scrollable that is never taller than the cap, whether or not they
+    // reach it: the tree keeps one shape, so the scroll is kept across resizes, and the scroll bar
+    // is drawn only when the lines are taller than the room. The window's side margin is moved
+    // inside the scrollable, so the lines are as wide as ever and the bar, thinner than the margin,
+    // lies in it and covers no tab.
+    let lines = scrollable(
+        container(strip).width(Length::Fill).padding(Padding { top: 0.0, right: STRIP_SIDE, bottom: 0.0, left: 0.0 }),
+    )
+    .id(scrollable::Id::new(crate::app::TAB_STRIP_SCROLL_ID))
+    .direction(scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(STRIP_BAR).scroller_width(STRIP_BAR)));
     // Full-width chrome bar; tabs stay content-sized chips on the left.
-    let top: Element<'a, Message> = container(strip).width(Length::Fill).into();
-    let mut bar = column![container(top)
-        .padding(Padding { top: 6.0, right: 8.0, bottom: 6.0, left: 8.0 })
-        .width(Length::Fill)];
+    let mut room = container(lines)
+        .padding(Padding { top: STRIP_PAD, right: 0.0, bottom: STRIP_PAD, left: STRIP_SIDE })
+        .width(Length::Fill);
+    if let Some(cap) = strip_cap(app.window_size().height) {
+        room = room.max_height(cap);
+    }
+    let mut bar = column![room];
     if app.tab_picker_open {
         bar = bar.push(hairline(tokens));
         bar = bar.push(picker(app, tokens, reading));
@@ -158,6 +179,12 @@ pub(super) fn tab_strip<'a>(
             shadow: Shadow::default(),
         })
         .into()
+}
+
+/// The tallest the strip is, its padding and the hairline under it included; `None` before the
+/// window's first size is known.
+fn strip_cap(window_height: f32) -> Option<f32> {
+    (window_height > 0.0).then_some(window_height * STRIP_MAX_SHARE - 1.0)
 }
 
 /// One line of the strip, to be wrapped.
@@ -658,6 +685,14 @@ mod tests {
     use super::*;
     use crate::app::tests::{catalogued_app, FIRST, SECOND};
     use crate::sidebar::{ListClick, ListId};
+
+    #[test]
+    fn the_strip_is_capped_at_two_fifths_of_the_window_once_its_height_is_known() {
+        assert_eq!(strip_cap(0.0), None, "before the first resize");
+        let cap = strip_cap(600.0).expect("a cap");
+        assert!(cap <= 600.0 * STRIP_MAX_SHARE && cap > 600.0 * STRIP_MAX_SHARE - 2.0);
+        assert_eq!(STRIP_MAX_SHARE, 0.4);
+    }
 
     #[test]
     fn a_tab_has_no_tip_while_a_menu_or_a_drag_is_on() {

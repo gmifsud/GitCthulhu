@@ -243,6 +243,21 @@ pub(crate) struct Strip {
     pub groups: Vec<TabGroup>,
     /// The groups' labels are drawn: only when there is more than one.
     pub labels: bool,
+    /// Where the tab in front sits in the strip, 0.0 at the first tab to 1.0 at the last; `None`
+    /// when none of its tabs is in front. The scroll that keeps it in view uses it.
+    pub front_share: Option<f32>,
+}
+
+/// Where the front tab is among the strip's tabs in the order they are drawn (the pinned row, then
+/// the groups): its place over the last place. The strip wraps to its width, which the model does
+/// not know, so lines are not counted: a tab's place among the tabs follows its place among the
+/// lines closely enough, and as a scroll's relative offset it puts the tab in the middle of the
+/// view, or at an edge at either end, the same as its share of the content does.
+pub(crate) fn front_share_of(pinned: &[StripTab], groups: &[TabGroup]) -> Option<f32> {
+    let drawn = || pinned.iter().chain(groups.iter().flat_map(|group| &group.tabs));
+    let at = drawn().position(|tab| tab.in_front)?;
+    let last = drawn().count().saturating_sub(1);
+    Some(if last == 0 { 0.0 } else { at as f32 / last as f32 })
 }
 
 impl Strip {
@@ -943,7 +958,8 @@ fn strip_of(source: &ModelSource, tabs: &[TabFacts], inks: &WorktreeInks) -> Str
         groups
     };
     let labels = groups.len() > 1;
-    Strip { pinned, groups, labels }
+    let front_share = front_share_of(&pinned, &groups);
+    Strip { pinned, groups, labels, front_share }
 }
 
 /// The title row's chips: none while there is no set, else All and then the sets in order.
@@ -4925,6 +4941,104 @@ mod tests {
             app.settings.sidebar.pinned.clear();
             app.rebuild_sidebar();
             assert!(app.sidebar.strip.pinned.is_empty());
+        }
+
+        /// A tab on `folder`, in front or not; the rest is of no matter to where it sits.
+        fn bare(folder: &str, in_front: bool) -> StripTab {
+            StripTab {
+                folder: folder.to_string(),
+                repository: String::new(),
+                badge: String::new(),
+                label: folder.to_string(),
+                tip: String::new(),
+                colour: None,
+                session: None,
+                in_front,
+                missing: false,
+                org_prefix: None,
+                closable: false,
+                drag: ListId::Worktrees,
+                branch: String::new(),
+                is_default: false,
+                foreign: false,
+            }
+        }
+
+        fn group_of(tabs: Vec<StripTab>) -> TabGroup {
+            TabGroup { kind: RepoKind::Other, org: None, label: String::new(), tabs }
+        }
+
+        #[test]
+        fn the_front_tab_first_is_at_the_top_and_last_at_the_bottom() {
+            let tabs = |front: usize| (0..5).map(|at| bare(&format!("t{at}"), at == front)).collect::<Vec<_>>();
+            assert_eq!(front_share_of(&[], &[group_of(tabs(0))]), Some(0.0));
+            assert_eq!(front_share_of(&[], &[group_of(tabs(4))]), Some(1.0));
+            assert_eq!(front_share_of(&[], &[group_of(tabs(2))]), Some(0.5));
+        }
+
+        #[test]
+        fn the_share_runs_over_the_pinned_row_and_every_group_in_the_order_drawn() {
+            let pinned = [bare("p0", false), bare("p1", false)];
+            let first = group_of(vec![bare("a0", false), bare("a1", false)]);
+            let second = group_of(vec![bare("b0", false), bare("b1", true)]);
+            assert_eq!(front_share_of(&pinned, &[first, second]), Some(1.0), "the last of six");
+            let pinned = [bare("p0", true), bare("p1", false)];
+            assert_eq!(front_share_of(&pinned, &[group_of(vec![bare("a0", false)])]), Some(0.0), "a pin in front");
+        }
+
+        #[test]
+        fn no_front_tab_has_no_share_and_a_lone_tab_has_the_top() {
+            assert_eq!(front_share_of(&[], &[]), None);
+            assert_eq!(front_share_of(&[bare("p", false)], &[group_of(vec![bare("a", false)])]), None);
+            assert_eq!(front_share_of(&[], &[group_of(vec![bare("a", true)])]), Some(0.0));
+        }
+
+        /// The task is `Task::none()`: no stream to run.
+        fn started_nothing(task: iced::Task<Message>) -> bool {
+            iced_runtime::task::into_stream(task).is_none()
+        }
+
+        #[test]
+        fn the_model_carries_the_front_tabs_share() {
+            let mut app = open_with_recent(&[FIRST]);
+            pin_toggled(&mut app, FIRST, SECOND);
+            let _ = app.update(Message::SelectWorktreeTab(0));
+            let share = app.sidebar.strip.front_share.expect("a tab in front");
+            assert!((0.0..=1.0).contains(&share));
+            let at = drawn(&app).iter().position(|folder| same_path(folder, &app.sessions[0].path)).unwrap();
+            assert_eq!(share, at as f32 / (drawn(&app).len() - 1) as f32);
+        }
+
+        #[test]
+        fn a_changed_front_tab_snaps_the_strip_and_the_same_one_sends_nothing() {
+            let mut app = open_with_recent(&[FIRST]);
+            pin_toggled(&mut app, FIRST, SECOND);
+            let _ = app.update(Message::SelectWorktreeTab(0));
+            let front = app.sessions[0].path.clone();
+            assert_eq!(app.strip_front.as_deref(), Some(front.as_str()), "update noted the front tab it followed");
+            assert!(started_nothing(app.follow_front_tab()), "rebuilt with the same tab in front");
+            let _ = app.update(Message::SelectWorktreeTab(0));
+            assert!(started_nothing(app.follow_front_tab()), "a press on the front tab");
+            // What was followed last is another tab: the front differs, and the strip is told once.
+            app.strip_front = Some("elsewhere".to_string());
+            assert!(!started_nothing(app.follow_front_tab()), "the front changed");
+            assert!(started_nothing(app.follow_front_tab()), "and only once");
+            app.strip_front = None;
+            assert!(!started_nothing(app.follow_front_tab()), "the first front tab");
+        }
+
+        #[test]
+        fn update_follows_a_front_tab_that_changes_and_no_other_message() {
+            let mut app = open_with_recent(&[FIRST]);
+            pin_toggled(&mut app, FIRST, SECOND);
+            let _ = app.update(Message::SelectWorktreeTab(0));
+            let before = app.strip_front.clone();
+            let _ = app.update(Message::SelectWorktreeTab(1));
+            let after = app.strip_front.clone();
+            assert_ne!(before, after, "another tab in front is followed");
+            assert_eq!(after.as_deref(), Some(app.sessions[1].path.as_str()));
+            let _ = app.update(Message::WindowResized(iced::Size::new(900.0, 700.0)));
+            assert_eq!(app.strip_front, after, "a resize moves no front tab");
         }
 
         #[test]
