@@ -2,6 +2,10 @@ use super::{build_dag, AppSettings, Branch, Commit, DagNode, DomainError, LineCo
 
 /// Events applied to [`AppState`].
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "SettingsUpdated carries the whole AppSettings; boxing it changes every place an event is built, in three crates"
+)]
 pub enum ViewEvent {
     StatusUpdated(RepoStatus),
     LogUpdated(Vec<Commit>),

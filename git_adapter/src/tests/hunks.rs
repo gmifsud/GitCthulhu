@@ -375,7 +375,9 @@ fn with_autocrlf_the_index_gets_lf_and_the_disk_keeps_crlf() {
 /// Latin-1 text: `\xe9` alone is no UTF-8, so what is shown for it is not what the file holds.
 #[test]
 fn text_that_is_not_utf_8_keeps_its_bytes() {
-    let changes: [(Option<&[u8]>, Option<&[u8]>); 5] = [
+    /// A file's bytes before and after; `None` where it does not exist.
+    type Change<'a> = (Option<&'a [u8]>, Option<&'a [u8]>);
+    let changes: [Change; 5] = [
         (None, Some(b"caf\xe9\ntwo\n")),
         (Some(b"caf\xe9\ntwo\n"), None),
         (Some(b"caf\xe9\ntwo\n"), Some(b"caf\xe8\ntwo\n")),

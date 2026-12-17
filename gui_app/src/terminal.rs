@@ -116,6 +116,7 @@ impl Console {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn kinds(&self) -> Arc<Vec<LineKind>> {
         Arc::clone(&self.kinds)
     }
@@ -162,6 +163,7 @@ impl Console {
         self.push(LineKind::Note, &format!("[{}] {}", exchange.source, exchange.text))
     }
 
+    #[cfg(test)]
     pub(crate) fn clear(&mut self) {
         self.lines.clear();
         self.kinds = Arc::new(Vec::new());

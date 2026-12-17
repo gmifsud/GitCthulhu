@@ -123,10 +123,9 @@ fn azure_devops(text: &str) -> Option<CloneSource> {
     let repo = *segments.get(git + 1)?;
     let (org, project) = if host == "dev.azure.com" {
         (*segments.first()?, *segments.get(git.checked_sub(1)?)?)
-    } else if let Some(org) = host.strip_suffix(".visualstudio.com") {
-        (org, *segments.get(git.checked_sub(1)?)?)
     } else {
-        return None;
+        let org = host.strip_suffix(".visualstudio.com")?;
+        (org, *segments.get(git.checked_sub(1)?)?)
     };
     // Up to the repository: anything after it (…/_git/repo/pullrequest/12) is a page, not git.
     let end = address[host_end..]

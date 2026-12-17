@@ -28,3 +28,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: git --version
       - run: cargo test --workspace --locked
+
+  lint:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Clippy checks only the code this platform compiles, so each cfg arm needs its own run.
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # The layering rules need no window or git, so they also run here, for the faster answer.
+      - run: cargo test -p architecture_tests --locked
