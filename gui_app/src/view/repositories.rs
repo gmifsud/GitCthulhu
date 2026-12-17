@@ -444,13 +444,14 @@ fn repositories_section<'a>(app: &'a GitApp, share: Share, tokens: DesignTokens,
     let groups = visible_groups(&app.sidebar.repositories, &app.sidebar.kind_groups, &app.repository_filter);
     if in_set.is_none() && !app.sidebar.kind_groups.is_empty() {
         // In groups: each kind's header, and its rows unless it is folded. A group with nothing
-        // left after the filter is not drawn.
+        // left after the filter is not drawn; while the filter has text every group is drawn open.
         for (group, rows) in groups {
+            let folded = drawn_folded(group, &app.repository_filter);
             list = list.push(
                 container(fold_toggle_with(
                     group.kind.label().to_uppercase(),
                     rows.len().to_string(),
-                    group.folded,
+                    folded,
                     Message::KindFoldToggled(group.kind),
                     app.shown_sidebar_width(),
                     tokens,
@@ -459,7 +460,7 @@ fn repositories_section<'a>(app: &'a GitApp, share: Share, tokens: DesignTokens,
                 .width(Length::Fill)
                 .style(move |_theme| section_header_band_style(tokens)),
             );
-            if group.folded {
+            if folded {
                 continue;
             }
             for repository in rows {
@@ -844,6 +845,12 @@ pub(super) fn visible_groups<'a>(
         .collect()
 }
 
+/// Whether a kind group is drawn folded: as saved, but never while the filter has a term, so what
+/// it found shows under the header. The saved fold is not touched: clearing the filter brings it back.
+pub(super) fn drawn_folded(group: &KindGroup, filter: &str) -> bool {
+    group.folded && filter.split_whitespace().next().is_none()
+}
+
 /// The rows of a workspace whose name shown, folder or branch contains every typed term, ignoring
 /// case. The tip holds the folder and, when it is known, the branch.
 pub(super) fn visible_set_rows<'a>(rows: &'a [RepositoryRow], filter: &str) -> Vec<&'a RepositoryRow> {
@@ -901,8 +908,30 @@ mod tests {
         assert_eq!(seen(""), [(RepoKind::Backend, 2), (RepoKind::Frontend, 1), (RepoKind::Other, 1)]);
         assert_eq!(seen("backend"), [(RepoKind::Backend, 2)], "the others have nothing left and are not drawn");
         assert_eq!(seen("isl"), [(RepoKind::Backend, 1)], "a count is of what is shown");
-        assert_eq!(seen("front"), [(RepoKind::Frontend, 1)], "a folded group still matches: it is drawn folded");
+        assert_eq!(seen("front"), [(RepoKind::Frontend, 1)], "a folded group still matches: it is drawn open");
         assert!(seen("nothing").is_empty());
+    }
+
+    /// Typing "back" with Backend folded shows Backend's two rows under its header; the fold is
+    /// still saved, and comes back when the filter is cleared.
+    #[test]
+    fn a_filter_draws_a_folded_group_open_and_keeps_its_fold() {
+        let mut app = crate::app::tests::catalogued_app();
+        app.settings.recent_repositories =
+            [r"D:\Repos\Backend", r"D:\Repos\ISL\ISL-Backend", r"D:\Repos\Frontend"].map(str::to_string).to_vec();
+        let _ = app.update(Message::KindFoldToggled(RepoKind::Backend));
+        let _ = app.update(Message::RepositoryFilterChanged("back".to_string()));
+
+        let groups = visible_groups(&app.sidebar.repositories, &app.sidebar.kind_groups, &app.repository_filter);
+        let (backend, rows) = groups.iter().find(|(group, _)| group.kind == RepoKind::Backend).expect("Backend matches");
+        assert_eq!(rows.len(), 2);
+        assert!(!drawn_folded(backend, &app.repository_filter), "drawn open: what the filter found shows");
+        assert_eq!(app.settings.sidebar.folded_kinds, [RepoKind::Backend], "the fold is still saved");
+
+        let _ = app.update(Message::RepositoryFilterChanged(String::new()));
+        let backend = app.sidebar.kind_groups.iter().find(|group| group.kind == RepoKind::Backend).expect("Backend");
+        assert!(drawn_folded(backend, &app.repository_filter), "the filter cleared, it is folded again");
+        assert!(drawn_folded(backend, "   "), "a blank filter finds nothing to show");
     }
 
     fn paths<'a>(found: &[&'a RepositoryRow]) -> Vec<&'a str> {

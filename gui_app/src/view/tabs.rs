@@ -27,6 +27,13 @@ const PICKER_MAX_HEIGHT: f32 = 200.0;
 const LANDING_WIDTH: f32 = 6.0;
 /// Room under the tabs for the sideways scroll bar (4 px) and a gap above it (2 px).
 const BAR_ROOM: f32 = 6.0;
+/// Between two tabs of the strip.
+const TAB_SPACING: f32 = 4.0;
+/// Inside a tab's border, left and right; and between its badge, its name and its `×`.
+const TAB_INSET: f32 = 8.0;
+const TAB_GAP: f32 = 6.0;
+/// Left and right of the `×` glyph inside its button.
+const CLOSE_INSET: f32 = 6.0;
 
 pub(super) fn tab_strip<'a>(
     app: &'a GitApp,
@@ -46,7 +53,7 @@ pub(super) fn tab_strip<'a>(
     } else {
         Vec::new()
     };
-    let mut strip = row![].align_y(Alignment::Center).spacing(4);
+    let mut strip = row![].align_y(Alignment::Center).spacing(TAB_SPACING);
     // What each tab shows besides its name is worked out once per message, in the model.
     match (&app.sidebar.strip, picked) {
         (Strip::Set { rows, extras }, Some(workspace)) => {
@@ -98,8 +105,16 @@ pub(super) fn tab_strip<'a>(
     // whether or not the content overflows" (audit W5). Without it the bar is drawn only when
     // the tabs are wider than the strip, over the strip's own bottom padding, which is where the
     // reserved place used to be.
+    //
+    // The strip says where it is scrolled and how wide it is whenever that changes (never per
+    // pointer move), so `update` can bring the tab in front into view: see `front_tab_span`.
     let tabs = scrollable(container(strip).padding(Padding { bottom: BAR_ROOM, ..Padding::ZERO }))
         .direction(Direction::Horizontal(Scrollbar::new().width(4).scroller_width(4)))
+        .id(scrollable::Id::new(crate::app::TAB_STRIP_SCROLL_ID))
+        .on_scroll(|viewport| Message::TabStripScrolled {
+            x: viewport.absolute_offset().x,
+            width: viewport.bounds().width,
+        })
         .width(Length::Fill);
     let mut top = row![tabs].align_y(Alignment::Center).spacing(12);
     if let Some(label) = app.busy_label() {
@@ -155,7 +170,8 @@ enum Close {
     None,
     /// Drawn dim: this tab cannot be closed now.
     Disabled,
-    Press(Message),
+    /// Closes the open repository's tab at this index.
+    Press(usize),
 }
 
 /// What a press, a right-click and the pointer do on a tab.
@@ -197,16 +213,16 @@ fn tab_cell<'a>(app: &GitApp, look: Look<'a>, tokens: DesignTokens, reading: Rea
     ]
     .spacing(1);
     let label = row![super::repositories::badge(badge, active, faded && !active, tokens, reading), label]
-        .spacing(6)
+        .spacing(TAB_GAP)
         .align_y(Alignment::Center);
 
-    let mut face = row![label].spacing(6).align_y(Alignment::Center);
+    let mut face = row![label].spacing(TAB_GAP).align_y(Alignment::Center);
     let can_close = matches!(close, Close::Press(_));
     match close {
         Close::None => {}
         Close::Disabled | Close::Press(_) => {
             let on_press = match close {
-                Close::Press(message) => Some(message),
+                Close::Press(index) => Some(Message::CloseWorktreeTab(index)),
                 _ => None,
             };
             face = face.push(
@@ -216,7 +232,7 @@ fn tab_cell<'a>(app: &GitApp, look: Look<'a>, tokens: DesignTokens, reading: Rea
                     if can_close { tokens.text_secondary } else { tokens.text_muted },
                     &reading,
                 ))
-                .padding([2, 6])
+                .padding([2.0, CLOSE_INSET])
                 .on_press_maybe(on_press)
                 .style(move |_theme, status| {
                     let hot = can_close && matches!(status, Status::Hovered | Status::Pressed);
@@ -236,7 +252,7 @@ fn tab_cell<'a>(app: &GitApp, look: Look<'a>, tokens: DesignTokens, reading: Rea
     }
 
     // The border is drawn over the fills: the resting fill below the row, the lit one in it.
-    let body = container(face).padding([5, 8]).style(move |_theme: &Theme| container::Style {
+    let body = container(face).padding([5.0, TAB_INSET]).style(move |_theme: &Theme| container::Style {
         border: Border {
             color: if active { tokens.accent_primary } else { tokens.chip_border },
             width: 1.0,
@@ -350,7 +366,7 @@ fn session_tab<'a>(
         second_ink: if carried || muted { tokens.text_muted } else { facts.colour },
         active,
         faded: carried || muted,
-        close: if can_close { Close::Press(Message::CloseWorktreeTab(index)) } else { Close::Disabled },
+        close: if can_close { Close::Press(index) } else { Close::Disabled },
     };
     let face = tab_cell(app, look, tokens, reading);
 
@@ -381,6 +397,56 @@ fn session_tab<'a>(
         tip: tooltip_text(&session.path, &facts.branch),
     };
     wired(app, face, wiring, tokens, reading)
+}
+
+/// How wide a tab is drawn, from the sizes [`tab_cell`] uses: its badge, the wider of its name and
+/// its second line, and its `×` when it has one. A codicon is as wide as its size.
+fn tab_width(name: &str, second: &str, closes: bool, reading: Reading) -> f32 {
+    let small = crate::appearance::step_down(reading.size, 2.0, 10.0);
+    let label = crate::text_measure::width(name, reading.font, reading.size)
+        .max(crate::text_measure::width(second, reading.font, small));
+    let close = if closes { TAB_GAP + reading.size + 2.0 * CLOSE_INSET } else { 0.0 };
+    2.0 * TAB_INSET + TILE_SIZE + TAB_GAP + label + close
+}
+
+/// Where the tab in front sits along the strip, in px from its start: its left and right edges,
+/// worked out from what the strip draws. `None` when no tab is in front. Asked by `update` only
+/// when the tab in front changes, so the strip can be scrolled to show it.
+pub(crate) fn front_tab_span(app: &GitApp) -> Option<(f32, f32)> {
+    let reading = super::chrome::reading(&app.settings);
+    let mut cells: Vec<(f32, bool)> = Vec::new();
+    let session_cell = |index: usize, session: &WorktreeSession, facts: &TabFacts| {
+        (tab_width(basename(&session.path), &facts.branch, true, reading), index == app.active)
+    };
+    match (&app.sidebar.strip, &app.sidebar.picked_set) {
+        (Strip::Set { rows, extras }, Some(_)) => {
+            for row in rows {
+                let second = if row.missing { "missing" } else { row.branch.as_str() };
+                cells.push((tab_width(&row.name, second, false, reading), row.in_front));
+            }
+            if !extras.is_empty() {
+                cells.push((1.0, false));
+            }
+            for &index in extras {
+                if let (Some(session), Some(facts)) = (app.sessions.get(index), app.sidebar.tabs.get(index)) {
+                    cells.push(session_cell(index, session, facts));
+                }
+            }
+        }
+        _ => {
+            for (index, (session, facts)) in app.sessions.iter().zip(&app.sidebar.tabs).enumerate() {
+                cells.push(session_cell(index, session, facts));
+            }
+        }
+    }
+    let mut left = 0.0;
+    for (width, front) in cells {
+        if front {
+            return Some((left, left + width));
+        }
+        left += width + TAB_SPACING;
+    }
+    None
 }
 
 /// The worktree menu of the open repository's tab at `path`.

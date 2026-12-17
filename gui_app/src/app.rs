@@ -63,6 +63,8 @@ pub(crate) const DIFF_SCROLL_ID: &str = "diff-scroll";
 /// Scrollable id of the history list, for putting it back where a tab left it.
 pub(crate) const HISTORY_SCROLL_ID: &str = "history-scroll";
 pub(crate) const COMPARE_DIFF_SCROLL_ID: &str = "compare-diff-scroll";
+/// Scrollable id of the tab strip, for bringing the tab in front into view.
+pub(crate) const TAB_STRIP_SCROLL_ID: &str = "tab-strip-scroll";
 /// Repositories kept parked (tabs, drafts, selections) after another one is opened.
 const MAX_PARKED_REPOSITORIES: usize = 8;
 /// Text-input id of the stash dialog's message.
@@ -310,6 +312,14 @@ pub(crate) struct GitApp {
     /// How far the history list is scrolled sideways. The columns are the same in every tab,
     /// so this is too.
     pub(crate) history_x: f32,
+    /// Where the tab strip is scrolled and how wide it is, as it last said: `None` until its tabs
+    /// are first wider than it (it says nothing while they fit).
+    pub(crate) tab_strip_view: Option<(f32, f32)>,
+    /// The tab in front when the strip was last looked at: the picked workspace and the folder.
+    tab_strip_front: Option<(Option<u32>, String)>,
+    /// The tab in front changed while the strip had not said how wide it is: it is brought into
+    /// view when it does.
+    tab_strip_reveal: bool,
     /// Which list the arrow keys walk. Picking a commit sets `Graph`, picking a file `Changes`.
     pub(crate) key_list: KeyList,
     /// Repositories left for another one this run, each with its tabs exactly as they were.
@@ -357,6 +367,10 @@ pub(crate) struct GitApp {
     /// read for an older selection is dropped when it lands.
     pub(crate) diff_texts_generation: u64,
     pub(crate) error: Option<String>,
+    /// A parked repository's failure ("In {repository}: …") that came while the worktree dialog was
+    /// open. That dialog shows the error line as its own, so it waits there and goes to the error
+    /// line once the dialog closes.
+    pub(crate) parked_error: Option<String>,
     /// Status-bar error shows full text when true; first line only when false.
     pub(crate) error_expanded: bool,
     pub(crate) tokens: DesignTokens,
@@ -1084,6 +1098,9 @@ pub(crate) enum Message {
     /// Arrow keys: move the highlighted palette row by this many rows.
     PaletteMove(i32),
     PaletteScrolled(f32),
+    /// The tab strip was scrolled, resized or given more or fewer tabs: where it is scrolled
+    /// (`x`) and how wide it is. Sent only when one of them changes.
+    TabStripScrolled { x: f32, width: f32 },
     /// An arrow key nothing else claimed: walk the graph or the changes list.
     ListKey { key: ListKeyName, shift: bool },
     /// Enter in the palette field: activate the highlighted row.
@@ -1639,6 +1656,9 @@ impl GitApp {
             history_scroll: 0.0,
             history_viewport: 0.0,
             history_x: 0.0,
+            tab_strip_view: None,
+            tab_strip_front: None,
+            tab_strip_reveal: false,
             key_list: KeyList::Graph,
             parked: Vec::new(),
             warm_check: None,
@@ -1660,6 +1680,7 @@ impl GitApp {
             diff_window_handoff: Default::default(),
             diff_texts_generation: 0,
             error: None,
+            parked_error: None,
             error_expanded: false,
             tokens: DesignTokens::deep_focus(),
             settings_panel,
@@ -1743,7 +1764,13 @@ impl GitApp {
         session.load_on_show = true;
         session.quiet_on_show = true;
         if let Some(message) = failure {
-            self.error = Some(format!("In {}: {message}", self.parked_repository_name(key)));
+            let message = format!("In {}: {message}", self.parked_repository_name(key));
+            // The worktree dialog shows the error line as its own error: not another repository's.
+            if self.worktree_prompt.is_some() {
+                self.parked_error = Some(message);
+            } else {
+                self.error = Some(message);
+            }
         }
         Some(Task::none())
     }
@@ -2818,6 +2845,12 @@ impl GitApp {
             None => Task::none(),
         };
         let handled = self.handle(message);
+        // A parked repository's failure held while the worktree dialog was open: its turn now.
+        if self.worktree_prompt.is_none() {
+            if let Some(held) = self.parked_error.take() {
+                self.error = Some(held);
+            }
+        }
         // However the tab in front changed (a click, the picker, a closed tab, a restore, another
         // repository), the Diff window follows it, and stops acting on the last tab's diff.
         let front = self.active_session().map(|session| session.id);
@@ -2847,6 +2880,7 @@ impl GitApp {
         }
         self.rebuild_sidebar();
         self.note_last_in_front();
+        let revealed = self.reveal_front_tab();
         let remembered = self.remember_open_tabs();
         let previewed = self.sync_merge_preview();
         // Before the hold is judged, so a tab brought forward unloaded is covered at once.
@@ -2869,7 +2903,38 @@ impl GitApp {
         } else {
             Task::none()
         };
-        Task::batch([saved, handled, followed, closed, remembered, previewed, shown, probes, loaded, restored])
+        Task::batch([saved, handled, followed, closed, remembered, previewed, shown, probes, loaded, restored, revealed])
+    }
+
+    /// When the tab in front is another one than last time (a press, a warm switch, a new tab from
+    /// the Explorer, `+` or Ctrl+P, a workspace pick), scroll the strip so that it shows. Where the
+    /// tab sits comes from the sizes the strip is drawn with; where the strip is scrolled and how
+    /// wide it is, from the strip itself, which says so only once its tabs are wider than it: until
+    /// then every tab shows, and the scroll waits for it to speak.
+    fn reveal_front_tab(&mut self) -> Task<Message> {
+        use iced::widget::scrollable;
+        let front = self
+            .active_session()
+            .map(|session| (self.settings.sidebar.picked, session.path.clone()));
+        if front != self.tab_strip_front {
+            self.tab_strip_front = front;
+            self.tab_strip_reveal = true;
+        }
+        if !self.tab_strip_reveal {
+            return Task::none();
+        }
+        let Some((offset, width)) = self.tab_strip_view else {
+            return Task::none();
+        };
+        self.tab_strip_reveal = false;
+        let Some(span) = crate::view::front_tab_span(self) else {
+            return Task::none();
+        };
+        let Some(x) = strip_offset_to_show(offset, width, span) else {
+            return Task::none();
+        };
+        self.tab_strip_view = Some((x, width));
+        scrollable::scroll_to(scrollable::Id::new(TAB_STRIP_SCROLL_ID), scrollable::AbsoluteOffset { x, y: 0.0 })
     }
 
     /// Load the tabs waiting to be shown that now are: the one in front and the one inspected.
@@ -3219,7 +3284,11 @@ impl GitApp {
             }
             Message::ApplyLostStash(commit_id) => self.apply_lost_stash(commit_id),
             Message::LostStashApplied(key, commit_id, result) => {
-                self.lost_stash_applying = false;
+                // Only an apply of the open repository's tabs is the one the dialog waits for: one
+                // started before a repository switch lands on its parked tab, or nowhere.
+                if self.session_mut_for(&key).is_some() {
+                    self.lost_stash_applying = false;
+                }
                 if result.is_ok() && self.lost_stashes_session.as_ref() == Some(&key) {
                     self.lost_stashes_applied.push(commit_id);
                 }
@@ -3303,6 +3372,10 @@ impl GitApp {
                 }
                 // The best match is first: it must show, wherever the list was.
                 self.show_palette_row(0, 0)
+            }
+            Message::TabStripScrolled { x, width } => {
+                self.tab_strip_view = Some((x, width));
+                Task::none()
             }
             Message::PaletteScrolled(scroll) => {
                 if let Some(palette) = &mut self.palette {
@@ -3395,6 +3468,11 @@ impl GitApp {
                 self.stash_and_checkout_for(&key, name)
             }
             Message::CheckoutFinished(path, result) => {
+                // Its repository was parked (or the tab closed): the chain stops there, and a
+                // publish waiting for this checkout is dropped with it. Nothing is read.
+                if self.session_mut_for(&path).is_none() {
+                    return self.finish_reload(&path, result);
+                }
                 // A checkout moves this worktree's branch, which the explorer lists.
                 let moved = result.is_ok();
                 // A create with Publish ticked publishes once its checkout lands; a failed
@@ -7575,6 +7653,8 @@ impl GitApp {
         let window = self.window_size();
         // So may be the sidebar's edge, held while the repository opened.
         let (sidebar_px, sidebar_drag) = (self.sidebar_px, self.sidebar_drag);
+        // And the tab strip, which stays where it is scrolled until the tab in front is shown.
+        let tab_strip_view = self.tab_strip_view;
         // Settings is open beside the work: it stays, with what was typed in it.
         let settings_panel = std::mem::take(&mut self.settings_panel);
         let settings_unsaved = self.settings_unsaved;
@@ -7600,6 +7680,7 @@ impl GitApp {
         self.window_height = window.height;
         self.sidebar_px = sidebar_px;
         self.sidebar_drag = sidebar_drag;
+        self.tab_strip_view = tab_strip_view;
         self.front_after_open = front_after_open;
         self.set_prompt = set_prompt;
         self.set_prompt_fault = set_prompt_fault;
@@ -7680,7 +7761,9 @@ impl GitApp {
             return None;
         }
         let (repository, _) = self.warm_check.take()?;
-        if !failed {
+        // Another repository is opening: it replaces this one anyway, and the tab it brings
+        // forward is its own.
+        if !failed || self.opening {
             return None;
         }
         let front = self.active_session().map_or_else(|| key.path.clone(), |session| session.path.clone());
@@ -10055,6 +10138,20 @@ fn unavailable_initialiser() -> RepositoryInitialiser {
 #[cfg(test)]
 fn unavailable_cloner() -> RepositoryCloner {
     Arc::new(|_, _, _| Err(DomainError::Unknown("no cloner".into())))
+}
+
+/// Room kept beside a tab brought into view, so its edge is not flush with the strip's.
+const STRIP_MARGIN: f32 = 8.0;
+
+/// Where to scroll a strip `width` wide, scrolled to `offset`, so the tab spanning `left..right`
+/// shows whole: `None` when it already does. A tab wider than the strip shows from its left edge.
+fn strip_offset_to_show(offset: f32, width: f32, (left, right): (f32, f32)) -> Option<f32> {
+    let start = (left - STRIP_MARGIN).max(0.0);
+    if left < offset || right - left + 2.0 * STRIP_MARGIN > width {
+        return (start != offset).then_some(start);
+    }
+    let end = right + STRIP_MARGIN;
+    (end > offset + width).then_some(end - width)
 }
 
 #[cfg(test)]
@@ -13511,6 +13608,246 @@ pub(crate) mod tests {
         assert!(!app.session().state.loading, "B is untouched");
     }
 
+    fn parked_tab_mut<'a>(app: &'a mut GitApp, path: &str) -> &'a mut WorktreeSession {
+        app.parked.iter_mut().flat_map(|entry| entry.sessions.iter_mut()).find(|s| s.path == path).expect("a parked tab")
+    }
+
+    /// A's parked tabs, by folder, and the folder of the one in front there.
+    fn parked_tabs_of_a(app: &GitApp) -> (Vec<String>, String) {
+        let entry = app.parked.iter().find(|entry| entry.key == core_domain::repository_key(WARM_A)).expect("A is parked");
+        let paths = entry.sessions.iter().map(|session| session.path.clone()).collect();
+        (paths, entry.sessions[entry.active].path.clone())
+    }
+
+    const WARM_A_OTHER: &str = r"D:\Repos\A-other";
+
+    #[test]
+    fn a_worktree_removed_while_parked_takes_its_tabs_and_keeps_the_front() {
+        let mut app = a_left_for_b(unavailable_opener());
+        {
+            let entry = app.parked.iter_mut().find(|entry| entry.key == core_domain::repository_key(WARM_A)).expect("A");
+            entry.sessions.push(WorktreeSession::new(WARM_A_OTHER.to_string(), Arc::new(populated_repo()), AppSettings::default()));
+            entry.active = 2;
+        }
+        let key = parked_key_of(&app, WARM_A);
+
+        let task = app.handle(Message::WorktreeRemoved { session: key, path: WARM_A_LINKED.to_string(), result: Ok(()) });
+
+        let (paths, front) = parked_tabs_of_a(&app);
+        assert_eq!(paths, vec![WARM_A.to_string(), WARM_A_OTHER.to_string()], "only the removed worktree's tab goes");
+        assert_eq!(front, WARM_A_OTHER, "the tab in front stays in front, at its new place");
+        assert!(started_nothing(task));
+        assert!(app.is_current_repository(WARM_B));
+    }
+
+    #[test]
+    fn a_worktree_removed_while_parked_leaves_the_repository_one_tab() {
+        let mut app = a_left_for_b(unavailable_opener());
+        {
+            // A's own tab was closed before A was left: the linked one is all it has.
+            let entry = app.parked.iter_mut().find(|entry| entry.key == core_domain::repository_key(WARM_A)).expect("A");
+            entry.sessions.retain(|session| session.path != WARM_A);
+            entry.active = 0;
+        }
+        let key = parked_key_of(&app, WARM_A_LINKED);
+
+        let _ = app.handle(Message::WorktreeRemoved { session: key, path: WARM_A_LINKED.to_string(), result: Ok(()) });
+
+        let (paths, front) = parked_tabs_of_a(&app);
+        assert_eq!(paths, vec![WARM_A_LINKED.to_string()], "the repository keeps one tab");
+        assert_eq!(front, WARM_A_LINKED);
+    }
+
+    #[test]
+    fn an_undo_landing_on_a_parked_repository_fills_only_an_empty_draft() {
+        let mut app = a_left_for_b(unavailable_opener());
+        parked_tab_mut(&mut app, WARM_A).state.loading = true;
+        let key = parked_key_of(&app, WARM_A);
+
+        let task = app.handle(Message::UndoCommitFinished(key.clone(), Ok("Fix\n\nWhy".into())));
+
+        let a = parked_tab(&app, WARM_A);
+        assert_eq!(a.commit_message, "Fix", "the undone message becomes the empty draft");
+        assert_eq!(a.commit_body.text().trim_end(), "Why");
+        assert!(!a.state.loading && a.load_on_show && a.quiet_on_show);
+        assert!(started_nothing(task), "nothing is read for it now");
+        assert!(app.session().commit_message.is_empty(), "B's draft is untouched");
+
+        // A draft he typed is kept.
+        parked_tab_mut(&mut app, WARM_A).commit_message = "mine".to_string();
+        let _ = app.handle(Message::UndoCommitFinished(key, Ok("Other\n\nBody".into())));
+        assert_eq!(parked_tab(&app, WARM_A).commit_message, "mine");
+    }
+
+    #[test]
+    fn a_checkout_landing_on_a_parked_repository_publishes_nothing() {
+        let mut app = a_left_for_b(unavailable_opener());
+        {
+            let a = parked_tab_mut(&mut app, WARM_A);
+            a.state.loading = true;
+            a.pending_publish = Some(crate::session::PendingPublish { remote: "origin".into(), branch: "feature".into() });
+        }
+        let key = parked_key_of(&app, WARM_A);
+
+        let task = app.handle(Message::CheckoutFinished(key, Ok(())));
+
+        let a = parked_tab(&app, WARM_A);
+        assert!(a.pending_publish.is_none() && !a.chained_publish, "the publish is dropped");
+        assert!(!a.state.loading && a.load_on_show);
+        assert!(started_nothing(task), "nothing is pushed and nothing read");
+        assert!(!app.session().state.loading, "B is untouched");
+    }
+
+    #[test]
+    fn a_worktree_made_while_parked_opens_no_tab_and_leaves_the_dialog_alone() {
+        let mut app = a_left_for_b(unavailable_opener());
+        // B has its own create running, in its own dialog.
+        let prompt = WorktreePrompt::Create {
+            path: r"D:\Repos\B-new".to_string(),
+            branch: "new".to_string(),
+            create_branch: true,
+            start_point: None,
+        };
+        app.worktree_prompt = Some(prompt.clone());
+        app.worktree_busy = true;
+        let tabs = app.sessions.len();
+        let key = parked_key_of(&app, WARM_A);
+
+        let task = app.handle(Message::WorktreeCreated { session: key, path: r"D:\Repos\A-new".to_string(), result: Ok(()) });
+
+        assert!(started_nothing(task), "no tab is opened on another repository's folder");
+        assert_eq!(app.sessions.len(), tabs);
+        assert_eq!(app.worktree_prompt, Some(prompt), "B's dialog stays as it was");
+        assert!(app.worktree_busy, "and still waits for B's own create");
+        assert!(parked_tab(&app, WARM_A).load_on_show);
+    }
+
+    #[test]
+    fn a_parked_failure_waits_for_the_worktree_dialog_to_close() {
+        let mut app = a_left_for_b(unavailable_opener());
+        app.worktree_prompt = Some(WorktreePrompt::Create {
+            path: r"D:\Repos\B-new".to_string(),
+            branch: "new".to_string(),
+            create_branch: true,
+            start_point: None,
+        });
+        let key = parked_key_of(&app, WARM_A);
+        let failure = DomainError::Unknown("the remote hung up".to_string());
+        let expected = format!("In A: {}", error_message(&failure));
+
+        let _ = app.update(Message::PushFinished(key, Err(failure)));
+
+        assert_eq!(app.error, None, "B's dialog shows the error line as its own: A's failure is not B's");
+        let _ = app.update(Message::CancelWorktree);
+        assert_eq!(app.error.as_deref(), Some(expected.as_str()), "on the status bar once the dialog is gone");
+    }
+
+    #[test]
+    fn a_failed_warm_check_during_another_open_leaves_that_open_alone() {
+        let mut app = a_left_for_b(unavailable_opener());
+        let _ = app.update(Message::OpenRepository(WARM_A.to_string()));
+        let key = app.active_key();
+        // Another repository starts opening, with one of its tabs asked to come forward.
+        let _ = app.update(Message::OpenRepository(r"D:\Repos\C".to_string()));
+        assert!(app.opening);
+        let wanted = Some((r"D:\Repos\C".to_string(), r"D:\Repos\C-linked".to_string()));
+        app.front_after_open = wanted.clone();
+
+        status_read(&mut app, key, the_folder_has_gone());
+
+        assert!(app.warm_check.is_none(), "the check is over: the other open replaces A anyway");
+        assert_eq!(app.front_after_open, wanted, "the other open still brings its own tab forward");
+    }
+
+    // ---- The tab strip keeps the tab in front in view ----
+
+    /// FIRST's tabs and eleven more, wider together than a 300 px strip.
+    fn a_long_strip() -> GitApp {
+        let mut app = catalogued_app();
+        for index in 0..11 {
+            push_session(&mut app, &format!(r"D:\wt\a-worktree-with-a-long-name-{index}"));
+        }
+        let _ = app.update(Message::RefreshSession(app.key_of(FIRST)));
+        app
+    }
+
+    /// The tab in front shows whole in the strip as it was last scrolled.
+    fn front_shows(app: &GitApp) -> bool {
+        let (left, right) = crate::view::front_tab_span(app).expect("a tab in front");
+        let (x, width) = app.tab_strip_view.expect("the strip has said how wide it is");
+        x <= left && right <= x + width
+    }
+
+    #[test]
+    fn the_strip_scrolls_to_the_tab_brought_forward() {
+        let mut app = a_long_strip();
+        let _ = app.update(Message::TabStripScrolled { x: 0.0, width: 300.0 });
+        assert!(front_shows(&app), "the first tab, unscrolled");
+
+        let last = app.sessions.len() - 1;
+        let _ = app.update(Message::SelectWorktreeTab(last));
+        assert!(app.tab_strip_view.is_some_and(|(x, _)| x > 0.0), "scrolled along");
+        assert!(front_shows(&app), "the last tab shows");
+
+        let _ = app.update(Message::SelectWorktreeTab(0));
+        assert_eq!(app.tab_strip_view, Some((0.0, 300.0)), "back to the start for the first");
+
+        // A tab already in view leaves the strip where it is.
+        let _ = app.update(Message::SelectWorktreeTab(1));
+        assert_eq!(app.tab_strip_view, Some((0.0, 300.0)));
+        // As does any other message.
+        let _ = app.update(Message::TabStripScrolled { x: 120.0, width: 300.0 });
+        let _ = app.update(Message::RefreshSession(app.key_of(FIRST)));
+        assert_eq!(app.tab_strip_view, Some((120.0, 300.0)), "his own scroll is left alone");
+    }
+
+    #[test]
+    fn a_new_tab_shows_once_the_strip_no_longer_fits() {
+        let mut app = a_long_strip();
+        // Until now every tab fitted, so the strip has said nothing. A tab opens at the end.
+        let path = r"D:\wt\opened-from-the-explorer";
+        let _ = app.update(Message::OpenWorktree(path.to_string()));
+        land(&mut app, path);
+        assert_eq!(app.sessions[app.active].path, path);
+        assert!(app.tab_strip_view.is_none());
+
+        // Its tabs now overflow: the strip says so, and the new tab is brought into view.
+        let _ = app.update(Message::TabStripScrolled { x: 0.0, width: 300.0 });
+        assert!(front_shows(&app), "the new tab at the end shows");
+
+        // Said once: his own scroll after that is his.
+        let _ = app.update(Message::TabStripScrolled { x: 10.0, width: 300.0 });
+        assert_eq!(app.tab_strip_view, Some((10.0, 300.0)));
+    }
+
+    #[test]
+    fn a_warm_switch_brings_its_tab_into_view() {
+        let mut app = a_left_for_b(unavailable_opener());
+        for index in 0..11 {
+            app.sessions.push(WorktreeSession::new(
+                format!(r"D:\Repos\B-a-worktree-with-a-long-name-{index}"),
+                Arc::new(populated_repo()),
+                AppSettings::default(),
+            ));
+        }
+        let _ = app.update(Message::SelectWorktreeTab(app.sessions.len() - 1));
+        let _ = app.update(Message::TabStripScrolled { x: 2_000.0, width: 300.0 });
+
+        let _ = app.update(Message::OpenRepository(WARM_A.to_string()));
+
+        assert!(app.is_current_repository(WARM_A));
+        assert!(front_shows(&app), "A's tab in front shows, wherever B's strip was scrolled");
+    }
+
+    #[test]
+    fn a_tab_is_brought_into_view_only_as_far_as_it_needs() {
+        assert_eq!(strip_offset_to_show(0.0, 300.0, (100.0, 200.0)), None, "already in view");
+        assert_eq!(strip_offset_to_show(0.0, 300.0, (400.0, 500.0)), Some(500.0 + STRIP_MARGIN - 300.0), "to its right edge");
+        assert_eq!(strip_offset_to_show(400.0, 300.0, (100.0, 200.0)), Some(100.0 - STRIP_MARGIN), "to its left edge");
+        assert_eq!(strip_offset_to_show(0.0, 100.0, (200.0, 400.0)), Some(200.0 - STRIP_MARGIN), "too wide: from its left");
+        assert_eq!(strip_offset_to_show(400.0, 300.0, (4.0, 100.0)), Some(0.0), "never before the start");
+    }
+
     #[test]
     fn closing_the_repositorys_own_tab_keeps_the_activity_key() {
         let mut app = app_opened_from(FIRST);
@@ -15429,6 +15766,25 @@ pub(crate) mod tests {
         assert!(app.lost_stashes_applied.is_empty());
         assert!(app.error.as_deref().is_some_and(|error| error.contains("conflict")), "{:?}", app.error);
         assert!(matches!(app.lost_stashes, Some(LostStashesView::Found(_))));
+    }
+
+    #[test]
+    fn an_apply_finishing_for_another_repository_leaves_this_ones_running() {
+        let mut app = GitApp::with_repo(std::sync::Arc::new(FakeGitRepository::ok()));
+        let id = "e".repeat(40);
+        let _ = app.update(Message::FindLostStashes);
+        let key = app.active_key();
+        let _ = app.update(Message::LostStashesFound(key.clone(), Ok(vec![lost(&id, "On main: x")])));
+        let _ = app.update(Message::ApplyLostStash(id.clone()));
+        assert!(app.lost_stash_applying);
+
+        // An apply started by a repository left since (its tab is not open here) lands.
+        let elsewhere = app.key_of(r"D:\elsewhere");
+        let _ = app.update(Message::LostStashApplied(elsewhere, id.clone(), Ok(())));
+        assert!(app.lost_stash_applying, "this repository's apply is still running");
+
+        let _ = app.update(Message::LostStashApplied(key, id, Ok(())));
+        assert!(!app.lost_stash_applying);
     }
 
     #[test]
@@ -18867,8 +19223,25 @@ mod glance_tests {
         assert_eq!(app.repository_root().as_deref(), Some(CLOSED_TWO));
         assert_eq!(crate::sidebar::glance_in(&app.glances, CLOSED_ONE), Some(&answer));
         assert!(Arc::ptr_eq(&(Arc::clone(&glancer) as crate::GlanceKeeper), &app.glancer));
-        // And the switch asked again, for every listed repository.
-        let asked = glancer.asked_after(1);
-        assert!(!asked.is_empty(), "{asked:?}");
+        // And the switch asked again, for every listed repository: the one now open among them.
+        let asked = glancer.asked_after(3);
+        assert!(asked.iter().any(|path| core_domain::same_repository_path(path, CLOSED_TWO)), "{asked:?}");
+    }
+
+    /// `D:\open` says no kind by its name or its parent's: its top-level names decide, from its
+    /// glance, while it is the open repository.
+    #[test]
+    fn the_open_repositorys_kind_comes_from_its_glance() {
+        let glancer = FakeGlancer::new(0);
+        let mut app = listing(&glancer);
+        let glance = RepositoryGlance { top_names: vec!["Cargo.toml".to_string()], ..RepositoryGlance::default() };
+
+        let _ = app.update(Message::SidebarGlanced(vec![(core_domain::repository_key(OPEN), Some(glance))]));
+
+        assert_eq!(app.repository_root().as_deref(), Some(OPEN));
+        let row = app.sidebar.repositories.iter().find(|row| row.path == OPEN).expect("listed");
+        assert_eq!(row.kind, core_domain::RepoKind::Tools);
+        let tools = app.sidebar.kind_groups.iter().find(|group| group.kind == core_domain::RepoKind::Tools).expect("a Tools group");
+        assert!(app.sidebar.repositories[tools.rows.clone()].iter().any(|row| row.path == OPEN), "under Tools");
     }
 }

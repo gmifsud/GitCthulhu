@@ -47,6 +47,7 @@ pub(crate) use {confirm::delete_set_question, working_sets::name_fault_text};
 pub(crate) use patch::{patch_kind, patch_stats};
 /// Where to scroll the palette's list so that a row shows.
 pub(crate) use palette::scroll_to_row as palette_scroll;
+pub(crate) use tabs::front_tab_span;
 /// Where the area under the header starts, which Settings first opens in.
 pub(crate) use top_bar::HEADER_HEIGHT;
 
