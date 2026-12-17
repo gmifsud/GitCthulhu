@@ -295,6 +295,12 @@ pub(crate) struct StripTab {
     pub closable: bool,
     /// The list a drag of it reorders.
     pub drag: ListId,
+    /// What its menu copies: the branch checked out; empty when detached or not known.
+    pub branch: String,
+    /// The repository's own folder (`Worktree::is_main`).
+    pub is_default: bool,
+    /// Belongs to a repository that is not open.
+    pub foreign: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -818,12 +824,18 @@ fn strip_of(source: &ModelSource, tabs: &[TabFacts], inks: &WorktreeInks) -> Str
     let settings = source.settings;
     let open = source.repository.unwrap_or_default();
     let is_open = |repository: &str| source.repository.is_some_and(|open| same_repository_path(open, repository));
+    // Only the open repository has tabs, so a tab is found by its folder alone: a pin or row kept
+    // under another root (its linked worktree opened as a repository of its own) still takes it.
     let tab_of = |repository: &str, folder: &str, name: Option<&str>, drag: ListId| -> StripTab {
-        let session = is_open(repository)
-            .then(|| source.sessions.iter().position(|session| same_path(session.path, folder)))
-            .flatten();
+        let session = source.sessions.iter().position(|session| same_path(session.path, folder));
         let facts = folder_facts(source, repository, folder);
         let missing = session.is_none() && facts.missing;
+        // What the menus copy: the branch checked out, never `(detached)`.
+        let checked_out = match session {
+            Some(index) => Some(tabs[index].branch.clone()),
+            None if missing => None,
+            None => facts.branch.clone(),
+        };
         // The branch, when anything is known of it.
         let branch = match session {
             Some(index) => {
@@ -849,17 +861,20 @@ fn strip_of(source: &ModelSource, tabs: &[TabFacts], inks: &WorktreeInks) -> Str
             badge: badge_letters(folder_name(repository)),
             label: branch.unwrap_or(folder_label),
             tip: tip.join("\n"),
-            colour: is_open(repository).then(|| inks.colour(folder)),
+            colour: (session.is_some() || is_open(repository)).then(|| inks.colour(folder)),
             session,
             in_front: session == Some(source.active),
             missing,
             org_prefix: None,
             closable: false,
             drag,
+            branch: checked_out.filter(|branch| branch != DETACHED).unwrap_or_default(),
+            is_default: session.map_or(facts.is_main, |index| tabs[index].is_default),
+            foreign: session.is_none() && !is_open(repository),
         }
     };
 
-    let pinned = settings
+    let pinned: Vec<StripTab> = settings
         .pinned
         .iter()
         .map(|pin| {
@@ -868,25 +883,31 @@ fn strip_of(source: &ModelSource, tabs: &[TabFacts], inks: &WorktreeInks) -> Str
         })
         .collect();
 
-    // The tabs below the pinned row, in the order they are drawn within a group.
+    // The tabs below the pinned row, in the order they are drawn within a group. A session is left
+    // out below only when a pinned tab or a row's tab took it, so every tab is drawn somewhere.
+    let mut taken = vec![false; source.sessions.len()];
+    let mut take = |tab: &StripTab| {
+        if let Some(index) = tab.session {
+            taken[index] = true;
+        }
+    };
+    pinned.iter().for_each(&mut take);
     let session_tab = |path: &str| StripTab { closable: true, ..tab_of(open, path, None, ListId::Worktrees) };
     let mut below: Vec<StripTab> = Vec::new();
-    match settings.picked_set() {
-        Some(set) => {
-            for item in set.items.iter().filter(|item| !settings.is_pinned(item.folder())) {
-                below.push(tab_of(&item.repository, item.folder(), item.name.as_deref(), ListId::Set(set.id)));
-            }
-            for (index, session) in source.sessions.iter().enumerate() {
-                let shown = session.opened_by_hand || index == source.active;
-                if shown && set.item(session.path).is_none() && !settings.is_pinned(session.path) {
-                    below.push(session_tab(session.path));
-                }
-            }
+    let picked = settings.picked_set();
+    if let Some(set) = picked {
+        // A pinned row is drawn in the pinned row only.
+        for item in set.items.iter().filter(|item| !settings.is_pinned(item.folder())) {
+            let tab = tab_of(&item.repository, item.folder(), item.name.as_deref(), ListId::Set(set.id));
+            take(&tab);
+            below.push(tab);
         }
-        None => {
-            for session in source.sessions.iter().filter(|session| !settings.is_pinned(session.path)) {
-                below.push(session_tab(session.path));
-            }
+    }
+    for (index, session) in source.sessions.iter().enumerate() {
+        // Option A: in a workspace, only what he opened himself, and the tab in front.
+        let shown = picked.is_none() || session.opened_by_hand || index == source.active;
+        if shown && !taken[index] {
+            below.push(session_tab(session.path));
         }
     }
 
@@ -2483,7 +2504,7 @@ mod tests {
 
         clicked(&mut app, ELSEWHERE, ELSEWHERE_WT);
         assert!(app.opening);
-        assert_eq!(app.front_after_open, Some((ELSEWHERE.to_string(), ELSEWHERE_WT.to_string())));
+        assert_eq!(app.front_after_open, Some((ELSEWHERE.to_string(), ELSEWHERE_WT.to_string(), true)));
         open_elsewhere(&mut app);
         assert!(app.is_current_repository(ELSEWHERE));
         load_catalogue_list(&mut app, elsewhere_list());
@@ -3324,7 +3345,7 @@ mod tests {
         pick(&mut app, Some(id));
         assert!(app.opening);
         assert_eq!(app.settings.sidebar.picked, Some(id));
-        assert_eq!(app.front_after_open, Some((ELSEWHERE.to_string(), ELSEWHERE_WT.to_string())));
+        assert_eq!(app.front_after_open, Some((ELSEWHERE.to_string(), ELSEWHERE_WT.to_string(), false)));
         open_elsewhere(&mut app);
         load_catalogue_list(&mut app, elsewhere_list());
         land(&mut app, ELSEWHERE_WT);
@@ -3335,7 +3356,7 @@ mod tests {
         let mut app = first_open_with_a_pin_of_elsewhere();
         let id = make_set(&mut app, "CIM Wolt", both());
         pick(&mut app, Some(id));
-        assert_eq!(app.front_after_open, Some((ELSEWHERE.to_string(), ELSEWHERE.to_string())));
+        assert_eq!(app.front_after_open, Some((ELSEWHERE.to_string(), ELSEWHERE.to_string(), false)));
         open_elsewhere(&mut app);
         load_catalogue_list(&mut app, elsewhere_list());
         assert_eq!(app.sessions[app.active].path, ELSEWHERE);
@@ -3445,14 +3466,14 @@ mod tests {
         pick_a_set(&mut app, vec![whole(ELSEWHERE)]);
         click_row(&mut app, ELSEWHERE);
         assert!(app.opening);
-        assert_eq!(app.front_after_open, Some((ELSEWHERE.to_string(), ELSEWHERE.to_string())));
+        assert_eq!(app.front_after_open, Some((ELSEWHERE.to_string(), ELSEWHERE.to_string(), true)));
 
         // Whole, closed, beside its own worktree: the same.
         let mut app = first_open_with_a_pin_of_elsewhere();
         pick_a_set(&mut app, vec![whole(ELSEWHERE), WorkingSetItem::new(ELSEWHERE, ELSEWHERE_WT)]);
         click_row(&mut app, ELSEWHERE);
         assert!(app.opening);
-        assert_eq!(app.front_after_open, Some((ELSEWHERE.to_string(), ELSEWHERE.to_string())));
+        assert_eq!(app.front_after_open, Some((ELSEWHERE.to_string(), ELSEWHERE.to_string(), true)));
 
         // Whole, open, with its worktree in front and also a row: the own folder's tab comes forward.
         let mut app = first_open_with_a_pin_of_elsewhere();
@@ -3484,7 +3505,7 @@ mod tests {
         pick_a_set(&mut app, vec![WorkingSetItem::new(ELSEWHERE, ELSEWHERE_WT)]);
         click_row(&mut app, ELSEWHERE_WT);
         assert!(app.opening);
-        assert_eq!(app.front_after_open, Some((ELSEWHERE.to_string(), ELSEWHERE_WT.to_string())));
+        assert_eq!(app.front_after_open, Some((ELSEWHERE.to_string(), ELSEWHERE_WT.to_string(), true)));
     }
 
     #[test]
@@ -4745,6 +4766,7 @@ mod tests {
 
     mod strip {
         use super::*;
+        use crate::app::tests::messages_from;
 
         /// A worktree of ISL-Backend.
         const ISL_WT: &str = r"D:\Repos\ISL\ISL-Backend-24727";
@@ -5040,10 +5062,15 @@ mod tests {
             pick_a_set(&mut app, vec![whole(ELSEWHERE)]);
             let key = app.sessions[0].key();
 
-            // `git worktree add` finished: the window asks for the new worktree's tab.
-            let _ = app.update(Message::WorktreeCreated { session: key, path: new.to_string(), result: Ok(()) });
-            let _ = app.update(Message::OpenWorktree(new.to_string()));
+            // `git worktree add` finished: what the window does next is what that message's task sends.
+            let next = messages_from(&mut app, Message::WorktreeCreated { session: key, path: new.to_string(), result: Ok(()) });
+            assert!(next.iter().any(|message| matches!(message, Message::OpenWorktree(path) if path == new)));
+            for message in next {
+                let _ = app.update(message);
+            }
+            assert_eq!(app.worktree_opening.as_deref(), Some(new));
             land(&mut app, new);
+            assert!(app.sessions[index_of(&app, new)].opened_by_hand, "the tab a new worktree opens is his");
             load_catalogue_list(
                 &mut app,
                 vec![linked(FIRST, "main", true), linked(SECOND, "feature", false), linked(THIRD, "other", false), linked(new, "topic", false)],
@@ -5052,6 +5079,66 @@ mod tests {
 
             assert_eq!(drawn(&app), [ELSEWHERE, FIRST, new], "behind, it is still drawn");
             assert_eq!(tab(&app, new).label, "topic");
+        }
+
+        #[test]
+        fn a_workspace_picks_own_open_is_not_his() {
+            // A row of the open repository with no tab: the pick opens it.
+            let mut app = open_with_recent(&[FIRST, ELSEWHERE]);
+            let id = make_set(&mut app, "Rows", vec![WorkingSetItem::new(FIRST, THIRD)]);
+            pick(&mut app, Some(id));
+            assert_eq!(app.worktree_opening.as_deref(), Some(THIRD), "the pick opens its row");
+            land(&mut app, THIRD);
+            assert_eq!(app.sessions[app.active].path, THIRD);
+            assert!(!app.sessions[app.active].opened_by_hand, "the app's choice, not his press");
+
+            // A row of another repository: the switch brings its tab in front, unmarked.
+            let mut app = open_with_recent(&[FIRST, ELSEWHERE]);
+            let id = make_set(&mut app, "Elsewhere", vec![WorkingSetItem::new(ELSEWHERE, ELSEWHERE_WT)]);
+            pick(&mut app, Some(id));
+            assert_eq!(app.front_after_open, Some((ELSEWHERE.to_string(), ELSEWHERE_WT.to_string(), false)));
+            open_elsewhere(&mut app);
+            load_catalogue_list(&mut app, elsewhere_list());
+            land(&mut app, ELSEWHERE_WT);
+            assert_eq!(app.sessions[app.active].path, ELSEWHERE_WT);
+            assert!(!app.sessions[app.active].opened_by_hand);
+        }
+
+        #[test]
+        fn a_press_on_another_repositorys_row_tab_marks_it() {
+            let mut app = open_with_recent(&[FIRST, ELSEWHERE]);
+            let id = pick_a_set(&mut app, vec![WorkingSetItem::new(ELSEWHERE, ELSEWHERE_WT)]);
+            press(&mut app, ListId::Set(id), ELSEWHERE_WT, ListClick::OpenRowTab);
+            release(&mut app);
+            assert_eq!(app.front_after_open, Some((ELSEWHERE.to_string(), ELSEWHERE_WT.to_string(), true)));
+            open_elsewhere(&mut app);
+            load_catalogue_list(&mut app, elsewhere_list());
+            land(&mut app, ELSEWHERE_WT);
+            assert_eq!(app.sessions[app.active].path, ELSEWHERE_WT);
+            assert!(app.sessions[app.active].opened_by_hand, "his press");
+        }
+
+        #[test]
+        fn a_worktree_pinned_under_another_root_is_drawn_once() {
+            let settings = AppSettings {
+                recent_repositories: [FIRST, ELSEWHERE, ELSEWHERE_WT].map(str::to_string).to_vec(),
+                ..AppSettings::default()
+            };
+            let mut app = app_opened_with(FIRST, settings);
+            app.settings.sidebar.pin(ELSEWHERE, ELSEWHERE_WT);
+            // The linked worktree opened as a repository of its own: its tab is the pinned one.
+            let _ = app.update(Message::RepositoryOpened(ELSEWHERE_WT.to_string(), Ok(opened(Arc::new(populated_repo())))));
+            assert!(app.is_current_repository(ELSEWHERE_WT));
+
+            assert_eq!(drawn(&app).iter().filter(|folder| same_path(folder, ELSEWHERE_WT)).count(), 1, "{:?}", drawn(&app));
+            let pinned = tab(&app, ELSEWHERE_WT);
+            assert_eq!((pinned.session, pinned.in_front, pinned.closable), (Some(app.active), true, true));
+            // Under All every tab is drawn, each once.
+            let strip = &app.sidebar.strip;
+            let mut sessions: Vec<usize> =
+                strip.pinned.iter().chain(strip.groups.iter().flat_map(|group| &group.tabs)).filter_map(|tab| tab.session).collect();
+            sessions.sort_unstable();
+            assert_eq!(sessions, (0..app.sessions.len()).collect::<Vec<_>>());
         }
 
         #[test]

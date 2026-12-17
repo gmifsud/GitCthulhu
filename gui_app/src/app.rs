@@ -159,10 +159,12 @@ pub(crate) struct GitApp {
     pub(crate) worktree_opening: Option<String>,
     /// He asked for that tab himself: it lands marked `opened_by_hand`.
     worktree_opening_by_hand: bool,
-    /// A click on a pin of another repository, while that repository opens: (repository,
-    /// worktree). Set by `SidebarWorktreeClicked`, consumed once when the repository's tabs are
+    /// A tab of another repository to bring forward once that repository opens: (repository,
+    /// worktree, by hand). By hand for his own press on a pin, a row or a row's tab; not for the
+    /// app's own choice (a workspace pick's row, a failed warm check reopening). Set by
+    /// `open_worktree_in` and `settle_warm_check`, consumed once when the repository's tabs are
     /// put back (`begin_tab_restore`) or taken back (`take_back`), cleared when the open fails.
-    pub(crate) front_after_open: Option<(String, String)>,
+    pub(crate) front_after_open: Option<(String, String, bool)>,
     /// A folder chosen from a workspace's Add window, while its repository opens: (workspace, folder).
     /// Set by `FolderForSetChosen`, consumed once when that repository has opened (it joins All and
     /// the workspace), cleared when the open fails.
@@ -4436,25 +4438,7 @@ impl GitApp {
                 self.arrange_worktrees();
                 self.persist_settings(self.settings.clone())
             }
-            Message::SidebarWorktreeClicked { repository, path } => {
-                if self.is_current_repository(&repository) {
-                    // A worktree git no longer lists has no tab to open.
-                    if !self.worktree_catalogue.iter().any(|entry| same_path(&entry.path, &path)) {
-                        return Task::none();
-                    }
-                    return self.update(Message::OpenWorktree(path));
-                }
-                if self.opening {
-                    return Task::none();
-                }
-                self.front_after_open = Some((repository.clone(), path));
-                let opening = self.update(Message::OpenRepository(repository));
-                if !self.opening {
-                    // The open never started (an empty folder): nothing may stay pending.
-                    self.front_after_open = None;
-                }
-                opening
-            }
+            Message::SidebarWorktreeClicked { repository, path } => self.open_worktree_in(repository, path, true),
             Message::WorkingSetPicked(id) => {
                 self.set_list = None;
                 self.pick_working_set(id)
@@ -4469,7 +4453,7 @@ impl GitApp {
                 Task::none()
             }
             Message::SetRowClicked { folder } => match self.settings.sidebar.picked {
-                Some(set) => self.open_set_row(set, &folder),
+                Some(set) => self.open_set_row(set, &folder, true),
                 None => Task::none(),
             },
             Message::RemoveFromSet { set, folder } => {
@@ -5523,7 +5507,7 @@ impl GitApp {
                     Err(error) => {
                         self.catalogue_error = Some(error_message(&error));
                         // Without the list a pin's tab cannot be found: nothing stays pending.
-                        if self.front_after_open.as_ref().is_some_and(|(repository, _)| self.is_current_repository(repository)) {
+                        if self.front_after_open.as_ref().is_some_and(|(repository, _, _)| self.is_current_repository(repository)) {
                             self.front_after_open = None;
                         }
                     }
@@ -6125,7 +6109,8 @@ impl GitApp {
             Some((set.id, set.to_open(front)?.folder().to_string()))
         });
         match to_open {
-            Some((set, folder)) => Task::batch([saved, self.open_set_row(set, &folder)]),
+            // The app's choice of row, not his press: its tab is not marked as his.
+            Some((set, folder)) => Task::batch([saved, self.open_set_row(set, &folder, false)]),
             None => saved,
         }
     }
@@ -6133,8 +6118,8 @@ impl GitApp {
     /// Open the row of workspace `set` whose folder is `folder`, as a click on it does: that
     /// folder's own tab comes forward, and a row of another repository opens the repository with
     /// that tab in front. A whole-repository row always means its own folder. Nothing for the
-    /// outlined row and for a missing one.
-    fn open_set_row(&mut self, set: u32, folder: &str) -> Task<Message> {
+    /// outlined row and for a missing one. `by_hand` for his press, not for a pick's own choice.
+    fn open_set_row(&mut self, set: u32, folder: &str, by_hand: bool) -> Task<Message> {
         let Some(row) = self.sidebar.repositories.iter().find(|row| core_domain::same_repository_path(&row.path, folder))
         else {
             return Task::none();
@@ -6143,7 +6128,30 @@ impl GitApp {
             return Task::none();
         }
         let repository = row.repository.clone();
-        self.update(Message::SidebarWorktreeClicked { repository, path: folder.to_string() })
+        self.open_worktree_in(repository, folder.to_string(), by_hand)
+    }
+
+    /// Bring forward the tab on `path` of `repository`: the open repository's comes forward or
+    /// opens; another repository opens with that tab in front. `by_hand` when he pressed for it (a
+    /// pin, a row, a row's tab), so the tab is marked his; not when the app chose it.
+    fn open_worktree_in(&mut self, repository: String, path: String, by_hand: bool) -> Task<Message> {
+        if self.is_current_repository(&repository) {
+            // A worktree git no longer lists has no tab to open.
+            if !self.worktree_catalogue.iter().any(|entry| same_path(&entry.path, &path)) {
+                return Task::none();
+            }
+            return self.open_worktree_tab(path, by_hand);
+        }
+        if self.opening {
+            return Task::none();
+        }
+        self.front_after_open = Some((repository.clone(), path, by_hand));
+        let opening = self.update(Message::OpenRepository(repository));
+        if !self.opening {
+            // The open never started (an empty folder): nothing may stay pending.
+            self.front_after_open = None;
+        }
+        opening
     }
 
     /// Whether the repositories take the room a folded Worktrees section leaves. A long list
@@ -6641,8 +6649,8 @@ impl GitApp {
                 }
             },
         };
-        let by_hand = wanted.is_some();
-        if let Some(wanted) = wanted {
+        let by_hand = wanted.as_ref().is_some_and(|(_, by_hand)| *by_hand);
+        if let Some((wanted, _)) = wanted {
             if !queue.iter().any(|path| same_path(path, &wanted)) {
                 queue.push(wanted.clone());
             }
@@ -6655,15 +6663,17 @@ impl GitApp {
         self.continue_tab_restore()
     }
 
-    /// The worktree of a pin clicked for the repository now open, when the list has it. The
-    /// pair is consumed here exactly once; one that names another repository stays for its own.
-    fn take_front_after_open(&mut self) -> Option<String> {
-        let (repository, _) = self.front_after_open.as_ref()?;
+    /// The worktree to bring forward for the repository now open, when the list has it, and
+    /// whether he pressed for it. Consumed here exactly once; one that names another repository
+    /// stays for its own.
+    fn take_front_after_open(&mut self) -> Option<(String, bool)> {
+        let (repository, _, _) = self.front_after_open.as_ref()?;
         if !self.is_current_repository(repository) {
             return None;
         }
-        let (_, path) = self.front_after_open.take()?;
-        self.worktree_catalogue.iter().find(|entry| same_path(&entry.path, &path)).map(|entry| entry.path.clone())
+        let (_, path, by_hand) = self.front_after_open.take()?;
+        let found = self.worktree_catalogue.iter().find(|entry| same_path(&entry.path, &path))?;
+        Some((found.path.clone(), by_hand))
     }
 
     /// Open the next remembered tab, or finish: put the remembered tab in front.
@@ -7638,7 +7648,7 @@ impl GitApp {
         let agent_models_loading = self.agent_models_loading;
         // A pin clicked for this very repository survives the switch; any other is stale.
         let front_after_open =
-            self.front_after_open.take().filter(|(repository, _)| core_domain::same_repository_path(repository, &path));
+            self.front_after_open.take().filter(|(repository, _, _)| core_domain::same_repository_path(repository, &path));
         // A workspace dialog is the window's, not the repository's: it stays, as typed.
         let set_prompt = self.set_prompt.take();
         let set_prompt_fault = self.set_prompt_fault.take();
@@ -7742,7 +7752,8 @@ impl GitApp {
             return None;
         }
         let front = self.active_session().map_or_else(|| key.path.clone(), |session| session.path.clone());
-        self.front_after_open = Some((repository.clone(), front));
+        // The app's choice, not his: the tab comes back as it was, unmarked.
+        self.front_after_open = Some((repository.clone(), front, false));
         Some(self.update(Message::OpenRepository(repository)))
     }
 
@@ -7820,9 +7831,9 @@ impl GitApp {
             self.history_scroll = session.history_offset;
         }
         self.scroll_restore = true;
-        // A pin of this repository was clicked: its tab comes forward, or opens if it has none.
-        if let Some(path) = self.take_front_after_open() {
-            tasks.push(self.open_worktree_tab(path, true));
+        // A tab of this repository was asked for: it comes forward, or opens if it has none.
+        if let Some((path, by_hand)) = self.take_front_after_open() {
+            tasks.push(self.open_worktree_tab(path, by_hand));
         }
         tasks.push(self.load_catalogue());
         Task::batch(tasks)
@@ -13347,7 +13358,7 @@ pub(crate) mod tests {
         assert!(app.opening, "the full open runs");
         assert_eq!(opener_calls(&calls, 1, std::time::Duration::from_secs(5)), 1);
         assert!(app.warm_check.is_none());
-        assert_eq!(app.front_after_open, Some((WARM_A.to_string(), WARM_A.to_string())), "its tab in front");
+        assert_eq!(app.front_after_open, Some((WARM_A.to_string(), WARM_A.to_string(), false)), "its tab in front");
         assert_eq!(app.sessions.iter().map(|session| session.id).collect::<Vec<_>>(), kept, "the tabs stay meanwhile");
 
         // The full open fails too: its failure shows over the kept tabs, as for any failed open.
@@ -13382,6 +13393,27 @@ pub(crate) mod tests {
         let own = app.root_index().expect("A's own tab");
         assert!(Arc::ptr_eq(&app.sessions[own].adapter, &reopened), "its own tab holds the new connection");
         assert!(app.settings_panel.open, "Settings stays open");
+    }
+
+    /// The reopen after a failed warm check is the app's doing: the tab it brings back to the front
+    /// is not marked as one he opened, so a workspace still hides it when it is not in front.
+    #[test]
+    fn a_failed_warm_check_brings_its_tab_back_unmarked() {
+        let mut app = a_left_for_b(unavailable_opener());
+        let _ = app.update(Message::OpenRepository(WARM_A.to_string()));
+        let key = app.active_key();
+        load_catalogue_list(&mut app, vec![linked(WARM_A, "main", true), linked(WARM_A_LINKED, "topic", false)]);
+        let linked_tab = app.sessions.iter().position(|session| session.path == WARM_A_LINKED).expect("A's linked tab");
+        let _ = app.update(Message::SelectWorktreeTab(linked_tab));
+        assert!(!app.sessions[linked_tab].opened_by_hand, "put back by the app");
+
+        status_read(&mut app, key, the_folder_has_gone());
+        assert_eq!(app.front_after_open, Some((WARM_A.to_string(), WARM_A_LINKED.to_string(), false)));
+        let _ = app.update(Message::RepositoryOpened(WARM_A.to_string(), Ok(opened(Arc::new(populated_repo())))));
+
+        assert!(app.is_current_repository(WARM_A));
+        assert_eq!(app.session().path, WARM_A_LINKED, "the same tab in front");
+        assert!(!app.session().opened_by_hand, "and still not his");
     }
 
     #[test]
@@ -13711,7 +13743,7 @@ pub(crate) mod tests {
         // Another repository starts opening, with one of its tabs asked to come forward.
         let _ = app.update(Message::OpenRepository(r"D:\Repos\C".to_string()));
         assert!(app.opening);
-        let wanted = Some((r"D:\Repos\C".to_string(), r"D:\Repos\C-linked".to_string()));
+        let wanted = Some((r"D:\Repos\C".to_string(), r"D:\Repos\C-linked".to_string(), true));
         app.front_after_open = wanted.clone();
 
         status_read(&mut app, key, the_folder_has_gone());
@@ -14902,6 +14934,21 @@ pub(crate) mod tests {
             operation: None,
             conflicted_files: vec![],
         }
+    }
+
+    /// What the handler's own task for `message` sends back, as the runtime would deliver it.
+    pub(crate) fn messages_from(app: &mut GitApp, message: Message) -> Vec<Message> {
+        use iced::futures::StreamExt;
+        let Some(stream) = iced_runtime::task::into_stream(app.handle(message)) else {
+            return Vec::new();
+        };
+        iced::futures::executor::block_on(stream.collect::<Vec<_>>())
+            .into_iter()
+            .filter_map(|action| match action {
+                iced_runtime::Action::Output(message) => Some(message),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Hand the app its catalogue as a load would, and return the probe generation per path.

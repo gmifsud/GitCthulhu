@@ -12,7 +12,7 @@ use crate::app::{GitApp, Message};
 use crate::session::{basename, same_path, shown_path};
 use crate::icons::Icon;
 use crate::context_menu::{ContextTarget, WorktreeMarks};
-use crate::sidebar::{landing_side, Landing, ListClick, ListDrag, ListId, StripTab, TabFacts, WorktreeRow, DETACHED};
+use crate::sidebar::{landing_side, Landing, ListClick, ListDrag, ListId, StripTab, TabFacts, DETACHED};
 use crate::theme::DesignTokens;
 use iced::widget::button::Status;
 use iced::widget::text::Wrapping;
@@ -57,12 +57,11 @@ pub(super) fn tab_strip<'a>(
     };
 
     let mut lines = column![].spacing(TAB_SPACING);
-    // What each tab shows is worked out once per message, in the model. The pinned tabs are the
-    // sidebar's pins, in the same order.
+    // What each tab shows, and what its menu offers, is worked out once per message, in the model.
     if !strip.pinned.is_empty() {
         let mut line = row![].spacing(TAB_SPACING).align_y(Alignment::Center);
-        for (tab, pin) in strip.pinned.iter().zip(&app.sidebar.pinned) {
-            line = line.push(strip_tab(app, tab, pin_menu(pin), drag, &order, tokens, reading));
+        for tab in &strip.pinned {
+            line = line.push(strip_tab(app, tab, pin_menu(tab), drag, &order, tokens, reading));
         }
         lines = lines.push(line);
     }
@@ -392,22 +391,22 @@ fn tab_menu(app: &GitApp, tab: &StripTab, workspace: Option<(u32, &str)>) -> Con
         (_, None, Some(facts)) => worktree_menu(app, &tab.folder, facts),
         _ => ContextTarget::Worktree {
             path: tab.folder.clone(),
-            branch: String::new(),
-            is_main: false,
+            branch: tab.branch.clone(),
+            is_main: tab.is_default,
             repository: tab.repository.clone(),
-            marks: WorktreeMarks::default(),
+            marks: WorktreeMarks { foreign: tab.foreign, ..Default::default() },
         },
     }
 }
 
-/// A pinned tab's menu: the sidebar's pinned row's.
-fn pin_menu(pin: &WorktreeRow) -> ContextTarget {
+/// A pinned tab's menu: what the sidebar's pinned row offers.
+fn pin_menu(tab: &StripTab) -> ContextTarget {
     ContextTarget::Worktree {
-        path: pin.path.clone(),
-        branch: if pin.branch == DETACHED { String::new() } else { pin.branch.clone() },
-        is_main: pin.is_default,
-        repository: pin.repository.clone(),
-        marks: WorktreeMarks { pinned: true, in_pinned_list: true, foreign: pin.foreign, ..Default::default() },
+        path: tab.folder.clone(),
+        branch: tab.branch.clone(),
+        is_main: tab.is_default,
+        repository: tab.repository.clone(),
+        marks: WorktreeMarks { pinned: true, in_pinned_list: true, foreign: tab.foreign, ..Default::default() },
     }
 }
 
