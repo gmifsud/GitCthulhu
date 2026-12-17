@@ -18,6 +18,7 @@ every finding the reviews judged minor and left, then what is open for him.
 | `ef4d1dc` | The view: one-line tabs in groups on wrapped rows; the `Kind…` and `Organisation…` menus and the Organisation list |
 | `28442ae` | Fix round: the busy chip takes its place in the strip; a label stays with its first tab |
 | `62b8a7d` | Final fix wave: detected organisations are offered, the busy chip keeps its room, a pin's prefix is in capitals, a tab with a job stays in a workspace, one clippy warning |
+| `7c10748` | grego's call on (a) below: the strip is at most 40 percent of the window's height, scrolls up and down beyond it and snaps to the front tab when that changes; reviewed, approved |
 
 (`a2bf7a6`, the IDE project files, is another session's commit between the last two.)
 
@@ -134,10 +135,14 @@ are the spec's own, kept here for the record.
 
 ## Open for grego
 
-- **(a) The strip has no height cap.** At 1000×600 with many tabs the panes nearly vanish (a three-row workspace at
-  text size 14 or 18 leaves the history pane a sliver), and the commit column's Delete, Merge and Rebase buttons run
-  over the Terminal bar. Cap the strip at about 40 percent of the window with a vertical scroll, or keep "wrap, never
-  scroll"? Asked twice; the cap is one small change either way.
+- **(a) Decided: "Cap at 40%".** Built in `7c10748`: the strip stops at 40 percent of the window's height and
+  scrolls up and down beyond it, snapping to the tab in front when that changes; below the cap it is as before. At
+  1000×600 the commit column's Rebase button still touches the Terminal bar: that comes from the column's own minimum
+  height, not the strip.
+  Deferred minors from its review: the snap follows a change of front tab only, so the same tab moved by a reflow,
+  a pin or the group toggle can leave the view; the check for a changed front tab clones a string on every update
+  (cheap, not gated by the fingerprint); the position is estimated by tab count, not lines, so in a very low window
+  the front tab can land a line out of view; the open tab picker can push the strip past 40 percent.
 - **(b) A cut branch loses its tail at text size 18.** Several tabs read `feature/ES03-topic-numb…` and differ only by
   colour and the tip. Cut the middle of a branch instead of its end?
 - **(c) Not tried by hand yet**, and not on his own QISL workspace. The off-screen render pass (24 shots at 1282×832
