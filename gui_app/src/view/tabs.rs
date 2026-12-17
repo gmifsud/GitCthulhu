@@ -69,16 +69,27 @@ pub(super) fn tab_strip<'a>(
     let mut lines: Vec<Row<'a, Message>> = Vec::new();
     // What each tab shows, and what its menu offers, is worked out once per message, in the model.
     if !strip.pinned.is_empty() {
-        let mut line = tab_line().push(glyph(Icon::StarFull, reading.size, tokens.accent_primary, &reading));
-        for tab in &strip.pinned {
-            line = line.push(strip_tab(app, tab, pin_menu(tab), drag, &order, tokens, reading));
+        let mut line = tab_line();
+        let mut head = tab_line().push(glyph(Icon::StarFull, reading.size, tokens.accent_primary, &reading));
+        for (at, tab) in strip.pinned.iter().enumerate() {
+            let drawn = strip_tab(app, tab, pin_menu(tab), drag, &order, tokens, reading);
+            // The star stays with the first pin: one child of the wrapped line.
+            if at == 0 {
+                head = head.push(drawn);
+                line = line.push(head);
+                head = tab_line();
+            } else {
+                line = line.push(drawn);
+            }
         }
         lines.push(line);
     }
     for group in &strip.groups {
         let mut line = tab_line();
+        // The label stays with the group's first tab: they are one child of the wrapped line.
+        let mut head = tab_line();
         if strip.labels {
-            line = line.push(
+            head = head.push(
                 text(group.label.clone())
                     .font(crate::appearance::weighted(reading.font, iced::font::Weight::Semibold))
                     .size(label_size(reading))
@@ -86,16 +97,29 @@ pub(super) fn tab_strip<'a>(
                     .style(move |_| text::Style { color: Some(tokens.text_muted) }),
             );
         }
-        for tab in &group.tabs {
-            line = line.push(strip_tab(app, tab, tab_menu(app, tab, workspace), drag, &order, tokens, reading));
+        for (at, tab) in group.tabs.iter().enumerate() {
+            let drawn = strip_tab(app, tab, tab_menu(app, tab, workspace), drag, &order, tokens, reading);
+            if at == 0 {
+                head = head.push(drawn);
+                line = line.push(head);
+                head = tab_line();
+            } else {
+                line = line.push(drawn);
+            }
         }
         lines.push(line);
     }
-    // `+` ends the last line, so it wraps with the tabs and never runs past the edge.
+    // `+` ends the last line, so it wraps with the tabs and never runs past the edge. What the window
+    // is working on follows it, in the flow: it takes real room, hides no tab and swallows no click.
+    // Not busy, an empty `Space` keeps its place, so the strip's widgets keep their shape.
     let add = add_button(app.tab_picker_open, tokens, reading);
+    let busy: Element<'a, Message> = match app.busy_label() {
+        Some(label) => busy_chip(label, tokens, reading),
+        None => Space::new(0, 0).into(),
+    };
     match lines.pop() {
-        Some(last) => lines.push(last.push(add)),
-        None => lines.push(tab_line().push(add)),
+        Some(last) => lines.push(last.push(add).push(busy)),
+        None => lines.push(tab_line().push(add).push(busy)),
     }
     let strip = Column::with_children(lines.into_iter().map(|line| line.wrap().into())).spacing(TAB_SPACING);
     // Leaving the strip while dragging means "not here": letting go then drops nothing.
@@ -108,17 +132,8 @@ pub(super) fn tab_strip<'a>(
         strip.into()
     };
 
-    // Full-width chrome bar; tabs stay content-sized chips on the left, and what the window is
-    // working on is named over its top right: beside the strip it would take room from the lines,
-    // and move every tab whenever it came and went.
-    let mut top: Element<'a, Message> = container(strip).width(Length::Fill).into();
-    if let Some(label) = app.busy_label() {
-        top = stack![
-            top,
-            container(busy_chip(label, tokens, reading)).width(Length::Fill).align_x(alignment::Horizontal::Right),
-        ]
-        .into();
-    }
+    // Full-width chrome bar; tabs stay content-sized chips on the left.
+    let top: Element<'a, Message> = container(strip).width(Length::Fill).into();
     let mut bar = column![container(top)
         .padding(Padding { top: 6.0, right: 8.0, bottom: 6.0, left: 8.0 })
         .width(Length::Fill)];
