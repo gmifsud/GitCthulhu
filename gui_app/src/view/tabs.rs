@@ -1,6 +1,6 @@
 //! The tab strip: a column of lines that wrap. The pinned row first (a star, then one tab per pinned
-//! worktree, any repository, each naming its repository), then one line per group of the other tabs
-//! (one group per repository), each starting with its repository's name, its tabs wrapping under it. Under All the groups hold the
+//! worktree, any repository, each naming its repository), then one wrapping line of boxes, one box per
+//! group of the other tabs (one group per repository): its name small and muted over its tabs, on one tint. Under All the groups hold the
 //! open repository's tabs; under a picked workspace, its rows and the tabs he opened himself
 //! (`sidebar::Strip`). Every tab is one line: its repository's badge and its branch, cut so that the
 //! tab is never wider than [`MAX_TAB`]. The strip never scrolls sideways.
@@ -96,12 +96,18 @@ pub(super) fn tab_strip<'a>(
         }
         lines.push(line);
     }
+    // One box per repository, side by side in one wrapping line: a box moves to the next line whole.
+    let mut boxes = tab_line();
     for group in &strip.groups {
-        let mut line = tab_line();
-        // The label stays with the group's first tab: they are one child of the wrapped line.
-        let mut head = tab_line();
+        // The title sits over the tabs inside the box, so it is never apart from them. The tabs wrap
+        // inside the box when they are wider than the strip.
+        let mut tabs = tab_line();
+        for tab in &group.tabs {
+            tabs = tabs.push(strip_tab(app, tab, tab_menu(app, tab, workspace), drag, &order, tokens, reading));
+        }
+        let mut inside = Column::new().spacing(BOX_TITLE_GAP);
         if strip.labels {
-            head = head.push(
+            inside = inside.push(
                 text(group.label.clone())
                     .font(crate::appearance::weighted(reading.font, iced::font::Weight::Semibold))
                     .size(label_size(reading))
@@ -109,19 +115,13 @@ pub(super) fn tab_strip<'a>(
                     .style(move |_| text::Style { color: Some(tokens.text_muted) }),
             );
         }
-        for (at, tab) in group.tabs.iter().enumerate() {
-            let drawn = strip_tab(app, tab, tab_menu(app, tab, workspace), drag, &order, tokens, reading);
-            if at == 0 {
-                head = head.push(drawn);
-                line = line.push(head);
-                head = tab_line();
-            } else {
-                line = line.push(drawn);
-            }
-        }
-        lines.push(line);
+        inside = inside.push(tabs.wrap());
+        boxes = boxes.push(container(inside).padding(BOX_PADDING).style(move |_theme: &Theme| box_style(tokens)));
     }
-    // `+` ends the last line, so it wraps with the tabs and never runs past the edge. What the window
+    if !strip.groups.is_empty() {
+        lines.push(boxes);
+    }
+    // `+` ends the last line, so it wraps with the boxes and never runs past the edge. What the window
     // is working on follows it, in the flow: it takes real room, hides no tab and swallows no click.
     // Its room is [`BUSY_SLOT`] wide busy or not (an empty `Space` in the same container), so the strip's
     // widgets keep their shape and the line count never changes when work starts or stops.
@@ -185,6 +185,27 @@ pub(super) fn tab_strip<'a>(
 /// window's first size is known.
 fn strip_cap(window_height: f32) -> Option<f32> {
     (window_height > 0.0).then_some(window_height * STRIP_MAX_SHARE - 1.0)
+}
+
+/// Inside a repository's box, round its title and tabs; and between the title and the tabs.
+const BOX_PADDING: [f32; 2] = [3.0, 5.0];
+const BOX_TITLE_GAP: f32 = 2.0;
+
+/// The one tint of every repository box: a step from the strip's fill towards the lit tab's, so it
+/// reads lighter than the strip and unlike a resting tab (`bg_sidebar`) or a lit one (`bg_raised`).
+fn box_fill(tokens: DesignTokens) -> Color {
+    let (strip, lit) = (tokens.bg_chrome, tokens.bg_raised);
+    let step = |from: f32, to: f32| from + (to - from) * 0.6;
+    Color { r: step(strip.r, lit.r), g: step(strip.g, lit.g), b: step(strip.b, lit.b), a: 1.0 }
+}
+
+/// A repository's box: the one tint, a hairline border, the tab radius.
+fn box_style(tokens: DesignTokens) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(box_fill(tokens))),
+        border: Border { color: tokens.border, width: 1.0, radius: tokens.radius.tab.into() },
+        ..container::Style::default()
+    }
 }
 
 /// One line of the strip, to be wrapped.
@@ -700,6 +721,21 @@ mod tests {
         let cap = strip_cap(600.0).expect("a cap");
         assert!(cap <= 600.0 * STRIP_MAX_SHARE && cap > 600.0 * STRIP_MAX_SHARE - 2.0);
         assert_eq!(STRIP_MAX_SHARE, 0.4);
+    }
+
+    #[test]
+    fn a_repository_box_is_lighter_than_the_strip_and_unlike_a_resting_tab() {
+        let tokens = DesignTokens::deep_focus();
+        let fill = box_fill(tokens);
+        let luma = |c: Color| c.r + c.g + c.b;
+        assert_ne!(fill, tokens.bg_chrome, "told from the strip");
+        assert!(luma(fill) > luma(tokens.bg_chrome), "lighter than the strip");
+        assert_ne!(fill, tokens.bg_sidebar, "unlike a resting tab's fill");
+        assert_ne!(fill, tokens.bg_raised, "unlike the lit tab's fill");
+        let style = box_style(tokens);
+        assert_eq!(style.background, Some(Background::Color(fill)));
+        assert_eq!(style.border.width, 1.0, "a hairline border");
+        assert_eq!(style.border.radius, tokens.radius.tab.into(), "the tab radius");
     }
 
     #[test]
