@@ -45,7 +45,7 @@ developed. The first CI run is what settles it.
 
 ## Goals
 
-1. Every push and pull request that touches the Rust workspace runs the tests and clippy.
+1. Every push to this repository that touches the Rust workspace runs the tests and clippy.
 2. ADR 0001 and ADR 0002 are executable: breaking either fails a named test whose message cites
    the ADR.
 3. I/O in the window crate and the domain crate is a ratchet: the sites that exist today are
@@ -69,10 +69,10 @@ developed. The first CI run is what settles it.
 
 ```
 push ──> .github/workflows/rust.yml
-           ├─ changes  (ubuntu)            did anything the Rust jobs read change? (.github/scripts/rust-paths.sh)
+           ├─ changes  (ubuntu)            since the merge base with main, did anything the Rust jobs read change? (rust-paths.sh)
            ├─ test     (windows-latest)    cargo test --workspace --locked              } skipped when
            ├─ lint     (ubuntu + windows)  cargo clippy … -D warnings; architecture_tests } nothing changed
-           └─ gate     (ubuntu)            passes when test and lint passed or were skipped: the check to require
+           └─ gate     (ubuntu)            passes when test and lint passed, or were skipped because nothing changed (rust-gate.sh): the check to require
 
 rust-toolchain.toml ─ one compiler and clippy for every machine
 
@@ -86,7 +86,8 @@ gui_app/clippy.toml, core_domain/clippy.toml
 
 ## The rules
 
-Dependency rules, checked against normal (non-dev, non-build) dependencies:
+Dependency rules, checked against normal dependencies, and for D1 the window's dev-dependencies
+too (build-dependencies are not read):
 
 | Id | Rule | Source |
 |---|---|---|
@@ -139,8 +140,15 @@ edit to the test.
 6. **The Rust jobs skip changes to `resolver/**`, `docs/**` and `resolver.yml`**, mirroring how
    `resolver.yml` ignores Rust. Amended after the branch review: every push runs the workflow,
    and a `changes` job decides whether test and lint run, so a docs-only commit still gets a
-   passing `gate` check. There is no `pull_request` trigger, so a pull request from a branch here
-   runs nothing twice; a pull request from a fork gets no run. Actions are pinned by commit.
+   passing `gate` check. A branch is compared with its merge base on `main`, not with the previous
+   push, so a docs-only push cannot hide an earlier untested one; renames count as a delete plus
+   an add, so moving a Rust file into `docs/` still runs the jobs. `main` always runs, and each
+   commit there has its own concurrency group, so no run on `main` is cancelled. There is no
+   `pull_request` trigger, so a pull request from a branch here runs nothing twice. Two gaps
+   follow, accepted: a pull request from a fork gets no run, and the merge of a branch into a
+   newer `main` is not tested before it lands. Turn on "require branches to be up to date
+   before merging" with `gate` as the required check to close the second. Actions are pinned by
+   commit.
 
 ## Build order
 
@@ -158,11 +166,12 @@ Each step leaves the tree green and is its own commit.
 
 ## Success criteria
 
-- A pull request that adds `git_adapter` to `gui_app/Cargo.toml` fails on a test named for D1,
-  and the failure text contains "ADR 0001".
-- A pull request that adds `std::process::Command::new` to a new place in `gui_app` fails lint.
-- Removing an annotated call site without removing its `#[expect]` fails lint.
-- `main` is green on both jobs.
+- A push to a branch here that adds `git_adapter` to `gui_app/Cargo.toml` fails on a test
+  named for D1, and the failure text contains "ADR 0001".
+- A push that adds `std::process::Command::new` to a new place in `gui_app` fails lint.
+- Removing an annotated call site without removing its `#[expect]` fails lint, for code compiled
+  on Linux or Windows. The macOS arm of `open_in_file_manager` is linted by no job.
+- `gate` is green on `main`.
 - Lint finishes in under ten minutes with a warm cache.
 
 ## Open at sign-off

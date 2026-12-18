@@ -2,24 +2,31 @@ name: rust
 
 # The Rust workspace only. Cthulhu Resolve (.NET) is built by resolver.yml.
 #
-# Every push to any branch runs this workflow, so every commit gets a status; there is no
+# Every push to a branch runs this workflow, so every commit gets a status. There is no
 # pull_request trigger, because a pull request from a branch of this repository would run every
-# job twice. Checks from the push show on the pull request. A pull request from a fork gets no
-# run of its own.
+# job twice; checks from the push show on the pull request. Not covered: a pull request from a
+# fork gets no run, and the merge of a branch into a newer main is not built. Turn on "require
+# branches to be up to date" in branch protection to close the second.
 #
-# The check to require in branch protection is `gate`: it passes when test and lint passed, or
-# were skipped because nothing they read changed (see .github/scripts/rust-paths.sh). Require it,
-# not test or lint: a skipped matrix job reports under another name.
+# On main, test and lint always run. On any other branch they are skipped when nothing the branch
+# changed since it left main can affect them (see .github/scripts/rust-paths.sh), compared with
+# the merge base, not the previous push: an earlier Rust change on the branch always counts.
+#
+# The check to require is `gate`: it passes when test and lint passed, or were skipped because
+# the branch changed nothing they read. Require it, not test or lint: a skipped matrix job
+# reports under another name.
 on:
   push:
+    branches: ["**"]
 
 permissions:
   contents: read
 
 concurrency:
-  group: rust-${{ github.ref }}
-  # A newer push to a branch replaces the run in flight; every commit on main keeps its own.
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  # One group per commit on main, so none of its runs is cancelled, running or queued; one group
+  # per branch elsewhere, so a newer push replaces the run in flight.
+  group: rust-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -32,17 +39,20 @@ jobs:
       rust: ${{ steps.paths.outputs.rust }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # Every commit, no file contents: enough to find the merge base and list changed paths.
+          fetch-depth: 0
+          filter: blob:none
       - id: paths
         shell: bash
-        env:
-          BEFORE: ${{ github.event.before }}
         run: |
-          # A new branch or tag (BEFORE is all zeros), or history rewritten so that BEFORE is
-          # gone: nothing to compare with, so run everything.
-          if [ -z "${BEFORE//0/}" ] || ! git fetch --no-tags --depth=1 origin "$BEFORE"; then
+          # main always runs. Elsewhere, compare with where the branch left main; with no merge
+          # base (an unrelated history), run everything. --no-renames lists a file moved out of
+          # the workspace by its old path as well as its new one.
+          if [ "$GITHUB_REF" = refs/heads/main ] || ! base=$(git merge-base origin/main "$GITHUB_SHA"); then
             rust=true
           else
-            git diff --name-only "$BEFORE" "$GITHUB_SHA" > "$RUNNER_TEMP/changed"
+            git diff --no-renames --name-only "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/changed"
             rust=$(bash .github/scripts/rust-paths.sh < "$RUNNER_TEMP/changed")
           fi
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
@@ -93,14 +103,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: .github/scripts
       - shell: bash
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: |
-          for result in $RESULTS; do
-            case "$result" in
-              success | skipped) ;;
-              *) echo "A job this gate needs ended $result."; exit 1 ;;
-            esac
-          done
-          echo "All passed or were skipped: $RESULTS"
+          CHANGES: ${{ needs.changes.result }}
+          RUST: ${{ needs.changes.outputs.rust }}
+          TEST: ${{ needs.test.result }}
+          LINT: ${{ needs.lint.result }}
+        run: bash .github/scripts/rust-gate.sh
