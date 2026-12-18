@@ -1,6 +1,6 @@
 //! The tab strip: a column of lines that wrap. The pinned row first (a star, then one tab per pinned
-//! worktree, any repository), then one line per group of the other tabs, each starting with its
-//! label when there is more than one group, its tabs wrapping under it. Under All the groups hold the
+//! worktree, any repository, each naming its repository), then one line per group of the other tabs
+//! (one group per repository), each starting with its repository's name, its tabs wrapping under it. Under All the groups hold the
 //! open repository's tabs; under a picked workspace, its rows and the tabs he opened himself
 //! (`sidebar::Strip`). Every tab is one line: its repository's badge and its branch, cut so that the
 //! tab is never wider than [`MAX_TAB`]. The strip never scrolls sideways.
@@ -192,17 +192,25 @@ fn tab_line<'a>() -> Row<'a, Message> {
     row![].spacing(TAB_SPACING).align_y(Alignment::Center)
 }
 
-/// A group's label, and a pinned tab's organisation.
+/// A group's label, and a pinned tab's repository name.
 fn label_size(reading: Reading) -> f32 {
     crate::appearance::step_down(reading.size, 2.0, 10.0)
 }
 
-/// What a tab takes besides its label: its insets, the badge, the organisation before it in the pinned
-/// row, the `×` after it, and the gaps between.
-fn tab_chrome(org_prefix: Option<&str>, close_drawn: bool, reading: Reading) -> f32 {
+/// The most of a tab its repository's name may take in the pinned row, so the branch keeps room.
+const PREFIX_SHARE: f32 = 0.4;
+
+/// A pinned tab's repository name, cut with an ellipsis to at most [`PREFIX_SHARE`] of [`MAX_TAB`].
+fn prefix_cut(name: &str, reading: Reading) -> String {
+    crate::text_measure::ellipsize(name, reading.font, label_size(reading), PREFIX_SHARE * MAX_TAB)
+}
+
+/// What a tab takes besides its label: its insets, the badge, the repository's name before it in the
+/// pinned row, the `×` after it, and the gaps between.
+fn tab_chrome(repository_prefix: Option<&str>, close_drawn: bool, reading: Reading) -> f32 {
     let mut width = 2.0 * TAB_INSET + super::repositories::TILE_SIZE + TAB_GAP;
-    if let Some(org) = org_prefix {
-        width += TAB_GAP + crate::text_measure::width(&format!("{org}\u{b7}"), reading.font, label_size(reading));
+    if let Some(name) = repository_prefix {
+        width += TAB_GAP + crate::text_measure::width(&prefix_cut(name, reading), reading.font, label_size(reading));
     }
     if close_drawn {
         let cross = crate::text_measure::width(&Icon::Close.codepoint().to_string(), crate::icons::FONT, reading.size);
@@ -212,22 +220,22 @@ fn tab_chrome(org_prefix: Option<&str>, close_drawn: bool, reading: Reading) -> 
 }
 
 /// The branch as the tab shows it: whole, or cut with an ellipsis so the tab is at most [`MAX_TAB`].
-fn tab_label(label: &str, org_prefix: Option<&str>, close_drawn: bool, reading: Reading) -> String {
-    let room = MAX_TAB - tab_chrome(org_prefix, close_drawn, reading) - LABEL_MARGIN;
+fn tab_label(label: &str, repository_prefix: Option<&str>, close_drawn: bool, reading: Reading) -> String {
+    let room = MAX_TAB - tab_chrome(repository_prefix, close_drawn, reading) - LABEL_MARGIN;
     crate::text_measure::ellipsize(label, reading.font, reading.size, room)
 }
 
 /// How wide a tab is with `label` (already cut) on it.
 #[cfg(test)]
-fn tab_width(label: &str, org_prefix: Option<&str>, close_drawn: bool, reading: Reading) -> f32 {
-    tab_chrome(org_prefix, close_drawn, reading) + crate::text_measure::width(label, reading.font, reading.size)
+fn tab_width(label: &str, repository_prefix: Option<&str>, close_drawn: bool, reading: Reading) -> f32 {
+    tab_chrome(repository_prefix, close_drawn, reading) + crate::text_measure::width(label, reading.font, reading.size)
 }
 
 /// What a tab says about itself, whatever kind of tab it is.
 struct Look<'a> {
-    /// The repository's two letters, after its organisation in the pinned row.
+    /// The repository's two letters, after its name in the pinned row.
     badge: &'a str,
-    org_prefix: Option<&'a str>,
+    repository_prefix: Option<&'a str>,
     label: &'a str,
     label_ink: Color,
     active: bool,
@@ -261,14 +269,14 @@ struct Wiring {
     tip: String,
 }
 
-/// The tab's face, on one line: the repository's badge, the label, and its `×`.
+/// The tab's face, on one line: the repository's name (pinned only), its badge, the label, and its `×`.
 fn tab_cell<'a>(app: &GitApp, look: Look<'a>, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    let Look { badge, org_prefix, label, label_ink, active, faded, close } = look;
-    let label = tab_label(label, org_prefix, !matches!(close, Close::None), reading);
+    let Look { badge, repository_prefix, label, label_ink, active, faded, close } = look;
+    let label = tab_label(label, repository_prefix, !matches!(close, Close::None), reading);
     let mut face = row![].spacing(TAB_GAP).align_y(Alignment::Center);
-    if let Some(org) = org_prefix {
+    if let Some(name) = repository_prefix {
         face = face.push(
-            text(format!("{org}\u{b7}"))
+            text(prefix_cut(name, reading))
                 .font(reading.font)
                 .size(label_size(reading))
                 .wrapping(Wrapping::None)
@@ -408,7 +416,7 @@ fn strip_tab<'a>(
     };
     let look = Look {
         badge: &tab.badge,
-        org_prefix: tab.org_prefix.as_deref(),
+        repository_prefix: tab.repository_prefix.as_deref(),
         label: &tab.label,
         label_ink: if faded { tokens.text_muted } else { tab.colour.unwrap_or(tokens.text_secondary) },
         active: tab.in_front,
@@ -732,7 +740,7 @@ mod tests {
         assert!(branch.chars().count() >= 120);
         for size in [12.0, 14.0, 18.0] {
             let reading = Reading { font: iced::Font::DEFAULT, mono: iced::Font::MONOSPACE, size };
-            for (org, closable) in [(None, false), (None, true), (Some("QISL"), true)] {
+            for (org, closable) in [(None, false), (None, true), (Some("QWK"), true), (Some("QISL.Platform.Integration"), true)] {
                 let cut = tab_label(&branch, org, closable, reading);
                 assert!(cut.ends_with('\u{2026}'), "{cut}");
                 assert!(cut.chars().count() < branch.chars().count());
@@ -740,6 +748,15 @@ mod tests {
                 assert!(wide <= MAX_TAB, "{wide} at size {size}, org {org:?}, close {closable}");
                 assert!(wide > MAX_TAB - 30.0, "cut no more than it must: {wide}");
             }
+            // A long repository name is cut to two fifths of the tab, with an ellipsis, and a branch
+            // that fits stays whole beside it.
+            let name = "QISL.Platform.Integration";
+            let cut = prefix_cut(name, reading);
+            assert!(cut.ends_with('\u{2026}'), "{cut}");
+            let share = crate::text_measure::width(&cut, reading.font, label_size(reading));
+            assert!(share <= PREFIX_SHARE * MAX_TAB, "{share} at size {size}");
+            assert_eq!(tab_label("main", Some(name), true, reading), "main", "the branch stays readable");
+            assert_eq!(prefix_cut("ISL-Backend", reading), "ISL-Backend", "a short name is whole");
             // One that fits is whole, and the tab is as wide as it needs.
             let short = tab_label("main", None, true, reading);
             assert_eq!(short, "main");
