@@ -38,5 +38,5 @@ A new Git operation is a method on `GitRepository`, an adapter implementation, a
 
 Since 2026-12-17 (`docs/superpowers/specs/2026-12-17-fitness-tests-and-ci-design.md`):
 
-- `architecture_tests`, rules D1 (the window reaches no adapter, nor a library one wraps, itself or through another of our crates), D3 (an adapter knows `core_domain` and no other crate of ours), D4 (`test_support` is a dev-dependency only) and D5 (only `app` names the git and config adapters). Run `cargo test -p architecture_tests`.
+- `architecture_tests`, rules D1 (the window and its tests reach no adapter, nor a library one wraps, themselves or through another of our crates), D4 (`test_support` is a dev-dependency only) and D5 (only `app` names the git and config adapters). Run `cargo test -p architecture_tests`.
 - `gui_app/clippy.toml`, rule C1: the window starts no process. The functions that did before the rule carry an `#[expect]` saying so.

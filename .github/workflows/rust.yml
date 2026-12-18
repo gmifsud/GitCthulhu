@@ -1,32 +1,64 @@
 name: rust
 
 # The Rust workspace only. Cthulhu Resolve (.NET) is built by resolver.yml.
-# design/ is not ignored: gui_app tests read design/system/tokens.json and icons.md.
+#
+# Every push to any branch runs this workflow, so every commit gets a status; there is no
+# pull_request trigger, because a pull request from a branch of this repository would run every
+# job twice. Checks from the push show on the pull request. A pull request from a fork gets no
+# run of its own.
+#
+# The check to require in branch protection is `gate`: it passes when test and lint passed, or
+# were skipped because nothing they read changed (see .github/scripts/rust-paths.sh). Require it,
+# not test or lint: a skipped matrix job reports under another name.
 on:
   push:
-    paths-ignore: ["resolver/**", "docs/**", ".github/workflows/resolver.yml"]
-  pull_request:
-    paths-ignore: ["resolver/**", "docs/**", ".github/workflows/resolver.yml"]
 
 permissions:
   contents: read
 
 concurrency:
   group: rust-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer push to a branch replaces the run in flight; every commit on main keeps its own.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.paths.outputs.rust }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - id: paths
+        shell: bash
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          # A new branch or tag (BEFORE is all zeros), or history rewritten so that BEFORE is
+          # gone: nothing to compare with, so run everything.
+          if [ -z "${BEFORE//0/}" ] || ! git fetch --no-tags --depth=1 origin "$BEFORE"; then
+            rust=true
+          else
+            git diff --name-only "$BEFORE" "$GITHUB_SHA" > "$RUNNER_TEMP/changed"
+            rust=$(bash .github/scripts/rust-paths.sh < "$RUNNER_TEMP/changed")
+          fi
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+
   test:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     # The application is Windows-first, and some tests assert Windows path rules.
     runs-on: windows-latest
+    # A cold build and test run takes about 16 minutes.
+    timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # Installs the toolchain rust-toolchain.toml names.
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: git --version
       - run: cargo test --workspace --locked
         env:
@@ -37,16 +69,38 @@ jobs:
           TMP: ${{ runner.temp }}
 
   lint:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
         # Clippy checks only the code this platform compiles, so each cfg arm needs its own run.
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    # A cold lint takes about 7 minutes on Windows.
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # The layering rules need no window or git, so they also run here, for the faster answer.
       - run: cargo test -p architecture_tests --locked
+
+  gate:
+    if: always()
+    needs: [changes, test, lint]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - shell: bash
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $RESULTS; do
+            case "$result" in
+              success | skipped) ;;
+              *) echo "A job this gate needs ended $result."; exit 1 ;;
+            esac
+          done
+          echo "All passed or were skipped: $RESULTS"

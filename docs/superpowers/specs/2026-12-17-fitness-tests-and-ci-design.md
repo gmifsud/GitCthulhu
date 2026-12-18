@@ -68,10 +68,11 @@ developed. The first CI run is what settles it.
 ## Tourist map
 
 ```
-push / PR ──> .github/workflows/rust.yml
-                ├─ test     (windows-latest)   cargo test --workspace --locked
-                ├─ lint     (ubuntu + windows) cargo clippy --workspace --all-targets --locked -- -D warnings
-                └─ fitness  runs inside both, as ordinary tests and lints
+push ──> .github/workflows/rust.yml
+           ├─ changes  (ubuntu)            did anything the Rust jobs read change? (.github/scripts/rust-paths.sh)
+           ├─ test     (windows-latest)    cargo test --workspace --locked              } skipped when
+           ├─ lint     (ubuntu + windows)  cargo clippy … -D warnings; architecture_tests } nothing changed
+           └─ gate     (ubuntu)            passes when test and lint passed or were skipped: the check to require
 
 rust-toolchain.toml ─ one compiler and clippy for every machine
 
@@ -89,9 +90,9 @@ Dependency rules, checked against normal (non-dev, non-build) dependencies:
 
 | Id | Rule | Source |
 |---|---|---|
-| D1 | `gui_app` depends on no `*_adapter` crate, nor on `gix`, `confy`, `redb`, `keyring` or `ureq`, itself or through another workspace crate that is not an adapter. | ADR 0001 §2 |
+| D1 | `gui_app` depends on no `*_adapter` crate, nor on `gix`, `confy`, `redb`, `keyring` or `ureq`, itself or through another workspace crate that is not an adapter. Its dev-dependencies count too. | ADR 0001 §2, §5 |
 | D2 | `core_domain` depends on `serde` and nothing else. | ADR 0002; crate doc "no UI framework and no Git implementation" |
-| D3 | An adapter crate depends on `core_domain` and on no other workspace crate. | Hexagon: adapters do not know each other |
+| D3 | An adapter crate depends on `core_domain` and on no other workspace crate. | Ports and adapters (no ADR): adapters do not know each other |
 | D4 | `test_support` appears only under `[dev-dependencies]`. | ADR 0001 §5 |
 | D5 | Only `app` depends on `git_adapter` or `config_adapter`. | ADR 0001 §3, composition root |
 
@@ -135,7 +136,11 @@ edit to the test.
    `clippy` and `rustfmt` components. Clippy gains lints each release; an unpinned gate goes red
    without a code change. Assumed version: 1.97.0, the one measured here. Change it at sign-off
    if the development machine differs.
-6. **The workflow ignores `resolver/**` and docs**, mirroring how `resolver.yml` ignores Rust.
+6. **The Rust jobs skip changes to `resolver/**`, `docs/**` and `resolver.yml`**, mirroring how
+   `resolver.yml` ignores Rust. Amended after the branch review: every push runs the workflow,
+   and a `changes` job decides whether test and lint run, so a docs-only commit still gets a
+   passing `gate` check. There is no `pull_request` trigger, so a pull request from a branch here
+   runs nothing twice; a pull request from a fork gets no run. Actions are pinned by commit.
 
 ## Build order
 

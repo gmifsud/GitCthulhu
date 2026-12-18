@@ -376,7 +376,6 @@ fn run_shell(
 
 /// The shell process for one command. PowerShell 7 (`pwsh`) when installed, else Windows
 /// PowerShell; `sh` elsewhere. The script goes in encoded, so quotes in it need no escaping.
-#[expect(clippy::disallowed_methods, reason = "C1: predates the rule. To move behind a port; see the fitness-tests spec, Non-goals.")]
 fn shell_command(cwd: &str, command: &str) -> std::process::Command {
     #[cfg(windows)]
     {
@@ -390,6 +389,7 @@ fn shell_command(cwd: &str, command: &str) -> std::process::Command {
             folder = cwd.replace('\'', "''"),
             mark = CWD_MARK,
         );
+        #[expect(clippy::disallowed_methods, reason = "C1: predates the rule. To move behind a port; see the fitness-tests spec, Non-goals.")]
         let mut process = std::process::Command::new(powershell_program());
         process
             .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand"])
@@ -401,6 +401,7 @@ fn shell_command(cwd: &str, command: &str) -> std::process::Command {
     }
     #[cfg(not(windows))]
     {
+        #[expect(clippy::disallowed_methods, reason = "C1: predates the rule. To move behind a port; see the fitness-tests spec, Non-goals.")]
         let mut process = std::process::Command::new("sh");
         process
             .arg("-c")
@@ -481,12 +482,12 @@ fn base64(bytes: &[u8]) -> String {
 }
 
 /// End a running shell command and everything it started (git, a pager…).
-#[expect(clippy::disallowed_methods, reason = "C1: predates the rule. To move behind a port; see the fitness-tests spec, Non-goals.")]
 pub(crate) fn stop_shell(pid: u32) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        #[expect(clippy::disallowed_methods, reason = "C1: predates the rule. To move behind a port; see the fitness-tests spec, Non-goals.")]
         let _ = std::process::Command::new("taskkill")
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .creation_flags(CREATE_NO_WINDOW)
@@ -497,6 +498,7 @@ pub(crate) fn stop_shell(pid: u32) {
     }
     #[cfg(not(windows))]
     {
+        #[expect(clippy::disallowed_methods, reason = "C1: predates the rule. To move behind a port; see the fitness-tests spec, Non-goals.")]
         let _ = std::process::Command::new("kill")
             .args(["-TERM", &pid.to_string()])
             .spawn();
