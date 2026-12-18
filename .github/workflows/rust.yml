@@ -42,6 +42,8 @@ jobs:
         with:
           # Every commit, no file contents: enough to find the merge base and list changed paths.
           fetch-depth: 0
+          # The pushed commit, not the branch tip at fetch time, so the scripts match the diff.
+          ref: ${{ github.sha }}
           filter: blob:none
       - id: paths
         shell: bash

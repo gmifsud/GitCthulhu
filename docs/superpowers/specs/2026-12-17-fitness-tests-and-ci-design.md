@@ -87,7 +87,7 @@ gui_app/clippy.toml, core_domain/clippy.toml
 ## The rules
 
 Dependency rules, checked against normal dependencies, and for D1 the window's dev-dependencies
-too (build-dependencies are not read):
+too, and for D4 build-dependencies too:
 
 | Id | Rule | Source |
 |---|---|---|
@@ -147,8 +147,9 @@ edit to the test.
    `pull_request` trigger, so a pull request from a branch here runs nothing twice. Two gaps
    follow, accepted: a pull request from a fork gets no run, and the merge of a branch into a
    newer `main` is not tested before it lands. Turn on "require branches to be up to date
-   before merging" with `gate` as the required check to close the second. Actions are pinned by
-   commit.
+   before merging" with `gate` as the required check to close the second. A branch with no
+   Rust change of its own (one just cut from `main`, or docs only) passes `gate` without running
+   the jobs, whatever `main`'s own run of that code says. Actions are pinned by commit.
 
 ## Build order
 
