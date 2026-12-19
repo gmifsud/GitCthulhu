@@ -75,6 +75,7 @@ pub(super) fn context_menu_overlay<'a>(
         session.state.loading,
         session.state.current_status.as_ref().is_some_and(|status| status.tracking.is_none()),
         lists,
+        &menu.page,
     );
     let items = actions.len();
     let mut list = column![].spacing(ITEM_SPACING).padding(tokens.space.popup_inset);

@@ -238,6 +238,43 @@ pub(crate) struct ContextMenuState {
     pub target: ContextTarget,
     pub x: f32,
     pub y: f32,
+    pub page: PageLink,
+}
+
+/// The web page of a branch on its remote's service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BranchPage {
+    pub url: String,
+    /// The remote branch the page is of, such as `origin/main`, when its name is not the name of
+    /// the branch the menu is for.
+    pub other_name: Option<String>,
+}
+
+/// What is known of the page of the branch an open menu is for. It is looked up when the menu
+/// opens, so that no repository pays for it as it loads.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) enum PageLink {
+    /// The menu is for no branch that can be looked up: it has no such row.
+    #[default]
+    NotAsked,
+    Reading,
+    /// Not on a remote, or on a service whose pages are not known.
+    Missing,
+    Found(BranchPage),
+}
+
+/// "Copy remote branch URL", greyed until there is one. It says which branch when that is not
+/// the one the menu is for.
+fn page_action(page: &PageLink) -> Option<ContextAction> {
+    const LABEL: &str = "Copy remote branch URL";
+    match page {
+        PageLink::NotAsked => None,
+        PageLink::Reading | PageLink::Missing => Some(action(LABEL, false, ContextActionKind::CopyText { text: String::new() })),
+        PageLink::Found(BranchPage { url, other_name }) => {
+            let label = other_name.as_ref().map_or_else(|| LABEL.to_string(), |name| format!("Copy URL of '{name}'"));
+            Some(action(label, true, ContextActionKind::CopyText { text: url.clone() }))
+        }
+    }
 }
 
 /// Whether `branch` is already checked out in some catalogue worktree.
@@ -257,7 +294,7 @@ pub(crate) fn gitignore_pattern(path: &str, is_dir: bool) -> String {
 
 /// Build menu rows for `target`. Pure; unit-tested. `head_is_merge`: the HEAD commit has more
 /// than one parent. `current_lacks_upstream`: the current branch's status is read and it
-/// tracks nothing, so its menu offers "Set upstream…".
+/// tracks nothing, so its menu offers "Set upstream…". `page`: the page of the target's branch.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn context_actions(
     target: &ContextTarget,
@@ -268,6 +305,7 @@ pub(crate) fn context_actions(
     loading: bool,
     current_lacks_upstream: bool,
     lists: ListFacts,
+    page: &PageLink,
 ) -> Vec<ContextAction> {
     let idle = !loading;
     match target {
@@ -379,6 +417,7 @@ pub(crate) fn context_actions(
                 let trackable = branches.iter().any(crate::palette::is_upstream_candidate);
                 actions.insert(actions.len() - 3, action("Set upstream…", idle && trackable, ContextActionKind::SetUpstream));
             }
+            actions.extend(page_action(page));
             actions
         }
         ContextTarget::RemoteBranch { name, tip } => {
@@ -392,7 +431,7 @@ pub(crate) fn context_actions(
             } else {
                 format!("Checkout as new local branch '{local}'")
             };
-            vec![
+            let mut actions = vec![
                 action(
                     checkout_label,
                     idle && !local_current && !branch_checked_out_elsewhere(catalogue, &local),
@@ -431,7 +470,9 @@ pub(crate) fn context_actions(
                     ContextActionKind::DetachHead { commit_id: tip.clone() },
                 ),
                 action("Copy name", true, ContextActionKind::CopyText { text: name.clone() }),
-            ]
+            ];
+            actions.extend(page_action(page));
+            actions
         }
         ContextTarget::Tag { name, commit_id } => vec![
             action(format!("New branch from '{name}'…"), idle, ContextActionKind::NewBranchFrom { start: name.clone() }),
@@ -475,6 +516,7 @@ pub(crate) fn context_actions(
                 let mut actions = vec![pin];
                 actions.extend(moves);
                 actions.extend([file, open_folder, copy_path]);
+                actions.extend(page_action(page));
                 actions.extend(tag_actions(marks.tab, repository, lists));
                 return actions;
             }
@@ -493,10 +535,13 @@ pub(crate) fn context_actions(
                     !branch.is_empty(),
                     ContextActionKind::CopyText { text: branch.clone() },
                 ),
+            ];
+            actions.extend(page_action(page));
+            actions.extend([
                 action("Remove worktree…", idle && !is_main, ContextActionKind::RemoveWorktree { path: path.clone() }),
                 pin,
                 hide,
-            ];
+            ]);
             actions.extend(moves);
             actions.push(file);
             actions.extend(tag_actions(marks.tab, repository, lists));
@@ -511,6 +556,7 @@ pub(crate) fn context_actions(
             ));
             actions.push(action("Kind\u{2026}", true, ContextActionKind::AskKind { repository: path.clone() }));
             actions.extend(organisation_action(path, lists));
+            actions.extend(page_action(page));
             actions.push(action("Forget", !current, ContextActionKind::ForgetRepository { path: path.clone() }));
             actions
         }
@@ -537,11 +583,12 @@ pub(crate) fn context_actions(
                 action("Open folder", true, ContextActionKind::OpenFolder { path: folder.to_string() }),
                 action("Copy path", true, ContextActionKind::CopyText { text: folder.to_string() }),
             ]);
+            actions.extend(page_action(page));
             actions.extend(tag_actions(*tab, &item.repository, lists));
             actions
         }
         ContextTarget::StripTab { tab, set, set_name, row } => {
-            let mut actions = context_actions(tab, catalogue, branches, active_head, head_is_merge, loading, current_lacks_upstream, lists);
+            let mut actions = context_actions(tab, catalogue, branches, active_head, head_is_merge, loading, current_lacks_upstream, lists, page);
             if let ContextTarget::Worktree { path, repository, .. } = &**tab {
                 actions.push(if *row {
                     action(
@@ -818,11 +865,65 @@ mod tests {
         loading: bool,
         current_lacks_upstream: bool,
     ) -> Vec<ContextAction> {
-        super::context_actions(target, catalogue, branches, active_head, head_is_merge, loading, current_lacks_upstream, ListFacts::default())
+        super::context_actions(target, catalogue, branches, active_head, head_is_merge, loading, current_lacks_upstream, ListFacts::default(), &PageLink::NotAsked)
     }
 
     fn with_lists(target: &ContextTarget, lists: ListFacts) -> Vec<ContextAction> {
-        super::context_actions(target, &[], &[], None, false, false, false, lists)
+        super::context_actions(target, &[], &[], None, false, false, false, lists, &PageLink::NotAsked)
+    }
+
+    fn with_page(target: &ContextTarget, page: &PageLink) -> Vec<ContextAction> {
+        super::context_actions(target, &[], &[], None, false, false, false, manual(), page)
+    }
+
+    /// Every menu that is for a branch, by what it was opened on.
+    fn branch_menus() -> Vec<ContextTarget> {
+        let worktree = || worktree_target(WorktreeMarks::default());
+        vec![
+            local("feature"),
+            ContextTarget::RemoteBranch { name: "origin/feature".into(), tip: "tip1".into() },
+            worktree(),
+            worktree_target(WorktreeMarks { pinned: true, in_pinned_list: true, foreign: true, ..WorktreeMarks::default() }),
+            ContextTarget::StripTab { tab: Box::new(worktree()), set: 3, set_name: "CIM Wolt".into(), row: true },
+            ContextTarget::SetRow { set: 3, set_name: "CIM Wolt".into(), item: WorkingSetItem::new("/r", "/r/wt"), tab: true },
+            ContextTarget::Repository { path: "/r".into(), current: true },
+        ]
+    }
+
+    #[test]
+    fn a_branchs_menu_copies_the_url_of_its_remote_branch() {
+        const URL: &str = "https://github.com/acme/tool/tree/feature";
+        let found = PageLink::Found(BranchPage { url: URL.into(), other_name: None });
+        for target in branch_menus() {
+            let without = with_page(&target, &PageLink::NotAsked);
+            let actions = with_page(&target, &found);
+            let at: Vec<usize> = (0..actions.len()).filter(|&at| actions[at].label == "Copy remote branch URL").collect();
+            assert_eq!(at.len(), 1, "once, in {:?}", labels(&actions));
+            assert!(actions[at[0]].enabled);
+            assert_eq!(actions[at[0]].kind, ContextActionKind::CopyText { text: URL.into() });
+            let mut rest = actions.clone();
+            rest.remove(at[0]);
+            assert_eq!(rest, without, "nothing else in the menu changes");
+        }
+    }
+
+    #[test]
+    fn the_url_row_is_greyed_while_read_and_when_there_is_none() {
+        for target in branch_menus() {
+            for page in [PageLink::Reading, PageLink::Missing] {
+                let actions = with_page(&target, &page);
+                let row = find(&actions, "Copy remote branch URL");
+                assert!(!row.enabled, "{page:?} in {:?}", labels(&actions));
+            }
+        }
+    }
+
+    #[test]
+    fn the_url_row_names_the_remote_branch_when_it_is_another() {
+        let page = PageLink::Found(BranchPage { url: "https://github.com/a/b/tree/main".into(), other_name: Some("origin/main".into()) });
+        let actions = with_page(&local("feature"), &page);
+        assert!(find(&actions, "Copy URL of 'origin/main'").enabled);
+        assert!(actions.iter().all(|action| action.label != "Copy remote branch URL"));
     }
 
     fn manual() -> ListFacts {

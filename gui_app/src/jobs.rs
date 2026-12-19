@@ -1273,6 +1273,25 @@ pub(crate) fn merge_tool_in_background(
     )
 }
 
+/// The web page of the remote branch that `branch` stands for, for the menu open on it. `None`
+/// when there is none, its service's pages are not known, or it could not be read: the menu
+/// greys its row, whichever it is.
+pub(crate) fn branch_page_in_background(
+    repo: SharedRepository,
+    branch: String,
+    is_remote: bool,
+) -> impl Future<Output = Option<crate::context_menu::BranchPage>> {
+    in_background(
+        move || {
+            let found = repo.remote_branch(&branch, is_remote).ok().flatten()?;
+            let url = crate::clone_source::branch_page(&found.address, &found.name)?;
+            let other_name = (!is_remote && found.name != branch).then(|| format!("{}/{}", found.remote, found.name));
+            Some(crate::context_menu::BranchPage { url, other_name })
+        },
+        || None,
+    )
+}
+
 pub(crate) fn branch_in_background(
     repo: SharedRepository,
     action: BranchAction,

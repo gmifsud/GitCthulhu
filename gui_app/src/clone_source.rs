@@ -157,6 +157,47 @@ fn other(text: &str) -> Option<CloneSource> {
     })
 }
 
+/// The web page of `branch` in the repository at `address` (a remote's address). `None` for a
+/// service whose pages are not known. An address may carry a user name or a token: neither is in
+/// the result.
+pub(crate) fn branch_page(address: &str, branch: &str) -> Option<String> {
+    let source = parse(&without_sign_in(address))?;
+    let branch = escaped(branch);
+    let parts: Vec<&str> = source.path.split(" / ").collect();
+    match (source.provider, parts.as_slice()) {
+        (Provider::GitHub, [owner, repo]) => Some(format!("https://github.com/{owner}/{repo}/tree/{branch}")),
+        // The old host's address may name a collection, which `path` leaves out.
+        (Provider::AzureDevOps, _) if source.url.contains("://") => Some(format!("{}?version=GB{branch}", source.url)),
+        (Provider::AzureDevOps, [org, project, repo]) => {
+            Some(format!("https://dev.azure.com/{org}/{project}/_git/{repo}?version=GB{branch}"))
+        }
+        _ => None,
+    }
+}
+
+/// A web address without the `user:token@` it may carry. Any other form is returned as it is.
+fn without_sign_in(address: &str) -> String {
+    let Some((scheme, rest)) = address.split_once("://").filter(|(scheme, _)| scheme.starts_with("http")) else {
+        return address.to_string();
+    };
+    let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let host = host.rsplit('@').next().unwrap_or(host);
+    format!("{scheme}://{host}{path}")
+}
+
+/// `branch` as it is written in a web address. A slash stays: both services read it as it is.
+fn escaped(branch: &str) -> String {
+    let mut out = String::with_capacity(branch.len());
+    for byte in branch.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
 /// What a clone's progress line says: the stage ("Receiving objects") and how far it is, in
 /// per cent, when git gives one. git's server-side lines carry "remote: ".
 pub(crate) fn progress_of(line: &str) -> (String, Option<u8>) {
@@ -252,6 +293,67 @@ mod tests {
         assert_eq!(parse("   "), None);
         assert_eq!(parse("two words"), None);
         assert_eq!(parse("https://github.com/only-owner"), None);
+    }
+
+    #[test]
+    fn a_github_branch_has_a_page_whatever_form_the_address_takes() {
+        for address in [
+            "https://github.com/gmifsud/GitCthulhu.git",
+            "https://github.com/gmifsud/GitCthulhu",
+            "git@github.com:gmifsud/GitCthulhu.git",
+            "ssh://git@github.com/gmifsud/GitCthulhu.git",
+        ] {
+            assert_eq!(
+                branch_page(address, "feature/x").as_deref(),
+                Some("https://github.com/gmifsud/GitCthulhu/tree/feature/x"),
+                "{address}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_azure_devops_branch_has_a_page_over_https_and_ssh() {
+        let modern = Some("https://dev.azure.com/contoso/My%20Platform/_git/Backend?version=GBfeature/x");
+        assert_eq!(branch_page("https://contoso@dev.azure.com/contoso/My%20Platform/_git/Backend", "feature/x").as_deref(), modern);
+        assert_eq!(branch_page("git@ssh.dev.azure.com:v3/contoso/My%20Platform/Backend", "feature/x").as_deref(), modern);
+        assert_eq!(branch_page("contoso@vs-ssh.visualstudio.com:v3/contoso/My%20Platform/Backend", "feature/x").as_deref(), modern);
+        assert_eq!(
+            branch_page("https://contoso.visualstudio.com/DefaultCollection/Platform/_git/Backend", "main").as_deref(),
+            Some("https://contoso.visualstudio.com/DefaultCollection/Platform/_git/Backend?version=GBmain")
+        );
+    }
+
+    #[test]
+    fn a_branch_page_never_carries_the_addresss_sign_in() {
+        for address in [
+            "https://gmifsud:ghp_secret@github.com/gmifsud/GitCthulhu.git",
+            "https://ghp_secret@github.com/gmifsud/GitCthulhu.git",
+        ] {
+            assert_eq!(branch_page(address, "main").as_deref(), Some("https://github.com/gmifsud/GitCthulhu/tree/main"));
+        }
+        assert_eq!(
+            branch_page("https://me:pat_secret@dev.azure.com/contoso/Platform/_git/Backend", "main").as_deref(),
+            Some("https://dev.azure.com/contoso/Platform/_git/Backend?version=GBmain")
+        );
+    }
+
+    #[test]
+    fn a_branch_name_is_escaped_in_its_page() {
+        assert_eq!(
+            branch_page("https://github.com/a/b", "fix/#12 50%+é?").as_deref(),
+            Some("https://github.com/a/b/tree/fix/%2312%2050%25%2B%C3%A9%3F")
+        );
+        assert_eq!(
+            branch_page("https://dev.azure.com/o/p/_git/r", "a&b").as_deref(),
+            Some("https://dev.azure.com/o/p/_git/r?version=GBa%26b")
+        );
+    }
+
+    #[test]
+    fn an_address_whose_pages_are_not_known_has_none() {
+        for address in ["https://gitlab.com/group/tool.git", r"D:\Repos\Backend", "git@work:acme/tool.git", "", "https://github.com.evil.example/a/b"] {
+            assert_eq!(branch_page(address, "main"), None, "{address}");
+        }
     }
 
     #[test]

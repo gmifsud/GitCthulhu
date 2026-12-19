@@ -1,6 +1,6 @@
 use super::{MergePreview, 
     ActivityRecord, AppSettings, Branch, Commit, ConflictSide, DagNode, DomainError, FileDisposition, ForceGuard, Hunk, DiffSource, DiffTexts, LineCounts, LostStash, Patch,
-    PullMode, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
+    PullMode, RemoteBranch, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
 };
 
 /// Older commits one page at a time, from a walk that continues where the last page ended.
@@ -141,6 +141,17 @@ pub trait GitRepository {
     /// The remotes' names, as `git remote` lists them. Empty when there are none.
     fn remotes(&self) -> Result<Vec<String>, DomainError> {
         Err(DomainError::Unknown("this repository cannot list remotes".to_string()))
+    }
+    /// The remote branch that `branch` stands for, read from the configuration and the refs of the
+    /// last fetch; the network is not asked. `None` when there is none. With `is_remote`, `branch`
+    /// is a remote-tracking name such as `origin/feature/x`, which stands for itself. A local
+    /// branch stands for the branch of its own name on the remote it tracks, else on `origin`,
+    /// else on the only remote that has one; failing those, for the branch it tracks. Its own name
+    /// comes first because a branch started from `origin/main` may still track `origin/main` after
+    /// it is pushed.
+    fn remote_branch(&self, branch: &str, is_remote: bool) -> Result<Option<RemoteBranch>, DomainError> {
+        let _ = (branch, is_remote);
+        Err(DomainError::Unknown("this repository cannot look up a remote branch".to_string()))
     }
     /// `git push --set-upstream -- <remote> HEAD`: send the current branch to `remote` under
     /// its own name and track it from now on. Refuses an empty or option-like remote.
