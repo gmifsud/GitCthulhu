@@ -6,7 +6,7 @@ use crate::app::{GitApp, Message, REPOSITORY_FILTER_ID};
 use crate::context_menu::ContextTarget;
 use crate::icons::Icon;
 use crate::session::same_path;
-use crate::sidebar::{landing_side, KindGroup, Landing, ListClick, ListDrag, ListId, RepositoryRow, SidebarFold};
+use crate::sidebar::{landing_side, KindGroup, Landing, ListClick, ListDrag, ListId, RepositoryBlock, RepositoryRow, SidebarFold, SidebarModel};
 use crate::theme::DesignTokens;
 use core_domain::ListSort;
 use iced::widget::{
@@ -228,17 +228,28 @@ fn waits(held: bool, worktrees_folded: bool, rows: usize, headers: f32, column: 
     held && (worktrees_folded || list_height(rows, headers) + SECTION_CHROME + OPEN_WORKTREES <= column)
 }
 
+/// How many rows and how many headers the first pane's list draws with no filter: a folded group
+/// is its header alone.
+fn drawn_counts(model: &SidebarModel) -> (usize, usize) {
+    let kinds = &model.kind_groups;
+    if model.repository_blocks.is_empty() {
+        let folded: usize = kinds.iter().filter(|group| group.folded).map(|group| group.rows.len()).sum();
+        return (model.repositories.len() - folded, kinds.len());
+    }
+    let in_folded_kind = |block: &RepositoryBlock| kinds.iter().any(|kind| kind.folded && kind.rows.contains(&block.rows.start));
+    let blocks: Vec<&RepositoryBlock> = model.repository_blocks.iter().filter(|block| !in_folded_kind(block)).collect();
+    let rows = blocks.iter().filter(|block| !block.folded).map(|block| block.rows.len()).sum();
+    (rows, kinds.len() + blocks.len())
+}
+
 /// The column: two panes, each with the edge `edge`, one above the other.
 fn panel<'a>(app: &'a GitApp, edge: Color, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let folds = &app.settings.sidebar.folds;
     // The window less the header above the column and the status bar under it.
     let column = app.window_size().height - super::HEADER_HEIGHT - super::status_bar::height(app);
-    // Every repository counts, not those the filter lets through: typing moves nothing below. A
-    // folded group's rows are not drawn, and every group has its header.
-    let groups = &app.sidebar.kind_groups;
-    let folded_rows: usize = groups.iter().filter(|group| group.folded).map(|group| group.rows.len()).sum();
-    let rows = app.sidebar.repositories.len() - folded_rows;
-    let headers = headers_height(groups.len(), reading);
+    // Every repository counts, not those the filter lets through: typing moves nothing below.
+    let (rows, headers) = drawn_counts(&app.sidebar);
+    let headers = headers_height(headers, reading);
     let make_room = if waits(app.worktrees_header_held(), folds.worktrees_folded, rows, headers, column) {
         app.worktrees_make_room()
     } else {
@@ -505,7 +516,41 @@ fn repositories_section<'a>(app: &'a GitApp, share: Share, tokens: DesignTokens,
         (true, None) => app.settings.recent_repositories.iter().map(String::as_str).collect(),
     };
     let groups = visible_groups(&app.sidebar.repositories, &app.sidebar.kind_groups, &app.repository_filter, in_set.is_some());
-    if !app.sidebar.kind_groups.is_empty() {
+    // A workspace's rows are of several repositories, so they are always under their repository's
+    // name, as the strip's tabs are: two worktrees on `main` are told apart.
+    let block = |set: u32, block: &'a RepositoryBlock, indent: f32| -> Option<Element<'a, Message>> {
+        let rows = visible_set_rows(&app.sidebar.repositories[block.rows.clone()], &app.repository_filter);
+        if rows.is_empty() {
+            return None;
+        }
+        let folded = block.folded && app.repository_filter.trim().is_empty();
+        let mut drawn = column![group_header(fold_toggle_with(
+            block.label.clone(),
+            rows.len().to_string(),
+            folded,
+            Message::SetRepositoryFoldToggled { set, repository: block.repository.clone() },
+            Level::Group,
+            app.shown_sidebar_width() - indent,
+            tokens,
+            reading,
+        ))]
+        .spacing(ROW_GAP)
+        .width(Length::Fill);
+        if !folded {
+            let mut inside = column![].spacing(ROW_GAP).width(Length::Fill);
+            for repository in rows {
+                let landing = drag.and_then(|drag| landing_side(&order, drag, &repository.path));
+                inside = inside.push(repository_row(app, repository, drag, landing, draggable, indent + rows_indent(reading), tokens, reading));
+            }
+            drawn = drawn.push(hung(inside.into(), tokens, reading));
+        }
+        Some(drawn.into())
+    };
+    if let (Some(set), true) = (in_set, app.sidebar.kind_groups.is_empty()) {
+        for repository in app.sidebar.repository_blocks.iter().filter_map(|one| block(set, one, 0.0)) {
+            list = list.push(repository);
+        }
+    } else if !app.sidebar.kind_groups.is_empty() {
         // In groups: each group's header, and its rows unless it is folded. A group with nothing
         // left after the filter is not drawn; while the filter has text every group is drawn open.
         // A kind split by organisation folds each of its groups on its own.
@@ -530,9 +575,16 @@ fn repositories_section<'a>(app: &'a GitApp, share: Share, tokens: DesignTokens,
                 continue;
             }
             let mut inside = column![].spacing(ROW_GAP).width(Length::Fill);
-            for repository in rows {
-                let landing = drag.and_then(|drag| landing_side(&order, drag, &repository.path));
-                inside = inside.push(repository_row(app, repository, drag, landing, draggable, rows_indent(reading), tokens, reading));
+            if let Some(set) = in_set {
+                let own = app.sidebar.repository_blocks.iter().filter(|block| group.rows.contains(&block.rows.start));
+                for repository in own.filter_map(|one| block(set, one, rows_indent(reading))) {
+                    inside = inside.push(repository);
+                }
+            } else {
+                for repository in rows {
+                    let landing = drag.and_then(|drag| landing_side(&order, drag, &repository.path));
+                    inside = inside.push(repository_row(app, repository, drag, landing, draggable, rows_indent(reading), tokens, reading));
+                }
             }
             list = list.push(hung(inside.into(), tokens, reading));
         }
@@ -930,8 +982,8 @@ pub(super) fn drawn_folded(group: &KindGroup, filter: &str) -> bool {
     group.folded && filter.split_whitespace().next().is_none()
 }
 
-/// The rows of a workspace whose name shown, folder or branch contains every typed term, ignoring
-/// case. The tip holds the folder and, when it is known, the branch.
+/// The rows of a workspace whose name shown, folder, branch or repository contains every typed term,
+/// ignoring case. The tip holds the folder and, when it is known, the branch.
 pub(super) fn visible_set_rows<'a>(rows: &'a [RepositoryRow], filter: &str) -> Vec<&'a RepositoryRow> {
     let terms: Vec<String> = filter.split_whitespace().map(|term| term.to_lowercase().replace('\\', "/")).collect();
     if terms.is_empty() {
@@ -939,7 +991,7 @@ pub(super) fn visible_set_rows<'a>(rows: &'a [RepositoryRow], filter: &str) -> V
     }
     rows.iter()
         .filter(|row| {
-            let lower = format!("{}\n{}\n{}", row.name, row.path, row.tip).to_lowercase().replace('\\', "/");
+            let lower = format!("{}\n{}\n{}\n{}", row.name, row.path, row.tip, row.repository).to_lowercase().replace('\\', "/");
             terms.iter().all(|term| lower.contains(term.as_str()))
         })
         .collect()
@@ -1041,6 +1093,31 @@ mod tests {
         app.settings.repositories_pinned = false;
         app.repositories_flyout = true;
         let _ = app.view();
+    }
+
+    #[test]
+    fn a_folded_repository_or_kind_is_its_header_alone() {
+        use core_domain::{SetColour, SetIcon, WorkingSetItem};
+        const BACK: &str = r"D:\Repos\Backend";
+        const FRONT: &str = r"D:\Repos\Frontend";
+        let mut app = crate::app::tests::catalogued_app();
+        app.settings.repositories_pinned = true;
+        app.settings.recent_repositories = [BACK, FRONT].map(str::to_string).to_vec();
+        let id = app.settings.sidebar.create_set("QISL", SetColour::Violet, SetIcon::Bolt).expect("a free name");
+        for item in [WorkingSetItem::new(BACK, BACK), WorkingSetItem::new(BACK, r"D:\wt\b\main"), WorkingSetItem::new(FRONT, r"D:\wt\f\main")] {
+            app.settings.sidebar.add_to_set(id, item);
+        }
+        app.settings.sidebar.pick_set(Some(id));
+        let mut counts = |change: &dyn Fn(&mut core_domain::SidebarSettings)| {
+            change(&mut app.settings.sidebar);
+            app.rebuild_sidebar();
+            let _ = app.view();
+            drawn_counts(&app.sidebar)
+        };
+        assert_eq!(counts(&|_| {}), (3, 2), "two repositories");
+        assert_eq!(counts(&|sidebar| { sidebar.toggle_set_repository_fold(id, BACK); }), (1, 2));
+        assert_eq!(counts(&|sidebar| { sidebar.toggle_set_grouping(id); }), (1, 4), "and their two kinds");
+        assert_eq!(counts(&|sidebar| { sidebar.toggle_set_fold(id, RepoKind::Frontend, None); }), (0, 3), "a folded kind hides its repository");
     }
 
     fn paths<'a>(found: &[&'a RepositoryRow]) -> Vec<&'a str> {

@@ -9,10 +9,10 @@ use crate::session::{same_path, shown_path};
 use crate::sidebar::{landing_side, Landing, ListClick, ListDrag, ListId, SidebarFold, WorktreeRow};
 use crate::theme::DesignTokens;
 use core_domain::{folder_name, ListSort};
-use iced::widget::{button, column, container, horizontal_space, mouse_area, row, scrollable, Column, Space};
+use iced::widget::{button, column, container, horizontal_space, mouse_area, row, scrollable, text, Column, Space};
 use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Theme};
 
-use super::chrome::{glyph, icon_button, quiet_button, section_header_band_style, Reading};
+use super::chrome::{glyph, icon_button, one_line, quiet_button, section_header_band_style, Reading};
 use super::explorer::{wt_tag, wt_tag_width};
 use super::hover_row::{hover_row, LANDING_HEIGHT};
 use super::repositories::{
@@ -23,6 +23,11 @@ use super::repositories::{
 /// The slot of a pinned row's star. Any other row keeps no room for one: its star shows under the
 /// pointer, at the right, beside the eye.
 const STAR_WIDTH: f32 = 20.0;
+
+/// The most of a pinned row's second line its repository's name may take.
+const REPOSITORY_SHARE: f32 = 0.45;
+/// Either side of the dot between that name and the branch.
+const DOT_GAP: f32 = 4.0;
 
 /// The four groups. A row's press and tips depend on which it is in.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -281,7 +286,24 @@ fn worktree_row<'a>(
         name_line = name_line.push(wt_tag("Default", tokens, reading));
     }
     let branch_text = if entry.missing { "missing" } else { entry.branch.as_str() };
-    let branch_line = cut_line(branch_text, reading.font, small, branch_ink, room);
+    // Pins are of any repository, so a pinned row names its own before the branch, unless it is the
+    // repository's own folder and its name says so already.
+    let repository = folder_name(&entry.repository);
+    let branch_line = if which == Group::Pinned && repository != entry.name {
+        // Cut once, then drawn as wide as it is: the branch has all the rest.
+        let named = crate::text_measure::ellipsize(repository, reading.font, small, room * REPOSITORY_SHARE);
+        let dot = if branch_text.is_empty() { "" } else { "\u{b7}" };
+        let taken = [named.as_str(), dot].map(|part| crate::text_measure::width(part, reading.font, small) + DOT_GAP).iter().sum::<f32>();
+        let quiet = |part: String| {
+            let part = text(part).font(reading.font).size(small).wrapping(iced::widget::text::Wrapping::None);
+            one_line(part.style(move |_| text::Style { color: Some(tokens.text_muted) }), small, Length::Shrink)
+        };
+        row![quiet(named), quiet(dot.to_string()), cut_line(branch_text, reading.font, small, branch_ink, room - taken)]
+            .spacing(DOT_GAP)
+            .into()
+    } else {
+        cut_line(branch_text, reading.font, small, branch_ink, room)
+    };
     // One tip for the labels: the whole folder and branch. No other tip is inside it.
     let path = shown_path(&entry.path);
     let tip = if entry.branch.is_empty() { path } else { format!("{path}\n{}", entry.branch) };

@@ -556,6 +556,7 @@ mod tests {
                 last: None,
                 grouped: false,
                 folded: Vec::new(),
+                folded_repositories: Vec::new(),
                 items: vec![set_item(r"D:\Repos\a", None, None)],
             }];
             store.save_settings(&settings).expect("save");
@@ -583,6 +584,7 @@ mod tests {
                     last: None,
                     grouped: false,
                     folded: Vec::new(),
+                    folded_repositories: Vec::new(),
                     items: vec![set_item(r"D:\Repos\a", None, None)],
                 },
                 WorkingSet {
@@ -597,6 +599,7 @@ mod tests {
                         core_domain::OrgFold::new(RepoKind::Backend, Some("ISL".to_string())),
                         core_domain::OrgFold::new(RepoKind::Frontend, None),
                     ],
+                    folded_repositories: vec![r"D:\Repos\a".into()],
                     items: vec![
                         set_item(r"D:\Repos\a", Some(r"D:\Repos\wt\x"), Some("Experiment")),
                         set_item(r"D:\Repos\b", None, None),

@@ -695,6 +695,8 @@ pub(crate) enum Message {
     OrgFoldToggled { kind: core_domain::RepoKind, org: Option<String> },
     /// Fold one group of a grouped workspace, or open it again.
     SetGroupFoldToggled { set: u32, kind: core_domain::RepoKind, org: Option<String> },
+    /// Fold the rows of one repository in a workspace, or open them again.
+    SetRepositoryFoldToggled { set: u32, repository: String },
     /// Group the Repositories list by kind, or stop. Saved.
     GroupByKindToggled,
     /// Open the Kind list for this repository folder.
@@ -4407,6 +4409,10 @@ impl GitApp {
                 self.settings.sidebar.toggle_set_fold(set, kind, org.as_deref());
                 self.persist_settings(self.settings.clone())
             }
+            Message::SetRepositoryFoldToggled { set, repository } => {
+                self.settings.sidebar.toggle_set_repository_fold(set, &repository);
+                self.persist_settings(self.settings.clone())
+            }
             // The list on screen: the picked workspace's, else the Repositories.
             Message::GroupByKindToggled => {
                 let sidebar = &mut self.settings.sidebar;
@@ -6002,7 +6008,7 @@ impl GitApp {
         self.sidebar.kind_groups.iter().find(|group| group.rows.contains(&at)).map(|group| group.rows.clone())
     }
 
-    /// The row a menu's step or move to the top would put the Repositories or workspace row `item` before or after,
+    /// The row a menu's step or move to the top would put the Repositories row `item` before or after,
     /// among the rows of its own group. `None` when it is as far as it goes in its group.
     fn kind_neighbour(&self, item: &str, to: core_domain::ListMove) -> Option<String> {
         let group = self.repository_group(item)?;
@@ -6015,6 +6021,29 @@ impl GitApp {
             core_domain::ListMove::Top => return None,
         };
         mates.nth(target).map(|row| row.path.clone())
+    }
+
+    /// Move a workspace's row as a menu says, in the list as it is drawn: among its repository's
+    /// rows, and past the end of them with its whole repository, never out of its kind's group. To
+    /// the top is to the top of its repository's rows, and that repository's to the top.
+    fn step_in_set(&mut self, set: u32, item: &str, to: core_domain::ListMove) -> bool {
+        use core_domain::{same_repository_path, ListMove};
+        let rows = &self.sidebar.repositories;
+        let Some(at) = rows.iter().position(|row| same_repository_path(&row.path, item)) else {
+            return false;
+        };
+        let mates = self.repository_group(item).unwrap_or(0..rows.len());
+        let own = |other: &usize| same_repository_path(&rows[*other].repository, &rows[at].repository);
+        let onto: Vec<usize> = match to {
+            ListMove::Up => at.checked_sub(1).filter(|above| mates.contains(above)).into_iter().collect(),
+            ListMove::Down => Some(at + 1).filter(|below| mates.contains(below)).into_iter().collect(),
+            ListMove::Top => {
+                let first_own = mates.clone().find(own).filter(|first| *first != at);
+                first_own.into_iter().chain(Some(mates.start).filter(|first| !own(first))).collect()
+            }
+        };
+        let onto: Vec<String> = onto.into_iter().map(|place| rows[place].path.clone()).collect();
+        onto.iter().fold(false, |moved, onto| self.settings.sidebar.move_in_set(set, item, onto) || moved)
     }
 
     /// Let go of a held row. Over another row of its own list, it takes that row's place and the
@@ -6312,13 +6341,7 @@ impl GitApp {
                 }
                 moved
             }
-            ListId::Set(set) if !self.sidebar.kind_groups.is_empty() => {
-                !sorted(self.settings.sidebar.repository_sort)
-                    && self.kind_neighbour(item, to).is_some_and(|onto| self.settings.sidebar.move_in_set(set, item, &onto))
-            }
-            ListId::Set(set) => {
-                !sorted(self.settings.sidebar.repository_sort) && self.settings.sidebar.move_in_set_to(set, item, to)
-            }
+            ListId::Set(set) => !sorted(self.settings.sidebar.repository_sort) && self.step_in_set(set, item, to),
         };
         if changed {
             self.persist_settings(self.settings.clone())

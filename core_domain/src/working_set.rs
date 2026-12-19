@@ -190,6 +190,9 @@ pub struct WorkingSet {
     /// is dropped as it loads.
     #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::kind::load_known_org_folds")]
     pub folded: Vec<crate::OrgFold>,
+    /// The repositories whose rows are folded here.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub folded_repositories: Vec<String>,
 }
 
 impl WorkingSet {
@@ -233,6 +236,19 @@ pub(crate) fn free_set_id(taken: impl IntoIterator<Item = u32>) -> u32 {
     above.unwrap_or_else(|| (1..).find(|id| !taken.contains(id)).expect("fewer than u32::MAX sets"))
 }
 
+/// `rows` in one block per repository: the blocks in the order their first rows come, each block's
+/// rows in the order given. `repository` is the repository a row belongs to.
+pub fn by_repository<T>(rows: Vec<T>, repository: impl Fn(&T) -> &str) -> Vec<Vec<T>> {
+    let mut blocks: Vec<Vec<T>> = Vec::new();
+    for row in rows {
+        match blocks.iter_mut().find(|block| same_repository_path(repository(&block[0]), repository(&row))) {
+            Some(block) => block.push(row),
+            None => blocks.push(vec![row]),
+        }
+    }
+    blocks
+}
+
 fn same_name(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
@@ -272,6 +288,7 @@ impl SidebarSettings {
             grouped: false,
             items: Vec::new(),
             folded: Vec::new(),
+            folded_repositories: Vec::new(),
         });
         Ok(id)
     }
@@ -412,26 +429,44 @@ impl SidebarSettings {
         true
     }
 
-    /// Take `onto`'s place in one set, as `move_worktree` does for a repository's list.
+    /// Fold one repository's rows in a set, or open them again. False for an unknown set.
+    pub fn toggle_set_repository_fold(&mut self, id: u32, repository: &str) -> bool {
+        let Some(set) = self.set_mut(id) else {
+            return false;
+        };
+        let before = set.folded_repositories.len();
+        set.folded_repositories.retain(|folded| !same_repository_path(folded, repository));
+        if set.folded_repositories.len() == before {
+            set.folded_repositories.push(repository.to_string());
+        }
+        true
+    }
+
+    /// Take `onto`'s place in one set. A repository's rows are kept together, as they are drawn: on
+    /// a row of another repository, all the rows of `from`'s go where that one's are. False, with
+    /// nothing changed, when either row is not there or they are the same.
     pub fn move_in_set(&mut self, id: u32, from: &str, onto: &str) -> bool {
         let Some(set) = self.set_mut(id) else {
             return false;
         };
-        let (Some(source), Some(target)) = (set.position(from), set.position(onto)) else {
+        if set.position(from) == set.position(onto) || set.item(from).is_none() || set.item(onto).is_none() {
             return false;
+        }
+        let mut repositories = by_repository(std::mem::take(&mut set.items), |item| &item.repository);
+        let place = |repositories: &[Vec<WorkingSetItem>], folder: &str| {
+            repositories.iter().enumerate().find_map(|(block, rows)| {
+                Some((block, rows.iter().position(|row| same_repository_path(row.folder(), folder))?))
+            })
         };
-        move_onto(&mut set.items, source, target)
-    }
-
-    /// Move a row of one set a step or to the top.
-    pub fn move_in_set_to(&mut self, id: u32, folder: &str, to: ListMove) -> bool {
-        let Some(set) = self.set_mut(id) else {
-            return false;
-        };
-        let Some(index) = set.position(folder) else {
-            return false;
-        };
-        move_step(&mut set.items, index, to)
+        if let (Some((source, row)), Some((target, onto))) = (place(&repositories, from), place(&repositories, onto)) {
+            if source == target {
+                move_onto(&mut repositories[source], row, onto);
+            } else {
+                move_onto(&mut repositories, source, target);
+            }
+        }
+        set.items = repositories.into_iter().flatten().collect();
+        true
     }
 
     /// Remember the row the window is on in a set. False when it is not there or already last.
@@ -578,12 +613,31 @@ mod tests {
 
         assert!(settings.move_in_set(first, OTHER, REPO));
         assert_eq!(folders(&settings, first), vec![OTHER, REPO, WT]);
-        assert!(settings.move_in_set_to(first, WT, ListMove::Top));
-        assert_eq!(folders(&settings, first), vec![WT, OTHER, REPO]);
-        assert!(!settings.move_in_set_to(first, WT, ListMove::Up));
+        assert!(settings.move_in_set(first, WT, REPO));
+        assert_eq!(folders(&settings, first), vec![OTHER, WT, REPO]);
+        assert!(!settings.move_in_set(first, WT, WT));
         assert!(!settings.move_in_set(first, WT, "/r/nowhere"));
+        assert_eq!(folders(&settings, first), vec![OTHER, WT, REPO]);
 
         assert_eq!(folders(&settings, second), untouched);
+    }
+
+    #[test]
+    fn a_repositorys_rows_move_together() {
+        // Filed in turn, as rows are added: the rows of REPO have OTHER's between them.
+        let (mut settings, id) = with_set(vec![whole(REPO), whole(OTHER), WorkingSetItem::new(REPO, WT)]);
+        // A move among REPO's own rows leaves REPO first, though its first row was the one moved.
+        assert!(settings.move_in_set(id, REPO, WT));
+        assert_eq!(folders(&settings, id), vec![WT, REPO, OTHER]);
+        // Onto a row of another repository, the whole of it goes, whichever row was held.
+        assert!(settings.move_in_set(id, REPO, OTHER));
+        assert_eq!(folders(&settings, id), vec![OTHER, WT, REPO]);
+
+        assert!(settings.toggle_set_repository_fold(id, REPO));
+        assert_eq!(settings.set(id).expect("set").folded_repositories, [REPO]);
+        assert!(settings.toggle_set_repository_fold(id, REPO));
+        assert!(settings.set(id).expect("set").folded_repositories.is_empty());
+        assert!(!settings.toggle_set_repository_fold(99, REPO));
     }
 
     #[test]

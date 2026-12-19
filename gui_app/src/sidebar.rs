@@ -176,6 +176,17 @@ pub(crate) struct KindGroup {
     pub folded: bool,
 }
 
+/// The rows of one repository in a picked workspace, under its name: they are the `rows` range of
+/// `SidebarModel::repositories`, and inside one kind's range when the workspace is grouped by kind.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RepositoryBlock {
+    pub repository: String,
+    /// The name the strip's box of it has.
+    pub label: String,
+    pub rows: std::ops::Range<usize>,
+    pub folded: bool,
+}
+
 /// One chip of the title row: All, or a working set.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ChipRow {
@@ -327,6 +338,8 @@ pub(crate) struct SidebarModel {
     /// Under All with grouping on: the kinds that have a repository, in the table's order, each over
     /// its run of `repositories`. Empty when grouping is off or a workspace is picked.
     pub kind_groups: Vec<KindGroup>,
+    /// Under a workspace, its rows by repository; empty under All, where each row is a repository.
+    pub repository_blocks: Vec<RepositoryBlock>,
     /// Every pin, any repository, in pin order.
     pub pinned: Vec<WorktreeRow>,
     /// The open repository's worktrees that are not hidden, in order.
@@ -597,6 +610,7 @@ pub(crate) fn fingerprint(source: &ModelSource) -> u64 {
         grouped,
         items,
         folded,
+        folded_repositories,
     } in sets
     {
         hash.number(*id as usize);
@@ -608,6 +622,10 @@ pub(crate) fn fingerprint(source: &ModelSource) -> u64 {
         for OrgFold { kind, org } in folded {
             hash.number(*kind as usize);
             hash.optional(org.as_deref());
+        }
+        hash.number(folded_repositories.len());
+        for repository in folded_repositories {
+            hash.text(repository);
         }
         hash.number(items.len());
         for WorkingSetItem { repository, worktree, name } in items {
@@ -812,10 +830,12 @@ pub(crate) fn build(source: &ModelSource) -> SidebarModel {
         Some(set) => set_rows(source, set),
         None => repository_rows(source),
     };
+    let repository_blocks = picked.map(|set| repository_blocks(source, set, &repositories)).unwrap_or_default();
     let strip = strip_of(source, &tabs, &inks);
     SidebarModel {
         repositories,
         kind_groups,
+        repository_blocks,
         pinned,
         shown,
         hidden,
@@ -1314,8 +1334,25 @@ fn in_groups(
     (rows.into_iter().map(|(row, _)| row).collect(), groups)
 }
 
-/// A working set's rows, in its own order or by the names shown, and when it is grouped the groups
-/// over them, as under All. Only the row the window is on is outlined.
+/// The runs of one repository in `rows`, which [`set_rows`] keeps together.
+fn repository_blocks(source: &ModelSource, set: &WorkingSet, rows: &[RepositoryRow]) -> Vec<RepositoryBlock> {
+    let mut blocks: Vec<RepositoryBlock> = Vec::new();
+    for (at, row) in rows.iter().enumerate() {
+        match blocks.last_mut() {
+            Some(block) if same_repository_path(&block.repository, &row.repository) => block.rows.end = at + 1,
+            _ => blocks.push(RepositoryBlock {
+                repository: row.repository.clone(),
+                label: group_name(source, &row.repository),
+                rows: at..at + 1,
+                folded: set.folded_repositories.iter().any(|folded| same_repository_path(folded, &row.repository)),
+            }),
+        }
+    }
+    blocks
+}
+
+/// A working set's rows, in its own order or by the names shown but each repository's together, and
+/// when it is grouped the kinds' groups over them, as under All. Only the row the window is on is outlined.
 fn set_rows(source: &ModelSource, set: &WorkingSet) -> (Vec<RepositoryRow>, Vec<KindGroup>) {
     let front = source.sessions.get(source.active).map(|session| session.path);
     let outlined = set.outlined(front).map(WorkingSetItem::folder);
@@ -1333,6 +1370,7 @@ fn set_rows(source: &ModelSource, set: &WorkingSet) -> (Vec<RepositoryRow>, Vec<
         })
         .collect();
     let rows = sorted_by_name_if_asked(source, rows);
+    let rows: Vec<RepositoryRow> = core_domain::by_repository(rows, |row| &row.repository).into_iter().flatten().collect();
     if !set.grouped {
         return (rows, Vec::new());
     }
@@ -2944,15 +2982,16 @@ mod tests {
         let rows = &app.sidebar.repositories;
         assert_eq!(
             shown_rows(&app),
-            vec![("elsewhere", "trunk"), ("CIM Backend", "feature"), ("wt", "topic")]
+            vec![("elsewhere", "trunk"), ("wt", "topic"), ("CIM Backend", "feature")],
+            "in his order, a repository's rows together"
         );
         assert_eq!(rows.iter().map(|row| row.worktrees).collect::<Vec<_>>(), vec![2, 0, 0]);
-        assert_eq!(rows.iter().map(|row| row.badge.as_str()).collect::<Vec<_>>(), vec!["EL", "FI", "EL"]);
+        assert_eq!(rows.iter().map(|row| row.badge.as_str()).collect::<Vec<_>>(), vec!["EL", "EL", "FI"]);
         assert_eq!(
             rows.iter().map(|row| row.repository.as_str()).collect::<Vec<_>>(),
-            vec![ELSEWHERE, FIRST, ELSEWHERE]
+            vec![ELSEWHERE, ELSEWHERE, FIRST]
         );
-        assert_eq!(rows.iter().map(|row| row.path.as_str()).collect::<Vec<_>>(), vec![ELSEWHERE, SECOND, ELSEWHERE_WT]);
+        assert_eq!(rows.iter().map(|row| row.path.as_str()).collect::<Vec<_>>(), vec![ELSEWHERE, ELSEWHERE_WT, SECOND]);
         assert_eq!(rows.iter().map(|row| row.is_worktree).collect::<Vec<_>>(), vec![false, true, true]);
         assert!(rows.iter().all(|row| !row.missing));
         assert_eq!(app.sidebar.picked_set, Some((app.settings.sidebar.picked.expect("picked"), "CIM Wolt".to_string())));
@@ -3033,11 +3072,11 @@ mod tests {
         ];
         pick_a_set(&mut app, items);
         let names = |app: &GitApp| -> Vec<String> { app.sidebar.repositories.iter().map(|row| row.name.clone()).collect() };
-        assert_eq!(names(&app), vec!["elsewhere", "Beta", "alpha"], "his order");
+        assert_eq!(names(&app), vec!["elsewhere", "alpha", "Beta"], "his order, a repository's rows together");
 
         app.settings.sidebar.repository_sort = core_domain::ListSort::Name;
         app.rebuild_sidebar();
-        assert_eq!(names(&app), vec!["alpha", "Beta", "elsewhere"], "by the names shown, ignoring case");
+        assert_eq!(names(&app), vec!["alpha", "elsewhere", "Beta"], "by the names shown, ignoring case: alpha brings its repository first");
     }
 
     #[test]
@@ -3183,7 +3222,7 @@ mod tests {
         assert!(tabs.iter().all(|tab| !tab.missing && !tab.closable && tab.drag == ListId::Set(id)), "a row has no ×");
 
         // The groups follow their names (the row's own, "Core" for the first), not his row order.
-        assert!(app.settings.sidebar.move_in_set_to(id, OTHER, core_domain::ListMove::Top));
+        assert!(app.settings.sidebar.move_in_set(id, OTHER, FIRST));
         app.rebuild_sidebar();
         assert_eq!(
             strip_tabs(&app).iter().map(|tab| tab.folder.as_str()).collect::<Vec<_>>(),
@@ -3357,7 +3396,8 @@ mod tests {
             assert!(s.add_to_set(first, whole(r"D:\c")));
         });
         changes(&mut settings, "a row moved", &|s| {
-            assert!(s.move_in_set_to(first, r"D:\c", ListMove::Top));
+            let top = s.set(first).expect("the set").items[0].folder().to_string();
+            assert!(s.move_in_set(first, r"D:\c", &top));
         });
         changes(&mut settings, "a row's name", &|s| {
             assert!(s.name_in_set(first, r"D:\c", "See"));
@@ -3742,16 +3782,16 @@ mod tests {
         over(&mut app, FIRST);
         release(&mut app);
 
-        assert_eq!(set_folders(&app, id), vec![ELSEWHERE_WT, FIRST, ELSEWHERE]);
-        assert_eq!(folders(&app), vec![ELSEWHERE_WT, FIRST, ELSEWHERE], "the rows follow");
+        assert_eq!(set_folders(&app, id), vec![FIRST, ELSEWHERE, ELSEWHERE_WT], "onto another repository: all its rows");
+        assert_eq!(folders(&app), vec![FIRST, ELSEWHERE, ELSEWHERE_WT], "the rows follow");
         assert_eq!(app.settings.recent_repositories, recent, "the repositories' order is untouched");
         assert_eq!(set_folders(&app, other), others, "so is the other set");
         assert!(!app.opening, "a drag that went somewhere is not a click");
         assert_eq!(saves(&saved, 1), 1, "saved once");
 
         // A menu's move works on the same set, and the same rule stops it while sorted.
-        let _ = app.update(Message::ListMoved { list: ListId::Set(id), item: FIRST.to_string(), to: core_domain::ListMove::Top });
-        assert_eq!(set_folders(&app, id), vec![FIRST, ELSEWHERE_WT, ELSEWHERE]);
+        let _ = app.update(Message::ListMoved { list: ListId::Set(id), item: ELSEWHERE_WT.to_string(), to: core_domain::ListMove::Top });
+        assert_eq!(set_folders(&app, id), vec![ELSEWHERE_WT, ELSEWHERE, FIRST]);
 
         // Sorted, or filtered: no drag starts. A sort stops a menu's move too; a filter does not.
         let drag_is_a_click = |app: &mut GitApp| {
@@ -3762,7 +3802,7 @@ mod tests {
             let _ = app.update(Message::ListDragCancelled);
         };
         let step = |app: &mut GitApp| {
-            let _ = app.update(Message::ListMoved { list: ListId::Set(id), item: FIRST.to_string(), to: core_domain::ListMove::Down });
+            let _ = app.update(Message::ListMoved { list: ListId::Set(id), item: FIRST.to_string(), to: core_domain::ListMove::Up });
         };
         let before = set_folders(&app, id);
         app.settings.sidebar.repository_sort = core_domain::ListSort::Name;
@@ -3773,7 +3813,7 @@ mod tests {
         app.repository_filter = "x".to_string();
         drag_is_a_click(&mut app);
         step(&mut app);
-        assert_eq!(set_folders(&app, id), vec![ELSEWHERE_WT, FIRST, ELSEWHERE]);
+        assert_eq!(set_folders(&app, id), vec![FIRST, ELSEWHERE_WT, ELSEWHERE], "past a repository's rows, not between them");
     }
 
     // ---- Workspaces: making, editing, deleting and renaming ----
@@ -4625,6 +4665,14 @@ mod tests {
         assert_eq!(app.list_drag.as_ref().and_then(|drag| drag.over.clone()), None, "another group is no place to land");
         release(&mut app);
 
+        // Each kind's rows are by repository inside it, and one repository folds on its own.
+        let blocks = |app: &GitApp| -> Vec<(String, std::ops::Range<usize>, bool)> {
+            app.sidebar.repository_blocks.iter().map(|block| (block.label.clone(), block.rows.clone(), block.folded)).collect()
+        };
+        assert_eq!(blocks(&app)[1], ("ISL-Frontend".to_string(), 1..2, false));
+        let _ = app.update(Message::SetRepositoryFoldToggled { set: id, repository: FRONTEND.to_string() });
+        assert_eq!(blocks(&app)[2], ("Frontend".to_string(), 2..3, true));
+
         // Split by organisation as under All.
         app.settings.sidebar.choose_org(SECOND_FRONTEND, Some(Some("ISL".to_string())));
         app.settings.sidebar.choose_org(FRONTEND, Some(Some("QWK".to_string())));
@@ -4635,6 +4683,61 @@ mod tests {
         let _ = app.update(Message::WorkingSetPicked(None));
         assert_eq!(app.sidebar.kind_groups.len(), 5, "back under All, grouped again, with Frontend split now");
         assert!(app.settings.sidebar.set(id).is_some());
+    }
+
+    #[test]
+    fn a_workspaces_rows_are_under_their_repositorys_name() {
+        // Two worktrees in folders called "main", of two repositories, and filed in turn.
+        const BACK_MAIN: &str = r"D:\wt\backend\main";
+        const FRONT_MAIN: &str = r"D:\wt\frontend\main";
+        let mut app = kinded_app();
+        let items = vec![
+            WorkingSetItem::new(BACKEND, BACK_MAIN),
+            WorkingSetItem::new(FRONTEND, FRONT_MAIN),
+            whole(BACKEND),
+            whole(FRONTEND),
+        ];
+        let id = pick_a_set(&mut app, items);
+        let seen = |app: &GitApp| -> Vec<(String, Vec<String>)> {
+            app.sidebar
+                .repository_blocks
+                .iter()
+                .map(|block| {
+                    let rows = app.sidebar.repositories[block.rows.clone()].iter().map(|row| row.path.clone()).collect();
+                    (block.label.clone(), rows)
+                })
+                .collect()
+        };
+        let block = |label: &str, rows: [&str; 2]| (label.to_string(), rows.map(str::to_string).to_vec());
+        assert_eq!(seen(&app), [block("Backend", [BACK_MAIN, BACKEND]), block("Frontend", [FRONT_MAIN, FRONTEND])]);
+        assert_eq!(row_names(&app), ["main", "Backend", "main", "Frontend"], "the names alone do not tell them apart");
+        let strip: Vec<&str> = app.sidebar.strip.groups.iter().map(|group| group.label.as_str()).collect();
+        assert!(strip.contains(&"Backend") && strip.contains(&"Frontend"), "the names the strip's boxes have: {strip:?}");
+
+        // A step past the end of a repository's rows takes the repository; inside them, the row.
+        let step = |app: &mut GitApp, item: &str, to| {
+            let _ = app.update(Message::ListMoved { list: ListId::Set(id), item: item.to_string(), to });
+        };
+        step(&mut app, BACKEND, core_domain::ListMove::Down);
+        assert_eq!(seen(&app), [block("Frontend", [FRONT_MAIN, FRONTEND]), block("Backend", [BACK_MAIN, BACKEND])]);
+        step(&mut app, BACKEND, core_domain::ListMove::Up);
+        assert_eq!(seen(&app)[1], block("Backend", [BACKEND, BACK_MAIN]));
+        step(&mut app, BACK_MAIN, core_domain::ListMove::Top);
+        assert_eq!(seen(&app), [block("Backend", [BACK_MAIN, BACKEND]), block("Frontend", [FRONT_MAIN, FRONTEND])]);
+        let before = app.settings.clone();
+        step(&mut app, BACK_MAIN, core_domain::ListMove::Top);
+        step(&mut app, BACK_MAIN, core_domain::ListMove::Up);
+        step(&mut app, FRONTEND, core_domain::ListMove::Down);
+        assert_eq!(app.settings, before, "as far as each goes");
+
+        // Dragged onto another repository's row, the whole of it goes there.
+        press(&mut app, ListId::Set(id), FRONTEND, ListClick::OpenSetRow);
+        over(&mut app, BACK_MAIN);
+        release(&mut app);
+        assert_eq!(seen(&app), [block("Frontend", [FRONT_MAIN, FRONTEND]), block("Backend", [BACK_MAIN, BACKEND])]);
+
+        let _ = app.update(Message::WorkingSetPicked(None));
+        assert!(app.sidebar.repository_blocks.is_empty(), "under All every row is a repository");
     }
 
     #[test]

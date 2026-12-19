@@ -758,6 +758,7 @@ mod tests {
             last: last.map(Into::into),
             grouped: false,
             folded: Vec::new(),
+            folded_repositories: Vec::new(),
             items,
         };
         let listed = strings(&["/r/a", "/r/b"]);
