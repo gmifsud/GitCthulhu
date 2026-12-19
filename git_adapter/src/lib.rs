@@ -19,7 +19,7 @@ use std::fmt::Display;
 use command::{run_git, run_git_patch, run_git_paths, run_git_stdin, run_git_stdout, BLANK_COMMIT_MESSAGE};
 use core_domain::{
     Branch, CloneRequest, Commit, ConflictSide, DiffSource, DiffTexts, DomainError, FileDisposition, ForceGuard, GitRepository, Hunk, LineCounts, LogCursor, LostStash, MergePreview,
-    Patch, PullMode, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
+    Patch, PullMode, RemoteBranch, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
 };
 use diff::{parse_patches, patch_from_worktree, render_hunk, single_patch, FileChange};
 use disk::{Found, OnDisk, WorkingTree};
@@ -207,10 +207,7 @@ impl GitoxideAdapter {
     }
 
     fn open_repo(&self) -> Result<gix::Repository, DomainError> {
-        gix::open(&self.repo_path).map_err(|error| match error {
-            gix::open::Error::NotARepository { .. } => DomainError::RepositoryNotFound,
-            _ => DomainError::Unknown(error.to_string()),
-        })
+        gix::open(&self.repo_path).map_err(open_error)
     }
 }
 
@@ -910,6 +907,13 @@ impl GitRepository for GitoxideAdapter {
         Ok(listed.lines().map(str::trim).filter(|name| !name.is_empty()).map(str::to_string).collect())
     }
 
+    /// Read through `gix`, with no git process: someone is waiting on a menu. As elsewhere here,
+    /// a remote's branches are looked for under `refs/remotes/<remote>/`.
+    fn remote_branch(&self, branch: &str, is_remote: bool) -> Result<Option<RemoteBranch>, DomainError> {
+        let repo = gix::open_opts(&self.repo_path, whoever_owns_it()).map_err(open_error)?;
+        remote_branch_in(&repo, branch, is_remote)
+    }
+
     /// `git push --set-upstream -- <remote> HEAD`. The `--` keeps the remote a remote.
     fn publish(&self, remote: &str) -> Result<(), DomainError> {
         self.open_repo()?;
@@ -1431,6 +1435,79 @@ impl GitRepository for GitoxideAdapter {
         require_hex_commit(commit_id)?;
         run_git(&self.repo_path, &["stash", "apply", commit_id])
     }
+}
+
+fn open_error(error: gix::open::Error) -> DomainError {
+    match error {
+        gix::open::Error::NotARepository { .. } => DomainError::RepositoryNotFound,
+        _ => DomainError::Unknown(error.to_string()),
+    }
+}
+
+/// Opens a repository so that its own settings are read whoever owns its folder. By default `gix`
+/// leaves out, without a word, the `remote.*` settings of a folder the user does not own, such as
+/// one that belongs to Administrators, which git for Windows accepts. Only for a read that takes
+/// the settings as text: they are not to choose a program to run. The folder is trusted no more
+/// than before.
+fn whoever_owns_it() -> gix::open::Options {
+    gix::open::Options::default().filter_config_section(|_| true)
+}
+
+/// [`GitRepository::remote_branch`] in an open repository.
+fn remote_branch_in(repo: &gix::Repository, branch: &str, is_remote: bool) -> Result<Option<RemoteBranch>, DomainError> {
+    let remotes: Vec<String> = repo.remote_names().iter().map(ToString::to_string).collect();
+    let has = |remote: &str, name: &str| {
+        repo.try_find_reference(&format!("refs/remotes/{remote}/{name}")).is_ok_and(|found| found.is_some())
+    };
+    let found = if is_remote {
+        // A remote's name may hold a slash: the longest that fits is the one.
+        remotes
+            .iter()
+            .filter_map(|remote| Some((remote.as_str(), branch.strip_prefix(remote.as_str())?.strip_prefix('/')?)))
+            .max_by_key(|(remote, _)| remote.len())
+            .filter(|(remote, name)| *name != "HEAD" && has(remote, name))
+            .map(|(remote, name)| (remote.to_string(), name.to_string()))
+    } else {
+        counterpart_of(repo, branch, &remotes, &has)
+    };
+    let Some((remote, name)) = found else {
+        return Ok(None);
+    };
+    let address = repo
+        .find_remote(remote.as_str())
+        .map_err(unknown)?
+        .url(gix::remote::Direction::Fetch)
+        .map(|url| url.to_bstring().to_string());
+    Ok(address.map(|address| RemoteBranch { name, remote, address }))
+}
+
+/// The remote and the branch on it that the local `branch` stands for, as
+/// [`GitRepository::remote_branch`] orders them. `has` says whether a remote has a branch.
+fn counterpart_of(
+    repo: &gix::Repository,
+    branch: &str,
+    remotes: &[String],
+    has: &dyn Fn(&str, &str) -> bool,
+) -> Option<(String, String)> {
+    let full = gix::refs::FullName::try_from(format!("refs/heads/{branch}")).ok()?;
+    // "." (a branch that tracks a local one) and a bare URL are no remote's name.
+    let tracked_remote = repo
+        .branch_remote_name(full.as_ref().shorten(), gix::remote::Direction::Fetch)
+        .and_then(|name| name.as_symbol().map(str::to_string))
+        .filter(|name| remotes.contains(name));
+    let same_name: Vec<&String> = remotes.iter().filter(|remote| has(remote, branch)).collect();
+    let pick = |wanted: &str| same_name.iter().find(|remote| remote.as_str() == wanted).copied();
+    let remote = tracked_remote.as_deref().and_then(pick).or_else(|| pick("origin")).or(match same_name.as_slice() {
+        [only] => Some(*only),
+        _ => None,
+    });
+    if let Some(remote) = remote {
+        return Some((remote.clone(), branch.to_string()));
+    }
+    let remote = tracked_remote?;
+    let merge = repo.branch_remote_ref_name(full.as_ref(), gix::remote::Direction::Fetch)?.ok()?;
+    let name = merge.as_bstr().to_string().strip_prefix("refs/heads/")?.to_string();
+    has(&remote, &name).then_some((remote, name))
 }
 
 fn stash_ref(index: usize) -> String {

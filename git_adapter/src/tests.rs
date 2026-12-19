@@ -3425,3 +3425,132 @@ fn a_hunk_with_lines_that_look_like_file_headers_stages_whole() {
     let staged = run_git_stdout(workdir, &["write-tree"]).expect("write-tree");
     assert_eq!(staged, fixture.write_tree(&[("q.sql", SQL_AFTER)]).to_string());
 }
+
+/// A clone whose `origin` has `main` and `feature/x`, and whose address reads as a hosted one.
+fn clone_of_a_hosted_origin() -> (TestRepo, tempfile::TempDir) {
+    let origin = TestRepo::new();
+    origin.commit("first", &[("a.txt", "one\n")], 0);
+    git_in(origin.workdir(), &["branch", "-M", "main"]);
+    git_in(origin.workdir(), &["branch", "feature/x"]);
+    let dest = cloned_from(&origin);
+    git_in(dest.path(), &["remote", "set-url", "origin", HOSTED]);
+    (origin, dest)
+}
+
+const HOSTED: &str = "https://github.com/acme/tool.git";
+
+/// "remote/name" of the branch on a remote that `branch` stands for.
+fn stands_for(dir: &std::path::Path, branch: &str, is_remote: bool) -> Option<String> {
+    let adapter = GitoxideAdapter::new(dir.to_str().expect("utf-8 clone"));
+    adapter.remote_branch(branch, is_remote).expect("remote branch").map(|found| format!("{}/{}", found.remote, found.name))
+}
+
+#[test]
+fn a_remote_branch_stands_for_itself() {
+    let (_origin, dest) = clone_of_a_hosted_origin();
+    let adapter = GitoxideAdapter::new(dest.path().to_str().expect("utf-8 clone"));
+    assert_eq!(
+        adapter.remote_branch("origin/feature/x", true).expect("remote branch"),
+        Some(RemoteBranch { name: "feature/x".into(), remote: "origin".into(), address: HOSTED.into() })
+    );
+    assert_eq!(stands_for(dest.path(), "origin/gone", true), None, "not on the remote at the last fetch");
+    assert_eq!(stands_for(dest.path(), "origin/HEAD", true), None, "a pointer, not a branch");
+    assert_eq!(stands_for(dest.path(), "elsewhere/main", true), None, "no such remote");
+}
+
+#[test]
+fn a_remote_whose_name_has_a_slash_is_told_from_the_branch() {
+    let (_origin, dest) = clone_of_a_hosted_origin();
+    git_in(dest.path(), &["remote", "add", "team/one", "https://github.com/team/one.git"]);
+    git_in(dest.path(), &["update-ref", "refs/remotes/team/one/topic", "HEAD"]);
+    let adapter = GitoxideAdapter::new(dest.path().to_str().expect("utf-8 clone"));
+    assert_eq!(
+        adapter.remote_branch("team/one/topic", true).expect("remote branch"),
+        Some(RemoteBranch { name: "topic".into(), remote: "team/one".into(), address: "https://github.com/team/one.git".into() })
+    );
+}
+
+#[test]
+fn a_local_branch_stands_for_the_one_it_was_pushed_to() {
+    let (_origin, dest) = clone_of_a_hosted_origin();
+    assert_eq!(stands_for(dest.path(), "main", false).as_deref(), Some("origin/main"), "tracked, same name");
+
+    // Never pushed, tracking nothing.
+    git_in(dest.path(), &["branch", "--no-track", "only-here"]);
+    assert_eq!(stands_for(dest.path(), "only-here", false), None);
+
+    // Pushed without -u: nothing is tracked, but the branch is there.
+    git_in(dest.path(), &["branch", "--no-track", "feature/x"]);
+    assert_eq!(stands_for(dest.path(), "feature/x", false).as_deref(), Some("origin/feature/x"));
+
+    // Tracks a branch of another name, and has none of its own.
+    git_in(dest.path(), &["branch", "--track", "mine", "origin/feature/x"]);
+    assert_eq!(stands_for(dest.path(), "mine", false).as_deref(), Some("origin/feature/x"));
+
+    // Started from origin/main, which it still tracks, then pushed under its own name.
+    git_in(dest.path(), &["branch", "--track", "topic", "origin/main"]);
+    git_in(dest.path(), &["update-ref", "refs/remotes/origin/topic", "HEAD"]);
+    assert_eq!(stands_for(dest.path(), "topic", false).as_deref(), Some("origin/topic"));
+
+    // The branch it tracks was deleted on the remote and pruned here.
+    git_in(dest.path(), &["branch", "--track", "stale", "origin/topic"]);
+    git_in(dest.path(), &["update-ref", "-d", "refs/remotes/origin/topic"]);
+    assert_eq!(stands_for(dest.path(), "stale", false), None);
+
+    // Tracks a local branch (its remote is "."), so nothing on a remote.
+    git_in(dest.path(), &["branch", "--track", "stacked", "only-here"]);
+    assert_eq!(stands_for(dest.path(), "stacked", false), None);
+}
+
+#[test]
+fn with_several_remotes_the_tracked_one_wins_then_origin_then_the_only_one() {
+    let (_origin, dest) = clone_of_a_hosted_origin();
+    git_in(dest.path(), &["remote", "add", "fork", "https://github.com/me/tool.git"]);
+    git_in(dest.path(), &["remote", "add", "third", "https://github.com/them/tool.git"]);
+    git_in(dest.path(), &["update-ref", "refs/remotes/fork/main", "HEAD"]);
+    git_in(dest.path(), &["update-ref", "refs/remotes/fork/mine", "HEAD"]);
+    assert_eq!(stands_for(dest.path(), "main", false).as_deref(), Some("origin/main"));
+    git_in(dest.path(), &["branch", "--set-upstream-to=fork/main", "main"]);
+    assert_eq!(stands_for(dest.path(), "main", false).as_deref(), Some("fork/main"));
+
+    git_in(dest.path(), &["branch", "--no-track", "mine"]);
+    assert_eq!(stands_for(dest.path(), "mine", false).as_deref(), Some("fork/mine"), "the only remote that has it");
+    git_in(dest.path(), &["update-ref", "refs/remotes/third/mine", "HEAD"]);
+    assert_eq!(stands_for(dest.path(), "mine", false), None, "two have it and nothing says which");
+}
+
+#[test]
+fn a_remote_branch_is_read_from_a_linked_worktree_and_keeps_its_address_as_written() {
+    let (_origin, dest) = clone_of_a_hosted_origin();
+    for address in [
+        "https://acme@dev.azure.com/acme/My%20Project/_git/Back%20end",
+        "git@ssh.dev.azure.com:v3/acme/My%20Project/Back%20end",
+        "git@github.com:acme/tool.git",
+        "ssh://git@github.com/acme/tool.git",
+    ] {
+        git_in(dest.path(), &["remote", "set-url", "origin", address]);
+        let found = GitoxideAdapter::new(dest.path().to_str().expect("utf-8 clone")).remote_branch("main", false);
+        assert_eq!(found.expect("remote branch").expect("on origin").address, address);
+    }
+
+    let place = tempfile::tempdir().expect("worktree parent");
+    let linked = place.path().join("linked");
+    git_in(dest.path(), &["worktree", "add", "-b", "linked", linked.to_str().expect("utf-8 path"), "origin/feature/x"]);
+    assert_eq!(stands_for(&linked, "linked", false).as_deref(), Some("origin/feature/x"));
+}
+
+/// Folders under a drive's root are often owned by Administrators on Windows. git accepts that;
+/// `gix` then trusts the folder less, and says nothing of the remotes it leaves out.
+#[test]
+fn a_remote_branch_is_found_in_a_folder_the_user_does_not_own() {
+    let (_origin, dest) = clone_of_a_hosted_origin();
+    let repo = gix::open_opts(dest.path(), whoever_owns_it().with(gix::sec::Trust::Reduced)).expect("open");
+    assert_eq!(repo.git_dir_trust(), gix::sec::Trust::Reduced);
+    for (branch, is_remote) in [("main", false), ("origin/main", true)] {
+        assert_eq!(
+            remote_branch_in(&repo, branch, is_remote).expect("remote branch"),
+            Some(RemoteBranch { name: "main".into(), remote: "origin".into(), address: HOSTED.into() }),
+            "{branch}"
+        );
+    }
+}

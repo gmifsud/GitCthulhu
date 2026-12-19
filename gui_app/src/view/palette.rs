@@ -56,14 +56,10 @@ pub(super) fn palette_overlay<'a>(
         .then(|| app.palette_action_context());
 
     // The kind and organisation lists say whose they are asking for.
-    let kind_placeholder = palette.kind_of.as_deref().and_then(|repository| {
-        let name = core_domain::folder_name(repository);
-        match palette.purpose {
-            PalettePurpose::Kind => Some(format!("Which kind is {name}?")),
-            PalettePurpose::Organisation => Some(format!("Which organisation is {name}?")),
-            _ => None,
-        }
-    });
+    let kind_placeholder = palette
+        .kind_of
+        .as_deref()
+        .and_then(|repository| crate::palette::asking_for(palette.purpose, core_domain::folder_name(repository)));
     let field = text_input(kind_placeholder.as_deref().unwrap_or_else(|| palette.purpose.placeholder()), &palette.query)
         .id(PALETTE_INPUT_ID)
         .on_input(Message::PaletteQueryChanged)

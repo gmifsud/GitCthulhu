@@ -1,6 +1,6 @@
 //! The tab strip: a column of lines that wrap. The pinned row first (a star, then one tab per pinned
-//! worktree, any repository), then one line per group of the other tabs, each starting with its
-//! label when there is more than one group, its tabs wrapping under it. Under All the groups hold the
+//! worktree, any repository, each naming its repository), then one wrapping line of boxes, one box per
+//! group of the other tabs (one group per repository): its name small and muted over its tabs, on one tint. Under All the groups hold the
 //! open repository's tabs; under a picked workspace, its rows and the tabs he opened himself
 //! (`sidebar::Strip`). Every tab is one line: its repository's badge and its branch, cut so that the
 //! tab is never wider than [`MAX_TAB`]. The strip never scrolls sideways.
@@ -42,6 +42,18 @@ const CLOSE_INSET: f32 = 6.0;
 pub(crate) const MAX_TAB: f32 = 280.0;
 /// Left over when a label is cut, against rounding in the text engine.
 const LABEL_MARGIN: f32 = 4.0;
+/// The room the busy chip has after `+`, drawn or not: the chip is never wider, and when nothing is
+/// running the same room is kept empty, so the line it ends does not gain or lose a wrap when work
+/// starts or stops.
+const BUSY_SLOT: f32 = 240.0;
+/// The most of the window's height the strip may take; beyond it the lines scroll.
+pub(crate) const STRIP_MAX_SHARE: f32 = 0.4;
+/// The strip's scroll bar: thinner than [`STRIP_SIDE`], so it never covers a tab's close cross.
+const STRIP_BAR: f32 = 6.0;
+/// The margin right and left of the lines.
+const STRIP_SIDE: f32 = 8.0;
+/// Above and below the lines inside the strip's bar.
+const STRIP_PAD: f32 = 6.0;
 
 pub(super) fn tab_strip<'a>(
     app: &'a GitApp,
@@ -84,39 +96,43 @@ pub(super) fn tab_strip<'a>(
         }
         lines.push(line);
     }
+    // One box per repository, side by side in one wrapping line: a box moves to the next line whole.
+    let mut boxes = tab_line();
     for group in &strip.groups {
-        let mut line = tab_line();
-        // The label stays with the group's first tab: they are one child of the wrapped line.
-        let mut head = tab_line();
+        // The title sits over the tabs inside the box, so it is never apart from them. The tabs wrap
+        // inside the box when they are wider than the strip.
+        let mut tabs = tab_line();
+        for tab in &group.tabs {
+            tabs = tabs.push(strip_tab(app, tab, tab_menu(app, tab, workspace), drag, &order, tokens, reading));
+        }
+        let mut inside = Column::new().spacing(BOX_TITLE_GAP);
         if strip.labels {
-            head = head.push(
+            // The box that holds the tab in front has its name in white too.
+            let ink = if group.tabs.iter().any(|tab| tab.in_front) { tokens.text_primary } else { tokens.text_muted };
+            inside = inside.push(
                 text(group.label.clone())
                     .font(crate::appearance::weighted(reading.font, iced::font::Weight::Semibold))
                     .size(label_size(reading))
                     .wrapping(Wrapping::None)
-                    .style(move |_| text::Style { color: Some(tokens.text_muted) }),
+                    .style(move |_| text::Style { color: Some(ink) }),
             );
         }
-        for (at, tab) in group.tabs.iter().enumerate() {
-            let drawn = strip_tab(app, tab, tab_menu(app, tab, workspace), drag, &order, tokens, reading);
-            if at == 0 {
-                head = head.push(drawn);
-                line = line.push(head);
-                head = tab_line();
-            } else {
-                line = line.push(drawn);
-            }
-        }
-        lines.push(line);
+        inside = inside.push(tabs.wrap());
+        boxes = boxes.push(container(inside).padding(BOX_PADDING).style(move |_theme: &Theme| box_style(tokens)));
     }
-    // `+` ends the last line, so it wraps with the tabs and never runs past the edge. What the window
+    if !strip.groups.is_empty() {
+        lines.push(boxes);
+    }
+    // `+` ends the last line, so it wraps with the boxes and never runs past the edge. What the window
     // is working on follows it, in the flow: it takes real room, hides no tab and swallows no click.
-    // Not busy, an empty `Space` keeps its place, so the strip's widgets keep their shape.
+    // Its room is [`BUSY_SLOT`] wide busy or not (an empty `Space` in the same container), so the strip's
+    // widgets keep their shape and the line count never changes when work starts or stops.
     let add = add_button(app.tab_picker_open, tokens, reading);
-    let busy: Element<'a, Message> = match app.busy_label() {
+    let inside: Element<'a, Message> = match app.busy_label() {
         Some(label) => busy_chip(label, tokens, reading),
         None => Space::new(0, 0).into(),
     };
+    let busy: Element<'a, Message> = container(inside).width(Length::Fixed(BUSY_SLOT)).into();
     match lines.pop() {
         Some(last) => lines.push(last.push(add).push(busy)),
         None => lines.push(tab_line().push(add).push(busy)),
@@ -132,11 +148,24 @@ pub(super) fn tab_strip<'a>(
         strip.into()
     };
 
+    // The lines sit in a vertical scrollable that is never taller than the cap, whether or not they
+    // reach it: the tree keeps one shape, so the scroll is kept across resizes, and the scroll bar
+    // is drawn only when the lines are taller than the room. The window's side margin is moved
+    // inside the scrollable, so the lines are as wide as ever and the bar, thinner than the margin,
+    // lies in it and covers no tab.
+    let lines = scrollable(
+        container(strip).width(Length::Fill).padding(Padding { top: 0.0, right: STRIP_SIDE, bottom: 0.0, left: 0.0 }),
+    )
+    .id(scrollable::Id::new(crate::app::TAB_STRIP_SCROLL_ID))
+    .direction(scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(STRIP_BAR).scroller_width(STRIP_BAR)));
     // Full-width chrome bar; tabs stay content-sized chips on the left.
-    let top: Element<'a, Message> = container(strip).width(Length::Fill).into();
-    let mut bar = column![container(top)
-        .padding(Padding { top: 6.0, right: 8.0, bottom: 6.0, left: 8.0 })
-        .width(Length::Fill)];
+    let mut room = container(lines)
+        .padding(Padding { top: STRIP_PAD, right: 0.0, bottom: STRIP_PAD, left: STRIP_SIDE })
+        .width(Length::Fill);
+    if let Some(cap) = strip_cap(app.window_size().height) {
+        room = room.max_height(cap);
+    }
+    let mut bar = column![room];
     if app.tab_picker_open {
         bar = bar.push(hairline(tokens));
         bar = bar.push(picker(app, tokens, reading));
@@ -154,22 +183,57 @@ pub(super) fn tab_strip<'a>(
         .into()
 }
 
+/// The tallest the strip is, its padding and the hairline under it included; `None` before the
+/// window's first size is known.
+fn strip_cap(window_height: f32) -> Option<f32> {
+    (window_height > 0.0).then_some(window_height * STRIP_MAX_SHARE - 1.0)
+}
+
+/// Inside a repository's box, round its title and tabs; and between the title and the tabs.
+const BOX_PADDING: [f32; 2] = [3.0, 5.0];
+const BOX_TITLE_GAP: f32 = 2.0;
+
+/// The one tint of every repository box: a step from the strip's fill towards the lit tab's, so it
+/// reads lighter than the strip and unlike a resting tab (`bg_sidebar`) or a lit one (`bg_raised`).
+fn box_fill(tokens: DesignTokens) -> Color {
+    let (strip, lit) = (tokens.bg_chrome, tokens.bg_raised);
+    let step = |from: f32, to: f32| from + (to - from) * 0.6;
+    Color { r: step(strip.r, lit.r), g: step(strip.g, lit.g), b: step(strip.b, lit.b), a: 1.0 }
+}
+
+/// A repository's box: the one tint, a hairline border, the tab radius.
+fn box_style(tokens: DesignTokens) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(box_fill(tokens))),
+        border: Border { color: tokens.border, width: 1.0, radius: tokens.radius.tab.into() },
+        ..container::Style::default()
+    }
+}
+
 /// One line of the strip, to be wrapped.
 fn tab_line<'a>() -> Row<'a, Message> {
     row![].spacing(TAB_SPACING).align_y(Alignment::Center)
 }
 
-/// A group's label, and a pinned tab's organisation.
+/// A group's label, and a pinned tab's repository name.
 fn label_size(reading: Reading) -> f32 {
     crate::appearance::step_down(reading.size, 2.0, 10.0)
 }
 
-/// What a tab takes besides its label: its insets, the badge, the organisation before it in the pinned
-/// row, the `×` after it, and the gaps between.
-fn tab_chrome(org_prefix: Option<&str>, close_drawn: bool, reading: Reading) -> f32 {
+/// The most of a tab its repository's name may take in the pinned row, so the branch keeps room.
+const PREFIX_SHARE: f32 = 0.4;
+
+/// A pinned tab's repository name, cut with an ellipsis to at most [`PREFIX_SHARE`] of [`MAX_TAB`].
+fn prefix_cut(name: &str, reading: Reading) -> String {
+    crate::text_measure::ellipsize(name, reading.font, label_size(reading), PREFIX_SHARE * MAX_TAB)
+}
+
+/// What a tab takes besides its label: its insets, the badge, the repository's name before it in the
+/// pinned row, the `×` after it, and the gaps between.
+fn tab_chrome(repository_prefix: Option<&str>, close_drawn: bool, reading: Reading) -> f32 {
     let mut width = 2.0 * TAB_INSET + super::repositories::TILE_SIZE + TAB_GAP;
-    if let Some(org) = org_prefix {
-        width += TAB_GAP + crate::text_measure::width(&format!("{org}\u{b7}"), reading.font, label_size(reading));
+    if let Some(name) = repository_prefix {
+        width += TAB_GAP + crate::text_measure::width(&prefix_cut(name, reading), reading.font, label_size(reading));
     }
     if close_drawn {
         let cross = crate::text_measure::width(&Icon::Close.codepoint().to_string(), crate::icons::FONT, reading.size);
@@ -179,24 +243,41 @@ fn tab_chrome(org_prefix: Option<&str>, close_drawn: bool, reading: Reading) -> 
 }
 
 /// The branch as the tab shows it: whole, or cut with an ellipsis so the tab is at most [`MAX_TAB`].
-fn tab_label(label: &str, org_prefix: Option<&str>, close_drawn: bool, reading: Reading) -> String {
-    let room = MAX_TAB - tab_chrome(org_prefix, close_drawn, reading) - LABEL_MARGIN;
+fn tab_label(label: &str, repository_prefix: Option<&str>, close_drawn: bool, reading: Reading) -> String {
+    let room = MAX_TAB - tab_chrome(repository_prefix, close_drawn, reading) - LABEL_MARGIN;
     crate::text_measure::ellipsize(label, reading.font, reading.size, room)
 }
 
 /// How wide a tab is with `label` (already cut) on it.
 #[cfg(test)]
-fn tab_width(label: &str, org_prefix: Option<&str>, close_drawn: bool, reading: Reading) -> f32 {
-    tab_chrome(org_prefix, close_drawn, reading) + crate::text_measure::width(label, reading.font, reading.size)
+fn tab_width(label: &str, repository_prefix: Option<&str>, close_drawn: bool, reading: Reading) -> f32 {
+    tab_chrome(repository_prefix, close_drawn, reading) + crate::text_measure::width(label, reading.font, reading.size)
+}
+
+/// The inks of a tab's words: its branch, and its repository's name in the pinned row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Inks {
+    label: Color,
+    name: Color,
+}
+
+/// The tab in front is white throughout, so it is the one that reads first; any other has its
+/// worktree's colour and a quiet name. A tab being carried, or missing, is muted whichever it is.
+fn inks(colour: Option<Color>, in_front: bool, faded: bool, tokens: DesignTokens) -> Inks {
+    match (faded, in_front) {
+        (true, _) => Inks { label: tokens.text_muted, name: tokens.text_muted },
+        (false, true) => Inks { label: tokens.text_primary, name: tokens.text_primary },
+        (false, false) => Inks { label: colour.unwrap_or(tokens.text_secondary), name: tokens.text_muted },
+    }
 }
 
 /// What a tab says about itself, whatever kind of tab it is.
 struct Look<'a> {
-    /// The repository's two letters, after its organisation in the pinned row.
+    /// The repository's two letters, after its name in the pinned row.
     badge: &'a str,
-    org_prefix: Option<&'a str>,
+    repository_prefix: Option<&'a str>,
     label: &'a str,
-    label_ink: Color,
+    inks: Inks,
     active: bool,
     /// Drawn in muted ink: being carried, or missing.
     faded: bool,
@@ -228,18 +309,18 @@ struct Wiring {
     tip: String,
 }
 
-/// The tab's face, on one line: the repository's badge, the label, and its `×`.
+/// The tab's face, on one line: the repository's name (pinned only), its badge, the label, and its `×`.
 fn tab_cell<'a>(app: &GitApp, look: Look<'a>, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    let Look { badge, org_prefix, label, label_ink, active, faded, close } = look;
-    let label = tab_label(label, org_prefix, !matches!(close, Close::None), reading);
+    let Look { badge, repository_prefix, label, inks, active, faded, close } = look;
+    let label = tab_label(label, repository_prefix, !matches!(close, Close::None), reading);
     let mut face = row![].spacing(TAB_GAP).align_y(Alignment::Center);
-    if let Some(org) = org_prefix {
+    if let Some(name) = repository_prefix {
         face = face.push(
-            text(format!("{org}\u{b7}"))
+            text(prefix_cut(name, reading))
                 .font(reading.font)
                 .size(label_size(reading))
                 .wrapping(Wrapping::None)
-                .style(move |_| text::Style { color: Some(tokens.text_muted) }),
+                .style(move |_| text::Style { color: Some(inks.name) }),
         );
     }
     face = face.push(super::repositories::badge(badge, active, faded && !active, tokens, reading));
@@ -248,7 +329,7 @@ fn tab_cell<'a>(app: &GitApp, look: Look<'a>, tokens: DesignTokens, reading: Rea
             .font(reading.font)
             .size(reading.size)
             .wrapping(Wrapping::None)
-            .style(move |_| text::Style { color: Some(label_ink) }),
+            .style(move |_| text::Style { color: Some(inks.label) }),
     );
     let can_close = matches!(close, Close::Press(_));
     match close {
@@ -352,7 +433,7 @@ fn wired<'a>(
 }
 
 /// One tab of the strip. The label is in the worktree's colour for the open repository's folders,
-/// as in the Explorer and the history; the accent border alone says which tab is in front. The
+/// as in the Explorer and the history; the tab in front has white words and the accent border. The
 /// whole tab, but its `×`, is the handle: press to select or open it, or to drag it within its
 /// group when its list can reorder. A missing row does nothing.
 fn strip_tab<'a>(
@@ -375,9 +456,9 @@ fn strip_tab<'a>(
     };
     let look = Look {
         badge: &tab.badge,
-        org_prefix: tab.org_prefix.as_deref(),
+        repository_prefix: tab.repository_prefix.as_deref(),
         label: &tab.label,
-        label_ink: if faded { tokens.text_muted } else { tab.colour.unwrap_or(tokens.text_secondary) },
+        inks: inks(tab.colour, tab.in_front, faded, tokens),
         active: tab.in_front,
         faded,
         close,
@@ -497,6 +578,9 @@ pub(super) fn shows_tip(app: &GitApp) -> bool {
 /// What the window is working on, in words: "Opening worktree feature-x…".
 fn busy_chip<'a>(label: String, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let size = crate::appearance::step_down(reading.size, 1.0, 11.0);
+    // Cut to the slot: the chip's padding, border and gap, and the icon.
+    let icon = crate::text_measure::width(&Icon::Refresh.codepoint().to_string(), crate::icons::FONT, size);
+    let label = crate::text_measure::ellipsize(&label, reading.font, size, BUSY_SLOT - 2.0 * 10.0 - 2.0 - 6.0 - icon - LABEL_MARGIN);
     container(
         row![
             glyph(Icon::Refresh, size, tokens.accent_primary, &reading),
@@ -651,6 +735,42 @@ mod tests {
     use crate::sidebar::{ListClick, ListId};
 
     #[test]
+    fn the_strip_is_capped_at_two_fifths_of_the_window_once_its_height_is_known() {
+        assert_eq!(strip_cap(0.0), None, "before the first resize");
+        let cap = strip_cap(600.0).expect("a cap");
+        assert!(cap <= 600.0 * STRIP_MAX_SHARE && cap > 600.0 * STRIP_MAX_SHARE - 2.0);
+        assert_eq!(STRIP_MAX_SHARE, 0.4);
+    }
+
+    #[test]
+    fn the_tab_in_front_is_white_and_the_others_keep_their_colour() {
+        let tokens = DesignTokens::deep_focus();
+        let violet = Color::from_rgb(0.6, 0.4, 1.0);
+        let white = Inks { label: tokens.text_primary, name: tokens.text_primary };
+        assert_eq!(inks(Some(violet), true, false, tokens), white, "whatever its worktree's colour");
+        assert_eq!(inks(None, true, false, tokens), white);
+        assert_eq!(inks(Some(violet), false, false, tokens), Inks { label: violet, name: tokens.text_muted });
+        assert_eq!(inks(None, false, false, tokens), Inks { label: tokens.text_secondary, name: tokens.text_muted });
+        let muted = Inks { label: tokens.text_muted, name: tokens.text_muted };
+        assert_eq!(inks(Some(violet), true, true, tokens), muted, "carried");
+    }
+
+    #[test]
+    fn a_repository_box_is_lighter_than_the_strip_and_unlike_a_resting_tab() {
+        let tokens = DesignTokens::deep_focus();
+        let fill = box_fill(tokens);
+        let luma = |c: Color| c.r + c.g + c.b;
+        assert_ne!(fill, tokens.bg_chrome, "told from the strip");
+        assert!(luma(fill) > luma(tokens.bg_chrome), "lighter than the strip");
+        assert_ne!(fill, tokens.bg_sidebar, "unlike a resting tab's fill");
+        assert_ne!(fill, tokens.bg_raised, "unlike the lit tab's fill");
+        let style = box_style(tokens);
+        assert_eq!(style.background, Some(Background::Color(fill)));
+        assert_eq!(style.border.width, 1.0, "a hairline border");
+        assert_eq!(style.border.radius, tokens.radius.tab.into(), "the tab radius");
+    }
+
+    #[test]
     fn a_tab_has_no_tip_while_a_menu_or_a_drag_is_on() {
         let mut app = catalogued_app();
         assert!(shows_tip(&app), "at rest a tab has its tip");
@@ -688,7 +808,7 @@ mod tests {
         assert!(branch.chars().count() >= 120);
         for size in [12.0, 14.0, 18.0] {
             let reading = Reading { font: iced::Font::DEFAULT, mono: iced::Font::MONOSPACE, size };
-            for (org, closable) in [(None, false), (None, true), (Some("QISL"), true)] {
+            for (org, closable) in [(None, false), (None, true), (Some("QWK"), true), (Some("QISL.Platform.Integration"), true)] {
                 let cut = tab_label(&branch, org, closable, reading);
                 assert!(cut.ends_with('\u{2026}'), "{cut}");
                 assert!(cut.chars().count() < branch.chars().count());
@@ -696,6 +816,15 @@ mod tests {
                 assert!(wide <= MAX_TAB, "{wide} at size {size}, org {org:?}, close {closable}");
                 assert!(wide > MAX_TAB - 30.0, "cut no more than it must: {wide}");
             }
+            // A long repository name is cut to two fifths of the tab, with an ellipsis, and a branch
+            // that fits stays whole beside it.
+            let name = "QISL.Platform.Integration";
+            let cut = prefix_cut(name, reading);
+            assert!(cut.ends_with('\u{2026}'), "{cut}");
+            let share = crate::text_measure::width(&cut, reading.font, label_size(reading));
+            assert!(share <= PREFIX_SHARE * MAX_TAB, "{share} at size {size}");
+            assert_eq!(tab_label("main", Some(name), true, reading), "main", "the branch stays readable");
+            assert_eq!(prefix_cut("ISL-Backend", reading), "ISL-Backend", "a short name is whole");
             // One that fits is whole, and the tab is as wide as it needs.
             let short = tab_label("main", None, true, reading);
             assert_eq!(short, "main");

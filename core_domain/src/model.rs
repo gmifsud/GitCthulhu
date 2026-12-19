@@ -63,6 +63,18 @@ pub struct Branch {
     pub behind: usize,
 }
 
+/// The branch on a remote that a branch stands for, as last fetched.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteBranch {
+    /// The branch's own name on the remote, such as `feature/x`.
+    pub name: String,
+    /// The remote it is on, such as `origin`.
+    pub remote: String,
+    /// The remote's fetch address as git uses it. It may carry a user name or a token, so it is
+    /// not for the screen or the clipboard as it stands.
+    pub address: String,
+}
+
 /// What merging a branch or commit into the current branch would do, worked out without
 /// touching the index, the working tree or any ref.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

@@ -16,8 +16,8 @@ use super::chrome::{glyph, icon_button, quiet_button, section_header_band_style,
 use super::explorer::{wt_tag, wt_tag_width};
 use super::hover_row::{hover_row, LANDING_HEIGHT};
 use super::repositories::{
-    badge, cut_line, drag_pointer, fold_toggle, grip_slot, over_text, tipped, Line, DIMMED, GRIP_WIDTH, INSET, ROW_GAP, ROW_HEIGHT,
-    row_inner, TILE_SIZE,
+    badge, cut_line, drag_pointer, fold_toggle, grip_slot, group_header, hung, over_text, row_inner, rows_indent, tipped, Level, Line,
+    DIMMED, GRIP_WIDTH, INSET, ROW_GAP, ROW_HEIGHT, TILE_SIZE,
 };
 
 /// The slot of the star, so names line up whether or not a row is pinned.
@@ -45,6 +45,7 @@ pub(super) fn worktrees_section<'a>(app: &'a GitApp, tokens: DesignTokens, readi
             (model.shown.len() + model.hidden.len()).to_string(),
             folds.worktrees_folded,
             SidebarFold::Worktrees,
+            Level::Section,
             app.shown_sidebar_width(),
             tokens,
             reading,
@@ -164,7 +165,7 @@ pub(super) fn worktrees_section<'a>(app: &'a GitApp, tokens: DesignTokens, readi
     section.push(scrollable(content).height(Length::Fill)).into()
 }
 
-/// One group: its band header with the count after the title, and its rows unless it is
+/// One group: its header with the count after the title, and its rows hung under it unless it is
 /// folded. A group with no rows is not drawn.
 #[allow(clippy::too_many_arguments)]
 fn group<'a>(
@@ -182,10 +183,9 @@ fn group<'a>(
     if rows.is_empty() {
         return content;
     }
-    let header = container(fold_toggle(title, rows.len().to_string(), folded, fold, app.shown_sidebar_width(), tokens, reading))
-        .width(Length::Fill)
-        .style(move |_theme| section_header_band_style(tokens));
-    let mut content = content.push(header);
+    let count = rows.len().to_string();
+    let toggle = fold_toggle(title, count, folded, fold, Level::Group, app.shown_sidebar_width(), tokens, reading);
+    let mut content = content.push(group_header(toggle));
     if folded {
         return content;
     }
@@ -202,7 +202,7 @@ fn group<'a>(
     } else {
         list_rows.into()
     };
-    content = content.push(list_rows);
+    content = content.push(hung(list_rows, tokens, reading));
     content
 }
 
@@ -263,7 +263,7 @@ fn worktree_row<'a>(
 
     // What the grip, the star, the badge and the gaps leave for the two lines of text.
     let badge_room = if which == Group::Pinned { TILE_SIZE + 8.0 } else { 0.0 };
-    let room = row_inner(app) - GRIP_WIDTH - 6.0 - STAR_WIDTH - 6.0 - badge_room;
+    let room = row_inner(app) - rows_indent(reading) - GRIP_WIDTH - 6.0 - STAR_WIDTH - 6.0 - badge_room;
     // The name line: a dot when the worktree has a tab, the name, "Default".
     let mut name_line = row![].spacing(4).align_y(Alignment::Center);
     let mut name_room = room;

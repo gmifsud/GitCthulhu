@@ -225,3 +225,11 @@ New in this document:
   many tabs wrapping onto three rows; under All; the Organisation list.
 - **`perf_harness`** before and after, alternated.
 - **By hand**, with his leave: the QISL workspace, tagging Backend and Frontend as QWK.
+
+## Changed while building
+
+- 2026-12-17, grego's call after the render pass ("Cap at 40%"): the strip is at most 40 percent of the window's
+  height. Beyond that it scrolls up and down, never sideways, and when the tab in front changes the strip snaps to it
+  (its place among the drawn tabs, worked out in the model). Below the cap nothing changes. With many tabs in a low
+  window this gives up the goal "every tab visible without scrolling", which left no room for the panes. Commit
+  `7c10748`.

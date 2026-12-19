@@ -743,7 +743,7 @@ mod tests {
                 OrgFold::new(RepoKind::Backend, Some("isl".to_string())),
                 OrgFold::new(RepoKind::Backend, None),
             ],
-            ..Default::default()
+            ..SidebarSettings::default()
         };
         assert!(settings.tidy(&names(&["/r/a"])));
         assert_eq!(settings.orgs, vec![OrgChoice::new("/r/a", Some("ISL".to_string()))]);

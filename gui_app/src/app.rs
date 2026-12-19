@@ -9,7 +9,7 @@ use iced::Task;
 
 use crate::appearance::font_size;
 use crate::changes::{filtered_marked_paths, matching_change_paths, ChangeChip, MarkedFile};
-use crate::context_menu::{gitignore_pattern, ContextTarget};
+use crate::context_menu::{gitignore_pattern, ContextTarget, PageLink};
 use crate::jobs::{
     add_worktree_in_background, append_gitignore_in_background, branch_in_background,
     checkout_in_background, choose_repository_folder, stash_and_checkout_in_background,
@@ -21,7 +21,7 @@ use crate::jobs::{
     publish_in_background, push_in_background, remove_worktree_in_background, save_settings_in_background,
     apply_stash_commit_in_background, compare_in_background, lost_stashes_in_background, shell_stream, stage_hunk_in_background, stash_in_background,
     stop_shell, suggest_commit_in_background, undo_commit_in_background, commit_message_in_background, worktrees_in_background,
-    glance_in_background, remember_in_background,
+    branch_page_in_background, glance_in_background, remember_in_background,
     BranchAction,
     HistoryAction, SharedRepository, ShellEvent, StashAction, WorktreeEdit,
 };
@@ -75,6 +75,8 @@ pub(crate) const BRANCH_POPUP_ID: &str = "branch-popup-filter";
 pub(crate) const PALETTE_INPUT_ID: &str = "quick-open";
 /// The palette's list of rows.
 pub(crate) const PALETTE_LIST_ID: &str = "palette-list";
+/// The tab strip's scrollable, for keeping the front tab in view.
+pub(crate) const TAB_STRIP_SCROLL_ID: &str = "tab-strip";
 /// Text-input id of the terminal's command line.
 pub(crate) const SHELL_INPUT_ID: &str = "shell-input";
 /// Text-input id of the Repositories filter.
@@ -137,6 +139,8 @@ pub(crate) struct GitApp {
     /// What `sidebar` was last built from (`sidebar::fingerprint`), so a message that changed
     /// none of it does not build it again.
     sidebar_inputs: Option<u64>,
+    /// The folder of the tab in front when the tab strip was last scrolled to it; not saved.
+    pub(crate) strip_front: Option<String>,
     pub(crate) catalogue_error: Option<String>,
     /// Worktrees without a tab, read through a transient adapter for their Working changes row.
     pub(crate) worktree_probes: Vec<WorktreeProbe>,
@@ -1048,6 +1052,11 @@ pub(crate) enum Message {
         target: crate::context_menu::ContextTarget,
     },
     CloseContextMenu,
+    /// The web page of the branch that `target`'s menu is for was looked up.
+    BranchPageRead {
+        target: crate::context_menu::ContextTarget,
+        page: Option<crate::context_menu::BranchPage>,
+    },
     /// Pointer moved while the terminal edge is dragged. Other moves send nothing: the
     /// position is read from `pointer` when a right-click needs it.
     TerminalDragMoved {
@@ -1569,6 +1578,7 @@ impl GitApp {
             worktree_catalogue: Vec::new(),
             sidebar: crate::sidebar::SidebarModel::default(),
             sidebar_inputs: None,
+            strip_front: None,
             catalogue_error: None,
             worktree_probes: Vec::new(),
             probe_generation: 0,
@@ -2880,6 +2890,7 @@ impl GitApp {
             self.settings_panel.shut_menu();
         }
         self.rebuild_sidebar();
+        let strip_followed = self.follow_front_tab();
         self.note_last_in_front();
         let remembered = self.remember_open_tabs();
         let previewed = self.sync_merge_preview();
@@ -2903,7 +2914,31 @@ impl GitApp {
         } else {
             Task::none()
         };
-        Task::batch([saved, handled, followed, closed, remembered, previewed, shown, probes, loaded, restored])
+        Task::batch([saved, handled, followed, strip_followed, closed, remembered, previewed, shown, probes, loaded, restored])
+    }
+
+    /// Scroll the tab strip to the tab in front when that is another tab than the one it was last
+    /// scrolled to: a press, an open, a close, a workspace pick, a warm switch. Nothing is sent while
+    /// the same tab stays in front, so a rebuild or a pointer move never moves the strip.
+    pub(crate) fn follow_front_tab(&mut self) -> Task<Message> {
+        let strip = &self.sidebar.strip;
+        let front = strip
+            .pinned
+            .iter()
+            .chain(strip.groups.iter().flat_map(|group| &group.tabs))
+            .find(|tab| tab.in_front)
+            .map(|tab| tab.folder.clone());
+        if front == self.strip_front {
+            return Task::none();
+        }
+        self.strip_front = front;
+        match strip.front_share {
+            Some(y) => iced::widget::scrollable::snap_to(
+                iced::widget::scrollable::Id::new(TAB_STRIP_SCROLL_ID),
+                iced::widget::scrollable::RelativeOffset { x: 0.0, y },
+            ),
+            None => Task::none(),
+        }
     }
 
     /// Load the tabs waiting to be shown that now are: the one in front and the one inspected.
@@ -5652,7 +5687,22 @@ impl GitApp {
             }
             Message::OpenContextMenu { target } => {
                 let (x, y) = crate::pointer::position();
-                self.context_menu = Some(crate::context_menu::ContextMenuState { target, x, y });
+                let asked = self.branch_page_question(&target);
+                let page = if asked.is_some() { PageLink::Reading } else { PageLink::NotAsked };
+                self.context_menu = Some(crate::context_menu::ContextMenuState { target: target.clone(), x, y, page });
+                let Some((repo, branch, is_remote)) = asked else {
+                    return Task::none();
+                };
+                Task::perform(branch_page_in_background(repo, branch, is_remote), move |page| Message::BranchPageRead {
+                    target: target.clone(),
+                    page,
+                })
+            }
+            Message::BranchPageRead { target, page } => {
+                // The menu may have closed, or opened on something else, since it was asked.
+                if let Some(menu) = self.context_menu.as_mut().filter(|menu| menu.target == target) {
+                    menu.page = page.map_or(PageLink::Missing, PageLink::Found);
+                }
                 Task::none()
             }
             Message::CloseContextMenu => {
@@ -9048,6 +9098,43 @@ impl GitApp {
     /// Context-menu actions on refs, stashes and worktrees. Each maps onto an existing message;
     /// actions that ask about "the selection" select their target first, so the dialog is
     /// about the row that was right-clicked.
+    /// Whose web page the menu on `target` offers: the repository to ask, the branch, and whether
+    /// that is a remote-tracking name. `None` when the menu is for no branch, or for a
+    /// repository not opened this run, whose configuration is not read from here.
+    fn branch_page_question(&self, target: &ContextTarget) -> Option<(SharedRepository, String, bool)> {
+        match target {
+            ContextTarget::LocalBranch { name, .. } => Some((Arc::clone(&self.active_session()?.adapter), name.clone(), false)),
+            ContextTarget::RemoteBranch { name, .. } => Some((Arc::clone(&self.active_session()?.adapter), name.clone(), true)),
+            ContextTarget::Worktree { branch, repository, .. } => {
+                if branch.is_empty() || branch.starts_with(crate::sidebar::DETACHED) {
+                    return None;
+                }
+                // Any tab of the repository will do: its worktrees share their configuration.
+                let key = core_domain::repository_key(repository);
+                let open = self.repository_root().is_some_and(|root| core_domain::repository_key(&root) == key);
+                let session = if open {
+                    self.active_session()?
+                } else {
+                    self.parked.iter().find(|entry| entry.key == key)?.sessions.first()?
+                };
+                Some((Arc::clone(&session.adapter), branch.clone(), false))
+            }
+            ContextTarget::Repository { path, .. } => self.branch_page_question_at(path),
+            ContextTarget::SetRow { item, .. } => self.branch_page_question_at(item.folder()),
+            ContextTarget::StripTab { tab, .. } => self.branch_page_question(tab),
+            _ => None,
+        }
+    }
+
+    /// [`Self::branch_page_question`] for the branch checked out in `folder`, when a tab of this
+    /// run, on screen or parked, is open on it.
+    fn branch_page_question_at(&self, folder: &str) -> Option<(SharedRepository, String, bool)> {
+        let parked = self.parked.iter().flat_map(|entry| &entry.sessions);
+        let session = self.sessions.iter().chain(parked).find(|session| same_path(&session.path, folder))?;
+        let head = session.state.branches.iter().find(|branch| branch.is_head && !branch.is_remote)?;
+        Some((Arc::clone(&session.adapter), head.name.clone(), false))
+    }
+
     fn run_object_action(&mut self, kind: crate::context_menu::ContextActionKind) -> Task<Message> {
         use crate::context_menu::ContextActionKind as Kind;
         let select = |this: &mut Self, selection: Selection| {
@@ -10031,6 +10118,23 @@ impl GitApp {
         self.settings.sidebar.kind_of(repository, top_names)
     }
 
+    /// The organisations the Organisation list offers: every one chosen, then those the folder
+    /// names of the listed Backend and Frontend repositories say, once each ignoring case (the
+    /// first spelling kept), sorted ignoring case. Worked out when the list is built, not in view.
+    fn organisation_names(&self) -> Vec<String> {
+        let mut names = self.settings.sidebar.known_orgs();
+        for repository in &self.settings.recent_repositories {
+            let kind = self.repository_kind(repository);
+            if let Some(name) = core_domain::detect_organisation(repository, kind) {
+                if !names.iter().any(|known| known.to_lowercase() == name.to_lowercase()) {
+                    names.push(name);
+                }
+            }
+        }
+        names.sort_by_key(|name| name.to_lowercase());
+        names
+    }
+
     /// Palette index and its ranking for the current query: for the active session, or when
     /// picking for Compare, for the tab Compare was opened from. Built from what that tab has
     /// loaded each time it is asked, so new branches and changed files are there at once.
@@ -10082,7 +10186,7 @@ impl GitApp {
                         crate::palette::organisation_items(
                             repository,
                             core_domain::detect_organisation(repository, self.repository_kind(repository)).as_deref(),
-                            &sidebar.known_orgs(),
+                            &self.organisation_names(),
                             sidebar.chosen_org(repository),
                             &palette.query,
                         )
@@ -11295,7 +11399,7 @@ pub(crate) mod tests {
         assert!(!app.branch_list_open && app.settings_panel.open);
 
         let target = crate::context_menu::ContextTarget::LocalBranch { name: "main".into(), tip: String::new() };
-        app.context_menu = Some(crate::context_menu::ContextMenuState { target, x: 0.0, y: 0.0 });
+        app.context_menu = Some(crate::context_menu::ContextMenuState { target, x: 0.0, y: 0.0, page: PageLink::default() });
         escape(&mut app);
         assert!(app.context_menu.is_none() && app.settings_panel.open);
 
@@ -11989,7 +12093,7 @@ pub(crate) mod tests {
             is_dir: true,
         };
         let _ = app.update(Message::ChangeFilterChanged("rs".to_string()));
-        app.context_menu = Some(crate::context_menu::ContextMenuState { target: target.clone(), x: 0.0, y: 0.0 });
+        app.context_menu = Some(crate::context_menu::ContextMenuState { target: target.clone(), x: 0.0, y: 0.0, page: PageLink::default() });
         let _ = app.update(Message::ContextMenuAction(discard.clone()));
         let asked: Vec<_> = app.confirm_discard.as_ref().expect("a prompt").iter().map(|f| f.path.as_str()).collect();
         assert_eq!(asked, ["src/a.rs"]);
@@ -11997,7 +12101,7 @@ pub(crate) mod tests {
         // No filter: the whole folder, as before.
         app.confirm_discard = None;
         let _ = app.update(Message::ChangeFilterChanged(String::new()));
-        app.context_menu = Some(crate::context_menu::ContextMenuState { target, x: 0.0, y: 0.0 });
+        app.context_menu = Some(crate::context_menu::ContextMenuState { target, x: 0.0, y: 0.0, page: PageLink::default() });
         let _ = app.update(Message::ContextMenuAction(discard));
         assert_eq!(app.confirm_discard.as_ref().map(Vec::len), Some(2));
     }
@@ -13288,6 +13392,125 @@ pub(crate) mod tests {
         let _ = app.update(Message::RepositoryOpened(WARM_B.to_string(), Ok(opened(Arc::new(populated_repo())))));
         assert!(app.is_current_repository(WARM_B));
         app
+    }
+
+    /// A repository whose every branch has a page on GitHub, at `name`.
+    fn hosted_repo(name: &str) -> Arc<FakeGitRepository> {
+        Arc::new(FakeGitRepository {
+            remote_branch_result: Ok(Some(core_domain::RemoteBranch {
+                name: name.to_string(),
+                remote: "origin".to_string(),
+                address: "https://me:ghp_secret@github.com/acme/tool.git".to_string(),
+            })),
+            ..populated_repo()
+        })
+    }
+
+    fn asked_of(repo: &FakeGitRepository) -> Vec<(String, bool)> {
+        repo.remote_branch_asks.lock().expect("unpoisoned").clone()
+    }
+
+    /// Open the menu on `target` and let its lookup land.
+    fn menu_page(app: &mut GitApp, target: ContextTarget) -> PageLink {
+        for message in messages_from(app, Message::OpenContextMenu { target }) {
+            let _ = app.update(message);
+        }
+        app.context_menu.as_ref().expect("an open menu").page.clone()
+    }
+
+    fn local_branch_target(name: &str) -> ContextTarget {
+        ContextTarget::LocalBranch { name: name.to_string(), tip: "aaaaaaa1".to_string() }
+    }
+
+    fn worktree_of(repository: &str, branch: &str) -> ContextTarget {
+        ContextTarget::Worktree {
+            path: r"D:\Repos\somewhere".to_string(),
+            branch: branch.to_string(),
+            is_main: false,
+            repository: repository.to_string(),
+            marks: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_branchs_menu_looks_up_its_page_when_it_opens() {
+        let repo = hosted_repo("feature/x");
+        let mut app = a_left_for_b(unavailable_opener());
+        app.session_mut().adapter = Arc::clone(&repo) as SharedRepository;
+
+        let found = |other_name: Option<&str>| {
+            PageLink::Found(crate::context_menu::BranchPage {
+                url: "https://github.com/acme/tool/tree/feature/x".to_string(),
+                other_name: other_name.map(str::to_string),
+            })
+        };
+        assert_eq!(menu_page(&mut app, local_branch_target("feature/x")), found(None));
+        assert_eq!(menu_page(&mut app, local_branch_target("mine")), found(Some("origin/feature/x")), "the page is another branch's");
+        let remote = ContextTarget::RemoteBranch { name: "origin/feature/x".to_string(), tip: "aaaaaaa1".to_string() };
+        assert_eq!(menu_page(&mut app, remote), found(None));
+        assert_eq!(menu_page(&mut app, worktree_of(WARM_B, "feature/x")), found(None));
+        let asked: Vec<(String, bool)> =
+            [("feature/x", false), ("mine", false), ("origin/feature/x", true), ("feature/x", false)].map(|(name, is)| (name.to_string(), is)).into();
+        assert_eq!(asked_of(&repo), asked);
+    }
+
+    #[test]
+    fn a_branch_with_no_page_greys_the_row() {
+        let mut app = a_left_for_b(unavailable_opener());
+        assert_eq!(menu_page(&mut app, local_branch_target("feature/x")), PageLink::Missing, "not on a remote");
+        app.session_mut().adapter = Arc::new(FakeGitRepository {
+            remote_branch_result: Err(DomainError::Unknown("unreadable".to_string())),
+            ..populated_repo()
+        });
+        assert_eq!(menu_page(&mut app, local_branch_target("feature/x")), PageLink::Missing);
+        assert!(app.error.is_none(), "a right click is no place for an error");
+    }
+
+    #[test]
+    fn a_page_that_comes_late_never_lands_on_another_menu() {
+        let mut app = a_left_for_b(unavailable_opener());
+        app.session_mut().adapter = hosted_repo("feature/x");
+        let late = messages_from(&mut app, Message::OpenContextMenu { target: local_branch_target("feature/x") });
+        let _ = app.update(Message::OpenContextMenu { target: local_branch_target("main") });
+        for message in late.clone() {
+            let _ = app.update(message);
+        }
+        assert_eq!(app.context_menu.as_ref().map(|menu| menu.page.clone()), Some(PageLink::Reading));
+        let _ = app.update(Message::CloseContextMenu);
+        for message in late {
+            let _ = app.update(message);
+        }
+        assert!(app.context_menu.is_none(), "nor opens one");
+    }
+
+    #[test]
+    fn a_parked_repositorys_branches_are_asked_of_it_and_an_unopened_ones_of_nobody() {
+        let (front, parked) = (hosted_repo("front"), hosted_repo("parked"));
+        let mut app = a_left_for_b(unavailable_opener());
+        app.session_mut().adapter = Arc::clone(&front) as SharedRepository;
+        for session in app.parked.iter_mut().flat_map(|entry| entry.sessions.iter_mut()) {
+            session.adapter = Arc::clone(&parked) as SharedRepository;
+            session.state.branches = vec![branch("on-a", true), branch("other", false)];
+        }
+
+        assert!(matches!(menu_page(&mut app, worktree_of(WARM_A, "topic")), PageLink::Found(_)));
+        let row = ContextTarget::SetRow {
+            set: 1,
+            set_name: "CIM Wolt".to_string(),
+            item: core_domain::WorkingSetItem::new(WARM_A, WARM_A_LINKED),
+            tab: true,
+        };
+        assert!(matches!(menu_page(&mut app, row), PageLink::Found(_)));
+        assert!(matches!(menu_page(&mut app, ContextTarget::Repository { path: WARM_A.to_string(), current: false }), PageLink::Found(_)));
+        let asked: Vec<(String, bool)> = ["topic", "on-a", "on-a"].map(|name| (name.to_string(), false)).into();
+        assert_eq!(asked_of(&parked), asked);
+
+        // Never opened this run, or on no branch: not asked, and no row.
+        assert_eq!(menu_page(&mut app, worktree_of(r"D:\Repos\Never", "topic")), PageLink::NotAsked);
+        assert_eq!(menu_page(&mut app, ContextTarget::Repository { path: r"D:\Repos\Never".to_string(), current: false }), PageLink::NotAsked);
+        assert_eq!(menu_page(&mut app, worktree_of(WARM_B, "")), PageLink::NotAsked);
+        assert_eq!(menu_page(&mut app, worktree_of(WARM_B, crate::sidebar::DETACHED)), PageLink::NotAsked);
+        assert!(asked_of(&front).is_empty());
     }
 
     /// The status read of `key`'s current load lands with `events`.

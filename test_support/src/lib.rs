@@ -4,7 +4,7 @@
 
 use core_domain::{
     Branch, Commit, DiffSource, DiffTexts, DiffWindowLauncher, DiffWindowReceiver, DiffWindowSender, FromWindow, ToWindow, DomainError, FileDisposition, ForceGuard, GitRepository, Hunk, LineCounts, LostStash, Patch,
-    PullMode, RepoStatus, Stash, Tag, Worktree,
+    PullMode, RemoteBranch, RepoStatus, Stash, Tag, Worktree,
 };
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
@@ -62,6 +62,10 @@ pub struct FakeGitRepository {
     /// Every mode `pull` was called with, oldest first.
     pub pull_modes: std::sync::Mutex<Vec<PullMode>>,
     pub remotes_result: Result<Vec<String>, DomainError>,
+    /// What `remote_branch` answers, whichever branch it is asked for.
+    pub remote_branch_result: Result<Option<RemoteBranch>, DomainError>,
+    /// Every `(branch, is_remote)` `remote_branch` was called with, oldest first.
+    pub remote_branch_asks: std::sync::Mutex<Vec<(String, bool)>>,
     pub publish_result: Result<(), DomainError>,
     pub set_upstream_result: Result<(), DomainError>,
     /// Every `(branch, upstream)` `set_upstream` was called with, oldest first.
@@ -139,6 +143,8 @@ impl FakeGitRepository {
             pull_result: Ok(()),
             pull_modes: Default::default(),
             remotes_result: Ok(vec![]),
+            remote_branch_result: Ok(None),
+            remote_branch_asks: Default::default(),
             publish_result: Ok(()),
             set_upstream_result: Ok(()),
             set_upstreams: Default::default(),
@@ -309,6 +315,11 @@ impl GitRepository for FakeGitRepository {
 
     fn remotes(&self) -> Result<Vec<String>, DomainError> {
         self.remotes_result.clone()
+    }
+
+    fn remote_branch(&self, branch: &str, is_remote: bool) -> Result<Option<RemoteBranch>, DomainError> {
+        self.remote_branch_asks.lock().expect("unpoisoned").push((branch.to_string(), is_remote));
+        self.remote_branch_result.clone()
     }
 
     fn publish(&self, _remote: &str) -> Result<(), DomainError> {
