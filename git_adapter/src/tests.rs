@@ -4,6 +4,8 @@ use super::*;
 mod glance;
 mod hunks;
 pub(crate) mod links;
+#[cfg(windows)]
+mod packs;
 
 #[test]
 fn test_open_local_repo_and_get_head() {

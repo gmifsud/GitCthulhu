@@ -1805,6 +1805,7 @@ impl GitApp {
         }
         let mode = self.settings.worktree_tab_retention;
         apply_retention(&mut self.sessions[self.active], mode);
+        self.sessions[self.active].release_history();
         self.active = index;
         self.inspect = None;
         self.reset_transient_ui();
@@ -4998,7 +4999,13 @@ impl GitApp {
                             session.reconcile_selection();
                         }
                         let urgent = std::mem::take(&mut session.history_urgent);
-                        self.stream_history(&key, urgent)
+                        let next = self.stream_history(&key, urgent);
+                        // A tab behind the one in front keeps its walk only while it is filling.
+                        let front = self.active_session().map(|session| session.id);
+                        if let Some(session) = self.session_mut_for(&key).filter(|session| Some(session.id) != front) {
+                            session.release_history();
+                        }
+                        next
                     }
                     Err(error) => {
                         // Streaming stops; scrolling to the end tries again.
@@ -7876,6 +7883,11 @@ impl GitApp {
     /// The open repository's tabs and what goes with them, for [`Self::parked`].
     fn park_current(&mut self) -> Option<ParkedWorkspace> {
         let root = self.repository_root()?;
+        // Each tab's log is read again when it is shown, so no walk is of use until then. A page on
+        // its way keeps its own hold on the walk and ends with it.
+        for session in &mut self.sessions {
+            session.restart_history();
+        }
         Some(ParkedWorkspace {
             key: core_domain::repository_key(&root),
             sessions: std::mem::take(&mut self.sessions),
@@ -17366,6 +17378,42 @@ pub(crate) mod tests {
         // Reloading the log from the top forgets the walk: the next page starts a new one.
         let _ = app.update(Message::RepositoryLoaded(key, vec![ViewEvent::LogUpdated(commits(COMMIT_PAGE_SIZE))]));
         assert!(!Arc::ptr_eq(&walk, &app.session().history_cursor));
+    }
+
+    /// A walk that has been used: it holds a repository open until it is let go.
+    fn walking(session: &mut WorktreeSession) -> std::sync::Weak<std::sync::Mutex<Option<Box<dyn core_domain::LogCursor>>>> {
+        *session.history_cursor.lock().expect("unpoisoned") = Some(session.adapter.log_cursor(Vec::new()).expect("a walk"));
+        Arc::downgrade(&session.history_cursor)
+    }
+
+    #[test]
+    fn only_the_tab_in_front_keeps_a_history_walk() {
+        let mut app = a_left_for_b(unavailable_opener());
+        app.sessions.push(WorktreeSession::new(r"D:\Repos\B-linked".to_string(), Arc::new(populated_repo()), AppSettings::default()));
+        let front = walking(&mut app.sessions[0]);
+
+        // Left for another tab with nothing being read: the walk goes.
+        let _ = app.update(Message::SelectWorktreeTab(1));
+        assert!(front.upgrade().is_none(), "the tab left behind lets go of its walk");
+
+        // Left while a page is on its way: kept until the tab has what it streams by itself.
+        let reading = walking(&mut app.sessions[1]);
+        app.sessions[1].history_more_pending = true;
+        let _ = app.update(Message::SelectWorktreeTab(0));
+        assert!(reading.upgrade().is_some(), "the page under way is not cut off");
+        let key = app.sessions[1].key();
+        let _ = app.update(Message::HistoryPageLoaded(key, Ok(Vec::new())));
+        assert!(reading.upgrade().is_none(), "the last page has landed");
+
+        // The tab in front keeps its walk when a page lands: a scroll to the end goes on from there.
+        let front = walking(&mut app.sessions[0]);
+        let key = app.sessions[0].key();
+        let _ = app.update(Message::HistoryPageLoaded(key, Ok(Vec::new())));
+        assert!(front.upgrade().is_some());
+
+        // Another repository opens: the one parked holds no walk at all.
+        let _ = app.update(Message::RepositoryOpened(WARM_A.to_string(), Ok(opened(Arc::new(populated_repo())))));
+        assert!(front.upgrade().is_none(), "parked");
     }
 
     #[test]

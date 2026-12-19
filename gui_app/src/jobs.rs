@@ -165,10 +165,10 @@ fn in_background<T: Send + 'static>(
 
 /// Repository reads allowed to run at once.
 ///
-/// gix maps a pack file copy-on-write, and Windows reserves a mapping's whole size against
-/// the page file. One read of a repository with 1.9 GB of packs reserves 1.9 GB. A repository
-/// with 47 worktrees was probed 46 at a time, asked for some 87 GB, and reads failed with
-/// "The paging file is too small" (os error 1455).
+/// Chosen when gix mapped pack files copy-on-write, which Windows reserves whole against the page
+/// file: a repository with 47 worktrees was probed 46 at a time, asked for some 87 GB, and reads
+/// failed with "The paging file is too small" (os error 1455). `vendor/gix-pack` maps them
+/// read-only now, so this only holds back the disk and the processor. Time it before raising it.
 pub(crate) const READ_SLOTS: usize = 2;
 
 /// Of the [`READ_SLOTS`], how many background reads may hold at once. The rest are kept for

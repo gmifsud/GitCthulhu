@@ -400,6 +400,15 @@ impl WorktreeSession {
         self.history_cursor = crate::jobs::HistoryCursor::default();
     }
 
+    /// Let go of the walk while no page is being read: it keeps a thread, the repository's packs
+    /// open and some megabytes of what it has read. Should older history be asked for again, a new
+    /// walk starts and leaves out what is loaded.
+    pub(crate) fn release_history(&mut self) {
+        if !self.history_more_pending {
+            self.restart_history();
+        }
+    }
+
     /// Ids of every loaded commit, for a new walk to leave out.
     pub(crate) fn loaded_commit_ids(&self) -> Vec<String> {
         self.state.commits.iter().map(|commit| commit.id.clone()).collect()
