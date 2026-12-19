@@ -60,6 +60,10 @@ pub(super) fn context_menu_overlay<'a>(
         group_by_kind: app.sidebar.picked_set.is_none().then_some(!app.settings.sidebar.group_by_kind_off),
         set_is_first: set_at == Some(0),
         set_is_last: set_at.is_some_and(|at| at + 1 == sets.len()),
+        row_pinned: match &menu.target {
+            crate::context_menu::ContextTarget::SetRow { item, .. } => app.settings.sidebar.is_pinned(item.folder()),
+            _ => false,
+        },
         // An organisation is for Backends and Frontends only.
         organisable: menu
             .target

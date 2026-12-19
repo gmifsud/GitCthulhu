@@ -107,12 +107,14 @@ pub(super) fn tab_strip<'a>(
         }
         let mut inside = Column::new().spacing(BOX_TITLE_GAP);
         if strip.labels {
+            // The box that holds the tab in front has its name in white too.
+            let ink = if group.tabs.iter().any(|tab| tab.in_front) { tokens.text_primary } else { tokens.text_muted };
             inside = inside.push(
                 text(group.label.clone())
                     .font(crate::appearance::weighted(reading.font, iced::font::Weight::Semibold))
                     .size(label_size(reading))
                     .wrapping(Wrapping::None)
-                    .style(move |_| text::Style { color: Some(tokens.text_muted) }),
+                    .style(move |_| text::Style { color: Some(ink) }),
             );
         }
         inside = inside.push(tabs.wrap());
@@ -252,13 +254,30 @@ fn tab_width(label: &str, repository_prefix: Option<&str>, close_drawn: bool, re
     tab_chrome(repository_prefix, close_drawn, reading) + crate::text_measure::width(label, reading.font, reading.size)
 }
 
+/// The inks of a tab's words: its branch, and its repository's name in the pinned row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Inks {
+    label: Color,
+    name: Color,
+}
+
+/// The tab in front is white throughout, so it is the one that reads first; any other has its
+/// worktree's colour and a quiet name. A tab being carried, or missing, is muted whichever it is.
+fn inks(colour: Option<Color>, in_front: bool, faded: bool, tokens: DesignTokens) -> Inks {
+    match (faded, in_front) {
+        (true, _) => Inks { label: tokens.text_muted, name: tokens.text_muted },
+        (false, true) => Inks { label: tokens.text_primary, name: tokens.text_primary },
+        (false, false) => Inks { label: colour.unwrap_or(tokens.text_secondary), name: tokens.text_muted },
+    }
+}
+
 /// What a tab says about itself, whatever kind of tab it is.
 struct Look<'a> {
     /// The repository's two letters, after its name in the pinned row.
     badge: &'a str,
     repository_prefix: Option<&'a str>,
     label: &'a str,
-    label_ink: Color,
+    inks: Inks,
     active: bool,
     /// Drawn in muted ink: being carried, or missing.
     faded: bool,
@@ -292,7 +311,7 @@ struct Wiring {
 
 /// The tab's face, on one line: the repository's name (pinned only), its badge, the label, and its `×`.
 fn tab_cell<'a>(app: &GitApp, look: Look<'a>, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    let Look { badge, repository_prefix, label, label_ink, active, faded, close } = look;
+    let Look { badge, repository_prefix, label, inks, active, faded, close } = look;
     let label = tab_label(label, repository_prefix, !matches!(close, Close::None), reading);
     let mut face = row![].spacing(TAB_GAP).align_y(Alignment::Center);
     if let Some(name) = repository_prefix {
@@ -301,7 +320,7 @@ fn tab_cell<'a>(app: &GitApp, look: Look<'a>, tokens: DesignTokens, reading: Rea
                 .font(reading.font)
                 .size(label_size(reading))
                 .wrapping(Wrapping::None)
-                .style(move |_| text::Style { color: Some(tokens.text_muted) }),
+                .style(move |_| text::Style { color: Some(inks.name) }),
         );
     }
     face = face.push(super::repositories::badge(badge, active, faded && !active, tokens, reading));
@@ -310,7 +329,7 @@ fn tab_cell<'a>(app: &GitApp, look: Look<'a>, tokens: DesignTokens, reading: Rea
             .font(reading.font)
             .size(reading.size)
             .wrapping(Wrapping::None)
-            .style(move |_| text::Style { color: Some(label_ink) }),
+            .style(move |_| text::Style { color: Some(inks.label) }),
     );
     let can_close = matches!(close, Close::Press(_));
     match close {
@@ -414,7 +433,7 @@ fn wired<'a>(
 }
 
 /// One tab of the strip. The label is in the worktree's colour for the open repository's folders,
-/// as in the Explorer and the history; the accent border alone says which tab is in front. The
+/// as in the Explorer and the history; the tab in front has white words and the accent border. The
 /// whole tab, but its `×`, is the handle: press to select or open it, or to drag it within its
 /// group when its list can reorder. A missing row does nothing.
 fn strip_tab<'a>(
@@ -439,7 +458,7 @@ fn strip_tab<'a>(
         badge: &tab.badge,
         repository_prefix: tab.repository_prefix.as_deref(),
         label: &tab.label,
-        label_ink: if faded { tokens.text_muted } else { tab.colour.unwrap_or(tokens.text_secondary) },
+        inks: inks(tab.colour, tab.in_front, faded, tokens),
         active: tab.in_front,
         faded,
         close,
@@ -721,6 +740,19 @@ mod tests {
         let cap = strip_cap(600.0).expect("a cap");
         assert!(cap <= 600.0 * STRIP_MAX_SHARE && cap > 600.0 * STRIP_MAX_SHARE - 2.0);
         assert_eq!(STRIP_MAX_SHARE, 0.4);
+    }
+
+    #[test]
+    fn the_tab_in_front_is_white_and_the_others_keep_their_colour() {
+        let tokens = DesignTokens::deep_focus();
+        let violet = Color::from_rgb(0.6, 0.4, 1.0);
+        let white = Inks { label: tokens.text_primary, name: tokens.text_primary };
+        assert_eq!(inks(Some(violet), true, false, tokens), white, "whatever its worktree's colour");
+        assert_eq!(inks(None, true, false, tokens), white);
+        assert_eq!(inks(Some(violet), false, false, tokens), Inks { label: violet, name: tokens.text_muted });
+        assert_eq!(inks(None, false, false, tokens), Inks { label: tokens.text_secondary, name: tokens.text_muted });
+        let muted = Inks { label: tokens.text_muted, name: tokens.text_muted };
+        assert_eq!(inks(Some(violet), true, true, tokens), muted, "carried");
     }
 
     #[test]

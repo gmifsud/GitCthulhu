@@ -87,6 +87,8 @@ pub(crate) struct ListFacts {
     /// it left / right.
     pub set_is_first: bool,
     pub set_is_last: bool,
+    /// The workspace row the menu is for is pinned.
+    pub row_pinned: bool,
     /// The repository the menu is for is a Backend or a Frontend, so it can have an organisation.
     pub organisable: bool,
 }
@@ -499,11 +501,7 @@ pub(crate) fn context_actions(
                 (crate::sidebar::ListId::Worktrees, lists.worktrees_manual)
             };
             let moves = move_actions(list, path, movable);
-            let pin = if marks.pinned {
-                action("Unpin", true, ContextActionKind::UnpinWorktree { path: path.clone() })
-            } else {
-                action("Pin", true, ContextActionKind::PinWorktree { repository: repository.clone(), path: path.clone() })
-            };
+            let pin = pin_action(marks.pinned, repository, path);
             let open_folder = action("Open folder", true, ContextActionKind::OpenFolder { path: path.clone() });
             let copy_path = action("Copy path", true, ContextActionKind::CopyText { text: path.clone() });
             let file = action(
@@ -567,7 +565,9 @@ pub(crate) fn context_actions(
         ],
         ContextTarget::SetRow { set, set_name, item, tab } => {
             let folder = item.folder();
-            let mut actions = move_actions(crate::sidebar::ListId::Set(*set), folder, lists.repositories_manual);
+            // Pins are of any repository: the row need not be of the open one.
+            let mut actions = vec![pin_action(lists.row_pinned, &item.repository, folder)];
+            actions.extend(move_actions(crate::sidebar::ListId::Set(*set), folder, lists.repositories_manual));
             actions.extend([
                 action(
                     format!("Rename in {set_name}\u{2026}"),
@@ -623,6 +623,15 @@ pub(crate) fn context_actions(
         } => change_path_actions(path, *place, *is_dir, loading),
         ContextTarget::Changes { files } => selection_actions(files, loading),
         ContextTarget::Conflict { path } => conflict_actions(path, loading),
+    }
+}
+
+/// "Pin" or "Unpin", for the worktree of `repository` in the folder `path`.
+fn pin_action(pinned: bool, repository: &str, path: &str) -> ContextAction {
+    if pinned {
+        action("Unpin", true, ContextActionKind::UnpinWorktree { path: path.to_string() })
+    } else {
+        action("Pin", true, ContextActionKind::PinWorktree { repository: repository.to_string(), path: path.to_string() })
     }
 }
 
@@ -1133,6 +1142,7 @@ mod tests {
         assert_eq!(
             labels(&actions),
             [
+                "Pin",
                 "Move up",
                 "Move down",
                 "Move to top",
@@ -1144,20 +1154,25 @@ mod tests {
             ]
         );
         assert!(actions.iter().all(|action| action.enabled));
+        assert_eq!(actions[0].kind, ContextActionKind::PinWorktree { repository: "/r".into(), path: "/r/wt".into() });
         assert_eq!(
-            actions[2].kind,
+            actions[3].kind,
             ContextActionKind::MoveInList { list: ListId::Set(3), item: "/r/wt".into(), to: ListMove::Top }
         );
-        assert_eq!(actions[3].kind, ContextActionKind::RenameInSet { set: 3, folder: "/r/wt".into() });
-        assert_eq!(actions[4].kind, ContextActionKind::RemoveFromSet { set: 3, folder: "/r/wt".into() });
-        assert_eq!(actions[5].kind, ContextActionKind::AddToSet { item });
-        assert_eq!(actions[6].kind, ContextActionKind::OpenFolder { path: "/r/wt".into() });
-        assert_eq!(actions[7].kind, ContextActionKind::CopyText { text: "/r/wt".into() });
+        assert_eq!(actions[4].kind, ContextActionKind::RenameInSet { set: 3, folder: "/r/wt".into() });
+        assert_eq!(actions[5].kind, ContextActionKind::RemoveFromSet { set: 3, folder: "/r/wt".into() });
+        assert_eq!(actions[6].kind, ContextActionKind::AddToSet { item });
+        assert_eq!(actions[7].kind, ContextActionKind::OpenFolder { path: "/r/wt".into() });
+        assert_eq!(actions[8].kind, ContextActionKind::CopyText { text: "/r/wt".into() });
 
-        // Sorted A–Z there is no order to change; renaming and removing still work.
+        let pinned = with_lists(&target, ListFacts { row_pinned: true, ..manual() });
+        assert_eq!(labels(&pinned)[0], "Unpin");
+        assert_eq!(pinned[0].kind, ContextActionKind::UnpinWorktree { path: "/r/wt".into() });
+
+        // Sorted A–Z there is no order to change; pinning, renaming and removing still work.
         let by_name = with_lists(&target, sorted());
-        assert!(by_name[..3].iter().all(|action| !action.enabled));
-        assert!(by_name[3..].iter().all(|action| action.enabled));
+        assert!(the_moves(&by_name).iter().all(|action| !action.enabled));
+        assert_eq!(by_name.iter().filter(|action| !action.enabled).count(), 3, "the moves and nothing else");
     }
 
     #[test]

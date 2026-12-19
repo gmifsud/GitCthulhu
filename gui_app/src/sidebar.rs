@@ -4963,6 +4963,26 @@ mod tests {
             assert!(app.sidebar.strip.pinned.is_empty());
         }
 
+        #[test]
+        fn a_tab_of_another_repository_is_pinned_from_its_menu() {
+            use crate::context_menu::ContextActionKind;
+            let mut app = open_with_recent(&[FIRST, ELSEWHERE]);
+            pick_a_set(&mut app, vec![WorkingSetItem::new(FIRST, SECOND), WorkingSetItem::new(ELSEWHERE, ELSEWHERE_WT)]);
+            assert!(app.sidebar.strip.pinned.is_empty());
+
+            let pin = ContextActionKind::PinWorktree { repository: ELSEWHERE.to_string(), path: ELSEWHERE_WT.to_string() };
+            let _ = app.update(Message::ContextMenuAction(pin));
+            let pinned: Vec<(&str, Option<&str>)> =
+                app.sidebar.strip.pinned.iter().map(|tab| (tab.folder.as_str(), tab.repository_prefix.as_deref())).collect();
+            assert_eq!(pinned, [(ELSEWHERE_WT, Some("elsewhere"))], "in the pinned row, naming its repository");
+            assert_eq!(drawn(&app).iter().filter(|folder| **folder == ELSEWHERE_WT).count(), 1, "and no longer in its box");
+            assert!(app.is_current_repository(FIRST) && !app.opening, "pinning opens nothing");
+
+            let _ = app.update(Message::ContextMenuAction(ContextActionKind::UnpinWorktree { path: ELSEWHERE_WT.to_string() }));
+            assert!(app.sidebar.strip.pinned.is_empty());
+            assert!(drawn(&app).contains(&ELSEWHERE_WT), "back in its box");
+        }
+
         /// A tab on `folder`, in front or not; the rest is of no matter to where it sits.
         fn bare(folder: &str, in_front: bool) -> StripTab {
             StripTab {

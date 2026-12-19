@@ -525,21 +525,40 @@ pub(super) fn accent_button<'a>(
         .into()
 }
 
-/// The band behind a collapsible section's header (Explorer groups, Changes sections): one
-/// step up from the panel, so the header reads as the top of the section it folds.
+/// The fill of a section's header: between a raised surface and the hairlines, so it is plain to
+/// see on a panel, on the chrome and beside a lit row, and muted text still reads on it.
+fn header_fill(tokens: DesignTokens) -> Color {
+    let (raised, line) = (tokens.bg_raised, tokens.border);
+    let step = |from: f32, to: f32| from + (to - from) * 0.4;
+    Color { r: step(raised.r, line.r), g: step(raised.g, line.g), b: step(raised.b, line.b), a: 1.0 }
+}
+
+/// The band behind a collapsible section's header (the sidebar's two sections, Explorer groups,
+/// Changes sections), so the header reads as the top of the section it folds. A group inside a
+/// section has no band: see [`group_header_style`].
 pub(super) fn section_header_band_style(tokens: DesignTokens) -> container::Style {
     container::Style {
-        background: Some(Background::Color(tokens.bg_chrome)),
+        background: Some(Background::Color(header_fill(tokens))),
         border: Border { radius: tokens.radius.row.into(), ..Border::default() },
         ..container::Style::default()
     }
 }
 
-/// The header's own button: clear at rest so the band shows, raised on hover and press.
+/// The header's own button: clear at rest so the band shows, a step lighter on hover and press.
 pub(super) fn section_header_style(tokens: DesignTokens, status: Status) -> iced::widget::button::Style {
+    fold_button_style(tokens, status, tokens.border)
+}
+
+/// The button of a group's header inside a section: nothing behind it at rest, raised on hover and
+/// press as a row is.
+pub(super) fn group_header_style(tokens: DesignTokens, status: Status) -> iced::widget::button::Style {
+    fold_button_style(tokens, status, tokens.bg_raised)
+}
+
+fn fold_button_style(tokens: DesignTokens, status: Status, lit: Color) -> iced::widget::button::Style {
     let hot = matches!(status, Status::Hovered | Status::Pressed);
     iced::widget::button::Style {
-        background: hot.then_some(Background::Color(tokens.bg_raised)),
+        background: hot.then_some(Background::Color(lit)),
         text_color: tokens.text_primary,
         border: Border { radius: tokens.radius.row.into(), ..Border::default() },
         shadow: Shadow::default(),
@@ -649,11 +668,22 @@ mod tests {
     #[test]
     fn a_section_header_stands_out_from_its_panel_and_still_shows_hover() {
         let tokens = DesignTokens::deep_focus();
-        let band = section_header_band_style(tokens);
-        assert_eq!(band.background, Some(Background::Color(tokens.bg_chrome)));
-        assert_ne!(tokens.bg_chrome, tokens.bg_sidebar, "the band must differ from the panel");
+        // WCAG relative luminance.
+        let part = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        let luma = |c: Color| 0.2126 * part(c.r) + 0.7152 * part(c.g) + 0.0722 * part(c.b);
+        let contrast = |a: Color, b: Color| (luma(a).max(luma(b)) + 0.05) / (luma(a).min(luma(b)) + 0.05);
+        let band = header_fill(tokens);
+        assert_eq!(section_header_band_style(tokens).background, Some(Background::Color(band)));
+        for ground in [tokens.bg_sidebar, tokens.bg_chrome, tokens.bg_raised] {
+            assert!(luma(band) > luma(ground), "lighter than every ground it is drawn on or beside");
+        }
+        assert!(contrast(band, tokens.bg_sidebar) > 1.15, "plain to see on a panel");
+        assert!(contrast(band, tokens.text_muted) >= 4.5, "its count still reads");
         let hovered = section_header_style(tokens, Status::Hovered);
-        assert_eq!(hovered.background, Some(Background::Color(tokens.bg_raised)));
+        assert_eq!(hovered.background, Some(Background::Color(tokens.border)));
+        assert!(luma(tokens.border) > luma(band), "hover is lighter still");
+        assert_eq!(group_header_style(tokens, Status::Active).background, None);
+        assert_eq!(group_header_style(tokens, Status::Hovered).background, Some(Background::Color(tokens.bg_raised)));
         let resting = section_header_style(tokens, Status::Active);
         assert_eq!(resting.background, None, "at rest the band shows through");
     }

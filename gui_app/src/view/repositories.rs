@@ -10,12 +10,13 @@ use crate::sidebar::{landing_side, KindGroup, Landing, ListClick, ListDrag, List
 use crate::theme::DesignTokens;
 use core_domain::ListSort;
 use iced::widget::{
-    button, column, container, horizontal_space, mouse_area, row, scrollable, text, text_input, Space,
+    button, column, container, horizontal_space, mouse_area, row, scrollable, stack, text, text_input, Space,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Theme};
 
 use super::chrome::{
-    embedded_field_style, glyph, icon_button, one_line, one_line_height, quiet_button, section_header_band_style, section_header_style,
+    embedded_field_style, glyph, group_header_style, icon_button, one_line, one_line_height, quiet_button,
+    section_header_band_style, section_header_style,
     Reading,
 };
 use super::history::{hover_tip_at, hover_tip_whole};
@@ -38,8 +39,16 @@ pub(super) const ROW_GAP: f32 = 2.0;
 const LIST_PAD: f32 = 4.0;
 /// The Repositories list is never squeezed below this many rows.
 const MIN_LIST_ROWS: usize = 4;
-/// What the Repositories header and filter take above the list.
-const SECTION_CHROME: f32 = 82.0;
+/// Between the two panes of the column: the Repositories (or a workspace's rows) and the Worktrees.
+const SECTION_GAP: f32 = 6.0;
+/// What the Repositories header and filter take above the list, and the gap after its pane.
+const SECTION_CHROME: f32 = 82.0 + SECTION_GAP;
+/// How far a group's header is in from its section's.
+const GROUP_INDENT: f32 = 6.0;
+/// Left of a group's chevron, inside its button.
+const GROUP_PAD: f32 = 2.0;
+/// Between a group's guide line and its rows.
+const GUIDE_GAP: f32 = 6.0;
 /// What a workspace's name in the header leaves out of the column, besides the count: the band's
 /// padding (16), the fold button's padding (16) and two gaps (12), the chevron (a glyph, `size`),
 /// the two buttons beside it (a glyph and 10 of padding each, 8 between), and 4 to spare. It follows
@@ -65,6 +74,32 @@ pub(super) fn row_inner(app: &GitApp) -> f32 {
     app.shown_sidebar_width() - INSET * 2.0 - 12.0
 }
 
+/// Where a group's guide line is: under the middle of its chevron.
+fn guide_at(reading: Reading) -> f32 {
+    (GROUP_INDENT + GROUP_PAD + reading.size / 2.0).round()
+}
+
+/// How far a group's rows are in from the section's edge. Their text has that much less room.
+pub(super) fn rows_indent(reading: Reading) -> f32 {
+    guide_at(reading) + 1.0 + GUIDE_GAP
+}
+
+/// A group's rows, hung from a thin line under the group's chevron, so it is plain which header
+/// they belong to and where the group ends.
+pub(super) fn hung<'a>(rows: Element<'a, Message>, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let line = container(Space::new(Length::Fixed(1.0), Length::Fill))
+        .style(move |_theme: &Theme| container::background(tokens.chip_border));
+    // The rows come first, so they give the height and the line takes it. The whole is as high as
+    // its rows: it is drawn in a list that scrolls.
+    stack![
+        container(rows).width(Length::Fill).padding(iced::Padding { left: rows_indent(reading), ..iced::Padding::ZERO }),
+        row![Space::new(Length::Fixed(guide_at(reading)), Length::Shrink), line],
+    ]
+    .width(Length::Fill)
+    .height(Length::Shrink)
+    .into()
+}
+
 /// The strip at the right of the pinned column: drag it to size the column, double-click it for
 /// the standard width. It lights under the pointer, and is the accent while it is held.
 pub(super) fn edge<'a>(app: &'a GitApp, tokens: DesignTokens) -> Element<'a, Message> {
@@ -85,23 +120,27 @@ pub(super) fn edge<'a>(app: &'a GitApp, tokens: DesignTokens) -> Element<'a, Mes
 }
 
 pub(super) fn repositories_column<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    let body = if app.settings.repositories_pinned {
-        container(panel(app, tokens, reading)).width(Length::Fixed(app.shown_sidebar_width()))
-    } else {
-        container(rail(app, tokens, reading)).width(Length::Fixed(RAIL_WIDTH))
-    };
-    body.height(Length::Fill)
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(tokens.bg_sidebar)),
-            text_color: Some(tokens.text_secondary),
-            border: Border {
-                color: tokens.border,
-                width: 1.0,
-                radius: tokens.radius.pane.into(),
-            },
-            shadow: Shadow::default(),
-        })
+    if app.settings.repositories_pinned {
+        return container(panel(app, tokens.border, tokens, reading))
+            .width(Length::Fixed(app.shown_sidebar_width()))
+            .height(Length::Fill)
+            .into();
+    }
+    container(rail(app, tokens, reading))
+        .width(Length::Fixed(RAIL_WIDTH))
+        .height(Length::Fill)
+        .style(move |_theme: &Theme| pane_style(tokens.border, tokens))
         .into()
+}
+
+/// One pane of the column (or the rail), with an edge of its own.
+fn pane_style(edge: Color, tokens: DesignTokens) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(tokens.bg_sidebar)),
+        text_color: Some(tokens.text_secondary),
+        border: Border { color: edge, width: 1.0, radius: tokens.radius.pane.into() },
+        shadow: Shadow::default(),
+    }
 }
 
 /// The list drawn over the window from the rail, while the column is unpinned.
@@ -115,18 +154,16 @@ pub(super) fn repositories_flyout<'a>(
     if app.settings.repositories_pinned || !app.repositories_flyout {
         return None;
     }
-    let card = container(panel(app, tokens, reading))
+    // Each pane has the accent edge; the card behind them fills the gap, so the window under it
+    // does not show through.
+    let card = container(panel(app, tokens.accent_primary, tokens, reading))
         .width(Length::Fixed(app.shown_sidebar_width()))
         .height(Length::Fill)
         .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(tokens.bg_sidebar)),
-            text_color: Some(tokens.text_secondary),
-            border: Border {
-                color: tokens.accent_primary,
-                width: 1.0,
-                radius: tokens.radius.pane.into(),
-            },
+            background: Some(Background::Color(tokens.bg_app)),
+            border: Border { radius: tokens.radius.pane.into(), ..Border::default() },
             shadow: tokens.shadow.drawer,
+            ..container::Style::default()
         });
     let outside = mouse_area(Space::new(Length::Fill, Length::Fill)).on_press(Message::ToggleRepositoriesFlyout);
     Some(
@@ -191,7 +228,8 @@ fn waits(held: bool, worktrees_folded: bool, rows: usize, headers: f32, column: 
     held && (worktrees_folded || list_height(rows, headers) + SECTION_CHROME + OPEN_WORKTREES <= column)
 }
 
-fn panel<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+/// The column: two panes, each with the edge `edge`, one above the other.
+fn panel<'a>(app: &'a GitApp, edge: Color, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let folds = &app.settings.sidebar.folds;
     // The window less the header above the column and the status bar under it.
     let column = app.window_size().height - super::HEADER_HEIGHT - super::status_bar::height(app);
@@ -210,10 +248,12 @@ fn panel<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element
     let repositories = repositories_section(app, share, tokens, reading);
     let worktrees = sidebar_worktrees::worktrees_section(app, tokens, reading);
     // Each section scrolls on its own: the repositories are sized, the worktrees take the rest.
+    let style = move |_theme: &Theme| pane_style(edge, tokens);
     column![
-        container(repositories).width(Length::Fill),
-        container(worktrees).width(Length::Fill).height(Length::Fill),
+        container(repositories).width(Length::Fill).style(style),
+        container(worktrees).width(Length::Fill).height(Length::Fill).style(style),
     ]
+    .spacing(SECTION_GAP)
     .width(Length::Fill)
     .height(Length::Fill)
     .into()
@@ -229,31 +269,48 @@ pub(super) fn drag_pointer(drag: Option<&ListDrag>) -> iced::mouse::Interaction 
     }
 }
 
-/// A section's or a group's header in a column `column` wide: the chevron, `title` and `count` in
+/// Which of the column's two levels a header is of.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Level {
+    /// REPOSITORIES, a workspace, WORKTREES: white on a band.
+    Section,
+    /// A group of rows inside a section: no band, and quieter words.
+    Group,
+}
+
+/// A section's or a group's header in a column `column` wide: the chevron, `title`, and `count` in
 /// muted. A press folds it.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn fold_toggle<'a>(
     title: String,
     count: String,
     folded: bool,
     fold: SidebarFold,
+    level: Level,
     column: f32,
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
-    fold_toggle_with(title, count, folded, Message::SidebarFoldToggled(fold), column, tokens, reading)
+    fold_toggle_with(title, count, folded, Message::SidebarFoldToggled(fold), level, column, tokens, reading)
 }
 
 /// [`fold_toggle`] for any message: a kind's group folds with its own.
+#[allow(clippy::too_many_arguments)]
 fn fold_toggle_with<'a>(
     title: String,
     count: String,
     folded: bool,
     press: Message,
+    level: Level,
     column: f32,
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
     let small = crate::appearance::step_down(reading.size, 2.0, 10.0);
+    let (ink, pad) = match level {
+        Level::Section => (tokens.text_primary, 8.0),
+        Level::Group => (tokens.text_secondary, GROUP_PAD),
+    };
     button(
         row![
             glyph(Icon::fold(!folded), reading.size, tokens.text_muted, &reading),
@@ -262,7 +319,7 @@ fn fold_toggle_with<'a>(
                     .font(crate::appearance::weighted(reading.font, iced::font::Weight::Semibold))
                     .size(small)
                     .wrapping(iced::widget::text::Wrapping::None)
-                    .style(move |_| text::Style { color: Some(tokens.text_muted) }),
+                    .style(move |_| text::Style { color: Some(ink) }),
             )
             .max_width(column - 90.0)
             .clip(true),
@@ -271,10 +328,13 @@ fn fold_toggle_with<'a>(
         .spacing(6)
         .align_y(Alignment::Center),
     )
-    .padding([3, 8])
+    .padding([3.0, pad])
     .width(Length::Fill)
     .on_press(press)
-    .style(move |_theme, status| section_header_style(tokens, status))
+    .style(move |_theme, status| match level {
+        Level::Section => section_header_style(tokens, status),
+        Level::Group => group_header_style(tokens, status),
+    })
     .into()
 }
 
@@ -305,6 +365,7 @@ fn repositories_section<'a>(app: &'a GitApp, share: Share, tokens: DesignTokens,
         count.to_string(),
         folded,
         SidebarFold::Repositories,
+        Level::Section,
         app.shown_sidebar_width(),
         tokens,
         reading,
@@ -352,7 +413,9 @@ fn repositories_section<'a>(app: &'a GitApp, share: Share, tokens: DesignTokens,
         .align_y(Alignment::Center),
     )
     .style(move |_theme| section_header_band_style(tokens));
-    let header = container(band).padding(iced::Padding { top: 6.0, right: INSET, bottom: 0.0, left: INSET });
+    // Folded, the pane is the header alone, with as much under it as over it.
+    let under = if folded { 6.0 } else { 0.0 };
+    let header = container(band).padding(iced::Padding { top: 6.0, right: INSET, bottom: under, left: INSET });
     if folded {
         return column![header].width(Length::Fill).into();
     }
@@ -453,31 +516,30 @@ fn repositories_section<'a>(app: &'a GitApp, share: Share, tokens: DesignTokens,
             } else {
                 Message::KindFoldToggled(group.kind)
             };
-            list = list.push(
-                container(fold_toggle_with(
-                    group.label.clone(),
-                    rows.len().to_string(),
-                    folded,
-                    toggle,
-                    app.shown_sidebar_width(),
-                    tokens,
-                    reading,
-                ))
-                .width(Length::Fill)
-                .style(move |_theme| section_header_band_style(tokens)),
-            );
+            list = list.push(group_header(fold_toggle_with(
+                group.label.clone(),
+                rows.len().to_string(),
+                folded,
+                toggle,
+                Level::Group,
+                app.shown_sidebar_width(),
+                tokens,
+                reading,
+            )));
             if folded {
                 continue;
             }
+            let mut inside = column![].spacing(ROW_GAP).width(Length::Fill);
             for repository in rows {
                 let landing = drag.and_then(|drag| landing_side(&order, drag, &repository.path));
-                list = list.push(repository_row(app, repository, drag, landing, draggable, tokens, reading));
+                inside = inside.push(repository_row(app, repository, drag, landing, draggable, rows_indent(reading), tokens, reading));
             }
+            list = list.push(hung(inside.into(), tokens, reading));
         }
     } else {
         for repository in shown {
             let landing = drag.and_then(|drag| landing_side(&order, drag, &repository.path));
-            list = list.push(repository_row(app, repository, drag, landing, draggable, tokens, reading));
+            list = list.push(repository_row(app, repository, drag, landing, draggable, 0.0, tokens, reading));
         }
     }
     // Leaving the list while dragging means "not here": letting go then drops nothing.
@@ -504,6 +566,11 @@ fn repositories_section<'a>(app: &'a GitApp, share: Share, tokens: DesignTokens,
     .into()
 }
 
+/// A group's header, in from its section's.
+pub(super) fn group_header<'a>(toggle: Element<'a, Message>) -> Element<'a, Message> {
+    container(toggle).width(Length::Fill).padding(iced::Padding { left: GROUP_INDENT, ..iced::Padding::ZERO }).into()
+}
+
 /// `content` with `tip` under it on hover, unless the pointer is carrying something or a menu is on.
 pub(super) fn tipped<'a>(
     app: &GitApp,
@@ -521,12 +588,15 @@ pub(super) fn tipped<'a>(
 
 /// One repository: a grip, a badge, its name over its branch, and the worktree count. The `×`
 /// shows only under the pointer. Press anywhere to open it, or to drag it when the list can reorder.
+/// `indent` is how far the row is in from the list's edge.
+#[allow(clippy::too_many_arguments)]
 fn repository_row<'a>(
     app: &'a GitApp,
     repository: &'a RepositoryRow,
     drag: Option<&ListDrag>,
     landing: Option<Landing>,
     draggable: bool,
+    indent: f32,
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
@@ -548,7 +618,7 @@ fn repository_row<'a>(
 
     let path = repository.tip.clone();
     // What the grip, the badge and the gaps leave for the two lines of text.
-    let room = row_inner(app) - GRIP_WIDTH - 6.0 - TILE_SIZE - 8.0;
+    let room = row_inner(app) - indent - GRIP_WIDTH - 6.0 - TILE_SIZE - 8.0;
     let count_room = if repository.worktrees > 1 {
         4.0 + small + 2.0 + crate::text_measure::width(&repository.worktrees.to_string(), reading.font, small)
     } else {
@@ -949,6 +1019,21 @@ mod tests {
         let backend = app.sidebar.kind_groups.iter().find(|group| group.kind == RepoKind::Backend).expect("Backend");
         assert!(drawn_folded(backend, &app.repository_filter), "the filter cleared, it is folded again");
         assert!(drawn_folded(backend, "   "), "a blank filter finds nothing to show");
+    }
+
+    /// Only drawing it shows a pane that cannot be laid out: a list that fills what it scrolls in.
+    #[test]
+    fn the_column_draws_with_its_groups_open_and_as_a_flyout() {
+        let mut app = crate::app::tests::catalogued_app();
+        app.settings.repositories_pinned = true;
+        app.settings.recent_repositories = [r"D:\Repos\Backend", r"D:\Repos\Frontend"].map(str::to_string).to_vec();
+        app.settings.sidebar.folds.other_open = true;
+        app.rebuild_sidebar();
+        assert!(!app.sidebar.kind_groups.is_empty() && app.sidebar.open().next().is_some(), "groups in both panes");
+        let _ = app.view();
+        app.settings.repositories_pinned = false;
+        app.repositories_flyout = true;
+        let _ = app.view();
     }
 
     fn paths<'a>(found: &[&'a RepositoryRow]) -> Vec<&'a str> {

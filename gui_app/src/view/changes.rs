@@ -337,15 +337,16 @@ fn section_block<'a>(
 fn conflict_section<'a>(app: &'a GitApp, status: &core_domain::RepoStatus, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     use core_domain::ConflictSide;
     let busy = app.session().state.loading;
-    let mut rows = column![row![
+    let title = row![
         glyph(Icon::ChevronDown, reading.size, tokens.text_muted, &reading),
         label("Merge Conflicts", tokens.vcs_conflicted, reading),
         label(&count_label(status.conflicted_files.len()), tokens.text_muted, reading),
     ]
     .spacing(6)
     .padding([3.0, 2.0])
-    .align_y(Alignment::Center)]
-    .width(Length::Fill);
+    .align_y(Alignment::Center);
+    let band = container(title).width(Length::Fill).style(move |_theme| super::chrome::section_header_band_style(tokens));
+    let mut rows = column![band].width(Length::Fill);
     for path in &status.conflicted_files {
         let side = |side| Message::ResolveConflict { path: path.clone(), side };
         let line = row![
