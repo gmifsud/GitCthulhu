@@ -27,7 +27,12 @@ use crate::icons::Icon;
 
 /// Text-input id of the branch-tree filter.
 pub(crate) const REF_FILTER_ID: &str = "ref-filter";
-const INDENT: f32 = 14.0;
+/// From one level's chevron to the next one's. Small, because the guide lines show the levels.
+const STEP: f32 = 10.0;
+/// The slot a chevron sits in, empty on a row that does not fold, so the marks line up.
+const CHEVRON_SLOT: f32 = 10.0;
+/// Between a row's chevron slot, its mark and its content.
+const PART_GAP: f32 = 4.0;
 const ROW_PAD_X: f32 = 6.0;
 /// Over and under a worktree row's text.
 const WORKTREE_PAD_Y: f32 = 2.0;
@@ -72,6 +77,7 @@ pub(super) fn explorer_pane<'a>(app: &'a GitApp, tokens: DesignTokens, reading: 
         Message::ToggleFocusCurrentBranch,
         None,
         tokens,
+        reading,
     ));
 
     // Local
@@ -169,6 +175,7 @@ pub(super) fn explorer_pane<'a>(app: &'a GitApp, tokens: DesignTokens, reading: 
                     message: stash.message.clone(),
                 }),
                 tokens,
+                reading,
             ));
         }
         if stashes.is_empty() {
@@ -197,6 +204,7 @@ pub(super) fn explorer_pane<'a>(app: &'a GitApp, tokens: DesignTokens, reading: 
                     commit_id: tag.commit_id.clone(),
                 }),
                 tokens,
+                reading,
             ));
         }
         if tags.is_empty() {
@@ -224,6 +232,22 @@ pub(super) fn explorer_pane<'a>(app: &'a GitApp, tokens: DesignTokens, reading: 
     .width(Length::Fill)
     .height(Length::Fill)
     .into()
+}
+
+/// Where the chevrons of `level` are centred, and so where the guide line of what they fold is. A
+/// section's header is level 0.
+fn level_x(level: usize, reading: Reading) -> f32 {
+    (ROW_PAD_X + reading.size / 2.0 + level as f32 * STEP).round()
+}
+
+/// The left padding of a row at `depth`: its chevron slot is centred on that level.
+fn row_left(depth: usize, reading: Reading) -> f32 {
+    level_x(depth, reading) - CHEVRON_SLOT / 2.0
+}
+
+/// The guide lines a row at `depth` carries on: one for each level it is inside.
+fn guides(depth: usize, reading: Reading) -> Vec<f32> {
+    (0..depth).map(|level| level_x(level, reading)).collect()
 }
 
 /// Every whitespace-separated term appears (case-insensitive) in one of `fields`.
@@ -296,6 +320,7 @@ fn branch_tree_row<'a>(
                 Message::ToggleRefFolder(key.clone()),
                 None,
                 tokens,
+                reading,
             )
         }
         RefRow::Leaf { name, label, depth } => {
@@ -347,12 +372,14 @@ fn branch_tree_row<'a>(
                 Message::RefClicked { name: name.clone(), remote },
                 Some(target),
                 tokens,
+                reading,
             )
         }
     }
 }
 
-/// The one row shape of the tree: indent, optional chevron, mark, one-line content.
+/// The one row shape of the tree: the guide lines of the levels it is in, optional chevron, mark,
+/// one-line content.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn tree_row<'a>(
     depth: usize,
@@ -363,24 +390,27 @@ pub(super) fn tree_row<'a>(
     on_press: Message,
     context: Option<ContextTarget>,
     tokens: DesignTokens,
+    reading: Reading,
 ) -> Element<'a, Message> {
-    let mut line = row![Space::with_width(Length::Fixed(depth as f32 * INDENT))]
-        .spacing(4)
-        .align_y(Alignment::Center);
-    line = line.push(container(chevron.unwrap_or_else(|| Space::with_width(0).into())).width(Length::Fixed(10.0)));
+    let mut line = row![].spacing(PART_GAP).align_y(Alignment::Center);
+    line = line.push(container(chevron.unwrap_or_else(|| Space::with_width(0).into())).center_x(Length::Fixed(CHEVRON_SLOT)));
     if let Some(mark) = mark {
         line = line.push(mark);
     }
     line = line.push(container(content).width(Length::Fill).clip(true));
     let body = button(line)
-        .padding([2.0, ROW_PAD_X])
+        .padding(Padding { top: 2.0, right: ROW_PAD_X, bottom: 2.0, left: row_left(depth, reading) })
         .width(Length::Fill)
         .on_press(on_press)
         .style(move |_theme, status| row_style(tokens, status, selected));
-    match context {
+    let body: Element<'a, Message> = match context {
         Some(target) => mouse_area(body).on_right_press(Message::OpenContextMenu { target }).into(),
         None => body.into(),
+    };
+    if depth == 0 {
+        return body;
     }
+    hover_row(body).guides(guides(depth, reading), tokens.chip_border).into()
 }
 
 fn row_style(tokens: DesignTokens, status: Status, selected: bool) -> iced::widget::button::Style {
@@ -412,9 +442,10 @@ pub(super) fn label_text<'a>(value: &str, color: Color, reading: Reading) -> Ele
 }
 
 fn hint_row<'a>(label: &'static str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    container(label_text(label, tokens.text_muted, reading))
-        .padding(Padding { left: INDENT + 16.0, top: 2.0, bottom: 2.0, right: 0.0 })
-        .into()
+    // In line with the marks of the rows that would be here.
+    let left = row_left(1, reading) + CHEVRON_SLOT + PART_GAP;
+    let line = container(label_text(label, tokens.text_muted, reading)).padding(Padding { left, top: 2.0, bottom: 2.0, right: 0.0 });
+    hover_row(line).guides(guides(1, reading), tokens.chip_border).into()
 }
 
 /// One line per worktree: folder name, its branch, default/locked tags. A click inspects it
@@ -484,12 +515,12 @@ fn worktree_row<'a>(
     content = content.push(tracking_badges(ahead, behind, tokens, reading));
     let content = column![content, branch_line].spacing(0);
 
-    // The row's shape is `tree_row`'s: indent, an empty chevron slot, the mark, the content.
-    let mut line = row![Space::with_width(Length::Fixed(INDENT))].spacing(4).align_y(Alignment::Center);
-    line = line.push(container(Space::with_width(0)).width(Length::Fixed(10.0)));
+    // The row's shape is `tree_row`'s: an empty chevron slot, the mark, the content.
+    let mut line = row![Space::with_width(Length::Fixed(CHEVRON_SLOT))].spacing(PART_GAP).align_y(Alignment::Center);
     line = line.push(glyph(Icon::Worktree, crate::appearance::step_down(reading.size, 2.0, 9.0), colour, &reading));
     line = line.push(container(content).width(Length::Fill).clip(true));
-    let base = container(line).padding([WORKTREE_PAD_Y, ROW_PAD_X]).width(Length::Fill).style(move |_theme| container::Style {
+    let padding = Padding { top: WORKTREE_PAD_Y, right: ROW_PAD_X, bottom: WORKTREE_PAD_Y, left: row_left(1, reading) };
+    let base = container(line).padding(padding).width(Length::Fill).style(move |_theme| container::Style {
         background: selected.then_some(Background::Color(crate::worktree_ink::explorer_selected_fill(&tokens))),
         // The row whose tab is in front has the accent outline, as the sidebar's front row has; a
         // row only inspected has the fill alone.
@@ -501,8 +532,10 @@ fn worktree_row<'a>(
         ..container::Style::default()
     });
     // These rows touch, so the line has only their padding: thinner than the sidebar's.
-    let mut lit =
-        hover_row(base).still(dragging).landing(landing, tokens.accent_primary, 0.0, WORKTREE_PAD_Y * 2.0);
+    let mut lit = hover_row(base)
+        .still(dragging)
+        .landing(landing, tokens.accent_primary, 0.0, WORKTREE_PAD_Y * 2.0)
+        .guides(guides(1, reading), tokens.chip_border);
     if !selected {
         lit = lit.fill(tokens.bg_raised, tokens.radius.row);
     }
@@ -600,4 +633,26 @@ pub(super) fn tracking_badges<'a>(
         badges = badges.push(badge(format!("↑{ahead}"), tokens.outgoing));
     }
     container(badges).width(Length::Shrink).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_level_hangs_from_the_chevron_above_it() {
+        let plain = super::super::chrome::reading(&core_domain::AppSettings::default());
+        for size in [11.0, 14.0, 18.0] {
+            let reading = Reading { size, ..plain };
+            // A section's chevron is drawn from the header's padding, so its middle is half a glyph in.
+            assert_eq!(level_x(0, reading), (ROW_PAD_X + size / 2.0).round());
+            assert!(guides(0, reading).is_empty(), "a row of no section has no line");
+            assert_eq!(guides(3, reading), [level_x(0, reading), level_x(1, reading), level_x(2, reading)]);
+            for depth in 1..4 {
+                let chevron = row_left(depth, reading) + CHEVRON_SLOT / 2.0;
+                assert_eq!(guides(depth + 1, reading).last(), Some(&chevron), "under the middle of the folder's chevron");
+                assert!(row_left(depth, reading) > *guides(depth, reading).last().expect("a line"), "right of its parent's line");
+            }
+        }
+    }
 }

@@ -124,6 +124,7 @@ fn changed_files_tree<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Readin
                 Message::ToggleRefFolder(key),
                 None,
                 tokens,
+                reading,
             ),
             RefRow::Leaf { name, label, depth } => {
                 let patch = session.patches.iter().find(|patch| patch.path == name);
@@ -152,7 +153,7 @@ fn changed_files_tree<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Readin
                         line = line.push(label_text(&format!("−{removed}"), tokens.removed, reading));
                     }
                 }
-                tree_row(depth, None, None, line.into(), focused, Message::FocusDiffPath(name), None, tokens)
+                tree_row(depth, None, None, line.into(), focused, Message::FocusDiffPath(name), None, tokens, reading)
             }
         });
     }

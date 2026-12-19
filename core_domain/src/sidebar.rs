@@ -756,6 +756,8 @@ mod tests {
             colour: SetColour::Violet,
             icon: SetIcon::Bolt,
             last: last.map(Into::into),
+            grouped: false,
+            folded: Vec::new(),
             items,
         };
         let listed = strings(&["/r/a", "/r/b"]);

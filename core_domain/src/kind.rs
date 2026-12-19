@@ -281,7 +281,8 @@ impl OrgFold {
         OrgFold { kind, org }
     }
 
-    fn is(&self, kind: RepoKind, org: Option<&str>) -> bool {
+    /// Whether this is the fold of `kind` and `org`, ignoring the organisation's case.
+    pub fn is(&self, kind: RepoKind, org: Option<&str>) -> bool {
         self.kind == kind
             && match (&self.org, org) {
                 (None, None) => true,

@@ -32,6 +32,8 @@ pub(super) struct HoverRow<'a, Message, Theme = iced::Theme, Renderer = iced::Re
     still: bool,
     /// The side, the colour, the gap between rows and the line's height.
     landing: Option<(Landing, Color, f32, f32)>,
+    /// Where each guide line is from the row's left, and their colour.
+    guides: (Vec<f32>, Color),
 }
 
 /// A row holding `base`, which lights and shows nothing else until [`HoverRow::hover`] and
@@ -43,7 +45,7 @@ pub(super) fn hover_row<'a, Message: 'a>(base: impl Into<Element<'a, Message>>) 
 impl<'a, Message: 'a, Theme: 'a, Renderer: renderer::Renderer + 'a> HoverRow<'a, Message, Theme, Renderer> {
     /// The same as [`hover_row`], for any theme and renderer (the tests' headless one).
     fn new(base: impl Into<Element<'a, Message, Theme, Renderer>>) -> Self {
-        Self { layers: [base.into(), Space::new(0, 0).into()], fill: None, still: false, landing: None }
+        Self { layers: [base.into(), Space::new(0, 0).into()], fill: None, still: false, landing: None, guides: (Vec::new(), Color::TRANSPARENT) }
     }
 }
 
@@ -72,6 +74,14 @@ impl<'a, Message, Theme, Renderer> HoverRow<'a, Message, Theme, Renderer> {
     /// edges, clear of their text at every size but the largest. It is drawn past the row's own bounds; nothing moves.
     pub(super) fn landing(mut self, side: Option<Landing>, colour: Color, gap: f32, height: f32) -> Self {
         self.landing = side.map(|side| (side, colour, gap, height));
+        self
+    }
+
+    /// A tree's guide lines: one upright hairline as high as the row at each of `places`, from the
+    /// row's left. Rows that touch make whole lines of them. Painted, not laid out: a tree of
+    /// hundreds of rows pays for no line widgets (ADR 0007).
+    pub(super) fn guides(mut self, places: Vec<f32>, colour: Color) -> Self {
+        self.guides = (places, colour);
         self
     }
 
@@ -225,6 +235,15 @@ impl<Message, Theme, Renderer: renderer::Renderer> Widget<Message, Theme, Render
             );
         }
         self.layers[BASE].as_widget().draw(&tree.children[BASE], renderer, theme, style, base_place, cursor, viewport);
+        // Over the base's own fill, so a lit or selected row does not break the line.
+        let (places, colour) = &self.guides;
+        for place in places {
+            let row = layout.bounds();
+            renderer.fill_quad(
+                renderer::Quad { bounds: Rectangle { x: row.x + place, width: 1.0, ..row }, ..renderer::Quad::default() },
+                Background::Color(*colour),
+            );
+        }
         if lit {
             // In a layer of its own: within one layer every quad is drawn under every text, and a
             // button's background must cover the end of a long name.

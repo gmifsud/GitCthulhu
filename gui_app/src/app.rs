@@ -693,6 +693,8 @@ pub(crate) enum Message {
     KindFoldToggled(core_domain::RepoKind),
     /// Fold or unfold one group of a kind split by organisation (`None`: the one with none). Saved.
     OrgFoldToggled { kind: core_domain::RepoKind, org: Option<String> },
+    /// Fold one group of a grouped workspace, or open it again.
+    SetGroupFoldToggled { set: u32, kind: core_domain::RepoKind, org: Option<String> },
     /// Group the Repositories list by kind, or stop. Saved.
     GroupByKindToggled,
     /// Open the Kind list for this repository folder.
@@ -4401,9 +4403,19 @@ impl GitApp {
                 self.settings.sidebar.toggle_org_fold(kind, org.as_deref());
                 self.persist_settings(self.settings.clone())
             }
+            Message::SetGroupFoldToggled { set, kind, org } => {
+                self.settings.sidebar.toggle_set_fold(set, kind, org.as_deref());
+                self.persist_settings(self.settings.clone())
+            }
+            // The list on screen: the picked workspace's, else the Repositories.
             Message::GroupByKindToggled => {
                 let sidebar = &mut self.settings.sidebar;
-                sidebar.group_by_kind_off = !sidebar.group_by_kind_off;
+                match sidebar.picked_set().map(|set| set.id) {
+                    Some(set) => {
+                        sidebar.toggle_set_grouping(set);
+                    }
+                    None => sidebar.group_by_kind_off = !sidebar.group_by_kind_off,
+                }
                 self.persist_settings(self.settings.clone())
             }
             Message::AskKind(repository) => {
@@ -5963,7 +5975,7 @@ impl GitApp {
     }
 
     /// Whether `over` is in another group than the row `drag` holds: another group of the
-    /// Repositories list while it is in groups (a kind, or one organisation of a split kind), or
+    /// Repositories list, or of the picked workspace's rows, while it is in groups (a kind, or one organisation of a split kind), or
     /// another group of the strip (the pinned row is a place of its own) for a tab held there. Any
     /// other list, or no groups, has no such thing.
     fn in_another_group(&self, drag: &crate::sidebar::ListDrag, over: &str) -> bool {
@@ -5975,7 +5987,7 @@ impl GitApp {
                 _ => false,
             };
         }
-        if drag.list != ListId::Repositories || self.sidebar.kind_groups.is_empty() {
+        if !matches!(drag.list, ListId::Repositories | ListId::Set(_)) || self.sidebar.kind_groups.is_empty() {
             return false;
         }
         match (self.repository_group(&drag.item), self.repository_group(over)) {
@@ -5984,13 +5996,13 @@ impl GitApp {
         }
     }
 
-    /// The group of the Repositories list the row on `path` is drawn in: the rows' range.
+    /// The group the Repositories or workspace row on `path` is drawn in: the rows' range.
     fn repository_group(&self, path: &str) -> Option<std::ops::Range<usize>> {
         let at = self.sidebar.repositories.iter().position(|row| core_domain::same_repository_path(&row.path, path))?;
         self.sidebar.kind_groups.iter().find(|group| group.rows.contains(&at)).map(|group| group.rows.clone())
     }
 
-    /// The row a menu's step or move to the top would put the Repositories row `item` before or after,
+    /// The row a menu's step or move to the top would put the Repositories or workspace row `item` before or after,
     /// among the rows of its own group. `None` when it is as far as it goes in its group.
     fn kind_neighbour(&self, item: &str, to: core_domain::ListMove) -> Option<String> {
         let group = self.repository_group(item)?;
@@ -6299,6 +6311,10 @@ impl GitApp {
                     self.arrange_worktrees();
                 }
                 moved
+            }
+            ListId::Set(set) if !self.sidebar.kind_groups.is_empty() => {
+                !sorted(self.settings.sidebar.repository_sort)
+                    && self.kind_neighbour(item, to).is_some_and(|onto| self.settings.sidebar.move_in_set(set, item, &onto))
             }
             ListId::Set(set) => {
                 !sorted(self.settings.sidebar.repository_sort) && self.settings.sidebar.move_in_set_to(set, item, to)
@@ -13491,7 +13507,6 @@ pub(crate) mod tests {
             set: 1,
             set_name: "CIM Wolt".to_string(),
             item: core_domain::WorkingSetItem::new(WARM_A, WARM_A_LINKED),
-            tab: true,
         };
         assert!(matches!(menu_page(&mut app, row), PageLink::Found(_)));
         assert!(matches!(menu_page(&mut app, ContextTarget::Repository { path: WARM_A.to_string(), current: false }), PageLink::Found(_)));

@@ -181,7 +181,15 @@ pub struct WorkingSet {
     /// The folder of the row the window was last on in this set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last: Option<String>,
+    /// Its rows are in groups, by kind and organisation, in the sidebar. Off to begin with: they
+    /// are in the order he gave them.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub grouped: bool,
     pub items: Vec<WorkingSetItem>,
+    /// The groups folded here, apart from those folded under All. A kind this version does not know
+    /// is dropped as it loads.
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::kind::load_known_org_folds")]
+    pub folded: Vec<crate::OrgFold>,
 }
 
 impl WorkingSet {
@@ -261,7 +269,9 @@ impl SidebarSettings {
             colour,
             icon,
             last: None,
+            grouped: false,
             items: Vec::new(),
+            folded: Vec::new(),
         });
         Ok(id)
     }
@@ -376,6 +386,30 @@ impl SidebarSettings {
         let changed = item.name != wanted;
         item.name = wanted;
         changed
+    }
+
+    /// Put a set's rows in groups by kind and organisation, or back in his own order. False for an
+    /// unknown set.
+    pub fn toggle_set_grouping(&mut self, id: u32) -> bool {
+        let Some(set) = self.set_mut(id) else {
+            return false;
+        };
+        set.grouped = !set.grouped;
+        true
+    }
+
+    /// Fold one group of a set (`org` is `None` for a whole kind and for those with no
+    /// organisation), or open it again. False for an unknown set.
+    pub fn toggle_set_fold(&mut self, id: u32, kind: crate::RepoKind, org: Option<&str>) -> bool {
+        let Some(set) = self.set_mut(id) else {
+            return false;
+        };
+        let before = set.folded.len();
+        set.folded.retain(|fold| !fold.is(kind, org));
+        if set.folded.len() == before {
+            set.folded.push(crate::OrgFold::new(kind, org.map(str::to_string)));
+        }
+        true
     }
 
     /// Take `onto`'s place in one set, as `move_worktree` does for a repository's list.
@@ -573,6 +607,35 @@ mod tests {
 
         assert_eq!(settings.pinned, pinned);
         assert_eq!(settings.arrangements, arrangements);
+    }
+
+    #[test]
+    fn a_set_is_grouped_and_folded_on_its_own() {
+        use crate::RepoKind;
+        let mut settings = SidebarSettings::default();
+        let one = settings.create_set("One", SetColour::Violet, SetIcon::Bolt).expect("a free name");
+        let two = settings.create_set("Two", SetColour::Violet, SetIcon::Bolt).expect("a free name");
+        assert!(!settings.set(one).expect("one").grouped, "his own order to begin with");
+
+        assert!(settings.toggle_set_grouping(one));
+        assert!(settings.toggle_set_fold(one, RepoKind::Backend, Some("ISL")));
+        assert!(settings.toggle_set_fold(one, RepoKind::Backend, None));
+        let set = settings.set(one).expect("one");
+        assert!(set.grouped && set.folded.len() == 2, "an organisation and none are two groups");
+        assert!(!settings.set(two).expect("two").grouped && settings.folded_kinds.is_empty() && settings.folded_orgs.is_empty());
+
+        assert!(settings.toggle_set_fold(one, RepoKind::Backend, Some("isl")), "open again, whatever the case");
+        assert!(settings.toggle_set_grouping(one));
+        let set = settings.set(one).expect("one");
+        assert_eq!((set.grouped, set.folded.len()), (false, 1));
+        assert!(!settings.toggle_set_grouping(99) && !settings.toggle_set_fold(99, RepoKind::Backend, None));
+
+        // An older file has neither, and a kind from a newer version folds nothing.
+        let old: WorkingSet = serde_json::from_str(r#"{"id":1,"name":"Old","items":[]}"#).expect("loads");
+        assert!(!old.grouped && old.folded.is_empty());
+        let newer = r#"{"id":1,"grouped":true,"folded":[{"kind":"quantum"},{"kind":"backend"}]}"#;
+        let newer: WorkingSet = serde_json::from_str(newer).expect("loads");
+        assert_eq!((newer.grouped, newer.folded), (true, vec![crate::OrgFold::new(RepoKind::Backend, None)]));
     }
 
     #[test]

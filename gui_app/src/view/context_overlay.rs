@@ -56,8 +56,8 @@ pub(super) fn context_menu_overlay<'a>(
     let lists = ListFacts {
         repositories_manual: app.settings.sidebar.repository_sort == core_domain::ListSort::Manual,
         worktrees_manual: app.settings.sidebar.worktree_sort == core_domain::ListSort::Manual,
-        // A workspace is never grouped.
-        group_by_kind: app.sidebar.picked_set.is_none().then_some(!app.settings.sidebar.group_by_kind_off),
+        // A workspace has a choice of its own.
+        group_by_kind: app.settings.sidebar.picked_set().map_or(!app.settings.sidebar.group_by_kind_off, |set| set.grouped),
         set_is_first: set_at == Some(0),
         set_is_last: set_at.is_some_and(|at| at + 1 == sets.len()),
         row_pinned: match &menu.target {

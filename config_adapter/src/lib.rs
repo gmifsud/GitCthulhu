@@ -554,6 +554,8 @@ mod tests {
                 colour: SetColour::Teal,
                 icon: SetIcon::Star,
                 last: None,
+                grouped: false,
+                folded: Vec::new(),
                 items: vec![set_item(r"D:\Repos\a", None, None)],
             }];
             store.save_settings(&settings).expect("save");
@@ -579,6 +581,8 @@ mod tests {
                     colour: SetColour::Coral,
                     icon: SetIcon::Terminal,
                     last: None,
+                    grouped: false,
+                    folded: Vec::new(),
                     items: vec![set_item(r"D:\Repos\a", None, None)],
                 },
                 WorkingSet {
@@ -587,6 +591,12 @@ mod tests {
                     colour: SetColour::Green,
                     icon: SetIcon::Globe,
                     last: Some(r"D:\Repos\wt\x".into()),
+                    // Between plain values and tables of their own: nothing may swallow them.
+                    grouped: true,
+                    folded: vec![
+                        core_domain::OrgFold::new(RepoKind::Backend, Some("ISL".to_string())),
+                        core_domain::OrgFold::new(RepoKind::Frontend, None),
+                    ],
                     items: vec![
                         set_item(r"D:\Repos\a", Some(r"D:\Repos\wt\x"), Some("Experiment")),
                         set_item(r"D:\Repos\b", None, None),

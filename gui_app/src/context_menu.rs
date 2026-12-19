@@ -27,10 +27,10 @@ pub(crate) enum ContextTarget {
     RepositoriesView,
     /// A workspace's chip in the title row (a working set, never All).
     Set { id: u32 },
-    /// A row of the picked workspace. `set_name` is the workspace's name, for the labels; `item` is
-    /// the row as it would be filed under another workspace. `tab`: the row is drawn as a tab of the
-    /// strip, whose menu also tags its repository.
-    SetRow { set: u32, set_name: String, item: WorkingSetItem, tab: bool },
+    /// A row of the picked workspace, in the sidebar or as a tab of the strip. `set_name` is the
+    /// workspace's name, for the labels; `item` is the row as it would be filed under another
+    /// workspace.
+    SetRow { set: u32, set_name: String, item: WorkingSetItem },
     /// A tab of the strip under a picked workspace, which offers `tab`'s menu and one more choice:
     /// "Remove from ‹workspace›" when the tab is one of its rows (`row`), else "Add to ‹workspace›".
     /// `tab` is the tab's worktree menu.
@@ -80,9 +80,8 @@ pub(crate) struct WorktreeMarks {
 pub(crate) struct ListFacts {
     pub repositories_manual: bool,
     pub worktrees_manual: bool,
-    /// Whether the Repositories list is grouped by kind: `None` while a workspace is picked, which is
-    /// never grouped.
-    pub group_by_kind: Option<bool>,
+    /// Whether the list on screen is grouped by kind: the Repositories, or the picked workspace's rows.
+    pub group_by_kind: bool,
     /// The workspace a chip's menu is for is the first / the last of them: there is nowhere to move
     /// it left / right.
     pub set_is_first: bool,
@@ -229,7 +228,7 @@ pub(crate) fn view_choice_ticked(kind: &ContextActionKind, lists: ListFacts) -> 
     match kind {
         ContextActionKind::SetRepositorySort(core_domain::ListSort::Manual) => Some(lists.repositories_manual),
         ContextActionKind::SetRepositorySort(core_domain::ListSort::Name) => Some(!lists.repositories_manual),
-        ContextActionKind::ToggleGroupByKind => Some(lists.group_by_kind == Some(true)),
+        ContextActionKind::ToggleGroupByKind => Some(lists.group_by_kind),
         _ => None,
     }
 }
@@ -561,9 +560,9 @@ pub(crate) fn context_actions(
         ContextTarget::RepositoriesView => vec![
             action("Manual", true, ContextActionKind::SetRepositorySort(core_domain::ListSort::Manual)),
             action("A\u{2013}Z", true, ContextActionKind::SetRepositorySort(core_domain::ListSort::Name)),
-            action("Group by kind", lists.group_by_kind.is_some(), ContextActionKind::ToggleGroupByKind),
+            action("Group by kind", true, ContextActionKind::ToggleGroupByKind),
         ],
-        ContextTarget::SetRow { set, set_name, item, tab } => {
+        ContextTarget::SetRow { set, set_name, item } => {
             let folder = item.folder();
             // Pins are of any repository: the row need not be of the open one.
             let mut actions = vec![pin_action(lists.row_pinned, &item.repository, folder)];
@@ -584,7 +583,8 @@ pub(crate) fn context_actions(
                 action("Copy path", true, ContextActionKind::CopyText { text: folder.to_string() }),
             ]);
             actions.extend(page_action(page));
-            actions.extend(tag_actions(*tab, &item.repository, lists));
+            // His rows are grouped by these two, so they are set from any of them.
+            actions.extend(tag_actions(true, &item.repository, lists));
             actions
         }
         ContextTarget::StripTab { tab, set, set_name, row } => {
@@ -894,7 +894,7 @@ mod tests {
             worktree(),
             worktree_target(WorktreeMarks { pinned: true, in_pinned_list: true, foreign: true, ..WorktreeMarks::default() }),
             ContextTarget::StripTab { tab: Box::new(worktree()), set: 3, set_name: "CIM Wolt".into(), row: true },
-            ContextTarget::SetRow { set: 3, set_name: "CIM Wolt".into(), item: WorkingSetItem::new("/r", "/r/wt"), tab: true },
+            ContextTarget::SetRow { set: 3, set_name: "CIM Wolt".into(), item: WorkingSetItem::new("/r", "/r/wt") },
             ContextTarget::Repository { path: "/r".into(), current: true },
         ]
     }
@@ -1060,7 +1060,6 @@ mod tests {
             set: 3,
             set_name: "CIM Wolt".into(),
             item: WorkingSetItem::new(repository, "/r/wt"),
-            tab: true,
         };
         let targets = [
             tab("/r", WorktreeMarks::default()),
@@ -1111,7 +1110,7 @@ mod tests {
     #[test]
     fn the_sort_menu_lists_manual_a_to_z_and_group_by_kind() {
         let target = ContextTarget::RepositoriesView;
-        let grouped = ListFacts { repositories_manual: true, group_by_kind: Some(true), ..ListFacts::default() };
+        let grouped = ListFacts { repositories_manual: true, group_by_kind: true, ..ListFacts::default() };
         let actions = with_lists(&target, grouped);
         assert_eq!(labels(&actions), ["Manual", "A–Z", "Group by kind"]);
         assert!(actions.iter().all(|action| action.enabled));
@@ -1124,20 +1123,15 @@ mod tests {
             with_lists(&target, lists).iter().map(|action| view_choice_ticked(&action.kind, lists).unwrap_or(false)).collect()
         };
         assert_eq!(ticks(grouped), [true, false, true]);
-        let by_name = ListFacts { repositories_manual: false, group_by_kind: Some(false), ..ListFacts::default() };
+        let by_name = ListFacts { repositories_manual: false, group_by_kind: false, ..ListFacts::default() };
         assert_eq!(ticks(by_name), [false, true, false]);
 
-        // A workspace is never grouped: the choice is there, greyed.
-        let in_set = ListFacts { repositories_manual: true, group_by_kind: None, ..ListFacts::default() };
-        let actions = with_lists(&target, in_set);
-        assert!(actions[0].enabled && actions[1].enabled && !actions[2].enabled);
-        assert_eq!(ticks(in_set), [true, false, false]);
     }
 
     #[test]
     fn a_set_rows_menu() {
         let item = WorkingSetItem::new("/r", "/r/wt");
-        let target = ContextTarget::SetRow { set: 3, set_name: "CIM Wolt".into(), item: item.clone(), tab: false };
+        let target = ContextTarget::SetRow { set: 3, set_name: "CIM Wolt".into(), item: item.clone() };
         let actions = with_lists(&target, manual());
         assert_eq!(
             labels(&actions),
@@ -1150,7 +1144,8 @@ mod tests {
                 "Remove from CIM Wolt",
                 "Add to workspace…",
                 "Open folder",
-                "Copy path"
+                "Copy path",
+                "Kind…"
             ]
         );
         assert!(actions.iter().all(|action| action.enabled));

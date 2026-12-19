@@ -159,7 +159,7 @@ pub(crate) struct RepositoryRow {
     pub kind: RepoKind,
 }
 
-/// One group of the Repositories list under All: the rows of one kind, which are the `rows` range of
+/// One group of the Repositories list, or of a grouped workspace's rows: the rows of one kind, which are the `rows` range of
 /// `SidebarModel::repositories` (that list is in kind order, so each group is one run of it). A
 /// Backend or Frontend kind whose repositories do not share one organisation is split: one group per
 /// organisation, by name, and the one with none last.
@@ -594,13 +594,21 @@ pub(crate) fn fingerprint(source: &ModelSource) -> u64 {
         icon,
         // Decides what a pick opens, drawn nowhere.
         last: _,
+        grouped,
         items,
+        folded,
     } in sets
     {
         hash.number(*id as usize);
         hash.text(name);
         hash.number(*colour as usize);
         hash.number(*icon as usize);
+        hash.number(usize::from(*grouped));
+        hash.number(folded.len());
+        for OrgFold { kind, org } in folded {
+            hash.number(*kind as usize);
+            hash.optional(org.as_deref());
+        }
         hash.number(items.len());
         for WorkingSetItem { repository, worktree, name } in items {
             hash.text(repository);
@@ -801,7 +809,7 @@ pub(crate) fn build(source: &ModelSource) -> SidebarModel {
 
     let picked = source.settings.picked_set();
     let (repositories, kind_groups) = match picked {
-        Some(set) => (set_rows(source, set), Vec::new()),
+        Some(set) => set_rows(source, set),
         None => repository_rows(source),
     };
     let strip = strip_of(source, &tabs, &inks);
@@ -1246,6 +1254,22 @@ fn repository_rows(source: &ModelSource) -> (Vec<RepositoryRow>, Vec<KindGroup>)
         return (rows, Vec::new());
     }
     let settings = source.settings;
+    in_groups(settings, rows, |kind, org, split| {
+        if split {
+            settings.folded_orgs.iter().any(|fold| fold.is(kind, org))
+        } else {
+            settings.folded_kinds.contains(&kind)
+        }
+    })
+}
+
+/// `rows` in the kinds' order, each kind's in the order given, and the groups over them. `is_folded`
+/// is asked of each group: its kind, its organisation, and whether the kind is split.
+fn in_groups(
+    settings: &SidebarSettings,
+    rows: Vec<RepositoryRow>,
+    is_folded: impl Fn(RepoKind, Option<&str>, bool) -> bool,
+) -> (Vec<RepositoryRow>, Vec<KindGroup>) {
     let mut rows: Vec<(RepositoryRow, Option<String>)> = rows
         .into_iter()
         .map(|row| {
@@ -1275,11 +1299,7 @@ fn repository_rows(source: &ModelSource) -> (Vec<RepositoryRow>, Vec<KindGroup>)
             Some(group) if group.kind == row.kind && same_org(group.org.as_deref(), org.as_deref()) => group.rows.end = at + 1,
             _ => {
                 let is_split = split.contains(&row.kind);
-                let folded = if is_split {
-                    settings.folded_orgs.iter().any(|fold| fold.kind == row.kind && same_org(fold.org.as_deref(), org.as_deref()))
-                } else {
-                    settings.folded_kinds.contains(&row.kind)
-                };
+                let folded = is_folded(row.kind, org.as_deref(), is_split);
                 groups.push(KindGroup {
                     kind: row.kind,
                     label: group_label(row.kind, org.as_deref()),
@@ -1294,9 +1314,9 @@ fn repository_rows(source: &ModelSource) -> (Vec<RepositoryRow>, Vec<KindGroup>)
     (rows.into_iter().map(|(row, _)| row).collect(), groups)
 }
 
-/// A working set's rows, in its own order or by the names shown. Only the row the window is on
-/// is outlined.
-fn set_rows(source: &ModelSource, set: &WorkingSet) -> Vec<RepositoryRow> {
+/// A working set's rows, in its own order or by the names shown, and when it is grouped the groups
+/// over them, as under All. Only the row the window is on is outlined.
+fn set_rows(source: &ModelSource, set: &WorkingSet) -> (Vec<RepositoryRow>, Vec<KindGroup>) {
     let front = source.sessions.get(source.active).map(|session| session.path);
     let outlined = set.outlined(front).map(WorkingSetItem::folder);
     let rows = set
@@ -1312,7 +1332,11 @@ fn set_rows(source: &ModelSource, set: &WorkingSet) -> Vec<RepositoryRow> {
             row
         })
         .collect();
-    sorted_by_name_if_asked(source, rows)
+    let rows = sorted_by_name_if_asked(source, rows);
+    if !set.grouped {
+        return (rows, Vec::new());
+    }
+    in_groups(source.settings, rows, |kind, org, _| set.folded.iter().any(|fold| fold.is(kind, org)))
 }
 
 /// One row, for a repository (`folder` is its own) or for one of its worktrees.
@@ -4455,7 +4479,7 @@ mod tests {
         let item = WorkingSetItem::new(FIRST, SECOND);
 
         let _ = app.update(Message::OpenContextMenu {
-            target: ContextTarget::SetRow { set: id, set_name: "CIM Wolt".to_string(), item: item.clone(), tab: false },
+            target: ContextTarget::SetRow { set: id, set_name: "CIM Wolt".to_string(), item: item.clone() },
         });
         let _ = app.update(Message::ContextMenuAction(ContextActionKind::RenameInSet { set: id, folder: SECOND.to_string() }));
         assert!(matches!(&app.set_prompt, Some(SetPrompt::RenameRow { set, folder, .. }) if *set == id && folder == SECOND));
@@ -4574,14 +4598,42 @@ mod tests {
     }
 
     #[test]
-    fn a_workspace_is_never_grouped() {
+    fn a_workspace_is_grouped_when_he_asks_and_on_its_own() {
         let mut app = kinded_app();
-        let id = pick_a_set(&mut app, vec![whole(FRONTEND), whole(FIRST), whole(BACKEND)]);
+        let id = pick_a_set(&mut app, vec![whole(FRONTEND), whole(FIRST), whole(BACKEND), whole(SECOND_FRONTEND)]);
         assert!(app.sidebar.kind_groups.is_empty());
-        assert_eq!(row_names(&app), ["Frontend", "first", "Backend"], "the workspace's own order");
+        assert_eq!(row_names(&app), ["Frontend", "first", "Backend", "ISL-Frontend"], "the workspace's own order");
+        let saved = counting_saves(&mut app);
+
+        let _ = app.update(Message::GroupByKindToggled);
+        assert_eq!(saves(&saved, 1), 1);
+        assert!(!app.settings.sidebar.group_by_kind_off, "All keeps its own choice");
+        let kinds: Vec<RepoKind> = app.sidebar.kind_groups.iter().map(|group| group.kind).collect();
+        assert_eq!(kinds, [RepoKind::Backend, RepoKind::Frontend, RepoKind::Other]);
+        assert_eq!(row_names(&app), ["Backend", "Frontend", "ISL-Frontend", "first"], "his order within a kind");
+
+        // Folded here, and only here.
+        let _ = app.update(Message::SetGroupFoldToggled { set: id, kind: RepoKind::Frontend, org: None });
+        assert_eq!(app.sidebar.kind_groups.iter().map(|group| group.folded).collect::<Vec<_>>(), [false, true, false]);
+        assert!(app.settings.sidebar.folded_kinds.is_empty());
+
+        // A step, and a drag, stay among the rows of the group.
+        let _ = app.update(Message::ListMoved { list: ListId::Set(id), item: SECOND_FRONTEND.to_string(), to: core_domain::ListMove::Up });
+        assert_eq!(row_names(&app), ["Backend", "ISL-Frontend", "Frontend", "first"], "past the rows of other kinds between them");
+        press(&mut app, ListId::Set(id), BACKEND, ListClick::OpenSetRow);
+        over(&mut app, FRONTEND);
+        assert_eq!(app.list_drag.as_ref().and_then(|drag| drag.over.clone()), None, "another group is no place to land");
+        release(&mut app);
+
+        // Split by organisation as under All.
+        app.settings.sidebar.choose_org(SECOND_FRONTEND, Some(Some("ISL".to_string())));
+        app.settings.sidebar.choose_org(FRONTEND, Some(Some("QWK".to_string())));
+        app.rebuild_sidebar();
+        let labels: Vec<&str> = app.sidebar.kind_groups.iter().map(|group| group.label.as_str()).collect();
+        assert_eq!(labels, ["BACKEND", "FRONTEND \u{b7} ISL", "FRONTEND \u{b7} QWK", "OTHER"]);
 
         let _ = app.update(Message::WorkingSetPicked(None));
-        assert_eq!(app.sidebar.kind_groups.len(), 4, "back under All, grouped again");
+        assert_eq!(app.sidebar.kind_groups.len(), 5, "back under All, grouped again, with Frontend split now");
         assert!(app.settings.sidebar.set(id).is_some());
     }
 

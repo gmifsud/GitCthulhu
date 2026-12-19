@@ -20,7 +20,8 @@ use super::repositories::{
     DIMMED, GRIP_WIDTH, INSET, ROW_GAP, ROW_HEIGHT, TILE_SIZE,
 };
 
-/// The slot of the star, so names line up whether or not a row is pinned.
+/// The slot of a pinned row's star. Any other row keeps no room for one: its star shows under the
+/// pointer, at the right, beside the eye.
 const STAR_WIDTH: f32 = 20.0;
 
 /// The four groups. A row's press and tips depend on which it is in.
@@ -230,8 +231,8 @@ fn layer_button<'a>(
         .into()
 }
 
-/// One worktree: a grip, a star, (the repository's badge in Pinned), its name over its branch,
-/// and the eye under the pointer. Press anywhere to open it, or to drag it when the list can
+/// One worktree: a grip, (in Pinned its star and the repository's badge), its name over its branch,
+/// and under the pointer the star and the eye. Press anywhere to open it, or to drag it when the list can
 /// reorder.
 #[allow(clippy::too_many_arguments)]
 fn worktree_row<'a>(
@@ -262,8 +263,9 @@ fn worktree_row<'a>(
     };
 
     // What the grip, the star, the badge and the gaps leave for the two lines of text.
+    let star_room = if entry.pinned { STAR_WIDTH + 6.0 } else { 0.0 };
     let badge_room = if which == Group::Pinned { TILE_SIZE + 8.0 } else { 0.0 };
-    let room = row_inner(app) - rows_indent(reading) - GRIP_WIDTH - 6.0 - STAR_WIDTH - 6.0 - badge_room;
+    let room = row_inner(app) - rows_indent(reading) - GRIP_WIDTH - 6.0 - star_room - badge_room;
     // The name line: a dot when the worktree has a tab, the name, "Default".
     let mut name_line = row![].spacing(4).align_y(Alignment::Center);
     let mut name_room = room;
@@ -293,25 +295,18 @@ fn worktree_row<'a>(
     };
     let grip = tipped(app, grip_slot(grip_ink, small, &reading), grip_tip.to_string(), tokens, reading);
 
-    // The star's slot: filled at rest when pinned; empty space otherwise (the outline appears in
-    // the hover layer).
-    let star: Element<'a, Message> = if entry.pinned {
+    let star = entry.pinned.then(|| {
         container(glyph(Icon::StarFull, small + 2.0, tokens.accent_primary, &reading))
-            .width(Length::Fixed(STAR_WIDTH))
-            .height(Length::Fill)
             .center_x(Length::Fixed(STAR_WIDTH))
             .center_y(Length::Fill)
-            .into()
-    } else {
-        Space::new(Length::Fixed(STAR_WIDTH), Length::Shrink).into()
-    };
+    });
 
     let mut rest = row![].spacing(8).width(Length::Fill).height(Length::Fill).align_y(Alignment::Center);
     if which == Group::Pinned {
         rest = rest.push(tipped(app, badge(&entry.badge, false, carried, tokens, reading), shown_path(&entry.repository), tokens, reading));
     }
     rest = rest.push(labels);
-    let base = container(row![grip, star, rest].spacing(6).height(Length::Fill).align_y(Alignment::Center))
+    let base = container(row![grip].push_maybe(star).push(rest).spacing(6).height(Length::Fill).align_y(Alignment::Center))
         .width(Length::Fill)
         .height(Length::Fixed(ROW_HEIGHT))
         .padding([0, 6])
@@ -325,8 +320,9 @@ fn worktree_row<'a>(
             ..container::Style::default()
         });
 
-    // Under the pointer: a brighter grip over the one at rest, the star as a button in the
-    // slot the base's star holds, and the eye at the right of the branch, clear of "Default".
+    // Under the pointer: a brighter grip over the one at rest, a pinned row's star as a button in
+    // the slot the base's star holds, and at the right of the branch, clear of "Default", the star
+    // of any other row and the eye.
     let mut layer = row![].width(Length::Fill).height(Length::Fill).padding([0, 6]).spacing(6).align_y(Alignment::Center);
     layer = layer.push(if draggable {
         grip_slot(tokens.text_secondary, small, &reading)
@@ -341,11 +337,13 @@ fn worktree_row<'a>(
         tokens,
         &reading,
     );
-    layer = layer.push(
-        container(tipped(app, star_button, if entry.pinned { "Unpin" } else { "Pin" }.to_string(), tokens, reading))
-            .width(Length::Fixed(STAR_WIDTH))
-            .center_x(Length::Fixed(STAR_WIDTH)),
-    );
+    let star_button = tipped(app, star_button, if entry.pinned { "Unpin" } else { "Pin" }.to_string(), tokens, reading);
+    let mut actions = row![].align_y(Alignment::Center);
+    if entry.pinned {
+        layer = layer.push(container(star_button).center_x(Length::Fixed(STAR_WIDTH)));
+    } else {
+        actions = actions.push(star_button);
+    }
     layer = layer.push(horizontal_space());
     // Hiding is per repository, and the open one's is the only one that can be changed here.
     if !entry.foreign {
@@ -358,8 +356,10 @@ fn worktree_row<'a>(
             tokens,
             &reading,
         );
-        let eye = tipped(app, eye, if hidden { "Show" } else { "Hide" }.to_string(), tokens, reading);
-        layer = layer.push(over_text(Line::Second, eye, tokens, reading));
+        actions = actions.push(tipped(app, eye, if hidden { "Show" } else { "Hide" }.to_string(), tokens, reading));
+    }
+    if !entry.pinned || !entry.foreign {
+        layer = layer.push(over_text(Line::Second, actions, tokens, reading));
     }
     let mut lit = hover_row(base).hover(layer).still(app.pointer_is_carrying()).landing(landing, tokens.accent_primary, ROW_GAP, LANDING_HEIGHT);
     if !front {

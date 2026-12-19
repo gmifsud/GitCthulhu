@@ -47,8 +47,8 @@ const SECTION_CHROME: f32 = 82.0 + SECTION_GAP;
 const GROUP_INDENT: f32 = 6.0;
 /// Left of a group's chevron, inside its button.
 const GROUP_PAD: f32 = 2.0;
-/// Between a group's guide line and its rows.
-const GUIDE_GAP: f32 = 6.0;
+/// Between a group's guide line and its rows: little, as the line does the telling.
+const GUIDE_GAP: f32 = 2.0;
 /// What a workspace's name in the header leaves out of the column, besides the count: the band's
 /// padding (16), the fold button's padding (16) and two gaps (12), the chevron (a glyph, `size`),
 /// the two buttons beside it (a glyph and 10 of padding each, 8 between), and 4 to spare. It follows
@@ -504,17 +504,17 @@ fn repositories_section<'a>(app: &'a GitApp, share: Share, tokens: DesignTokens,
         (true, Some(_)) => app.sidebar.repositories.iter().map(|row| row.path.as_str()).collect(),
         (true, None) => app.settings.recent_repositories.iter().map(String::as_str).collect(),
     };
-    let groups = visible_groups(&app.sidebar.repositories, &app.sidebar.kind_groups, &app.repository_filter);
-    if in_set.is_none() && !app.sidebar.kind_groups.is_empty() {
+    let groups = visible_groups(&app.sidebar.repositories, &app.sidebar.kind_groups, &app.repository_filter, in_set.is_some());
+    if !app.sidebar.kind_groups.is_empty() {
         // In groups: each group's header, and its rows unless it is folded. A group with nothing
         // left after the filter is not drawn; while the filter has text every group is drawn open.
         // A kind split by organisation folds each of its groups on its own.
         for (group, rows) in groups {
             let folded = drawn_folded(group, &app.repository_filter);
-            let toggle = if group.split {
-                Message::OrgFoldToggled { kind: group.kind, org: group.org.clone() }
-            } else {
-                Message::KindFoldToggled(group.kind)
+            let toggle = match in_set {
+                Some(set) => Message::SetGroupFoldToggled { set, kind: group.kind, org: group.org.clone() },
+                None if group.split => Message::OrgFoldToggled { kind: group.kind, org: group.org.clone() },
+                None => Message::KindFoldToggled(group.kind),
             };
             list = list.push(group_header(fold_toggle_with(
                 group.label.clone(),
@@ -738,7 +738,6 @@ fn repository_row<'a>(
                 set,
                 set_name: set_name.clone(),
                 item: core_domain::WorkingSetItem::new(&repository.repository, &repository.path),
-                tab: false,
             },
             _ => ContextTarget::Repository { path: repository.path.clone(), current },
         },
@@ -909,15 +908,18 @@ pub(super) fn visible_repositories<'a>(rows: &'a [RepositoryRow], filter: &str) 
         .collect()
 }
 
-/// Each group with the rows of it that the filter lets through; a group with none is left out.
+/// Each group with the rows of it that the filter lets through, as it filters the list without
+/// groups (a workspace's, with `in_set`, by more than the path); a group with none is left out.
 pub(super) fn visible_groups<'a>(
     rows: &'a [RepositoryRow],
     groups: &'a [KindGroup],
     filter: &str,
+    in_set: bool,
 ) -> Vec<(&'a KindGroup, Vec<&'a RepositoryRow>)> {
+    let visible = if in_set { visible_set_rows } else { visible_repositories };
     groups
         .iter()
-        .map(|group| (group, visible_repositories(&rows[group.rows.clone()], filter)))
+        .map(|group| (group, visible(&rows[group.rows.clone()], filter)))
         .filter(|(_, shown)| !shown.is_empty())
         .collect()
 }
@@ -987,7 +989,7 @@ mod tests {
             group(RepoKind::Other, 3..4, false),
         ];
         let seen = |filter: &str| -> Vec<(RepoKind, usize)> {
-            visible_groups(&listed, &groups, filter).iter().map(|(group, rows)| (group.kind, rows.len())).collect()
+            visible_groups(&listed, &groups, filter, false).iter().map(|(group, rows)| (group.kind, rows.len())).collect()
         };
 
         assert_eq!(seen(""), [(RepoKind::Backend, 2), (RepoKind::Frontend, 1), (RepoKind::Other, 1)]);
@@ -995,6 +997,11 @@ mod tests {
         assert_eq!(seen("isl"), [(RepoKind::Backend, 1)], "a count is of what is shown");
         assert_eq!(seen("front"), [(RepoKind::Frontend, 1)], "a folded group still matches: it is drawn open");
         assert!(seen("nothing").is_empty());
+
+        // A workspace's rows are found by the name shown too, grouped or not.
+        listed[3].name = "Docs".to_string();
+        assert!(visible_groups(&listed, &groups, "docs", false).is_empty());
+        assert_eq!(visible_groups(&listed, &groups, "docs", true).len(), 1);
     }
 
     /// Typing "back" with Backend folded shows Backend's two rows under its header; the fold is
@@ -1009,7 +1016,7 @@ mod tests {
         let _ = app.update(Message::KindFoldToggled(RepoKind::Backend));
         let _ = app.update(Message::RepositoryFilterChanged("back".to_string()));
 
-        let groups = visible_groups(&app.sidebar.repositories, &app.sidebar.kind_groups, &app.repository_filter);
+        let groups = visible_groups(&app.sidebar.repositories, &app.sidebar.kind_groups, &app.repository_filter, false);
         let (backend, rows) = groups.iter().find(|(group, _)| group.kind == RepoKind::Backend).expect("Backend matches");
         assert_eq!(rows.len(), 2);
         assert!(!drawn_folded(backend, &app.repository_filter), "drawn open: what the filter found shows");

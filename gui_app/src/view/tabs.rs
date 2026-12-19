@@ -516,7 +516,6 @@ fn tab_menu(app: &GitApp, tab: &StripTab, workspace: Option<(u32, &str)>) -> Con
             set,
             set_name: name.to_string(),
             item: core_domain::WorkingSetItem::new(&tab.repository, &tab.folder),
-            tab: true,
         },
         (_, Some((set, name)), Some(facts)) => ContextTarget::StripTab {
             tab: Box::new(worktree_menu(app, &tab.folder, facts)),
