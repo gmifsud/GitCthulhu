@@ -6050,7 +6050,12 @@ impl GitApp {
             }
         };
         let onto: Vec<String> = onto.into_iter().map(|place| rows[place].path.clone()).collect();
-        onto.iter().fold(false, |moved, onto| self.settings.sidebar.move_in_set(set, item, onto) || moved)
+        // Every move is made, so this is no `any`, which would stop at the first: to the top can take two.
+        let mut moved = false;
+        for onto in &onto {
+            moved |= self.settings.sidebar.move_in_set(set, item, onto);
+        }
+        moved
     }
 
     /// Let go of a held row. Over another row of its own list, it takes that row's place and the
