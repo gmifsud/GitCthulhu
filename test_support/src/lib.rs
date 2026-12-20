@@ -434,12 +434,15 @@ impl GitRepository for FakeGitRepository {
     }
 }
 
+/// What the fake window will say next: a message, an error, or `None` for the window closing.
+pub type Inbox = Arc<Mutex<VecDeque<Option<Result<FromWindow, DomainError>>>>>;
+
 /// A diff window that lives in memory. `launch` hands back a sender that records into
 /// `sent` and a receiver that pops `inbox`, blocking while it is empty until [`Self::push`].
 pub struct FakeDiffWindow {
     pub found: bool,
     pub sent: Arc<Mutex<Vec<ToWindow>>>,
-    pub inbox: Arc<Mutex<VecDeque<Option<Result<FromWindow, DomainError>>>>>,
+    pub inbox: Inbox,
     pub launch_result: Result<(), DomainError>,
     wake: Arc<Condvar>,
 }
@@ -507,7 +510,7 @@ impl DiffWindowSender for FakeDiffWindowSender {
 }
 
 struct FakeDiffWindowReceiver {
-    inbox: Arc<Mutex<VecDeque<Option<Result<FromWindow, DomainError>>>>>,
+    inbox: Inbox,
     wake: Arc<Condvar>,
 }
 

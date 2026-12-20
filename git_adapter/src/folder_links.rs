@@ -147,7 +147,7 @@ mod tests {
         let mut sorted = paths.to_vec();
         sorted.sort_unstable();
         let mut asked = Vec::new();
-        let behind = behind_a_link(sorted.iter().map(|path| BStr::new(path)), &mut |folder| {
+        let behind = behind_a_link(sorted.iter().map(BStr::new), &mut |folder| {
             asked.push(folder.to_string());
             links.contains(&folder.to_string().as_str())
         });

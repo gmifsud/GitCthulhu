@@ -1,0 +1,117 @@
+name: rust
+
+# The Rust workspace only. Cthulhu Resolve (.NET) is built by resolver.yml.
+#
+# Every push to a branch runs this workflow, so every commit gets a status. There is no
+# pull_request trigger, because a pull request from a branch of this repository would run every
+# job twice; checks from the push show on the pull request. Not covered: a pull request from a
+# fork gets no run, and the merge of a branch into a newer main is not built. Turn on "require
+# branches to be up to date" in branch protection to close the second.
+#
+# On main, test and lint always run. On any other branch they are skipped when nothing the branch
+# changed since it left main can affect them (see .github/scripts/rust-paths.sh), compared with
+# the merge base, not the previous push: an earlier Rust change on the branch always counts.
+#
+# The check to require is `gate`: it passes when test and lint passed, or were skipped because
+# the branch changed nothing they read. Require it, not test or lint: a skipped matrix job
+# reports under another name.
+on:
+  push:
+    branches: ["**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  # One group per commit on main, so none of its runs is cancelled, running or queued; one group
+  # per branch elsewhere, so a newer push replaces the run in flight.
+  group: rust-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.paths.outputs.rust }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # Every commit, no file contents: enough to find the merge base and list changed paths.
+          fetch-depth: 0
+          # The pushed commit, not the branch tip at fetch time, so the scripts match the diff.
+          ref: ${{ github.sha }}
+          filter: blob:none
+      - id: paths
+        shell: bash
+        run: |
+          # main always runs. Elsewhere, compare with where the branch left main; with no merge
+          # base (an unrelated history), run everything. --no-renames lists a file moved out of
+          # the workspace by its old path as well as its new one.
+          if [ "$GITHUB_REF" = refs/heads/main ] || ! base=$(git merge-base origin/main "$GITHUB_SHA"); then
+            rust=true
+          else
+            git diff --no-renames --name-only "$base" "$GITHUB_SHA" > "$RUNNER_TEMP/changed"
+            rust=$(bash .github/scripts/rust-paths.sh < "$RUNNER_TEMP/changed")
+          fi
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    # The application is Windows-first, and some tests assert Windows path rules.
+    runs-on: windows-latest
+    # A cold build and test run takes about 16 minutes.
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # Installs the toolchain rust-toolchain.toml names.
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: git --version
+      - run: cargo test --workspace --locked
+        env:
+          # The runner's own temp folder is under C:\Users\RUNNER~1, an 8.3 short name, and git
+          # answers with the long one (runneradmin). Two worktree tests compare a path they made
+          # with the one git lists, so they need a temp folder with one spelling.
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+
+  lint:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        # Clippy checks only the code this platform compiles, so each cfg arm needs its own run.
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    # A cold lint takes about 7 minutes on Windows.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # The layering rules need no window or git, so they also run here, for the faster answer.
+      - run: cargo test -p architecture_tests --locked
+
+  gate:
+    if: always()
+    needs: [changes, test, lint]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: .github/scripts
+      - shell: bash
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          RUST: ${{ needs.changes.outputs.rust }}
+          TEST: ${{ needs.test.result }}
+          LINT: ${{ needs.lint.result }}
+        run: bash .github/scripts/rust-gate.sh

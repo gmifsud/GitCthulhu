@@ -766,6 +766,7 @@ mod tests {
     fn link_folder(link: &Path, target: &Path) {
         #[cfg(windows)]
         {
+            #[expect(clippy::disallowed_methods, reason = "C1: a test makes a junction with cmd; there is no std call for one.")]
             let made = std::process::Command::new("cmd")
                 .args(["/c", "mklink", "/J"])
                 .arg(link)

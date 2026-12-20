@@ -116,7 +116,7 @@ pub(crate) fn fits_on_one_line(text: &str, font: Font, size: f32, width: f32) ->
 fn ascii_advances(font: Font, size: f32) -> [f32; 95] {
     let mut table = [0.0; 95];
     for (slot, byte) in (b' '..=b'~').enumerate() {
-        let run: String = std::iter::repeat(byte as char).take(10).collect();
+        let run: String = std::iter::repeat_n(byte as char, 10).collect();
         // A run of spaces measures as nothing (trailing whitespace): measure it between bars.
         table[slot] = if byte == b' ' {
             (measure_unwrapped(&format!("|{run}|"), font, size) - measure_unwrapped("||", font, size)) / 10.0
@@ -179,7 +179,7 @@ pub(crate) fn ellipsize(text: &str, font: Font, size: f32, width: f32) -> String
         // The longest prefix that fits, by halving: laid-out widths grow with length.
         let (mut low, mut high) = (0, chars.len());
         while low < high {
-            let middle = (low + high + 1) / 2;
+            let middle = (low + high).div_ceil(2);
             let prefix: String = chars[..middle].iter().collect();
             if measure_unwrapped(&prefix, font, size) <= room {
                 low = middle;

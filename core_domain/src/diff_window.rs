@@ -133,13 +133,16 @@ pub enum FromWindow {
     Closed,
 }
 
+/// Both ends of a started window: what writes to it and what reads from it.
+pub type DiffWindowLink = (Box<dyn DiffWindowSender>, Box<dyn DiffWindowReceiver>);
+
 /// Finds and starts the window.
 pub trait DiffWindowLauncher: Send + Sync {
     /// Whether the window is built and can be started.
     fn found(&self) -> bool;
     /// Starts the window and blocks until its `hello`. A protocol mismatch is an `Err`
     /// saying the copy is out of date.
-    fn launch(&self) -> Result<(Box<dyn DiffWindowSender>, Box<dyn DiffWindowReceiver>), DomainError>;
+    fn launch(&self) -> Result<DiffWindowLink, DomainError>;
 }
 
 /// Writes to the window. Dropping it closes the window's stdin, which closes the window.

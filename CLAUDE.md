@@ -5,7 +5,7 @@
 
 ## 1. Project Snapshot
 - **Name:** GitCthulhu
-- **Stack:** <fill in>
+- **Stack:** Rust 1.97 (iced 0.13, gix 0.66) for the app; .NET 10 + Avalonia for `resolver/`
 - **Owner:** grego
 - **Repo root:** `C:\Repos\GitCthulhu`
 - **Bootstrapped:** 2026-06-30 via `agentforge`
@@ -28,20 +28,22 @@ Tenant logic, module boundaries, plugin scopes — any change crossing a boundar
 
 ## 3. Map (where things live)
 <!-- Edit this section to point at your actual files. Reference, don't inline. -->
-- **Entry point:** `@src/index.ts` <!-- e.g. -->
-- **Config:** `@config/`
-- **Types/contracts:** `@src/types/`
-- **Tests:** `@tests/`
-- **Build/CI:** `@.github/workflows/` or `@azure-pipelines.yml`
+- **Entry point:** `@app/src/main.rs` (composition root); the window is `@gui_app/src/lib.rs`
+- **Config:** `@config_adapter/`
+- **Types/contracts:** `@core_domain/src/` (models, ports, reducer)
+- **Tests:** beside the code (`#[cfg(test)]`); fakes in `@test_support/`
+- **Layering rules:** `@architecture_tests/` (who may depend on whom) and `*/clippy.toml` (what may be called)
+- **Build/CI:** `@.github/workflows/rust.yml` (Rust) and `resolver.yml` (.NET)
 - **ADRs / decisions:** `@docs/adr/`
 - **Design system:** `@design/system/` (authored) + `gui_app/src/design_export.rs` (from code); `cargo run -p design_sync`, then `/design-sync` publishes
 
 ## 4. Build & Run
 <!-- Replace with real commands. Keep terse. -->
 ```bash
-<build>
-<test>
-<run>
+cargo run -p app -- <path-to-repo>
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings   # includes the call rules (clippy.toml)
+cargo test -p architecture_tests                        # the layering rules, D1–D5
 ```
 
 ## 5. Conventions

@@ -16,6 +16,12 @@ impl LocalOAuthServer {
     }
 }
 
+impl Default for LocalOAuthServer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl OAuthServer for LocalOAuthServer {
     fn start_loopback(&self, _port: u16) -> Result<(), DomainError> {
         Ok(())

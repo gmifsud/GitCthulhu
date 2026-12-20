@@ -11,7 +11,8 @@ members = [
     "test_support",
     "terminal_widget",
     "app",
-    "design_sync"
+    "design_sync",
+    "architecture_tests"
 ]
 resolver = "2"
 

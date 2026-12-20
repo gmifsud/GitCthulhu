@@ -432,7 +432,7 @@ impl PullMode {
 
 /// How the app runs git's network and merge commands. Every default is what the app did before
 /// these could be chosen, so an old settings file behaves as it always has.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GitBehaviour {
     pub pull_mode: PullMode,
@@ -451,18 +451,6 @@ pub struct GitBehaviour {
 impl GitBehaviour {
     /// The auto-fetch choices offered, in minutes; 0 is off.
     pub const AUTO_FETCH_CHOICES: [u16; 6] = [0, 1, 5, 10, 15, 30];
-}
-
-impl Default for GitBehaviour {
-    fn default() -> Self {
-        Self {
-            pull_mode: PullMode::default(),
-            merge_no_ff: false,
-            fetch_prune: false,
-            auto_fetch_minutes: 0,
-            push_rewritten_without_asking: false,
-        }
-    }
 }
 
 /// The worktree tabs a repository had open, so the next launch can put them back.

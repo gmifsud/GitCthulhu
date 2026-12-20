@@ -631,11 +631,14 @@ pub(crate) enum Message {
     LostStashApplied(SessionKey, String, Result<(), DomainError>),
     CloseLostStashes,
     ToggleTerminal,
+    #[expect(dead_code, reason = "the line-based console the PTY terminal replaced; nothing sends this. Removing it, and what only it reaches, is its own change")]
     TerminalEdited(text_editor::Action),
     ClearTerminal,
     /// User typed in the terminal command field.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the line-based console the PTY terminal replaced; nothing sends this. Removing it, and what only it reaches, is its own change"))]
     ShellInputChanged(String),
     /// User pressed Enter to run the terminal command.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the line-based console the PTY terminal replaced; nothing sends this. Removing it, and what only it reaches, is its own change"))]
     ShellSubmit,
     /// Output, start or end of the command numbered `run`.
     Shell(u64, ShellEvent),
@@ -652,6 +655,7 @@ pub(crate) enum Message {
     /// Up / Down. `focused` says whether the command line had focus.
     ShellHistory { step: i32, focus: KeyFocus },
     /// Click in the terminal: put the caret on the command line.
+    #[expect(dead_code, reason = "the line-based console the PTY terminal replaced; nothing sends this. Removing it, and what only it reaches, is its own change")]
     FocusShell,
     /// The terminal's top edge was grabbed.
     TerminalDragStart,
@@ -2476,12 +2480,12 @@ impl GitApp {
                 // The keys belong to the field now: arrows and Ctrl+C there must not move or copy in the diff.
                 // Closing the bar gives them back.
                 self.diff_focus = None;
-                return Task::batch([
+                Task::batch([
                     iced::widget::text_input::focus(iced::widget::text_input::Id::new(DIFF_FIND_ID)),
                     iced::widget::text_input::select_all(iced::widget::text_input::Id::new(DIFF_FIND_ID)),
-                ]);
+                ])
             }
-            DiffKey::FindNext(forward) => return self.diff_find_step(forward, false),
+            DiffKey::FindNext(forward) => self.diff_find_step(forward, false),
             DiffKey::Copy if held.is_caret() => Task::none(),
             DiffKey::Copy => iced::clipboard::write(crate::diff_select::selected_text(&layout, &held)),
             DiffKey::SelectAll => {
@@ -9872,18 +9876,21 @@ fn folder_is_inside(folder: &str, root: &str) -> bool {
 fn open_in_file_manager(path: &std::path::Path) {
         #[cfg(windows)]
         {
+            #[expect(clippy::disallowed_methods, reason = "C1: predates the rule. To move behind a port; see the fitness-tests spec, Non-goals.")]
             let _ = std::process::Command::new("explorer")
                 .arg(path.as_os_str())
                 .spawn();
         }
         #[cfg(target_os = "macos")]
         {
+            #[expect(clippy::disallowed_methods, reason = "C1: predates the rule. To move behind a port; see the fitness-tests spec, Non-goals.")]
             let _ = std::process::Command::new("open")
                 .arg(path.as_os_str())
                 .spawn();
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
+            #[expect(clippy::disallowed_methods, reason = "C1: predates the rule. To move behind a port; see the fitness-tests spec, Non-goals.")]
             let _ = std::process::Command::new("xdg-open")
                 .arg(path.as_os_str())
                 .spawn();
@@ -17434,7 +17441,7 @@ pub(crate) mod tests {
         let _ = app.update(Message::HistoryPageLoaded(key, Ok(commits(limit))));
         assert_eq!(app.session().history_limit, limit + STREAM_CHUNK_URGENT, "the next chunk is the big one");
         assert!(!app.session().history_urgent, "urgency is per wait");
-        assert!(STREAM_CHUNK_URGENT > STREAM_CHUNK);
+        const { assert!(STREAM_CHUNK_URGENT > STREAM_CHUNK) };
     }
 
     #[test]

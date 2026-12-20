@@ -1,0 +1,47 @@
+# C2 (ADR 0002): the domain is rules and ports. It reads no file, starts no process or thread,
+# and opens no connection; an adapter does that behind a port.
+#
+# Clippy matches these paths one by one, so the lists name each call. A new std call that does
+# I/O belongs here too.
+disallowed-methods = [
+    { path = "std::process::Command::new", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+    { path = "std::thread::spawn", reason = "C2 (ADR 0002): no threads in core_domain; the caller chooses where a port call runs." },
+    { path = "std::thread::scope", reason = "C2 (ADR 0002): no threads in core_domain; the caller chooses where a port call runs." },
+    { path = "std::thread::Builder::new", reason = "C2 (ADR 0002): no threads in core_domain; the caller chooses where a port call runs." },
+    { path = "std::fs::read", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+    { path = "std::fs::read_to_string", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+    { path = "std::fs::write", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+    { path = "std::fs::read_dir", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+    { path = "std::fs::metadata", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+    { path = "std::fs::symlink_metadata", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+    { path = "std::fs::read_link", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+    { path = "std::fs::canonicalize", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+    { path = "std::fs::create_dir", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+    { path = "std::fs::create_dir_all", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+    { path = "std::fs::remove_file", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+    { path = "std::fs::remove_dir", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+    { path = "std::fs::remove_dir_all", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+    { path = "std::fs::rename", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+    { path = "std::fs::copy", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+    { path = "std::fs::hard_link", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+    { path = "std::fs::exists", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+    { path = "std::fs::set_permissions", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+    { path = "std::path::Path::exists", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+    { path = "std::path::Path::try_exists", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+    { path = "std::path::Path::is_file", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+    { path = "std::path::Path::is_dir", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+    { path = "std::path::Path::is_symlink", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+    { path = "std::path::Path::metadata", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+    { path = "std::path::Path::symlink_metadata", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+    { path = "std::path::Path::canonicalize", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+    { path = "std::path::Path::read_dir", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+    { path = "std::path::Path::read_link", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+]
+disallowed-types = [
+    { path = "std::fs::File", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+    { path = "std::fs::OpenOptions", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+    { path = "std::process::Command", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+    { path = "std::net::TcpStream", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+    { path = "std::net::TcpListener", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+    { path = "std::net::UdpSocket", reason = "C2 (ADR 0002): no I/O in core_domain; an adapter does it behind a port." },
+]

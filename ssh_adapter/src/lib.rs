@@ -14,6 +14,12 @@ impl NativeSshManager {
     }
 }
 
+impl Default for NativeSshManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SshManager for NativeSshManager {
     fn get_default_key_path(&self) -> Result<String, DomainError> {
         if let Some(home) = dirs::home_dir() {
