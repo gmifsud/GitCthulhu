@@ -379,7 +379,7 @@ fn with_linked_worktree() -> (TestRepo, tempfile::TempDir, String) {
     let repo = TestRepo::with_feature_branch();
     let parent = tempfile::tempdir().expect("temp dir");
     let path = linked_path(&parent, "linked");
-    repo.adapter().add_worktree(&path, "feature", false, None).expect("add worktree");
+    repo.adapter().add_worktree(&NewWorktree::existing(&path, "feature")).expect("add worktree");
     (repo, parent, path)
 }
 
@@ -498,4 +498,285 @@ fn finishing_never_deletes_a_folder_git_still_uses() {
     }
     assert!(std::path::Path::new(&path).join("a.txt").exists());
     assert!(other.workdir().join(".git").exists());
+}
+
+// ── Making a worktree ─────────────────────────────────────────────────────
+
+use core_domain::{WorktreeBranch, WorktreeFault};
+
+fn git_text(repo: &TestRepo, args: &[&str]) -> String {
+    let output = fixture_git(repo.workdir(), args).output().expect("run git");
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+fn has_branch(repo: &TestRepo, name: &str) -> bool {
+    !git_text(repo, &["branch", "--list", name]).is_empty()
+}
+
+fn faults(repo: &TestRepo, wanted: &NewWorktree) -> Vec<WorktreeFault> {
+    repo.adapter().check_worktree(wanted).expect("check")
+}
+
+/// Checked, refused with the same words, and nothing changed.
+fn assert_refused(repo: &TestRepo, wanted: &NewWorktree, fault: WorktreeFault) {
+    let before = (git_text(repo, &["for-each-ref"]), git_text(repo, &["worktree", "list"]));
+    assert_eq!(faults(repo, wanted), std::slice::from_ref(&fault));
+    assert_eq!(repo.adapter().add_worktree(wanted), Err(DomainError::Unknown(fault.message())));
+    assert_eq!((git_text(repo, &["for-each-ref"]), git_text(repo, &["worktree", "list"])), before);
+}
+
+#[test]
+fn a_worktree_that_can_be_made_has_no_faults_and_checking_makes_nothing() {
+    let repo = TestRepo::with_feature_branch();
+    let parent = tempfile::tempdir().expect("temp dir");
+    let path = linked_path(&parent, "deep/er/linked");
+    let wanted = NewWorktree::existing(&path, "feature");
+    assert_eq!(faults(&repo, &wanted), []);
+    assert!(!std::path::Path::new(&path).exists());
+    assert_eq!(repo.adapter().add_worktree(&wanted), Ok(None));
+    assert!(std::path::Path::new(&path).join(".git").exists());
+}
+
+#[test]
+fn a_branch_that_is_not_there_is_refused() {
+    let repo = TestRepo::with_feature_branch();
+    let parent = tempfile::tempdir().expect("temp dir");
+    let path = linked_path(&parent, "linked");
+    assert_refused(&repo, &NewWorktree::existing(&path, "nope"), WorktreeFault::NoSuchBranch("nope".into()));
+    // A commit is not a branch: git would check it out on no branch at all.
+    let id = git_text(&repo, &["rev-parse", "HEAD"]);
+    assert_refused(&repo, &NewWorktree::existing(&path, &id), WorktreeFault::NoSuchBranch(id.clone()));
+    assert_refused(&repo, &NewWorktree::existing(&path, ""), WorktreeFault::NoBranch);
+}
+
+#[test]
+fn a_new_branch_is_refused_when_its_name_cannot_be_used() {
+    let repo = TestRepo::with_feature_branch();
+    let parent = tempfile::tempdir().expect("temp dir");
+    let path = linked_path(&parent, "linked");
+    let named = |name: &str| NewWorktree::new_branch(&path, name, None);
+    assert_refused(&repo, &named("feature"), WorktreeFault::BranchExists("feature".into()));
+    assert_refused(&repo, &named("bad name"), WorktreeFault::BadBranchName("bad name".into()));
+    assert_refused(&repo, &named("a\\b"), WorktreeFault::BadBranchName("a\\b".into()));
+    let clash = |name: &str, other: &str| WorktreeFault::BranchClash { name: name.into(), other: other.into() };
+    assert_refused(&repo, &named("feature/x"), clash("feature/x", "feature"));
+    assert!(fixture_git(repo.workdir(), &["branch", "team/one"]).status().expect("git").success());
+    assert_refused(&repo, &named("team"), clash("team", "team/one"));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_name_that_differs_only_in_case_is_the_same_branch_on_windows() {
+    let repo = TestRepo::with_feature_branch();
+    let parent = tempfile::tempdir().expect("temp dir");
+    let wanted = NewWorktree::new_branch(&linked_path(&parent, "linked"), "Feature", None);
+    assert_refused(&repo, &wanted, WorktreeFault::BranchExists("feature".into()));
+}
+
+#[test]
+fn a_start_that_is_not_there_and_a_repository_with_no_commits_are_refused() {
+    let repo = TestRepo::with_feature_branch();
+    let parent = tempfile::tempdir().expect("temp dir");
+    let path = linked_path(&parent, "linked");
+    let wanted = NewWorktree::new_branch(&path, "topic", Some("--nope"));
+    assert_refused(&repo, &wanted, WorktreeFault::NoSuchStart("--nope".into()));
+    let empty = TestRepo::new();
+    assert_refused(&empty, &NewWorktree::new_branch(&path, "topic", None), WorktreeFault::NoCommits);
+}
+
+#[test]
+fn a_branch_open_in_another_worktree_says_where() {
+    let (repo, parent, linked) = with_linked_worktree();
+    let second = linked_path(&parent, "second");
+    let found = faults(&repo, &NewWorktree::existing(&second, "feature"));
+    let [WorktreeFault::OpenAt { branch, path }] = found.as_slice() else { panic!("got {found:?}") };
+    assert_eq!(branch, "feature");
+    assert_eq!(std::fs::canonicalize(path).unwrap(), std::fs::canonicalize(&linked).unwrap());
+    assert!(repo.adapter().add_worktree(&NewWorktree::existing(&second, "feature")).is_err());
+}
+
+#[test]
+fn a_folder_must_be_whole_and_new_or_empty() {
+    let repo = TestRepo::with_feature_branch();
+    let parent = tempfile::tempdir().expect("temp dir");
+    let at = |path: &str| NewWorktree::existing(path, "feature");
+    assert_refused(&repo, &at(""), WorktreeFault::NoFolder);
+    assert_refused(&repo, &at("relative/linked"), WorktreeFault::FolderNotFull("relative/linked".into()));
+
+    let taken = linked_path(&parent, "taken");
+    write_in(&taken, "keep.txt", "keep");
+    write_in(&linked_path(&parent, "taken-2"), "keep.txt", "keep");
+    let free = Some(format!("{taken}-3"));
+    assert_refused(&repo, &at(&taken), WorktreeFault::FolderTaken { path: taken.clone(), free });
+    assert!(std::path::Path::new(&taken).join("keep.txt").exists());
+
+    let file = linked_path(&parent, "taken/keep.txt");
+    assert_refused(&repo, &at(&file), WorktreeFault::NotAFolder(file.clone()));
+    let below = format!("{file}/linked");
+    assert_refused(&repo, &at(&below), WorktreeFault::NotAFolder(file.clone()));
+
+    let empty = linked_path(&parent, "empty");
+    std::fs::create_dir(&empty).expect("make folder");
+    assert_eq!(repo.adapter().add_worktree(&at(&empty)), Ok(None));
+}
+
+/// `origin/main` and `origin/feature/x`, with `origin` set up as a clone has it.
+fn with_remote_branches() -> TestRepo {
+    let repo = TestRepo::with_feature_branch();
+    let url = repo.workdir().to_string_lossy().into_owned();
+    for args in [
+        vec!["remote", "add", "origin", url.as_str()],
+        vec!["update-ref", "refs/remotes/origin/main", "HEAD"],
+        vec!["update-ref", "refs/remotes/origin/team/x", "feature"],
+        vec!["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"],
+    ] {
+        assert!(fixture_git(repo.workdir(), &args).status().expect("git").success(), "{args:?}");
+    }
+    repo
+}
+
+#[test]
+fn a_remote_branch_is_tracked_and_a_new_branch_from_one_is_not() {
+    let repo = with_remote_branches();
+    let parent = tempfile::tempdir().expect("temp dir");
+    let track = |remote: &str| NewWorktree {
+        path: linked_path(&parent, "tracked"),
+        branch: WorktreeBranch::Track { name: "team/x".into(), remote_branch: remote.into() },
+    };
+    assert_refused(&repo, &track("origin/gone"), WorktreeFault::NoSuchStart("origin/gone".into()));
+    assert_eq!(repo.adapter().add_worktree(&track("origin/team/x")), Ok(None));
+    assert_eq!(git_text(&repo, &["config", "branch.team/x.merge"]), "refs/heads/team/x");
+
+    let fresh = NewWorktree::new_branch(&linked_path(&parent, "fresh"), "fresh", Some("origin/main"));
+    assert_eq!(repo.adapter().add_worktree(&fresh), Ok(None));
+    assert_eq!(git_text(&repo, &["config", "branch.fresh.merge"]), "");
+}
+
+#[test]
+fn the_choices_name_the_remotes_default_branch() {
+    let repo = with_remote_branches();
+    let choices = repo.adapter().worktree_choices().expect("choices");
+    assert_eq!(choices.default_start.as_deref(), Some("origin/main"));
+    assert!(choices.branches.iter().any(|branch| branch.name == "origin/team/x"));
+    assert_eq!(TestRepo::with_feature_branch().adapter().worktree_choices().expect("choices").default_start, None);
+}
+
+fn hook(repo: &TestRepo, name: &str, script: &str) {
+    write_in(&repo.workdir().to_string_lossy(), &format!(".git/hooks/{name}"), &format!("#!/bin/sh\n{script}\n"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::path::Path::new(repo.workdir()).join(".git/hooks").join(name);
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("make it run");
+    }
+}
+
+#[test]
+fn a_hook_that_fails_after_the_worktree_is_made_is_a_warning() {
+    let repo = TestRepo::with_feature_branch();
+    hook(&repo, "post-checkout", "echo no packages >&2; exit 1");
+    let parent = tempfile::tempdir().expect("temp dir");
+    let path = linked_path(&parent, "linked");
+    let warning = repo.adapter().add_worktree(&NewWorktree::new_branch(&path, "topic", None)).expect("made");
+    assert!(warning.expect("a warning").contains("no packages"));
+    assert!(has_branch(&repo, "topic"));
+    assert_eq!(repo.adapter().worktrees().expect("list").len(), 2);
+}
+
+#[test]
+fn a_failed_attempt_takes_back_the_branch_it_made() {
+    let repo = TestRepo::with_feature_branch();
+    // Lets the branch be made, and stops git at the new worktree's own HEAD.
+    hook(&repo, "reference-transaction", "[ \"$1\" = prepared ] && grep -q ' HEAD$' && exit 1; exit 0");
+    let parent = tempfile::tempdir().expect("temp dir");
+    let path = linked_path(&parent, "linked");
+    let result = repo.adapter().add_worktree(&NewWorktree::new_branch(&path, "topic", None));
+    assert!(result.is_err(), "{result:?}");
+    assert!(!has_branch(&repo, "topic"));
+    // One that was there before stays.
+    assert!(repo.adapter().add_worktree(&NewWorktree::existing(&path, "feature")).is_err());
+    assert!(has_branch(&repo, "feature"));
+}
+
+// ── Missing and locked worktrees ──────────────────────────────────────────
+
+fn with_missing_worktree() -> (TestRepo, tempfile::TempDir, String) {
+    let (repo, parent, path) = with_linked_worktree();
+    std::fs::remove_dir_all(&path).expect("delete by hand");
+    (repo, parent, path)
+}
+
+#[test]
+fn a_worktree_deleted_by_hand_is_missing_and_still_holds_its_branch_and_folder() {
+    let (repo, parent, path) = with_missing_worktree();
+    let adapter = repo.adapter();
+    assert_eq!(adapter.worktrees().expect("list").len(), 1);
+    let missing = adapter.missing_worktrees().expect("missing");
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].branch.as_deref(), Some("feature"));
+    assert_eq!(missing[0].locked, None);
+
+    let elsewhere = faults(&repo, &NewWorktree::existing(&linked_path(&parent, "other"), "feature"));
+    assert!(matches!(elsewhere.as_slice(), [WorktreeFault::HeldByMissing { .. }]), "{elsewhere:?}");
+    let same = faults(&repo, &NewWorktree::new_branch(&path, "topic", None));
+    assert!(matches!(same.as_slice(), [WorktreeFault::FolderRecorded(_)]), "{same:?}");
+}
+
+#[test]
+fn a_locked_worktree_on_an_unplugged_drive_is_missing_too() {
+    let (repo, _parent, path) = with_linked_worktree();
+    assert!(fixture_git(repo.workdir(), &["worktree", "lock", "--reason", "on the USB drive", &path]).status().expect("git").success());
+    let listed = repo.adapter().worktrees().expect("list");
+    assert_eq!(listed[1].locked.as_deref(), Some("on the USB drive"));
+    std::fs::remove_dir_all(&path).expect("unplug");
+    let adapter = repo.adapter();
+    assert_eq!(adapter.worktrees().expect("list").len(), 1);
+    assert_eq!(adapter.missing_worktrees().expect("missing")[0].locked.as_deref(), Some("on the USB drive"));
+    // Locked means keep: neither way out works until it is unlocked.
+    assert!(adapter.clear_worktree_record(&path).is_err());
+    assert!(adapter.restore_worktree(&path).is_err());
+    adapter.unlock_worktree(&path).expect("unlock");
+    adapter.clear_worktree_record(&path).expect("clear");
+}
+
+#[test]
+fn a_missing_worktree_can_be_made_again() {
+    let (repo, _parent, path) = with_missing_worktree();
+    let adapter = repo.adapter();
+    adapter.restore_worktree(&path).expect("restore");
+    assert!(adapter.missing_worktrees().expect("missing").is_empty());
+    let listed = adapter.worktrees().expect("list");
+    assert_eq!((listed.len(), listed[1].branch.as_str()), (2, "feature"));
+    // There is nothing missing now.
+    assert!(adapter.restore_worktree(&path).is_err());
+}
+
+#[test]
+fn clearing_a_record_frees_the_branch_and_never_touches_a_folder_that_is_back() {
+    let (repo, _parent, path) = with_missing_worktree();
+    let adapter = repo.adapter();
+    std::fs::create_dir(&path).expect("back");
+    write_in(&path, "keep.txt", "keep");
+    assert!(adapter.clear_worktree_record(&path).is_err());
+    assert!(std::path::Path::new(&path).join("keep.txt").exists());
+    std::fs::remove_dir_all(&path).expect("gone again");
+    adapter.clear_worktree_record(&path).expect("clear");
+    assert!(adapter.missing_worktrees().expect("missing").is_empty());
+    assert!(has_branch(&repo, "feature"));
+    assert_eq!(faults(&repo, &NewWorktree::existing(&path, "feature")), []);
+}
+
+#[test]
+fn a_record_that_alone_holds_commits_is_not_cleared_but_can_be_made_again() {
+    let (repo, _parent, path) = with_linked_worktree();
+    for args in [vec!["checkout", "-q", "--detach"], vec!["commit", "-q", "--allow-empty", "-m", "loose"]] {
+        assert!(fixture_git(path.as_ref(), &args).status().expect("git").success());
+    }
+    std::fs::remove_dir_all(&path).expect("delete by hand");
+    let adapter = repo.adapter();
+    let head = adapter.missing_worktrees().expect("missing")[0].head.clone();
+    assert!(message_of(adapter.clear_worktree_record(&path)).contains("1 commit"));
+    adapter.restore_worktree(&path).expect("restore");
+    let now = fixture_git(path.as_ref(), &["rev-parse", "HEAD"]).output().expect("git");
+    assert_eq!(String::from_utf8_lossy(&now.stdout).trim(), head);
 }

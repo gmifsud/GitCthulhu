@@ -10,6 +10,7 @@ mod glance;
 mod stash;
 mod status;
 mod worktree;
+mod worktree_creation;
 mod worktree_removal;
 
 #[cfg(test)]
@@ -21,7 +22,7 @@ use command::{run_git, run_git_patch, run_git_paths, run_git_stdin, run_git_stdo
 use core_domain::{
     Branch, CloneRequest, Commit, ConflictSide, DiffSource, DiffTexts, DomainError, FileDisposition, ForceGuard, GitRepository, Hunk, LineCounts, LogCursor, LostStash, MergePreview,
     Patch, PullMode, RemoteBranch, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
-    WorktreeLosses, WorktreeRemoval,
+    MissingWorktree, NewWorktree, WorktreeChoices, WorktreeFault, WorktreeLosses, WorktreeRemoval,
 };
 use diff::{parse_patches, patch_from_worktree, render_hunk, single_patch, FileChange};
 use disk::{Found, OnDisk, WorkingTree};
@@ -30,7 +31,7 @@ use gix::bstr::BString;
 use gix::refs::TargetRef;
 use gix::traverse::commit::simple::CommitTimeOrder;
 use status::{record_change, staged_changes, tracking_status, unborn_worktree_changes};
-use worktree::{parse_worktree_porcelain, require_worktree_path};
+use worktree::{WorktreeRecord, require_worktree_path};
 
 /// Why the root commit cannot be undone.
 pub(crate) const FIRST_COMMIT_CANNOT_BE_UNDONE: &str =
@@ -644,42 +645,51 @@ impl GitRepository for GitoxideAdapter {
 
     fn worktrees(&self) -> Result<Vec<Worktree>, DomainError> {
         self.open_repo()?;
-        let out = run_git_stdout(&self.repo_path, &["worktree", "list", "--porcelain"])?;
-        Ok(parse_worktree_porcelain(&out))
+        let records = worktree_creation::records(&self.repo_path)?;
+        Ok(records.into_iter().filter(|record| !record.is_missing()).map(WorktreeRecord::into_worktree).collect())
     }
 
-    fn add_worktree(
-        &self,
-        path: &str,
-        branch: &str,
-        create_branch: bool,
-        start_point: Option<&str>,
-    ) -> Result<(), DomainError> {
+    fn missing_worktrees(&self) -> Result<Vec<MissingWorktree>, DomainError> {
+        self.open_repo()?;
+        let records = worktree_creation::records(&self.repo_path)?;
+        Ok(records.into_iter().filter(WorktreeRecord::is_missing).map(WorktreeRecord::into_missing).collect())
+    }
+
+    fn worktree_choices(&self) -> Result<WorktreeChoices, DomainError> {
+        let (missing, present): (Vec<_>, Vec<_>) =
+            worktree_creation::records(&self.repo_path)?.into_iter().partition(WorktreeRecord::is_missing);
+        Ok(WorktreeChoices {
+            branches: self.branches()?,
+            worktrees: present.into_iter().map(WorktreeRecord::into_worktree).collect(),
+            missing: missing.into_iter().map(WorktreeRecord::into_missing).collect(),
+            default_start: worktree_creation::default_start(&self.repo_path),
+        })
+    }
+
+    fn check_worktree(&self, wanted: &NewWorktree) -> Result<Vec<WorktreeFault>, DomainError> {
+        self.open_repo()?;
+        worktree_creation::check(&self.repo_path, wanted)
+    }
+
+    fn add_worktree(&self, wanted: &NewWorktree) -> Result<Option<String>, DomainError> {
+        self.open_repo()?;
+        worktree_creation::add(&self.repo_path, wanted)
+    }
+
+    fn restore_worktree(&self, path: &str) -> Result<(), DomainError> {
+        self.open_repo()?;
+        worktree_creation::restore(&self.repo_path, path)
+    }
+
+    fn clear_worktree_record(&self, path: &str) -> Result<(), DomainError> {
+        self.open_repo()?;
+        worktree_creation::clear(&self.repo_path, path)
+    }
+
+    fn unlock_worktree(&self, path: &str) -> Result<(), DomainError> {
         self.open_repo()?;
         require_worktree_path(path)?;
-        require_branch_name(branch)?;
-        if create_branch {
-            match start_point {
-                Some(start) => {
-                    if start.is_empty() || start.starts_with('-') {
-                        return Err(DomainError::Unknown(format!(
-                            "invalid start point: {start:?}"
-                        )));
-                    }
-                    // `git worktree add -b <branch> <path> <commit-ish>`
-                    run_git(
-                        &self.repo_path,
-                        &["worktree", "add", "-b", branch, path, start],
-                    )
-                }
-                None => run_git(
-                    &self.repo_path,
-                    &["worktree", "add", "-b", branch, "--", path],
-                ),
-            }
-        } else {
-            run_git(&self.repo_path, &["worktree", "add", "--", path, branch])
-        }
+        run_git(&self.repo_path, &["worktree", "unlock", "--", path])
     }
 
     fn worktree_losses(&self, path: &str) -> Result<WorktreeLosses, DomainError> {

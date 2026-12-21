@@ -1,5 +1,6 @@
 use super::command::{BLANK_COMMIT_MESSAGE, INVALID_PATH, NO_PATHS};
 use super::*;
+use core_domain::NewWorktree;
 
 mod glance;
 mod hunks;
@@ -1891,7 +1892,7 @@ fn worktrees_lists_main_after_init() {
     let list = fixture.adapter().worktrees().expect("list worktrees");
     assert_eq!(list.len(), 1, "{list:?}");
     assert!(list[0].is_main);
-    assert!(!list[0].locked);
+    assert!(list[0].locked.is_none());
     assert_eq!(list[0].branch, fixture.head_branch());
 }
 
@@ -1903,7 +1904,7 @@ fn add_worktree_checks_out_branch_and_lists() {
     let path = linked_path(&parent, "linked");
 
     adapter
-        .add_worktree(&path, "feature", false, None)
+        .add_worktree(&NewWorktree::existing(&path, "feature"))
         .expect("add worktree on an existing branch");
 
     let list = adapter.worktrees().expect("list worktrees");
@@ -1937,15 +1938,15 @@ fn add_worktree_can_create_a_new_branch() {
     let path = linked_path(&parent, "topic-tree");
 
     adapter
-        .add_worktree(&path, "topic", true, None)
+        .add_worktree(&NewWorktree::new_branch(&path, "topic", None))
         .expect("add worktree with a new branch");
 
     let list = adapter.worktrees().expect("list worktrees");
     assert_eq!(list.len(), 2, "{list:?}");
     assert_eq!(list[1].branch, "topic");
-    assert!(adapter.add_worktree(&path, "other", true, None).is_err());
-    assert!(adapter.add_worktree("-bad", "topic-2", true, None).is_err());
-    assert!(adapter.add_worktree(&path, "bad name", true, None).is_err());
+    assert!(adapter.add_worktree(&NewWorktree::new_branch(&path, "other", None)).is_err());
+    assert!(adapter.add_worktree(&NewWorktree::new_branch("-bad", "topic-2", None)).is_err());
+    assert!(adapter.add_worktree(&NewWorktree::new_branch(&path, "bad name", None)).is_err());
 }
 
 #[test]
@@ -1957,7 +1958,7 @@ fn add_worktree_can_create_a_branch_at_a_commit() {
     let path = linked_path(&parent, "from-commit");
 
     adapter
-        .add_worktree(&path, "from-base", true, Some(&base))
+        .add_worktree(&NewWorktree::new_branch(&path, "from-base", Some(&base)))
         .expect("add worktree at commit");
 
     let list = adapter.worktrees().expect("list");
@@ -1998,7 +1999,7 @@ fn remove_worktree_drops_linked() {
     let parent = tempfile::tempdir().expect("temp dir");
     let path = linked_path(&parent, "linked");
     adapter
-        .add_worktree(&path, "feature", false, None)
+        .add_worktree(&NewWorktree::existing(&path, "feature"))
         .expect("add worktree");
     assert_eq!(adapter.worktrees().unwrap().len(), 2);
 
@@ -2019,7 +2020,7 @@ fn force_remove_dirty_linked_worktree() {
     let parent = tempfile::tempdir().expect("temp dir");
     let path = linked_path(&parent, "linked");
     adapter
-        .add_worktree(&path, "feature", false, None)
+        .add_worktree(&NewWorktree::existing(&path, "feature"))
         .expect("add worktree");
     std::fs::write(std::path::Path::new(&path).join("a.txt"), "dirty\n").expect("dirty a file");
 
@@ -2313,7 +2314,7 @@ fn opening_a_linked_worktree_reads_its_own_branch() {
     let path = linked_path(&parent, "linked");
     fixture
         .adapter()
-        .add_worktree(&path, "feature", false, None)
+        .add_worktree(&NewWorktree::existing(&path, "feature"))
         .expect("add worktree");
 
     let adapter = open_like_the_window(&path);
@@ -2329,7 +2330,7 @@ fn opening_a_removed_worktree_folder_fails_without_panicking() {
     let path = linked_path(&parent, "gone");
     fixture
         .adapter()
-        .add_worktree(&path, "feature", false, None)
+        .add_worktree(&NewWorktree::existing(&path, "feature"))
         .expect("add worktree");
     std::fs::remove_dir_all(&path).expect("remove the worktree folder");
 

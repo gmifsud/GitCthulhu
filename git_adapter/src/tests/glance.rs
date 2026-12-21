@@ -27,8 +27,8 @@ fn linked_worktrees_are_listed_with_their_branches() {
     let parent = tempfile::tempdir().expect("temp dir");
     let first = linked_path(&parent, "first");
     let second = linked_path(&parent, "second");
-    adapter.add_worktree(&first, "feature", false, None).expect("add on an existing branch");
-    adapter.add_worktree(&second, "topic", true, None).expect("add on a new branch");
+    adapter.add_worktree(&NewWorktree::existing(&first, "feature")).expect("add on an existing branch");
+    adapter.add_worktree(&NewWorktree::new_branch(&second, "topic", None)).expect("add on a new branch");
 
     let found = glance(fixture.workdir()).expect("a repository");
     assert_eq!(found.worktrees(), 3);
@@ -54,7 +54,7 @@ fn a_missing_folder_and_a_git_file_read_as_none() {
 
     let fixture = TestRepo::with_feature_branch();
     let linked = linked_path(&parent, "linked");
-    fixture.adapter().add_worktree(&linked, "feature", false, None).expect("add worktree");
+    fixture.adapter().add_worktree(&NewWorktree::existing(&linked, "feature")).expect("add worktree");
     assert!(Path::new(&linked).join(".git").is_file(), "a linked worktree's .git is a file");
     assert_eq!(glance(Path::new(&linked)), None);
 }
@@ -220,7 +220,7 @@ fn a_worktrees_folder_that_is_a_link_lists_nothing() {
     // junction to other's.
     let other = TestRepo::with_feature_branch();
     let parent = tempfile::tempdir().expect("temp dir");
-    other.adapter().add_worktree(&linked_path(&parent, "wt"), "feature", false, None).expect("add worktree");
+    other.adapter().add_worktree(&NewWorktree::existing(&linked_path(&parent, "wt"), "feature")).expect("add worktree");
     assert_eq!(glance(other.workdir()).expect("a repository").linked.len(), 1);
 
     let closed = TestRepo::with_feature_branch();

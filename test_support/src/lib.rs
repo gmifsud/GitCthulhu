@@ -4,7 +4,7 @@
 
 use core_domain::{
     Branch, Commit, DiffSource, DiffTexts, DiffWindowLauncher, DiffWindowReceiver, DiffWindowSender, FromWindow, ToWindow, DomainError, FileDisposition, ForceGuard, GitRepository, Hunk, LineCounts, LostStash, Patch,
-    PullMode, RemoteBranch, RepoStatus, Stash, Tag, Worktree, WorktreeLosses, WorktreeRemoval,
+    PullMode, RemoteBranch, RepoStatus, Stash, Tag, Worktree, NewWorktree, WorktreeFault, WorktreeLosses, WorktreeRemoval,
 };
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
@@ -28,7 +28,10 @@ pub struct FakeGitRepository {
     pub unpushed_result: Result<Vec<String>, DomainError>,
     pub line_counts_result: Result<LineCounts, DomainError>,
     pub worktrees_result: Result<Vec<Worktree>, DomainError>,
-    pub add_worktree_result: Result<(), DomainError>,
+    pub add_worktree_result: Result<Option<String>, DomainError>,
+    /// Every worktree `add_worktree` was asked for.
+    pub worktrees_added: Mutex<Vec<NewWorktree>>,
+    pub check_worktree_result: Result<Vec<WorktreeFault>, DomainError>,
     pub worktree_losses_result: Result<WorktreeLosses, DomainError>,
     pub remove_worktree_result: Result<WorktreeRemoval, DomainError>,
     /// The `force` of every `remove_worktree`, oldest first.
@@ -122,7 +125,9 @@ impl FakeGitRepository {
             unpushed_result: Ok(vec![]),
             line_counts_result: Ok(LineCounts::default()),
             worktrees_result: Ok(vec![]),
-            add_worktree_result: Ok(()),
+            add_worktree_result: Ok(None),
+            worktrees_added: Mutex::default(),
+            check_worktree_result: Ok(Vec::new()),
             worktree_losses_result: Ok(WorktreeLosses::default()),
             remove_worktree_result: Ok(WorktreeRemoval::Done),
             worktree_removals: Mutex::default(),
@@ -229,14 +234,13 @@ impl GitRepository for FakeGitRepository {
         self.worktrees_result.clone()
     }
 
-    fn add_worktree(
-        &self,
-        _path: &str,
-        _branch: &str,
-        _create_branch: bool,
-        _start_point: Option<&str>,
-    ) -> Result<(), DomainError> {
+    fn add_worktree(&self, wanted: &NewWorktree) -> Result<Option<String>, DomainError> {
+        self.worktrees_added.lock().expect("added").push(wanted.clone());
         self.add_worktree_result.clone()
+    }
+
+    fn check_worktree(&self, _wanted: &NewWorktree) -> Result<Vec<WorktreeFault>, DomainError> {
+        self.check_worktree_result.clone()
     }
 
     fn worktree_losses(&self, _path: &str) -> Result<WorktreeLosses, DomainError> {

@@ -125,7 +125,7 @@ fn recorded(repo_path: &str) -> Result<Vec<PathBuf>, DomainError> {
 }
 
 /// Whether two paths name one folder. Paths are compared as written when it is gone.
-fn same_folder(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_folder(a: &Path, b: &Path) -> bool {
     if let (Ok(a), Ok(b)) = (a.canonicalize(), b.canonicalize()) {
         return a == b;
     }

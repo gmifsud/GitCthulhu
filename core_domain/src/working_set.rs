@@ -389,6 +389,13 @@ impl SidebarSettings {
         true
     }
 
+    /// Take the row of a removed worktree out of every set. False when none had it.
+    pub fn drop_worktree(&mut self, folder: &str) -> bool {
+        let ids: Vec<u32> = self.sets.iter().map(|set| set.id).collect();
+        // Every set, not only the first that has it.
+        ids.into_iter().filter(|id| self.remove_from_set(*id, folder)).count() > 0
+    }
+
     /// His name for a row in this set. Blank, or the folder's own name, goes back to the folder's.
     pub fn name_in_set(&mut self, id: u32, folder: &str, name: &str) -> bool {
         let Some(set) = self.set_mut(id) else {
@@ -537,6 +544,21 @@ mod tests {
     }
 
     #[test]
+    fn a_removed_worktree_leaves_every_set() {
+        let mut sidebar = SidebarSettings::default();
+        let mut make = |name: &str| {
+            let id = sidebar.create_set(name, SetColour::ALL[0], SetIcon::ALL[0]).expect("a set");
+            assert!(sidebar.add_to_set(id, WorkingSetItem::new("/r", "/r/wt")));
+            assert!(sidebar.add_to_set(id, WorkingSetItem::new("/r", "/r")));
+            id
+        };
+        let ids = [make("one"), make("two")];
+        assert!(sidebar.drop_worktree("/r/wt"));
+        assert!(ids.iter().all(|id| sidebar.set(*id).is_some_and(|set| set.items.len() == 1)));
+        assert!(!sidebar.drop_worktree("/r/wt"), "nothing left to take out");
+    }
+
+    #[test]
     fn a_folder_is_in_a_set_once() {
         let (mut settings, id) = with_set(Vec::new());
         assert!(settings.add_to_set(id, WorkingSetItem::new(REPO, WT)));
@@ -646,8 +668,8 @@ mod tests {
         settings.pin(REPO, WT);
         settings.hide(REPO, "/r/back.worktrees/old");
         let now = vec![
-            crate::Worktree { path: REPO.into(), branch: "main".into(), is_main: true, locked: false },
-            crate::Worktree { path: "/r/back.worktrees/a".into(), branch: "a".into(), is_main: false, locked: false },
+            crate::Worktree { path: REPO.into(), branch: "main".into(), is_main: true, locked: None },
+            crate::Worktree { path: "/r/back.worktrees/a".into(), branch: "a".into(), is_main: false, locked: None },
         ];
         settings.move_worktree(REPO, &now, REPO, "/r/back.worktrees/a");
         let pinned: Vec<PinnedWorktree> = settings.pinned.clone();

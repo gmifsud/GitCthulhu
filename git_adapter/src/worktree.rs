@@ -1,13 +1,44 @@
-use core_domain::{DomainError, Worktree};
+use core_domain::{DomainError, MissingWorktree, Worktree};
 
 /// Branch label for a worktree whose HEAD is not on a local branch.
 const DETACHED_LABEL: &str = "(detached)";
 
-/// Parse `git worktree list --porcelain` stdout into domain rows.
-///
-/// Records are separated by blank lines; the first one is the main worktree.
-/// `prunable` entries (their directory is gone) are omitted.
-pub(crate) fn parse_worktree_porcelain(stdout: &str) -> Vec<Worktree> {
+/// One record of `git worktree list --porcelain`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WorktreeRecord {
+    pub path: String,
+    /// `None` when HEAD is on no branch.
+    pub branch: Option<String>,
+    pub head: String,
+    pub is_main: bool,
+    pub locked: Option<String>,
+    /// Git says the folder is gone. It never says so of a locked one.
+    pub prunable: bool,
+}
+
+impl WorktreeRecord {
+    /// Its folder is not there: deleted by hand, or on a drive that is not plugged in.
+    pub(crate) fn is_missing(&self) -> bool {
+        !self.is_main && (self.prunable || !std::path::Path::new(&self.path).exists())
+    }
+
+    pub(crate) fn into_worktree(self) -> Worktree {
+        Worktree {
+            path: self.path,
+            branch: self.branch.unwrap_or_else(|| DETACHED_LABEL.to_string()),
+            is_main: self.is_main,
+            locked: self.locked,
+        }
+    }
+
+    pub(crate) fn into_missing(self) -> MissingWorktree {
+        MissingWorktree { path: self.path, branch: self.branch, head: self.head, locked: self.locked }
+    }
+}
+
+/// Parse `git worktree list --porcelain` stdout. Records are separated by blank lines; the first
+/// one is the main worktree.
+pub(crate) fn parse_worktree_porcelain(stdout: &str) -> Vec<WorktreeRecord> {
     let mut rows = Vec::new();
     let mut record: Vec<&str> = Vec::new();
     let mut index = 0usize;
@@ -28,10 +59,11 @@ pub(crate) fn parse_worktree_porcelain(stdout: &str) -> Vec<Worktree> {
     rows
 }
 
-fn parse_record(lines: &[&str], is_main: bool) -> Option<Worktree> {
+fn parse_record(lines: &[&str], is_main: bool) -> Option<WorktreeRecord> {
     let mut path: Option<String> = None;
     let mut branch: Option<String> = None;
-    let mut locked = false;
+    let mut head = String::new();
+    let mut locked = None;
     let mut prunable = false;
     for line in lines {
         let (key, value) = line.split_once(' ').unwrap_or((line, ""));
@@ -47,22 +79,13 @@ fn parse_record(lines: &[&str], is_main: bool) -> Option<Worktree> {
                 );
             }
             "detached" => branch = None,
-            "locked" => locked = true,
+            "HEAD" => head = value.trim().to_string(),
+            "locked" => locked = Some(value.trim().to_string()),
             "prunable" => prunable = true,
             _ => {}
         }
     }
-    if prunable {
-        return None;
-    }
-    Some(Worktree {
-        path: path?,
-        branch: branch
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| DETACHED_LABEL.to_string()),
-        is_main,
-        locked,
-    })
+    Some(WorktreeRecord { path: path?, branch: branch.filter(|name| !name.is_empty()), head, is_main, locked, prunable })
 }
 
 /// Reject an empty path, a NUL byte, or a leading `-` before git sees it.
@@ -96,11 +119,11 @@ locked
         let list = parse_worktree_porcelain(raw);
         assert_eq!(list.len(), 2);
         assert!(list[0].is_main);
-        assert_eq!(list[0].branch, "main");
+        assert_eq!(list[0].branch.as_deref(), Some("main"));
         assert_eq!(list[0].path.replace('\\', "/"), "/repo");
         assert!(!list[1].is_main);
-        assert_eq!(list[1].branch, "feature");
-        assert!(list[1].locked);
+        assert_eq!(list[1].branch.as_deref(), Some("feature"));
+        assert!(list[1].locked.is_some());
     }
 
     #[test]
@@ -111,12 +134,14 @@ worktree C:/gone\r\nHEAD cccc\r\nbranch refs/heads/gone\r\nprunable gitdir file 
 worktree C:/with space/linked\r\nHEAD dddd\r\nbranch refs/heads/topic/x\r\n";
         let list = parse_worktree_porcelain(raw);
         let paths: Vec<&str> = list.iter().map(|row| row.path.as_str()).collect();
-        assert_eq!(paths, ["C:/repo", "C:/detached", "C:/with space/linked"]);
-        assert_eq!(list[1].branch, "(detached)");
-        assert!(list[1].locked);
+        assert_eq!(paths, ["C:/repo", "C:/detached", "C:/gone", "C:/with space/linked"]);
+        assert_eq!(list[1].branch, None);
+        assert_eq!(list[1].head, "bbbb");
+        assert_eq!(list[1].locked.as_deref(), Some("in use"));
+        assert!(list[2].prunable && !list[3].prunable);
         assert!(!list[1].is_main);
-        assert_eq!(list[2].branch, "topic/x");
-        assert!(!list[2].locked);
+        assert_eq!(list[3].branch.as_deref(), Some("topic/x"));
+        assert!(list[3].locked.is_none());
     }
 
     #[test]

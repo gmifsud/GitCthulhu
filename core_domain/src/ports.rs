@@ -1,7 +1,7 @@
 use super::{MergePreview, 
     ActivityRecord, AppSettings, Branch, Commit, ConflictSide, DagNode, DomainError, FileDisposition, ForceGuard, Hunk, DiffSource, DiffTexts, LineCounts, LostStash, Patch,
     PullMode, RemoteBranch, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
-    WorktreeLosses, WorktreeRemoval,
+    MissingWorktree, NewWorktree, WorktreeChoices, WorktreeFault, WorktreeLosses, WorktreeRemoval,
 };
 
 /// Older commits one page at a time, from a walk that continues where the last page ended.
@@ -62,17 +62,43 @@ pub trait GitRepository {
     fn line_counts(&self, _untracked: &[String]) -> Result<LineCounts, DomainError> {
         Err(DomainError::Unknown("this repository cannot count changed lines".to_string()))
     }
-    /// `git worktree list --porcelain`. The first row is the main worktree; prunable rows are omitted.
+    /// `git worktree list --porcelain`. The first row is the main worktree; those whose folder is
+    /// missing are left out (see [`Self::missing_worktrees`]).
     fn worktrees(&self) -> Result<Vec<Worktree>, DomainError>;
-    /// `git worktree add`. With `create_branch`, makes `branch` (`-b`); `start_point` is the tip
-    /// when set (otherwise HEAD). Without `create_branch`, checks out the existing `branch`.
-    fn add_worktree(
-        &self,
-        path: &str,
-        branch: &str,
-        create_branch: bool,
-        start_point: Option<&str>,
-    ) -> Result<(), DomainError>;
+    /// The worktrees git has a record of and whose folder is missing.
+    fn missing_worktrees(&self) -> Result<Vec<MissingWorktree>, DomainError> {
+        Ok(Vec::new())
+    }
+    /// What a new worktree is chosen from.
+    fn worktree_choices(&self) -> Result<WorktreeChoices, DomainError> {
+        Ok(WorktreeChoices {
+            branches: self.branches()?,
+            worktrees: self.worktrees()?,
+            missing: self.missing_worktrees()?,
+            default_start: None,
+        })
+    }
+    /// Everything in the way of `wanted`; empty when git can make it. Changes nothing.
+    fn check_worktree(&self, _wanted: &NewWorktree) -> Result<Vec<WorktreeFault>, DomainError> {
+        Ok(Vec::new())
+    }
+    /// `git worktree add`, once [`Self::check_worktree`] finds nothing. A failure takes back the
+    /// branch it made, never a folder, and says what is left. `Ok(Some(_))` when the worktree is
+    /// there and only the repository's own hook failed afterwards.
+    fn add_worktree(&self, wanted: &NewWorktree) -> Result<Option<String>, DomainError>;
+    /// Make a missing worktree again, in the same folder and on the same branch or commit.
+    fn restore_worktree(&self, _path: &str) -> Result<(), DomainError> {
+        Err(DomainError::Unknown("this repository cannot make a worktree again".to_string()))
+    }
+    /// Forget a missing worktree, which frees its branch. Refused when its folder is back, or
+    /// when it is all that holds some commits.
+    fn clear_worktree_record(&self, _path: &str) -> Result<(), DomainError> {
+        Err(DomainError::Unknown("this repository cannot clear a worktree's record".to_string()))
+    }
+    /// `git worktree unlock`.
+    fn unlock_worktree(&self, _path: &str) -> Result<(), DomainError> {
+        Err(DomainError::Unknown("this repository cannot unlock a worktree".to_string()))
+    }
     /// What removing the worktree at `path` would delete for good. Nothing when its folder is gone.
     fn worktree_losses(&self, _path: &str) -> Result<WorktreeLosses, DomainError> {
         Err(DomainError::Unknown("this repository cannot list what a worktree holds".to_string()))

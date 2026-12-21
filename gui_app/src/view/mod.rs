@@ -140,9 +140,11 @@ impl GitApp {
         // that, over the whole window or, for Settings, over its panel.
         let mut covered = false;
         let layer: Element<'_, Message> = if let Some(dialog) = self.dialog(tokens, reading) {
-            if self.compare.is_some() && self.clone_dialog.is_none() {
-                // Compare's pickers open the palette over it. Always a stack of two while
-                // Compare is up, so opening the palette never resets Compare's scroll.
+            let picks = self.compare.is_some() || self.create_prompt().is_some();
+            if picks && self.clone_dialog.is_none() {
+                // Compare's pickers, and the New worktree dialog's, open the palette over it.
+                // Always a stack of two while it is up, so opening the palette never resets its
+                // scroll or the field being typed in.
                 let picker: Element<'_, Message> = palette_overlay(self, tokens, reading)
                     .unwrap_or_else(|| Space::new(Length::Shrink, Length::Shrink).into());
                 stack![covering(dialog, &mut covered), picker].into()
@@ -240,8 +242,10 @@ impl GitApp {
             }
         }
         if let Some(prompt) = &self.worktree_prompt {
+            let set = self.create_prompt().and_then(|prompt| self.settings.sidebar.set(prompt.set?));
             return Some(worktree_prompt(
                 prompt,
+                set.map(|set| set.name.as_str()),
                 self.error.as_deref(),
                 self.worktree_busy,
                 tokens,
@@ -313,7 +317,7 @@ mod perf_harness {
                 path: format!("D:/Repos/wt-{index}"),
                 branch: format!("feature/area-{}/topic-{index}", index % 20),
                 is_main: index == 0,
-                locked: false,
+                locked: None,
             })
             .collect();
         // The views draw the model, which `update` rebuilds; this scene set the catalogue by hand.
@@ -371,7 +375,7 @@ mod perf_harness {
                 path: format!("D:/Repos/wt-{index}"),
                 branch: format!("feature/area-{}/topic-{index}", index % 20),
                 is_main: index == 0,
-                locked: false,
+                locked: None,
             })
             .collect();
         for index in 1..8 {

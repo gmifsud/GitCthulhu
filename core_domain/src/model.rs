@@ -105,7 +105,8 @@ pub struct Worktree {
     pub path: String,
     pub branch: String,
     pub is_main: bool,
-    pub locked: bool,
+    /// The reason it was locked with, which may be empty. `None` when it is not locked.
+    pub locked: Option<String>,
 }
 
 /// What removing a worktree deletes that git cannot bring back. Paths are from the worktree's

@@ -10,6 +10,7 @@ use iced::Task;
 use crate::appearance::font_size;
 use crate::changes::{filtered_marked_paths, matching_change_paths, ChangeChip, MarkedFile};
 use crate::context_menu::{gitignore_pattern, ContextTarget, PageLink};
+use crate::new_worktree::{CreatePrompt, Read, Upkeep};
 use crate::worktree_removal::{RemovalCheck, RemovalOutcome, RemovalRequest, RemovePrompt};
 use crate::jobs::{
     add_worktree_in_background, append_gitignore_in_background, branch_in_background,
@@ -22,6 +23,7 @@ use crate::jobs::{
     publish_in_background, push_in_background, remove_worktree_in_background, save_settings_in_background,
     apply_stash_commit_in_background, compare_in_background, lost_stashes_in_background, shell_stream, stage_hunk_in_background, stash_in_background,
     stop_shell, suggest_commit_in_background, undo_commit_in_background, commit_message_in_background, worktrees_in_background,
+    check_worktree_in_background, missing_worktrees_in_background, upkeep_in_background, worktree_choices_in_background,
     branch_page_in_background, glance_in_background, remember_in_background,
     BranchAction,
     HistoryAction, SharedRepository, ShellEvent, StashAction, WorktreeEdit,
@@ -134,6 +136,8 @@ pub(crate) struct GitApp {
     pub(crate) active: usize,
     /// Every worktree of the open repository, from `git worktree list`.
     pub(crate) worktree_catalogue: Vec<Worktree>,
+    /// Worktrees git has a record of whose folder is missing.
+    pub(crate) missing_worktrees: Vec<core_domain::MissingWorktree>,
     /// What the tab strip, the `+` list and the Explorer's Worktrees group draw, rebuilt after
     /// every message (`rebuild_sidebar`). Views read it and scan nothing.
     pub(crate) sidebar: crate::sidebar::SidebarModel,
@@ -1036,21 +1040,45 @@ pub(crate) enum Message {
     /// What that read found, by `repository_key`; `None` where nothing was readable.
     SidebarGlanced(Vec<(String, Option<RepositoryGlance>)>),
     AskCreateWorktree,
-    /// Prefill the create dialog from a context-menu target.
-    AskCreateWorktreeFrom {
-        branch: String,
-        create_branch: bool,
-        start_point: Option<String>,
+    WorktreeChoicesRead {
+        ask: u64,
+        result: Result<core_domain::WorktreeChoices, DomainError>,
     },
+    /// Open the palette to choose the dialog's repository, branch or start.
+    PickForWorktree(crate::palette::PalettePurpose),
+    WorktreeRepositoryPicked(String),
+    WorktreeBranchPicked(core_domain::WorktreeBranch),
+    WorktreeStartPicked(String),
+    /// `None` when a later check was asked for meanwhile.
+    WorktreeChecked {
+        ask: u64,
+        result: Option<Result<Vec<core_domain::WorktreeFault>, DomainError>>,
+    },
+    WorktreeAddToSetToggled(bool),
+    WorktreeOpenTabToggled(bool),
+    /// The folder typed into the dialog, or taken from its suggestion.
+    WorktreePathChanged(String),
+    WorktreePathSuggested(String),
+    /// Close the dialog and bring forward the worktree that has the branch.
+    OpenHoldingWorktree(String),
     AskRemoveWorktree {
         path: String,
     },
-    WorktreePathChanged(String),
-    WorktreeBranchChanged(String),
-    WorktreeCreateBranchToggled(bool),
     WorktreeForceToggled(bool),
     ChooseWorktreeFolder,
     WorktreeFolderChosen(Option<String>),
+    WorktreeUpkeep {
+        repository: String,
+        path: String,
+        upkeep: Upkeep,
+    },
+    WorktreeUpkept {
+        session: SessionKey,
+        path: String,
+        upkeep: Upkeep,
+        result: Result<(), DomainError>,
+    },
+    MissingWorktreesLoaded(SessionKey, Vec<core_domain::MissingWorktree>),
     ConfirmCreateWorktree,
     /// The branch the remove dialog keeps loose commits on.
     WorktreeKeepBranchChanged(String),
@@ -1109,8 +1137,13 @@ pub(crate) enum Message {
     /// `git worktree add` finished. The first path is the session that ran it.
     WorktreeCreated {
         session: SessionKey,
+        repository: String,
         path: String,
-        result: Result<(), DomainError>,
+        /// The workspace it joins.
+        set: Option<u32>,
+        open_tab: bool,
+        /// `Ok(Some(_))` is a warning: the worktree is there.
+        result: Result<Option<String>, DomainError>,
     },
     /// `git worktree remove` finished. The first path is the session that ran it.
     WorktreeRemoved {
@@ -1320,6 +1353,7 @@ struct ParkedWorkspace {
     sessions: Vec<WorktreeSession>,
     active: usize,
     worktree_catalogue: Vec<Worktree>,
+    missing_worktrees: Vec<core_domain::MissingWorktree>,
     ref_filter: String,
     history_query: String,
 }
@@ -1393,6 +1427,13 @@ fn finished_outcome(message: &Message) -> Option<(crate::activity::Lane, core_do
         };
         return Some((Lane::Worktree(path.path.clone()), outcome));
     }
+    if let Message::WorktreeCreated { result, .. } = message {
+        let outcome = match result {
+            Ok(_) => core_domain::ActivityOutcome::Succeeded,
+            Err(error) => core_domain::ActivityOutcome::Failed(error_message(error)),
+        };
+        return Some((Lane::Worktrees, outcome));
+    }
     if let Message::WorktreeRemoved { result, .. } = message {
         let outcome = match result {
             Ok(RemovalOutcome::Removed) => core_domain::ActivityOutcome::Succeeded,
@@ -1414,7 +1455,7 @@ fn finished_outcome(message: &Message) -> Option<(crate::activity::Lane, core_do
         | Message::BranchFinished(path, result)
         | Message::HistoryFinished(path, result)
         | Message::WorktreeEditFinished(path, _, result) => (Lane::Worktree(path.path.clone()), result),
-        Message::WorktreeCreated { result, .. } => (Lane::Worktrees, result),
+        Message::WorktreeUpkept { result, .. } => (Lane::Worktrees, result),
         _ => return None,
     };
     let outcome = match result {
@@ -1442,14 +1483,7 @@ struct KeptTerminal {
 /// A worktree create or remove waiting for the user to confirm.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum WorktreePrompt {
-    Create {
-        path: String,
-        branch: String,
-        /// `-b`: make `branch`. Off checks out an existing local branch.
-        create_branch: bool,
-        /// When creating a branch, tip to start from (`None` = HEAD).
-        start_point: Option<String>,
-    },
+    Create(Box<CreatePrompt>),
     Remove(RemovePrompt),
 }
 
@@ -1602,6 +1636,7 @@ impl GitApp {
             sessions,
             active: 0,
             worktree_catalogue: Vec::new(),
+            missing_worktrees: Vec::new(),
             sidebar: crate::sidebar::SidebarModel::default(),
             sidebar_inputs: None,
             strip_front: None,
@@ -5653,41 +5688,99 @@ impl GitApp {
                 }
                 Task::none()
             }
-            Message::AskCreateWorktree => {
-                if self.worktree_busy || self.active_session().is_none() {
+            Message::AskCreateWorktree => self.ask_create_worktree(None, None, None),
+            Message::WorktreeChoicesRead { ask, result } => {
+                let Some(prompt) = self.create_prompt_mut().filter(|prompt| prompt.choices == Read::Running(ask)) else {
                     return Task::none();
+                };
+                match result {
+                    Ok(choices) => prompt.choices_read(choices),
+                    Err(error) => prompt.choices = Read::Failed(error_message(&error)),
                 }
-                self.close_prompts();
+                self.check_new_worktree(false)
+            }
+            Message::PickForWorktree(purpose) => {
+                let Some(prompt) = self.create_prompt() else {
+                    return Task::none();
+                };
+                // A new branch's name can be put right where it was typed.
+                let query = match &prompt.branch {
+                    Some(core_domain::WorktreeBranch::New { name, .. })
+                        if purpose == crate::palette::PalettePurpose::WorktreeBranch =>
+                    {
+                        name.clone()
+                    }
+                    _ => String::new(),
+                };
+                self.open_palette(query, purpose)
+            }
+            Message::WorktreeRepositoryPicked(repository) => {
+                if let Some(prompt) = self.create_prompt_mut() {
+                    prompt.choose_repository(repository);
+                }
                 self.error = None;
-                self.worktree_prompt = Some(WorktreePrompt::Create {
-                    path: String::new(),
-                    branch: String::new(),
-                    create_branch: true,
-                    start_point: None,
-                });
+                self.read_worktree_choices()
+            }
+            Message::WorktreeBranchPicked(branch) => self.change_new_worktree(false, |prompt| prompt.choose_branch(branch)),
+            Message::WorktreeStartPicked(start) => self.change_new_worktree(false, |prompt| prompt.choose_start(start)),
+            Message::WorktreePathChanged(path) => self.change_new_worktree(true, |prompt| prompt.type_folder(path)),
+            Message::WorktreePathSuggested(path) => self.change_new_worktree(false, |prompt| prompt.type_folder(path)),
+            Message::WorktreeChecked { ask, result } => {
+                if let Some(prompt) = self.create_prompt_mut().filter(|prompt| prompt.check == Read::Running(ask)) {
+                    match result {
+                        Some(Ok(faults)) => prompt.check = Read::Done(faults),
+                        Some(Err(error)) => prompt.check = Read::Failed(error_message(&error)),
+                        // A later check was asked for, whose answer is on its way.
+                        None => {}
+                    }
+                }
+                Task::none()
+            }
+            Message::WorktreeAddToSetToggled(value) => {
+                if let Some(prompt) = self.create_prompt_mut() {
+                    prompt.add_to_set = value;
+                }
+                Task::none()
+            }
+            Message::WorktreeOpenTabToggled(value) => {
+                if let Some(prompt) = self.create_prompt_mut() {
+                    prompt.open_tab = value;
+                }
+                Task::none()
+            }
+            Message::OpenHoldingWorktree(path) => {
+                let Some(repository) = self.create_prompt().map(|prompt| prompt.repository.clone()) else {
+                    return Task::none();
+                };
+                self.worktree_prompt = None;
+                self.open_worktree_in(repository, path, true)
+            }
+            Message::WorktreeUpkeep { repository, path, upkeep } => self.run_upkeep(repository, path, upkeep),
+            Message::WorktreeUpkept { session, path, upkeep, result } => {
+                let failure = result.err().map(|error| error_message(&error));
+                if self.parked_session_mut_for(&session).is_some() {
+                    return self.land_parked(&session, failure).unwrap_or_else(Task::none);
+                }
+                self.worktree_busy = false;
+                let done = failure.is_none();
+                let reload = self.load_catalogue_for(&session);
+                // Asked for from the dialog, the worktree it wanted is there now.
+                let asked_by = self.create_prompt().map(|prompt| prompt.repository.clone());
+                if let Some(repository) = asked_by.filter(|_| done && upkeep == Upkeep::CreateAgain) {
+                    self.worktree_prompt = None;
+                    return Task::batch([reload, self.open_made_worktree(repository, path)]);
+                }
+                let checked = self.check_new_worktree(false);
+                self.error = failure;
+                Task::batch([reload, checked])
+            }
+            Message::MissingWorktreesLoaded(session, missing) => {
+                if self.session_mut_for(&session).is_some() {
+                    self.missing_worktrees = missing;
+                }
                 Task::none()
             }
             Message::AskRemoveWorktree { path } => self.ask_remove_worktree(&path),
-            Message::WorktreePathChanged(value) => {
-                if let Some(WorktreePrompt::Create { path, .. }) = &mut self.worktree_prompt {
-                    *path = value;
-                }
-                Task::none()
-            }
-            Message::WorktreeBranchChanged(value) => {
-                if let Some(WorktreePrompt::Create { branch, .. }) = &mut self.worktree_prompt {
-                    *branch = value;
-                }
-                Task::none()
-            }
-            Message::WorktreeCreateBranchToggled(value) => {
-                if let Some(WorktreePrompt::Create { create_branch, .. }) =
-                    &mut self.worktree_prompt
-                {
-                    *create_branch = value;
-                }
-                Task::none()
-            }
             Message::WorktreeForceToggled(value) => {
                 if let Some(WorktreePrompt::Remove(prompt)) = &mut self.worktree_prompt {
                     prompt.agreed = value;
@@ -5712,43 +5805,28 @@ impl GitApp {
                 Task::none()
             }
             Message::ChooseWorktreeFolder => {
-                if !matches!(self.worktree_prompt, Some(WorktreePrompt::Create { .. })) {
+                let Some(prompt) = self.create_prompt() else {
                     return Task::none();
-                }
+                };
+                // The repository's worktrees folder, once there is one, else where it would be made.
+                let beside = std::path::PathBuf::from(core_domain::worktrees_folder(&crate::session::shown_path(&prompt.repository)));
+                let start = if beside.is_dir() { Some(beside.as_path()) } else { beside.parent() };
                 Task::perform(
-                    choose_repository_folder("Worktree folder"),
+                    crate::jobs::choose_folder_in(
+                        "Make the worktree's folder in",
+                        start.map(|start| start.to_string_lossy().into_owned()),
+                    ),
                     Message::WorktreeFolderChosen,
                 )
             }
             Message::WorktreeFolderChosen(None) => Task::none(),
             Message::WorktreeFolderChosen(Some(folder)) => {
-                if let Some(WorktreePrompt::Create { path, .. }) = &mut self.worktree_prompt {
-                    *path = folder;
-                }
-                Task::none()
+                self.change_new_worktree(false, |prompt| prompt.choose_parent(folder))
             }
             Message::ConfirmCreateWorktree => self.confirm_create_worktree(),
             Message::ConfirmRemoveWorktree => self.confirm_remove_worktree(),
             Message::CancelWorktree => {
                 self.worktree_prompt = None;
-                Task::none()
-            }
-            Message::AskCreateWorktreeFrom {
-                branch,
-                create_branch,
-                start_point,
-            } => {
-                if self.worktree_busy || self.active_session().is_none() {
-                    return Task::none();
-                }
-                self.close_prompts();
-                self.error = None;
-                self.worktree_prompt = Some(WorktreePrompt::Create {
-                    path: String::new(),
-                    branch,
-                    create_branch,
-                    start_point,
-                });
                 Task::none()
             }
             Message::ToggleFocusCurrentBranch => {
@@ -5809,15 +5887,9 @@ impl GitApp {
                     None => kind,
                 };
                 match kind {
-                    crate::context_menu::ContextActionKind::OpenAsWorktree {
-                        branch,
-                        create_branch,
-                        start_point,
-                    } => self.update(Message::AskCreateWorktreeFrom {
-                        branch,
-                        create_branch,
-                        start_point,
-                    }),
+                    crate::context_menu::ContextActionKind::OpenAsWorktree(branch) => {
+                        self.ask_create_worktree(None, None, Some(branch))
+                    }
                     crate::context_menu::ContextActionKind::DetachHead { commit_id } => {
                         self.update(Message::AskDetachHead { commit_id })
                     }
@@ -5876,44 +5948,52 @@ impl GitApp {
                 }
                 Task::none()
             }
-            Message::WorktreeCreated {
-                session,
-                path,
-                result,
-            } => {
+            Message::WorktreeCreated { session, repository, path, set, open_tab, result } => {
+                let mut filed = None;
+                if let (Ok(_), Some(set)) = (&result, set) {
+                    let item = core_domain::WorkingSetItem::new(&repository, &path);
+                    if self.settings.sidebar.add_to_set(set, item) {
+                        filed = Some(self.persist_settings(self.settings.clone()));
+                    }
+                }
+                let (made, words) = match &result {
+                    Ok(None) => (true, None),
+                    Ok(Some(warning)) => {
+                        (true, Some(format!("The worktree is ready, but a hook of the repository failed: {warning}")))
+                    }
+                    Err(error) => (false, Some(error_message(error))),
+                };
                 // Left running when its repository was parked: the dialog and the busy flag on
                 // screen are the open repository's, so only the error line may change.
                 if self.parked_session_mut_for(&session).is_some() {
-                    let failure = result.err().map(|error| error_message(&error));
-                    return self.land_parked(&session, failure).unwrap_or_else(Task::none);
+                    let landed = self.land_parked(&session, words).unwrap_or_else(Task::none);
+                    return with_first(filed, landed);
                 }
                 self.worktree_busy = false;
-                match result {
-                    Ok(()) => {
-                        self.worktree_prompt = None;
-                        let reload = self.load_catalogue_for(&session);
-                        // Open the new tab only when the session that asked is still here;
-                        // otherwise the repository was replaced and the path is foreign.
-                        if self.sessions.iter().any(|open| open.id == session.id) {
-                            Task::batch([reload, Task::done(Message::OpenWorktree(path))])
-                        } else {
-                            reload
-                        }
-                    }
-                    // The prompt stays open with git's message so the user can fix the field.
-                    Err(error) => {
-                        self.error = Some(error_message(&error));
-                        Task::none()
-                    }
+                self.error = words;
+                if !made {
+                    // The prompt stays open with git's message, and says what is in the way now.
+                    return self.check_new_worktree(false);
                 }
+                self.worktree_prompt = None;
+                let mut next = vec![with_first(filed, self.load_catalogue_for(&session))];
+                // Open the new tab only when the session that asked is still here: otherwise
+                // another repository is on screen, and it is not pulled back.
+                if open_tab && self.sessions.iter().any(|open| open.id == session.id) {
+                    next.push(self.open_made_worktree(repository, path));
+                }
+                Task::batch(next)
             }
             Message::WorktreeRemoved {
                 session,
                 path,
                 result,
             } => {
+                let gone = matches!(result, Ok(RemovalOutcome::Removed | RemovalOutcome::FolderLeft));
+                let unfiled = (gone && self.settings.sidebar.drop_worktree(&path))
+                    .then(|| self.persist_settings(self.settings.clone()));
                 if self.parked_session_mut_for(&session).is_some() {
-                    if matches!(result, Ok(RemovalOutcome::Removed | RemovalOutcome::FolderLeft)) {
+                    if gone {
                         self.drop_parked_tabs_at(&session, &path);
                     }
                     let failure = match result {
@@ -5922,14 +6002,15 @@ impl GitApp {
                         Ok(RemovalOutcome::Changed(_)) => Some(WORKTREE_CHANGED.to_string()),
                         Err(error) => Some(error_message(&error)),
                     };
-                    return self.land_parked(&session, failure).unwrap_or_else(Task::none);
+                    let landed = self.land_parked(&session, failure).unwrap_or_else(Task::none);
+                    return with_first(unfiled, landed);
                 }
                 self.worktree_busy = false;
                 match result {
                     Ok(RemovalOutcome::Removed) => {
                         self.worktree_prompt = None;
                         self.drop_sessions_at(&path);
-                        self.load_catalogue_for(&session)
+                        with_first(unfiled, self.load_catalogue_for(&session))
                     }
                     Ok(RemovalOutcome::FolderLeft) => {
                         // Dropping a tab closes the dialog, so it is put back to offer the rest.
@@ -5939,7 +6020,7 @@ impl GitApp {
                             prompt.check = RemovalCheck::FolderLeft;
                             self.worktree_prompt = Some(WorktreePrompt::Remove(prompt));
                         }
-                        self.load_catalogue_for(&session)
+                        with_first(unfiled, self.load_catalogue_for(&session))
                     }
                     Ok(RemovalOutcome::Changed(losses)) => {
                         if let Some(WorktreePrompt::Remove(prompt)) = &mut self.worktree_prompt {
@@ -6469,9 +6550,13 @@ impl GitApp {
         };
         let repo = session.adapter.clone();
         let key = session.key();
-        Task::perform(worktrees_in_background(repo), move |result| {
-            Message::WorktreesLoaded(key.clone(), result)
-        })
+        let missing_key = key.clone();
+        Task::batch([
+            Task::perform(missing_worktrees_in_background(repo.clone()), move |missing| {
+                Message::MissingWorktreesLoaded(missing_key.clone(), missing)
+            }),
+            Task::perform(worktrees_in_background(repo), move |result| Message::WorktreesLoaded(key.clone(), result)),
+        ])
     }
 
     /// Focus the tab for `path`, or build an adapter for it off-thread. `by_hand` when he asked
@@ -7076,53 +7161,150 @@ impl GitApp {
         self.sessions.len() == 1 && same_path(&self.sessions[0].path, path)
     }
 
-    fn confirm_create_worktree(&mut self) -> Task<Message> {
-        let Some(WorktreePrompt::Create {
-            path,
-            branch,
-            create_branch,
-            start_point,
-        }) = self.worktree_prompt.clone()
-        else {
+    pub(crate) fn create_prompt(&self) -> Option<&CreatePrompt> {
+        match &self.worktree_prompt {
+            Some(WorktreePrompt::Create(prompt)) => Some(prompt),
+            _ => None,
+        }
+    }
+
+    fn create_prompt_mut(&mut self) -> Option<&mut CreatePrompt> {
+        match &mut self.worktree_prompt {
+            Some(WorktreePrompt::Create(prompt)) => Some(prompt),
+            _ => None,
+        }
+    }
+
+    /// Open the New worktree dialog, for the repository in front unless one is named.
+    fn ask_create_worktree(
+        &mut self,
+        repository: Option<String>,
+        set: Option<u32>,
+        branch: Option<core_domain::WorktreeBranch>,
+    ) -> Task<Message> {
+        let Some(repository) = repository.or_else(|| self.repository_root()) else {
             return Task::none();
         };
-        let path = path.trim().to_string();
-        let branch = branch.trim().to_string();
-        // A relative path would resolve against the adapter's folder for git but against the
-        // process folder for the new tab, so only an absolute path is accepted.
-        if self.worktree_busy
-            || path.is_empty()
-            || branch.is_empty()
-            || !std::path::Path::new(&path).is_absolute()
-        {
+        if self.worktree_busy || self.active_session().is_none() {
             return Task::none();
         }
-        let Some((repo, session)) = self
-            .active_session()
-            .map(|session| (session.adapter.clone(), session.key()))
-        else {
+        self.close_prompts();
+        self.error = None;
+        let set = set.or_else(|| self.settings.sidebar.picked_set().map(|set| set.id));
+        self.worktree_prompt = Some(WorktreePrompt::Create(Box::new(CreatePrompt::new(repository, branch, set))));
+        self.read_worktree_choices()
+    }
+
+    /// Read the chosen repository's branches. The check follows, once a new branch's start is known.
+    fn read_worktree_choices(&mut self) -> Task<Message> {
+        let open = Arc::clone(&self.open_worktree);
+        let Some(prompt) = self.create_prompt_mut() else {
+            return Task::none();
+        };
+        let ask = crate::new_worktree::next_ask();
+        prompt.choices = Read::Running(ask);
+        prompt.check = Read::Idle;
+        Task::perform(worktree_choices_in_background(open, prompt.repository.clone()), move |result| {
+            Message::WorktreeChoicesRead { ask, result: result.clone() }
+        })
+    }
+
+    fn change_new_worktree(&mut self, typed: bool, change: impl FnOnce(&mut CreatePrompt)) -> Task<Message> {
+        let Some(prompt) = self.create_prompt_mut() else {
+            return Task::none();
+        };
+        change(prompt);
+        // What git said about the last attempt no longer holds.
+        self.error = None;
+        self.check_new_worktree(typed)
+    }
+
+    /// Look for what stands in the way of what the dialog asks for.
+    fn check_new_worktree(&mut self, typed: bool) -> Task<Message> {
+        let open = Arc::clone(&self.open_worktree);
+        let listed = self.settings.recent_repositories.clone();
+        let Some(prompt) = self.create_prompt_mut() else {
+            return Task::none();
+        };
+        prompt.place_folder(&listed);
+        prompt.check = Read::Idle;
+        // Until the branches are read, a new branch may not have its start.
+        if matches!(prompt.choices, Read::Running(_)) {
+            return Task::none();
+        }
+        let Some(wanted) = prompt.wanted() else {
+            return Task::none();
+        };
+        let ask = crate::new_worktree::next_ask();
+        prompt.check = Read::Running(ask);
+        Task::perform(check_worktree_in_background(open, prompt.repository.clone(), wanted, ask, typed), move |result| {
+            Message::WorktreeChecked { ask, result }
+        })
+    }
+
+    fn confirm_create_worktree(&mut self) -> Task<Message> {
+        if self.worktree_busy {
+            return Task::none();
+        }
+        let Some(session) = self.active_session().map(WorktreeSession::key) else {
+            return Task::none();
+        };
+        let Some(prompt) = self.create_prompt().filter(|prompt| prompt.ready()) else {
+            return Task::none();
+        };
+        let Some(wanted) = prompt.wanted() else {
+            return Task::none();
+        };
+        let repository = prompt.repository.clone();
+        let set = prompt.set.filter(|_| prompt.add_to_set);
+        let open_tab = prompt.open_tab;
+        self.worktree_busy = true;
+        self.error = None;
+        let (name, path) = (wanted.branch.name().to_string(), wanted.path.clone());
+        let new = !matches!(wanted.branch, core_domain::WorktreeBranch::Existing(_));
+        self.activity.begin(
+            &repository,
+            &repository,
+            crate::activity::Lane::Worktrees,
+            crate::activity::Action::new(
+                "Add worktree",
+                format!("{name} at {path}"),
+                if new { format!("git worktree add -b {name}") } else { "git worktree add".to_string() },
+            ),
+        );
+        let opener = Arc::clone(&self.open_worktree);
+        Task::perform(add_worktree_in_background(opener, repository.clone(), wanted), move |result| {
+            Message::WorktreeCreated {
+                session: session.clone(),
+                repository: repository.clone(),
+                path: path.clone(),
+                set,
+                open_tab,
+                result,
+            }
+        })
+    }
+
+    /// Bring a worktree just made in front. The catalogue need not list it yet.
+    fn open_made_worktree(&mut self, repository: String, path: String) -> Task<Message> {
+        if self.is_current_repository(&repository) {
+            Task::done(Message::OpenWorktree(path))
+        } else {
+            self.open_worktree_in(repository, path, true)
+        }
+    }
+
+    fn run_upkeep(&mut self, repository: String, path: String, upkeep: Upkeep) -> Task<Message> {
+        let Some(session) = self.active_session().map(WorktreeSession::key).filter(|_| !self.worktree_busy) else {
             return Task::none();
         };
         self.worktree_busy = true;
         self.error = None;
-        self.begin_activity_in(
-            &session.path,
-            crate::activity::Lane::Worktrees,
-            crate::activity::Action::new(
-                "Add worktree",
-                format!("{branch} at {path}"),
-                if create_branch { format!("git worktree add -b {branch}") } else { "git worktree add".to_string() },
-            ),
-        );
-        let created = path.clone();
-        Task::perform(
-            add_worktree_in_background(repo, path, branch, create_branch, start_point),
-            move |result| Message::WorktreeCreated {
-                session: session.clone(),
-                path: created.clone(),
-                result,
-            },
-        )
+        self.activity.begin(&repository, &repository, crate::activity::Lane::Worktrees, upkeep.action(&path));
+        let opener = Arc::clone(&self.open_worktree);
+        Task::perform(upkeep_in_background(opener, repository, path.clone(), upkeep), move |result| {
+            Message::WorktreeUpkept { session: session.clone(), path: path.clone(), upkeep, result }
+        })
     }
 
     fn ask_detach_head(&mut self, commit_id: String) -> Task<Message> {
@@ -8017,6 +8199,7 @@ impl GitApp {
             sessions: std::mem::take(&mut self.sessions),
             active: self.active,
             worktree_catalogue: std::mem::take(&mut self.worktree_catalogue),
+            missing_worktrees: std::mem::take(&mut self.missing_worktrees),
             ref_filter: std::mem::take(&mut self.ref_filter),
             history_query: std::mem::take(&mut self.history_query),
         })
@@ -8042,6 +8225,7 @@ impl GitApp {
         self.tab_restore = TabRestore::Done;
         self.active = workspace.active.min(self.sessions.len().saturating_sub(1));
         self.worktree_catalogue = workspace.worktree_catalogue;
+        self.missing_worktrees = workspace.missing_worktrees;
         self.ref_filter = workspace.ref_filter;
         self.history_query = workspace.history_query;
         let mut root = self.root_index();
@@ -9390,7 +9574,8 @@ impl GitApp {
             Kind::UndoCommit { id } => self.ask_undo_commit(id),
             Kind::CopyText { text } => iced::clipboard::write(text),
             Kind::OpenWorktreeTab { path } => self.update(Message::OpenWorktree(path)),
-            Kind::NewWorktree => self.update(Message::AskCreateWorktree),
+            Kind::NewWorktree { repository, set } => self.ask_create_worktree(Some(repository), set, None),
+            Kind::Upkeep { repository, path, upkeep } => self.run_upkeep(repository, path, upkeep),
             Kind::RemoveWorktree { path } => self.update(Message::AskRemoveWorktree { path }),
             Kind::OpenFolder { path } => {
                 open_in_file_manager(std::path::Path::new(&path));
@@ -10124,6 +10309,14 @@ fn step_selection(selected: usize, step: i32, count: usize) -> usize {
     (selected as i64 + step as i64).rem_euclid(count) as usize
 }
 
+/// `task`, with `first` beside it when there is one.
+fn with_first(first: Option<Task<Message>>, task: Task<Message>) -> Task<Message> {
+    match first {
+        Some(first) => Task::batch([first, task]),
+        None => task,
+    }
+}
+
 /// The existing message each palette row stands for. Nothing here checks out or edits:
 /// branches, tags, commits, and stashes are selected; worktrees and repositories open.
 fn palette_message(target: crate::palette::PaletteTarget) -> Message {
@@ -10155,6 +10348,9 @@ fn palette_message(target: crate::palette::PaletteTarget) -> Message {
         PaletteTarget::PickSet(set) => Message::WorkingSetPicked(set),
         PaletteTarget::KindIs { repository, kind } => Message::KindChosen { repository, kind },
         PaletteTarget::OrganisationIs { repository, choice } => Message::OrganisationChosen { repository, choice },
+        PaletteTarget::WorktreeRepository(path) => Message::WorktreeRepositoryPicked(path),
+        PaletteTarget::WorktreeBranch(branch) => Message::WorktreeBranchPicked(branch),
+        PaletteTarget::WorktreeStart(name) => Message::WorktreeStartPicked(name),
     }
 }
 
@@ -10313,6 +10509,34 @@ impl GitApp {
         names
     }
 
+    /// What the New worktree dialog's palette lists. Every branch is there, however many.
+    fn worktree_palette(&self, palette: &PaletteState) -> (Vec<crate::palette::PaletteItem>, Vec<usize>) {
+        use crate::palette::PalettePurpose;
+        let Some(prompt) = self.create_prompt() else {
+            return (Vec::new(), Vec::new());
+        };
+        if palette.purpose == PalettePurpose::WorktreeRepository {
+            let items = crate::new_worktree::repository_items(&self.settings.recent_repositories, &prompt.repository);
+            let ranked = crate::palette::rank_all(&items, &palette.query);
+            return (items, ranked);
+        }
+        let Read::Done(choices) = &prompt.choices else {
+            return (Vec::new(), Vec::new());
+        };
+        if palette.purpose == PalettePurpose::WorktreeStart {
+            let items = crate::new_worktree::start_items(choices);
+            let ranked = crate::palette::rank_all(&items, &palette.query);
+            return (items, ranked);
+        }
+        let items = crate::new_worktree::branch_items(choices, prompt.start().as_deref(), &palette.query);
+        let ranked = if crate::new_worktree::offers_new(&items) {
+            crate::palette::rank_with_last(&items, &palette.query)
+        } else {
+            crate::palette::rank_all(&items, &palette.query)
+        };
+        (items, ranked)
+    }
+
     /// Palette index and its ranking for the current query: for the active session, or when
     /// picking for Compare, for the tab Compare was opened from. Built from what that tab has
     /// loaded each time it is asked, so new branches and changed files are there at once.
@@ -10375,6 +10599,9 @@ impl GitApp {
                 return (items, ranked);
             }
             _ => {}
+        }
+        if palette.purpose.for_worktree() {
+            return self.worktree_palette(palette);
         }
         if palette.purpose == PalettePurpose::Upstream {
             let Some(session) = self.active_session() else {
@@ -14171,18 +14398,20 @@ pub(crate) mod tests {
     fn a_worktree_made_while_parked_opens_no_tab_and_leaves_the_dialog_alone() {
         let mut app = a_left_for_b(unavailable_opener());
         // B has its own create running, in its own dialog.
-        let prompt = WorktreePrompt::Create {
-            path: r"D:\Repos\B-new".to_string(),
-            branch: "new".to_string(),
-            create_branch: true,
-            start_point: None,
-        };
+        let prompt = WorktreePrompt::Create(Box::new(CreatePrompt::new(r"D:\Repos\B".to_string(), None, None)));
         app.worktree_prompt = Some(prompt.clone());
         app.worktree_busy = true;
         let tabs = app.sessions.len();
         let key = parked_key_of(&app, WARM_A);
 
-        let task = app.handle(Message::WorktreeCreated { session: key, path: r"D:\Repos\A-new".to_string(), result: Ok(()) });
+        let task = app.handle(Message::WorktreeCreated {
+            session: key,
+            repository: WARM_A.to_string(),
+            path: r"D:\Repos\A-new".to_string(),
+            set: None,
+            open_tab: true,
+            result: Ok(None),
+        });
 
         assert!(started_nothing(task), "no tab is opened on another repository's folder");
         assert_eq!(app.sessions.len(), tabs);
@@ -14194,12 +14423,7 @@ pub(crate) mod tests {
     #[test]
     fn a_parked_failure_waits_for_the_worktree_dialog_to_close() {
         let mut app = a_left_for_b(unavailable_opener());
-        app.worktree_prompt = Some(WorktreePrompt::Create {
-            path: r"D:\Repos\B-new".to_string(),
-            branch: "new".to_string(),
-            create_branch: true,
-            start_point: None,
-        });
+        app.worktree_prompt = Some(WorktreePrompt::Create(Box::new(CreatePrompt::new(r"D:\Repos\B".to_string(), None, None))));
         let key = parked_key_of(&app, WARM_A);
         let failure = DomainError::Unknown("the remote hung up".to_string());
         let expected = format!("In A: {}", error_message(&failure));
@@ -14493,7 +14717,7 @@ pub(crate) mod tests {
             path: path.to_string(),
             branch: branch.to_string(),
             is_main,
-            locked: false,
+            locked: None,
         }
     }
 
@@ -15448,24 +15672,171 @@ pub(crate) mod tests {
             .into_owned()
     }
 
+    const FRONTEND: &str = r"D:\ISL\Frontend";
+
+    /// Every repository asked for opens as `repo`; the paths asked for are kept.
+    fn opening_as(app: &mut GitApp, repo: FakeGitRepository) -> (Arc<FakeGitRepository>, Arc<std::sync::Mutex<Vec<String>>>) {
+        let repo = Arc::new(repo);
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (shared, paths) = (Arc::clone(&repo), Arc::clone(&asked));
+        app.open_worktree = Arc::new(move |path| {
+            paths.lock().unwrap().push(path.to_string());
+            Ok(Arc::clone(&shared) as SharedRepository)
+        });
+        (repo, asked)
+    }
+
+    fn existing(name: &str) -> core_domain::WorktreeBranch {
+        core_domain::WorktreeBranch::Existing(name.to_string())
+    }
+
+    fn ask_for(app: &mut GitApp, branch: &str) {
+        let _ = app.ask_create_worktree(None, None, Some(existing(branch)));
+    }
+
+    /// Answer the dialog's running reads the way the jobs would.
+    fn answer_reads(app: &mut GitApp, faults: Vec<core_domain::WorktreeFault>) {
+        if let Some(Read::Running(ask)) = app.create_prompt().map(|prompt| prompt.choices.clone()) {
+            let _ = app.update(Message::WorktreeChoicesRead { ask, result: Ok(core_domain::WorktreeChoices::default()) });
+        }
+        if let Some(Read::Running(ask)) = app.create_prompt().map(|prompt| prompt.check.clone()) {
+            let _ = app.update(Message::WorktreeChecked { ask, result: Some(Ok(faults)) });
+        }
+    }
+
     #[test]
-    fn a_create_needs_an_absolute_path_and_a_branch() {
+    fn a_worktree_is_made_in_the_chosen_repository_though_another_is_open() {
         let mut app = catalogued_app();
+        let (repo, asked) = opening_as(&mut app, FakeGitRepository::ok());
         let _ = app.update(Message::AskCreateWorktree);
-
-        let _ = app.update(Message::WorktreePathChanged("..\\relative".to_string()));
-        let _ = app.update(Message::WorktreeBranchChanged("topic".to_string()));
+        assert_eq!(app.create_prompt().unwrap().repository, FIRST);
+        let _ = app.update(Message::WorktreeRepositoryPicked(FRONTEND.to_string()));
+        answer_reads(&mut app, Vec::new());
         let _ = app.update(Message::ConfirmCreateWorktree);
-        assert!(!app.worktree_busy);
-
-        let _ = app.update(Message::WorktreePathChanged(absolute_temp("wt-topic")));
-        let _ = app.update(Message::WorktreeBranchChanged("  ".to_string()));
+        assert!(!app.worktree_busy, "no branch is chosen");
+        let _ = app.update(Message::WorktreeBranchPicked(existing("feature/x")));
         let _ = app.update(Message::ConfirmCreateWorktree);
-        assert!(!app.worktree_busy);
-
-        let _ = app.update(Message::WorktreeBranchChanged("topic".to_string()));
+        assert!(!app.worktree_busy, "nothing is checked yet");
+        answer_reads(&mut app, Vec::new());
+        let prompt = app.create_prompt().unwrap().clone();
         let _ = app.update(Message::ConfirmCreateWorktree);
         assert!(app.worktree_busy);
+
+        let wanted = prompt.wanted().expect("a branch and a folder");
+        let open = Arc::clone(&app.open_worktree);
+        let made = iced::futures::executor::block_on(add_worktree_in_background(open, prompt.repository, wanted.clone()));
+        assert_eq!(made, Ok(None));
+        assert_eq!(asked.lock().unwrap().last().map(String::as_str), Some(FRONTEND));
+        assert_eq!(repo.worktrees_added.lock().unwrap().last(), Some(&wanted));
+    }
+
+    #[test]
+    fn a_fault_keeps_create_off_until_it_is_put_right() {
+        let mut app = catalogued_app();
+        let _ = opening_as(&mut app, FakeGitRepository::ok());
+        ask_for(&mut app, "topic");
+        answer_reads(&mut app, vec![core_domain::WorktreeFault::NoSuchBranch("topic".into())]);
+        let _ = app.update(Message::ConfirmCreateWorktree);
+        assert!(!app.worktree_busy);
+        let _ = app.update(Message::WorktreeBranchPicked(existing("other")));
+        answer_reads(&mut app, Vec::new());
+        assert!(app.create_prompt().unwrap().ready());
+    }
+
+    #[test]
+    fn an_answer_about_an_earlier_choice_is_dropped() {
+        let mut app = catalogued_app();
+        let _ = opening_as(&mut app, FakeGitRepository::ok());
+        ask_for(&mut app, "topic");
+        answer_reads(&mut app, Vec::new());
+        let _ = app.update(Message::WorktreePathChanged(absolute_temp("one")));
+        let Read::Running(first) = app.create_prompt().unwrap().check.clone() else { panic!("a check runs") };
+        let _ = app.update(Message::WorktreePathChanged(absolute_temp("two")));
+        let _ = app.update(Message::WorktreeChecked { ask: first, result: Some(Ok(Vec::new())) });
+        assert!(!app.create_prompt().unwrap().ready());
+    }
+
+    #[test]
+    fn a_new_worktree_joins_the_workspace_in_use_and_a_removed_one_leaves_it() {
+        let mut app = catalogued_app();
+        let sidebar = &mut app.settings.sidebar;
+        let set = sidebar.create_set("Eyesel", core_domain::SetColour::ALL[0], core_domain::SetIcon::ALL[0]).unwrap();
+        sidebar.pick_set(Some(set));
+        let _ = app.update(Message::AskCreateWorktree);
+        assert_eq!((app.create_prompt().unwrap().set, app.create_prompt().unwrap().add_to_set), (Some(set), true));
+        let path = absolute_temp("wt-topic");
+        let session = app.active_key();
+        let _ = app.update(Message::WorktreeCreated {
+            session: session.clone(),
+            repository: FIRST.to_string(),
+            path: path.clone(),
+            set: Some(set),
+            open_tab: false,
+            result: Ok(None),
+        });
+        assert!(app.settings.sidebar.set(set).unwrap().item(&path).is_some());
+        let _ = app.update(Message::WorktreeRemoved { session, path: path.clone(), result: Ok(RemovalOutcome::Removed) });
+        assert!(app.settings.sidebar.set(set).unwrap().item(&path).is_none());
+    }
+
+    #[test]
+    fn a_hook_that_failed_afterwards_is_told_and_the_dialog_closes() {
+        let mut app = catalogued_app();
+        let _ = app.update(Message::AskCreateWorktree);
+        let _ = app.update(Message::WorktreeCreated {
+            session: app.active_key(),
+            repository: FIRST.to_string(),
+            path: THIRD.to_string(),
+            set: None,
+            open_tab: false,
+            result: Ok(Some("no packages".to_string())),
+        });
+        assert!(app.worktree_prompt.is_none());
+        assert!(app.error.as_deref().is_some_and(|error| error.contains("ready") && error.contains("no packages")));
+    }
+
+    #[test]
+    fn choosing_from_the_palette_leaves_the_dialog_up() {
+        use crate::palette::PalettePurpose;
+        let mut app = catalogued_app();
+        app.settings.recent_repositories = vec![FIRST.to_string(), FRONTEND.to_string()];
+        let _ = opening_as(&mut app, FakeGitRepository::ok());
+        let _ = app.update(Message::AskCreateWorktree);
+        let _ = app.update(Message::PickForWorktree(PalettePurpose::WorktreeRepository));
+        let _ = app.update(Message::Escape);
+        assert!(app.palette.is_none() && app.create_prompt().is_some(), "Escape closes the list first");
+        let _ = app.update(Message::PickForWorktree(PalettePurpose::WorktreeRepository));
+        let _ = app.update(Message::PaletteActivate(1));
+        assert_eq!(app.create_prompt().map(|prompt| prompt.repository.as_str()), Some(FRONTEND));
+
+        answer_reads(&mut app, Vec::new());
+        let _ = app.update(Message::PickForWorktree(PalettePurpose::WorktreeBranch));
+        let _ = app.update(Message::PaletteQueryChanged("topic".to_string()));
+        let _ = app.update(Message::PaletteSubmit);
+        let new = core_domain::WorktreeBranch::New { name: "topic".to_string(), start: None };
+        assert_eq!(app.create_prompt().and_then(|prompt| prompt.branch.clone()), Some(new));
+    }
+
+    #[test]
+    fn a_refused_clear_is_shown_and_frees_the_window() {
+        let mut app = catalogued_app();
+        let (path, upkeep) = (absolute_temp("gone"), Upkeep::ClearRecord);
+        let _ = app.update(Message::WorktreeUpkeep { repository: FIRST.to_string(), path: path.clone(), upkeep });
+        assert!(app.worktree_busy);
+        let result = Err(DomainError::Unknown("holds 1 commit".to_string()));
+        let _ = app.update(Message::WorktreeUpkept { session: app.active_key(), path, upkeep, result });
+        assert!(!app.worktree_busy);
+        assert!(app.error.as_deref().is_some_and(|error| error.contains("holds 1 commit")));
+    }
+
+    #[test]
+    fn missing_worktrees_are_kept_for_the_repository_on_screen_only() {
+        let mut app = catalogued_app();
+        let gone = core_domain::MissingWorktree { path: "/gone".into(), branch: Some("x".into()), head: String::new(), locked: None };
+        let _ = app.update(Message::MissingWorktreesLoaded(app.key_of(r"D:\elsewhere"), vec![gone.clone()]));
+        assert!(app.missing_worktrees.is_empty());
+        let _ = app.update(Message::MissingWorktreesLoaded(app.active_key(), vec![gone]));
+        assert_eq!(app.missing_worktrees.len(), 1);
     }
 
     #[test]
@@ -15476,8 +15847,11 @@ pub(crate) mod tests {
 
         let _ = app.update(Message::WorktreeCreated {
             session: app.key_of(r"D:\gone"),
+            repository: FIRST.to_string(),
             path: THIRD.to_string(),
-            result: Ok(()),
+            set: None,
+            open_tab: true,
+            result: Ok(None),
         });
 
         assert!(app.worktree_prompt.is_none());
@@ -15493,13 +15867,16 @@ pub(crate) mod tests {
 
         let _ = app.update(Message::WorktreeCreated {
             session: app.key_of(FIRST),
+            repository: FIRST.to_string(),
             path: THIRD.to_string(),
+            set: None,
+            open_tab: true,
             result: Err(DomainError::Unknown("already exists".to_string())),
         });
 
         assert!(matches!(
             app.worktree_prompt,
-            Some(WorktreePrompt::Create { .. })
+            Some(WorktreePrompt::Create(_))
         ));
         assert!(app.error.is_some());
         assert!(!app.worktree_busy);
@@ -16050,26 +16427,6 @@ pub(crate) mod tests {
         let _ = app.update(Message::SelectWorktreeTab(1));
         assert!(!app.session().focus_current_branch);
         assert!(app.sessions[0].focus_current_branch);
-    }
-
-    #[test]
-    fn create_from_context_prefills_start_point() {
-        let mut app = catalogued_app();
-        let _ = app.update(Message::AskCreateWorktreeFrom {
-            branch: "wip/abcdef0".to_string(),
-            create_branch: true,
-            start_point: Some("abcdef012345".to_string()),
-        });
-
-        assert!(matches!(
-            &app.worktree_prompt,
-            Some(WorktreePrompt::Create {
-                branch,
-                create_branch: true,
-                start_point: Some(start),
-                ..
-            }) if branch == "wip/abcdef0" && start == "abcdef012345"
-        ));
     }
 
     #[test]

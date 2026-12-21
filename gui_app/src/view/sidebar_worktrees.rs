@@ -154,6 +154,9 @@ pub(super) fn worktrees_section<'a>(app: &'a GitApp, tokens: DesignTokens, readi
             tokens,
             reading,
         );
+        for worktree in &app.missing_worktrees {
+            content = content.push(missing_row(app, worktree, root.clone(), tokens, reading));
+        }
         let hidden: Vec<&WorktreeRow> = model.hidden.iter().collect();
         content = group(
             app,
@@ -210,6 +213,42 @@ fn group<'a>(
     };
     content = content.push(hung(list_rows, tokens, reading));
     content
+}
+
+/// A worktree whose folder is missing. A press opens the menu that puts it right.
+fn missing_row<'a>(
+    app: &'a GitApp,
+    worktree: &core_domain::MissingWorktree,
+    repository: String,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
+    let small = crate::appearance::step_down(reading.size, 2.0, 10.0);
+    let indent = GRIP_WIDTH + 6.0;
+    let room = row_inner(app) - rows_indent(reading) - indent;
+    let lines = column![
+        cut_line(folder_name(&worktree.path), reading.font, reading.size, tokens.text_muted, room),
+        cut_line(&crate::new_worktree::missing_note(worktree), reading.font, small, tokens.text_muted, room),
+    ]
+    .width(Length::Fill);
+    let lines = tipped(app, lines.into(), shown_path(&worktree.path), tokens, reading);
+    let base = container(row![Space::with_width(Length::Fixed(indent)), lines].align_y(Alignment::Center))
+        .width(Length::Fill)
+        .height(Length::Fixed(ROW_HEIGHT))
+        .center_y(Length::Fixed(ROW_HEIGHT))
+        .padding([0, 6]);
+    let menu = Message::OpenContextMenu {
+        target: crate::context_menu::ContextTarget::MissingWorktree { repository, worktree: worktree.clone() },
+    };
+    hung(
+        mouse_area(hover_row(base).fill(tokens.bg_raised, tokens.radius.item))
+            .on_press(menu.clone())
+            .on_right_press(menu)
+            .interaction(iced::mouse::Interaction::Pointer)
+            .into(),
+        tokens,
+        reading,
+    )
 }
 
 /// A flat control for the hover layer: clear at rest, raised under the pointer.
@@ -394,6 +433,7 @@ fn worktree_row<'a>(
         hidden: which == Group::Hidden,
         in_pinned_list: which == Group::Pinned,
         foreign: entry.foreign,
+        locked: entry.locked.is_some(),
         tab: false,
     };
     let mut area = mouse_area(lit).on_right_press(Message::OpenContextMenu {

@@ -22,6 +22,7 @@ mod diff_view;
 mod jobs;
 mod layout;
 mod log_filter;
+mod new_worktree;
 mod opening;
 mod palette;
 mod perf;

@@ -132,6 +132,10 @@ pub(crate) enum PaletteTarget {
     KindIs { repository: String, kind: Option<RepoKind> },
     /// Give `repository` this organisation: `None` is Automatic, `Some(None)` a deliberate "None".
     OrganisationIs { repository: String, choice: Option<Option<String>> },
+    /// Put this in the New worktree dialog.
+    WorktreeRepository(String),
+    WorktreeBranch(core_domain::WorktreeBranch),
+    WorktreeStart(String),
 }
 
 /// What the palette is open for: going somewhere (Ctrl+P), or picking for the Compare window.
@@ -156,6 +160,10 @@ pub(crate) enum PalettePurpose {
     Kind,
     /// The organisation to give a repository. The repository is `PaletteState::kind_of`, as for the kind.
     Organisation,
+    /// The repository, the branch and a new branch's start, for the New worktree dialog.
+    WorktreeRepository,
+    WorktreeBranch,
+    WorktreeStart,
 }
 
 impl PalettePurpose {
@@ -173,6 +181,9 @@ impl PalettePurpose {
             Self::FileInSet => "Add to which workspace?",
             Self::Kind => "Which kind is it?",
             Self::Organisation => "Which organisation is it? Type a new name to add it",
+            Self::WorktreeRepository => "A worktree of which repository?",
+            Self::WorktreeBranch => "Find a branch, or type a new branch's name",
+            Self::WorktreeStart => "Start the new branch from",
         }
     }
 
@@ -187,8 +198,14 @@ impl PalettePurpose {
             Self::Font(_) => "mono: columns line up",
             Self::AddToSet(_) => "r: repositories \u{b7} w: worktrees",
             Self::Organisation => "type a new name to add it",
-            Self::FileInSet | Self::Kind => "",
+            Self::WorktreeBranch => "b: branches \u{b7} type a new name to make a branch",
+            Self::FileInSet | Self::Kind | Self::WorktreeRepository | Self::WorktreeStart => "",
         }
+    }
+
+    /// Whether this palette picks for the New worktree dialog, and so is drawn over it.
+    pub(crate) fn for_worktree(self) -> bool {
+        matches!(self, Self::WorktreeRepository | Self::WorktreeBranch | Self::WorktreeStart)
     }
 
     /// Whether this palette picks for the Compare window, and so closes with it.

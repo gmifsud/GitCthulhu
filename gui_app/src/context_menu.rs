@@ -2,8 +2,9 @@
 //! tags, stashes, worktrees, and working-tree change rows. Pure: `context_actions` decides the
 //! rows and their enabled state; the window maps each kind onto an existing message.
 
-use core_domain::{Branch, FileDisposition, WorkingSetItem, Worktree};
+use core_domain::{Branch, FileDisposition, WorkingSetItem, Worktree, WorktreeBranch};
 
+use crate::new_worktree::Upkeep;
 use crate::selection::short_hash;
 use crate::session::same_path;
 
@@ -21,6 +22,8 @@ pub(crate) enum ContextTarget {
     /// A worktree: a tab, an Explorer row, a sidebar row or the history graph's working-copy row.
     /// `repository` is the folder of the repository it belongs to.
     Worktree { path: String, branch: String, is_main: bool, repository: String, marks: WorktreeMarks },
+    /// A worktree of `repository` that git has a record of and whose folder is missing.
+    MissingWorktree { repository: String, worktree: core_domain::MissingWorktree },
     /// A repository row of the sidebar's Repositories list.
     Repository { path: String, current: bool },
     /// The Repositories list's order control: Manual, A–Z, Group by kind.
@@ -70,6 +73,8 @@ pub(crate) struct WorktreeMarks {
     pub in_pinned_list: bool,
     /// A pin of a repository that is not open: only what needs no open repository is offered.
     pub foreign: bool,
+    /// Git will not remove it, or clear its record, until it is unlocked.
+    pub locked: bool,
     /// The menu is a tab's: it offers the repository's kind and organisation too.
     pub tab: bool,
 }
@@ -102,11 +107,7 @@ pub(crate) struct ContextAction {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ContextActionKind {
-    OpenAsWorktree {
-        branch: String,
-        create_branch: bool,
-        start_point: Option<String>,
-    },
+    OpenAsWorktree(core_domain::WorktreeBranch),
     DetachHead { commit_id: String },
     StageFiles(Vec<String>),
     UnstageFiles(Vec<String>),
@@ -158,7 +159,10 @@ pub(crate) enum ContextActionKind {
     UndoCommit { id: String },
     CopyText { text: String },
     OpenWorktreeTab { path: String },
-    NewWorktree,
+    /// A worktree of `repository`, to go in workspace `set` when the row is of one.
+    NewWorktree { repository: String, set: Option<u32> },
+    /// Create a missing worktree again, clear its record, or unlock one.
+    Upkeep { repository: String, path: String, upkeep: Upkeep },
     RemoveWorktree { path: String },
     /// Pin a worktree of `repository` to the sidebar (which shows it if it was hidden).
     PinWorktree { repository: String, path: String },
@@ -334,11 +338,10 @@ pub(crate) fn context_actions(
                 action(
                     "New worktree from here…",
                     idle,
-                    ContextActionKind::OpenAsWorktree {
-                        branch: format!("wip/{short}"),
-                        create_branch: true,
-                        start_point: Some(id.clone()),
-                    },
+                    ContextActionKind::OpenAsWorktree(WorktreeBranch::New {
+                        name: format!("wip/{short}"),
+                        start: Some(id.clone()),
+                    }),
                 ),
                 action("Detach HEAD here", idle && !on_head, ContextActionKind::DetachHead { commit_id: id.clone() }),
                 action("Merge into current…", idle && !on_head, ContextActionKind::MergeCommit { id: id.clone() }),
@@ -388,11 +391,7 @@ pub(crate) fn context_actions(
                 action(
                     "Open as worktree…",
                     idle && !current && !elsewhere,
-                    ContextActionKind::OpenAsWorktree {
-                        branch: name.clone(),
-                        create_branch: false,
-                        start_point: None,
-                    },
+                    ContextActionKind::OpenAsWorktree(WorktreeBranch::Existing(name.clone())),
                 ),
                 action(
                     format!("Merge '{name}' into current…"),
@@ -449,11 +448,10 @@ pub(crate) fn context_actions(
                 action(
                     "Open as worktree…",
                     idle && !local_exists,
-                    ContextActionKind::OpenAsWorktree {
-                        branch: local,
-                        create_branch: true,
-                        start_point: Some(name.clone()),
-                    },
+                    ContextActionKind::OpenAsWorktree(WorktreeBranch::Track {
+                        name: local,
+                        remote_branch: name.clone(),
+                    }),
                 ),
                 action(
                     format!("Merge '{name}' into current…"),
@@ -508,11 +506,13 @@ pub(crate) fn context_actions(
                 true,
                 ContextActionKind::AddToSet { item: WorkingSetItem::new(repository, path) },
             );
+            let new_worktree =
+                action("New worktree…", idle, ContextActionKind::NewWorktree { repository: repository.clone(), set: None });
             if marks.foreign {
                 // Nothing here can reach into a repository that is not open.
                 let mut actions = vec![pin];
                 actions.extend(moves);
-                actions.extend([file, open_folder, copy_path]);
+                actions.extend([file, new_worktree, open_folder, copy_path]);
                 actions.extend(page_action(page));
                 actions.extend(tag_actions(marks.tab, repository, lists));
                 return actions;
@@ -524,7 +524,7 @@ pub(crate) fn context_actions(
             };
             let mut actions = vec![
                 action("Open in tab", idle, ContextActionKind::OpenWorktreeTab { path: path.clone() }),
-                action("New worktree…", idle, ContextActionKind::NewWorktree),
+                new_worktree,
                 open_folder,
                 copy_path,
                 action(
@@ -534,6 +534,9 @@ pub(crate) fn context_actions(
                 ),
             ];
             actions.extend(page_action(page));
+            if marks.locked {
+                actions.push(upkeep_action("Unlock", idle, repository, path, Upkeep::Unlock));
+            }
             actions.extend([
                 action("Remove worktree…", idle && !is_main, ContextActionKind::RemoveWorktree { path: path.clone() }),
                 pin,
@@ -544,8 +547,22 @@ pub(crate) fn context_actions(
             actions.extend(tag_actions(marks.tab, repository, lists));
             actions
         }
+        ContextTarget::MissingWorktree { repository, worktree } => {
+            let path = &worktree.path;
+            let mut actions = vec![upkeep_action("Create again", idle, repository, path, Upkeep::CreateAgain)];
+            if worktree.locked.is_some() {
+                actions.push(upkeep_action("Unlock", idle, repository, path, Upkeep::Unlock));
+            }
+            actions.extend([
+                // Git keeps a locked one's record: it may be on a drive that is not plugged in.
+                upkeep_action("Clear record", idle && worktree.locked.is_none(), repository, path, Upkeep::ClearRecord),
+                action("Copy path", true, ContextActionKind::CopyText { text: path.clone() }),
+            ]);
+            actions
+        }
         ContextTarget::Repository { path, current } => {
             let mut actions = move_actions(crate::sidebar::ListId::Repositories, path, lists.repositories_manual);
+            actions.push(action("New worktree…", idle, ContextActionKind::NewWorktree { repository: path.clone(), set: None }));
             actions.push(action(
                 "Add to workspace\u{2026}",
                 true,
@@ -579,6 +596,11 @@ pub(crate) fn context_actions(
                     ContextActionKind::RemoveFromSet { set: *set, folder: folder.to_string() },
                 ),
                 action("Add to workspace\u{2026}", true, ContextActionKind::AddToSet { item: item.clone() }),
+                action(
+                    "New worktree…",
+                    idle,
+                    ContextActionKind::NewWorktree { repository: item.repository.clone(), set: Some(*set) },
+                ),
                 action("Open folder", true, ContextActionKind::OpenFolder { path: folder.to_string() }),
                 action("Copy path", true, ContextActionKind::CopyText { text: folder.to_string() }),
             ]);
@@ -624,6 +646,10 @@ pub(crate) fn context_actions(
         ContextTarget::Changes { files } => selection_actions(files, loading),
         ContextTarget::Conflict { path, rebase } => conflict_actions(path, rebase.as_ref(), loading),
     }
+}
+
+fn upkeep_action(label: &str, enabled: bool, repository: &str, path: &str, upkeep: Upkeep) -> ContextAction {
+    action(label, enabled, ContextActionKind::Upkeep { repository: repository.to_string(), path: path.to_string(), upkeep })
 }
 
 /// "Pin" or "Unpin", for the worktree of `repository` in the folder `path`.
@@ -1020,7 +1046,7 @@ mod tests {
     fn a_pin_of_another_repository_offers_only_what_can_be_done_from_here() {
         let marks = WorktreeMarks { pinned: true, in_pinned_list: true, foreign: true, ..WorktreeMarks::default() };
         let actions = with_lists(&worktree_target(marks), sorted());
-        assert_eq!(labels(&actions), ["Unpin", "Move up", "Move down", "Move to top", "Add to workspace…", "Open folder", "Copy path"]);
+        assert_eq!(labels(&actions), ["Unpin", "Move up", "Move down", "Move to top", "Add to workspace…", "New worktree…", "Open folder", "Copy path"]);
         assert!(actions.iter().all(|action| action.enabled));
         assert!(matches!(actions[1].kind, ContextActionKind::MoveInList { list: ListId::Pinned, to: ListMove::Up, .. }));
     }
@@ -1029,18 +1055,18 @@ mod tests {
     fn a_repositorys_menu_moves_and_forgets() {
         let other = ContextTarget::Repository { path: "/r/other".into(), current: false };
         let actions = with_lists(&other, manual());
-        assert_eq!(labels(&actions), ["Move up", "Move down", "Move to top", "Add to workspace…", "Kind…", "Forget"]);
+        assert_eq!(labels(&actions), ["Move up", "Move down", "Move to top", "New worktree…", "Add to workspace…", "Kind…", "Forget"]);
         assert!(actions.iter().all(|action| action.enabled));
         assert_eq!(
             actions[2].kind,
             ContextActionKind::MoveInList { list: ListId::Repositories, item: "/r/other".into(), to: ListMove::Top }
         );
-        assert_eq!(actions[5].kind, ContextActionKind::ForgetRepository { path: "/r/other".into() });
+        assert_eq!(actions[6].kind, ContextActionKind::ForgetRepository { path: "/r/other".into() });
 
         let current = ContextTarget::Repository { path: "/r/open".into(), current: true };
         let actions = with_lists(&current, manual());
-        assert!(!actions[5].enabled, "the open repository is never forgotten");
-        assert!(actions[..5].iter().all(|action| action.enabled));
+        assert!(!actions[6].enabled, "the open repository is never forgotten");
+        assert!(actions[..6].iter().all(|action| action.enabled));
 
         let by_name = with_lists(&other, ListFacts { repositories_manual: false, worktrees_manual: true, ..ListFacts::default() });
         assert!(by_name[..3].iter().all(|action| !action.enabled), "sorted A–Z: no order to change");
@@ -1161,6 +1187,7 @@ mod tests {
                 "Rename in CIM Wolt…",
                 "Remove from CIM Wolt",
                 "Add to workspace…",
+                "New worktree…",
                 "Open folder",
                 "Copy path",
                 "Kind…"
@@ -1175,8 +1202,8 @@ mod tests {
         assert_eq!(actions[4].kind, ContextActionKind::RenameInSet { set: 3, folder: "/r/wt".into() });
         assert_eq!(actions[5].kind, ContextActionKind::RemoveFromSet { set: 3, folder: "/r/wt".into() });
         assert_eq!(actions[6].kind, ContextActionKind::AddToSet { item });
-        assert_eq!(actions[7].kind, ContextActionKind::OpenFolder { path: "/r/wt".into() });
-        assert_eq!(actions[8].kind, ContextActionKind::CopyText { text: "/r/wt".into() });
+        assert_eq!(actions[8].kind, ContextActionKind::OpenFolder { path: "/r/wt".into() });
+        assert_eq!(actions[9].kind, ContextActionKind::CopyText { text: "/r/wt".into() });
 
         let pinned = with_lists(&target, ListFacts { row_pinned: true, ..manual() });
         assert_eq!(labels(&pinned)[0], "Unpin");
@@ -1233,6 +1260,44 @@ mod tests {
     }
 
     #[test]
+    fn a_workspace_rows_new_worktree_goes_in_its_workspace() {
+        let target = ContextTarget::SetRow { set: 3, set_name: "CIM Wolt".into(), item: WorkingSetItem::new("/r", "/r/wt") };
+        let actions = with_lists(&target, manual());
+        let new = find(&actions, "New worktree…");
+        assert_eq!(new.kind, ContextActionKind::NewWorktree { repository: "/r".into(), set: Some(3) });
+    }
+
+    #[test]
+    fn a_missing_worktrees_menu_offers_what_puts_it_right() {
+        let target = |locked: Option<&str>| ContextTarget::MissingWorktree {
+            repository: "/r".into(),
+            worktree: core_domain::MissingWorktree {
+                path: "/gone".into(),
+                branch: Some("x".into()),
+                head: String::new(),
+                locked: locked.map(str::to_string),
+            },
+        };
+        let actions = with_lists(&target(None), manual());
+        assert_eq!(labels(&actions), ["Create again", "Clear record", "Copy path"]);
+        assert!(actions.iter().all(|action| action.enabled));
+        assert_eq!(
+            actions[1].kind,
+            ContextActionKind::Upkeep { repository: "/r".into(), path: "/gone".into(), upkeep: Upkeep::ClearRecord }
+        );
+        let locked = with_lists(&target(Some("on a stick")), manual());
+        assert_eq!(labels(&locked), ["Create again", "Unlock", "Clear record", "Copy path"]);
+        assert!(!locked[2].enabled, "unlock it first");
+    }
+
+    #[test]
+    fn a_locked_worktree_offers_unlock() {
+        let locked = with_lists(&worktree_target(WorktreeMarks { locked: true, ..WorktreeMarks::default() }), manual());
+        assert!(find(&locked, "Unlock").enabled);
+        assert!(!labels(&with_lists(&worktree_target(WorktreeMarks::default()), manual())).contains(&"Unlock"));
+    }
+
+    #[test]
     fn a_chips_menu() {
         let actions = with_lists(&ContextTarget::Set { id: 7 }, sorted());
         assert_eq!(labels(&actions), ["Edit…", "Move left", "Move right", "Delete…"]);
@@ -1260,7 +1325,7 @@ mod tests {
         Worktree {
             path: path.into(),
             branch: branch.into(),
-            locked: false,
+            locked: None,
             is_main: false,
         }
     }
@@ -1326,11 +1391,7 @@ mod tests {
         ));
         assert!(matches!(
             &find(&actions, "New worktree from here").kind,
-            ContextActionKind::OpenAsWorktree {
-                create_branch: true,
-                start_point: Some(id),
-                ..
-            } if id == "abcdef0123456789"
+            ContextActionKind::OpenAsWorktree(WorktreeBranch::New { start: Some(id), .. }) if id == "abcdef0123456789"
         ));
         assert!(find(&actions, "Detach HEAD here").enabled);
         assert!(!actions.iter().any(|action| action.label.starts_with("Open worktree")), "no worktree is here");
@@ -1348,7 +1409,7 @@ mod tests {
             ahead: 0,
             behind: 0,
         }];
-        let catalogue = vec![Worktree { path: "D:/wt/x".into(), branch: "feature/x".into(), is_main: false, locked: false }];
+        let catalogue = vec![Worktree { path: "D:/wt/x".into(), branch: "feature/x".into(), is_main: false, locked: None }];
         let actions = context_actions(&target, &catalogue, &branches, Some("other"), false, false, false);
         assert!(
             matches!(&actions[0].kind, ContextActionKind::OpenWorktreeTab { path } if path == "D:/wt/x"),
@@ -1454,8 +1515,8 @@ mod tests {
         ));
         assert!(matches!(
             &find(&actions, "Open as worktree").kind,
-            ContextActionKind::OpenAsWorktree { branch, create_branch: true, start_point: Some(start) }
-                if branch == "feature/x" && start == "origin/feature/x"
+            ContextActionKind::OpenAsWorktree(WorktreeBranch::Track { name, remote_branch: start })
+                if name == "feature/x" && start == "origin/feature/x"
         ));
     }
 

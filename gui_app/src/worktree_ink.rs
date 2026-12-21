@@ -121,7 +121,7 @@ mod tests {
     use super::*;
 
     fn worktree(path: &str, branch: &str) -> Worktree {
-        Worktree { path: path.into(), branch: branch.into(), is_main: false, locked: false }
+        Worktree { path: path.into(), branch: branch.into(), is_main: false, locked: None }
     }
 
     #[test]

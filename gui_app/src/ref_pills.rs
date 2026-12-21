@@ -168,7 +168,7 @@ mod tests {
         Worktree {
             path: path.into(),
             branch: branch.into(),
-            locked: false,
+            locked: None,
             is_main: false,
         }
     }

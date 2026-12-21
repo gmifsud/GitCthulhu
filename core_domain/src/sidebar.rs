@@ -523,7 +523,7 @@ mod tests {
             path: path.to_string(),
             branch: branch.to_string(),
             is_main,
-            locked: false,
+            locked: None,
         }
     }
 

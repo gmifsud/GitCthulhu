@@ -3,7 +3,8 @@ use std::sync::Arc;
 use std::thread;
 
 use core_domain::{
-    DomainError, FileDisposition, GitRepository, Hunk, Patch, ResetMode, ViewEvent, Worktree,
+    DomainError, FileDisposition, GitRepository, Hunk, MissingWorktree, NewWorktree, Patch, ResetMode, ViewEvent, Worktree,
+    WorktreeChoices, WorktreeFault,
 };
 use iced::futures::channel::oneshot;
 
@@ -1022,29 +1023,83 @@ pub(crate) fn glance_in_background(
     )
 }
 
-/// `git worktree add`. With `create_branch`, `branch` is made at `start_point` or HEAD.
-pub(crate) fn add_worktree_in_background(
-    repo: SharedRepository,
-    path: String,
-    branch: String,
-    create_branch: bool,
-    start_point: Option<String>,
-) -> impl Future<Output = Result<(), DomainError>> {
+/// Read what the New worktree dialog chooses from. The repository need not be the open one: the
+/// adapter is built for this one read.
+pub(crate) fn worktree_choices_in_background(
+    open: crate::WorktreeOpener,
+    repository: String,
+) -> impl Future<Output = Result<WorktreeChoices, DomainError>> {
     in_background(
         move || {
-            repo.add_worktree(
-                &path,
-                &branch,
-                create_branch,
-                start_point.as_deref(),
-            )
+            let _slot = read_slot(ReadKind::Foreground);
+            open(&repository)?.worktree_choices()
         },
-        || {
-            Err(DomainError::Unknown(
-                "worktree create was interrupted".to_string(),
-            ))
-        },
+        || Err(DomainError::Unknown("reading the branches was interrupted".to_string())),
     )
+}
+
+/// How long the typing in the folder field must stop before it is checked.
+const TYPING_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Look for what is in the way of `wanted`. `None` when a later check was asked for meanwhile.
+/// `typed` waits for a pause in the typing first.
+pub(crate) fn check_worktree_in_background(
+    open: crate::WorktreeOpener,
+    repository: String,
+    wanted: NewWorktree,
+    ask: u64,
+    typed: bool,
+) -> impl Future<Output = Option<Result<Vec<WorktreeFault>, DomainError>>> {
+    in_background(
+        move || {
+            if typed {
+                thread::sleep(TYPING_PAUSE);
+            }
+            crate::new_worktree::is_newest(ask)
+                .then(|| open(&repository).and_then(|repo| repo.check_worktree(&wanted)))
+        },
+        || Some(Err(DomainError::Unknown("the check was interrupted".to_string()))),
+    )
+}
+
+/// Make the worktree in `repository`, through an adapter of its own: it need not be the open one.
+/// `Ok(Some(_))` is a warning (see `GitRepository::add_worktree`).
+pub(crate) fn add_worktree_in_background(
+    open: crate::WorktreeOpener,
+    repository: String,
+    wanted: NewWorktree,
+) -> impl Future<Output = Result<Option<String>, DomainError>> {
+    in_background(
+        move || open(&repository)?.add_worktree(&wanted),
+        || Err(DomainError::Unknown("worktree create was interrupted".to_string())),
+    )
+}
+
+/// Make a missing worktree again, clear its record, or unlock one.
+pub(crate) fn upkeep_in_background(
+    open: crate::WorktreeOpener,
+    repository: String,
+    path: String,
+    upkeep: crate::new_worktree::Upkeep,
+) -> impl Future<Output = Result<(), DomainError>> {
+    use crate::new_worktree::Upkeep;
+    in_background(
+        move || {
+            let repo = open(&repository)?;
+            match upkeep {
+                Upkeep::CreateAgain => repo.restore_worktree(&path),
+                Upkeep::ClearRecord => repo.clear_worktree_record(&path),
+                Upkeep::Unlock => repo.unlock_worktree(&path),
+            }
+        },
+        || Err(DomainError::Unknown("the worktree command was interrupted".to_string())),
+    )
+}
+
+/// The worktrees whose folder is missing. A list that cannot be read is empty: the list beside
+/// it, read at the same time, says what is wrong.
+pub(crate) fn missing_worktrees_in_background(repo: SharedRepository) -> impl Future<Output = Vec<MissingWorktree>> {
+    in_background(move || repo.missing_worktrees().unwrap_or_default(), Vec::new)
 }
 
 pub(crate) fn worktree_losses_in_background(
@@ -1555,13 +1610,7 @@ mod tests {
         fn worktrees(&self) -> Result<Vec<core_domain::Worktree>, DomainError> {
             unreachable!("not used by load_repository")
         }
-        fn add_worktree(
-            &self,
-            _path: &str,
-            _branch: &str,
-            _create_branch: bool,
-            _start_point: Option<&str>,
-        ) -> Result<(), DomainError> {
+        fn add_worktree(&self, _wanted: &NewWorktree) -> Result<Option<String>, DomainError> {
             unreachable!("not used by load_repository")
         }
         fn remove_worktree(&self, _path: &str, _force: bool) -> Result<core_domain::WorktreeRemoval, DomainError> {
@@ -2272,7 +2321,7 @@ mod tests {
             path: r"D:\repo-wt".to_string(),
             branch: "topic".to_string(),
             is_main: false,
-            locked: false,
+            locked: None,
         };
         let repo = FakeGitRepository {
             worktrees_result: Ok(vec![linked.clone()]),
@@ -2284,11 +2333,12 @@ mod tests {
         let listed =
             iced::futures::executor::block_on(worktrees_in_background(Arc::clone(&shared)));
         let added = iced::futures::executor::block_on(add_worktree_in_background(
-            Arc::clone(&shared),
-            r"D:\repo-wt".to_string(),
-            "topic".to_string(),
-            true,
-            None,
+            {
+                let shared = Arc::clone(&shared);
+                Arc::new(move |_| Ok(Arc::clone(&shared)))
+            },
+            r"D:\repo".to_string(),
+            NewWorktree::new_branch(r"D:\repo-wt", "topic", None),
         ));
         let removed = iced::futures::executor::block_on(remove_worktree_in_background(
             shared,

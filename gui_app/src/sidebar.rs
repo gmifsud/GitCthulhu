@@ -119,7 +119,7 @@ pub(crate) struct WorktreeRow {
     pub badge: String,
     /// `Worktree::is_main`.
     pub is_default: bool,
-    pub locked: bool,
+    pub locked: Option<String>,
     pub has_tab: bool,
     pub in_front: bool,
     /// A row of the picked workspace, so the strip shows it already.
@@ -668,7 +668,8 @@ pub(crate) fn fingerprint(source: &ModelSource) -> u64 {
     for Worktree { path, branch, is_main, locked } in *catalogue {
         hash.text(path);
         hash.text(branch);
-        hash.number(usize::from(*is_main) + 2 * usize::from(*locked));
+        hash.number(usize::from(*is_main));
+        hash.optional(locked.as_deref());
     }
     hash.number(sessions.len());
     for SessionFacts { path, branches, tracking, head_commit, opened_by_hand, busy } in sessions.iter() {
@@ -767,7 +768,7 @@ pub(crate) fn build(source: &ModelSource) -> SidebarModel {
         repository: source.repository.unwrap_or_default().to_string(),
         badge: own_badge.clone(),
         is_default: entry.is_main,
-        locked: entry.locked,
+        locked: entry.locked.clone(),
         has_tab: has_tab(&entry.path),
         in_front: in_front(&entry.path),
         in_set: in_set(&entry.path),
@@ -798,7 +799,7 @@ pub(crate) fn build(source: &ModelSource) -> SidebarModel {
                     repository: pin.repository.clone(),
                     badge: own_badge.clone(),
                     is_default: false,
-                    locked: false,
+                    locked: None,
                     has_tab: has_tab(&pin.path),
                     in_front: in_front(&pin.path),
                     in_set: in_set(&pin.path),
@@ -1235,7 +1236,7 @@ fn foreign_pin(source: &ModelSource, pin: &core_domain::PinnedWorktree) -> Workt
         repository: pin.repository.clone(),
         badge: badge_letters(folder_name(&pin.repository)),
         is_default: false,
-        locked: false,
+        locked: None,
         has_tab: false,
         in_front: false,
         in_set: false,
@@ -5486,7 +5487,14 @@ mod tests {
             let key = app.sessions[0].key();
 
             // `git worktree add` finished: what the window does next is what that message's task sends.
-            let next = messages_from(&mut app, Message::WorktreeCreated { session: key, path: new.to_string(), result: Ok(()) });
+            let next = messages_from(&mut app, Message::WorktreeCreated {
+                session: key,
+                repository: FIRST.to_string(),
+                path: new.to_string(),
+                set: None,
+                open_tab: true,
+                result: Ok(None),
+            });
             assert!(next.iter().any(|message| matches!(message, Message::OpenWorktree(path) if path == new)));
             for message in next {
                 let _ = app.update(message);

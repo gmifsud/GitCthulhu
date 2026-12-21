@@ -144,6 +144,16 @@ pub(super) fn explorer_pane<'a>(app: &'a GitApp, tokens: DesignTokens, reading: 
         } else {
             rows.into()
         });
+        for worktree in &app.missing_worktrees {
+            let branch = worktree.branch.as_deref().unwrap_or(DETACHED);
+            if matches_filter(filter, &[&worktree.path, branch]) {
+                let target = ContextTarget::MissingWorktree {
+                    repository: app.repository_root().unwrap_or_default(),
+                    worktree: worktree.clone(),
+                };
+                tree = tree.push(missing_row(worktree, target, tokens, reading));
+            }
+        }
         if worktrees.is_empty() {
             tree = tree.push(hint_row("No worktrees loaded", tokens, reading));
         }
@@ -442,6 +452,33 @@ fn hint_row<'a>(label: &'static str, tokens: DesignTokens, reading: Reading) -> 
     hover_row(line).guides(guides(1, reading), tokens.chip_border).into()
 }
 
+/// A worktree whose folder is missing: its name, its branch and what is wrong, all quiet. A press
+/// opens the menu that puts it right, as a right-click does.
+fn missing_row<'a>(
+    worktree: &core_domain::MissingWorktree,
+    target: ContextTarget,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
+    let small = crate::appearance::step_down(reading.size, 1.0, 10.0);
+    let line = |value: String, size: f32| super::chrome::full_text(value, reading.font, size, tokens.text_muted);
+    let content = column![
+        line(core_domain::folder_name(&worktree.path).to_string(), reading.size),
+        line(crate::new_worktree::missing_note(worktree), small),
+    ];
+    tree_row(
+        1,
+        None,
+        Some(glyph(Icon::Worktree, crate::appearance::step_down(reading.size, 2.0, 9.0), tokens.text_muted, &reading)),
+        container(content).padding(Padding { left: DOT_SLOT + 6.0, ..Padding::ZERO }).width(Length::Fill).into(),
+        false,
+        Message::OpenContextMenu { target: target.clone() },
+        Some(target),
+        tokens,
+        reading,
+    )
+}
+
 /// One line per worktree: folder name, its branch, default/locked tags. A click inspects it
 /// (the active tab and the terminal stay where they are), a double-click opens its tab;
 /// right-click offers open, new, folder, copy and remove. Its mark and branch are in the
@@ -503,11 +540,17 @@ fn worktree_row<'a>(
     if entry.is_default {
         content = content.push(wt_tag("Default", tokens, reading));
     }
-    if entry.locked {
+    if entry.locked.is_some() {
         content = content.push(wt_tag("locked", tokens, reading));
     }
     content = content.push(tracking_badges(ahead, behind, tokens, reading));
-    let content = column![content, branch_line].spacing(0);
+    // Why it is locked, when it was said.
+    let reason = entry.locked.as_deref().filter(|reason| !reason.is_empty()).map(|reason| {
+        container(super::chrome::full_text(format!("Locked: {reason}"), reading.font, small, tokens.text_muted))
+            .width(Length::Fill)
+            .padding(Padding { left: DOT_SLOT + 6.0, ..Padding::ZERO })
+    });
+    let content = column![content, branch_line].push_maybe(reason).spacing(0);
 
     // The row's shape is `tree_row`'s: an empty chevron slot, the mark, the content.
     let mut line = row![Space::with_width(Length::Fixed(CHEVRON_SLOT))].spacing(PART_GAP).align_y(Alignment::Center);
@@ -540,7 +583,11 @@ fn worktree_row<'a>(
             branch: Some(entry.branch.clone()).filter(|name| name != DETACHED).unwrap_or_default(),
             is_main: entry.is_default,
             repository: entry.repository.clone(),
-            marks: crate::context_menu::WorktreeMarks { pinned: entry.pinned, ..Default::default() },
+            marks: crate::context_menu::WorktreeMarks {
+                pinned: entry.pinned,
+                locked: entry.locked.is_some(),
+                ..Default::default()
+            },
         },
     });
     area = if draggable {
