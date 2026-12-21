@@ -32,7 +32,41 @@ fn discover_opens_a_repository() {
     let repo = TestRepo::new();
     assert!(GitoxideAdapter::discover(repo.workdir().to_str().expect("utf-8 temp path")).is_ok());
 }
+/// Appends `extra` to the repository's own config file, after `replace` swaps text in it.
+fn edit_config(repo: &TestRepo, replace: (&str, &str), extra: &str) {
+    let config = repo.repo.git_dir().join("config");
+    let contents = std::fs::read_to_string(&config).expect("read repo config");
+    std::fs::write(&config, contents.replace(replace.0, replace.1) + extra).expect("write repo config");
+}
 
+#[test]
+fn a_sha256_repository_is_refused_in_plain_words() {
+    let repo = TestRepo::new();
+    edit_config(
+        &repo,
+        ("repositoryformatversion = 0", "repositoryformatversion = 1"),
+        "[extensions]\n\tobjectformat = sha256\n",
+    );
+    let error = GitoxideAdapter::discover(repo.workdir().to_str().expect("utf-8 temp path"))
+        .err()
+        .expect("gix 0.66 cannot read a SHA-256 repository");
+    let DomainError::Unknown(message) = error else { panic!("expected a message, got {error:?}") };
+    assert!(message.contains("SHA-256 repositories are not supported yet"), "{message}");
+    assert_eq!(message.lines().count(), 1, "the banner shows the first line only: {message}");
+}
+
+#[test]
+fn a_configuration_fault_keeps_its_reason() {
+    let unreadable = gix::config::Error::Io {
+        source: std::io::Error::other("access denied"),
+        path: "D:/x/.git/config".into(),
+    };
+    let DomainError::Unknown(message) = open_error(gix::open::Error::Config(unreadable)) else {
+        panic!("expected a message")
+    };
+    assert!(message.starts_with("Failed to load the git configuration: "), "{message}");
+    assert!(message.contains("access denied"), "the cause is kept: {message}");
+}
 // ── Fixture ───────────────────────────────────────────────────────────────
 //
 // Repositories are built with gix itself (no `git` binary), with fixed

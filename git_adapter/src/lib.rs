@@ -1437,12 +1437,27 @@ impl GitRepository for GitoxideAdapter {
     }
 }
 
+/// gix's message for a failed open says what failed ("Failed to load the git configuration"); the
+/// why is in its causes, so they are kept. A SHA-256 repository, which gix 0.66 cannot read but git
+/// can, is named in plain words.
 fn open_error(error: gix::open::Error) -> DomainError {
     match error {
         gix::open::Error::NotARepository { .. } => DomainError::RepositoryNotFound,
-        _ => DomainError::Unknown(error.to_string()),
+        gix::open::Error::Config(gix::config::Error::ConfigTypedString(ref invalid))
+            if invalid.key.eq_ignore_ascii_case(OBJECT_FORMAT_KEY) =>
+        {
+            let format = invalid.value.as_ref().map_or_else(|| "unknown".to_string(), ToString::to_string);
+            DomainError::Unknown(format!(
+                "SHA-256 repositories are not supported yet: this one stores its objects as {format} \
+                 (extensions.objectFormat). Git and other clients can open it."
+            ))
+        }
+        _ => unknown_with_causes(error),
     }
 }
+
+/// The key gix names when it refuses a repository's object format.
+const OBJECT_FORMAT_KEY: &[u8] = b"extensions.objectFormat";
 
 /// Opens a repository so that its own settings are read whoever owns its folder. By default `gix`
 /// leaves out, without a word, the `remote.*` settings of a folder the user does not own, such as
