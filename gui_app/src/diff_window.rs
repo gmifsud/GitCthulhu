@@ -985,6 +985,7 @@ mod tests {
             kinds: Default::default(),
             operation: None,
             conflicted_files: Vec::new(),
+            rebase: None,
         });
         session
     }
@@ -1103,7 +1104,7 @@ mod tests {
         let mut session = filtered_to(branch("feature", TIP, false, false));
         session.state.stashes =
             vec![core_domain::Stash { index: 0, message: "wip".into(), commit_id: "5555555aaaa".into() }];
-        let (left, right, _, revision) = sides(session, Selection::Stash { index: 0, message: "wip".into() });
+        let (left, right, _, revision) = sides(session, Selection::Stash { index: 0, message: "wip".into(), commit_id: "5555555aaaa".into() });
         assert_eq!((left, right, revision.as_str()), (None, None, "5555555"));
     }
 

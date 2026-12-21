@@ -42,6 +42,7 @@ mod view;
 mod wip;
 mod window_place;
 mod worktree_ink;
+mod worktree_removal;
 
 pub use opening::redact as redact_credentials;
 pub use suggestion::{SuggestionFile, SuggestionRequest};

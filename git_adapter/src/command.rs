@@ -172,18 +172,22 @@ fn validate_paths(paths: &[String]) -> Result<(), DomainError> {
     Ok(())
 }
 
-/// `git -C <repo> <prefix> -- <paths>`. The `--` stops a path from becoming a flag.
+/// Makes git take a path as a name. Without it `[ab].txt` is a pattern that also matches `a.txt`.
+pub(crate) const LITERAL: &str = "--literal-pathspecs";
+
+/// `git -C <repo> <prefix>` on exactly `paths`. They go in through git's input: a list of any
+/// length fits, where Windows allows a command line about 32,000 characters, and no path can be
+/// read as a flag. `prefix` must be a command that takes `--pathspec-from-file`.
 pub(crate) fn run_git_paths(
     repo_path: &str,
     prefix: &[&str],
     paths: &[String],
 ) -> Result<(), DomainError> {
     validate_paths(paths)?;
-    let mut args = Vec::with_capacity(prefix.len() + 1 + paths.len());
+    let mut args = vec![LITERAL];
     args.extend_from_slice(prefix);
-    args.push("--");
-    args.extend(paths.iter().map(String::as_str));
-    run_git(repo_path, &args)
+    args.extend(["--pathspec-from-file=-", "--pathspec-file-nul"]);
+    run_git_stdin_stdout(repo_path, &args, paths.join("\0").into_bytes()).map(|_| ())
 }
 
 #[cfg(test)]

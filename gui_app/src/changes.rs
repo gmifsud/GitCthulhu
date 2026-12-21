@@ -10,6 +10,101 @@ pub(crate) struct MarkedFile {
     pub place: FileDisposition,
 }
 
+/// What the Discard question says.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct DiscardQuestion {
+    pub title: &'static str,
+    pub detail: String,
+    pub body: String,
+    pub confirm: &'static str,
+}
+
+/// Names shown of the files a discard deletes; the rest are counted.
+const DELETED_NAMES_SHOWN: usize = 3;
+
+/// Ask about discarding `files`, saying what each kind of change goes back to and naming the
+/// files that would be deleted from disk. It mirrors `GitRepository::discard_path`.
+pub(crate) fn discard_question(files: &[MarkedFile], status: Option<&RepoStatus>) -> DiscardQuestion {
+    let empty = ChangeKinds::default();
+    let kinds = status.map_or(&empty, |status| &status.kinds);
+    let is_in = |list: Option<&Vec<String>>, path: &str| list.is_some_and(|list| list.iter().any(|entry| entry == path));
+    // A file can be marked in both lists; its staged change then decides, as it takes the edits too.
+    let mut places: std::collections::BTreeMap<&str, FileDisposition> = Default::default();
+    for file in files {
+        let place = places.entry(&file.path).or_insert(file.place);
+        if file.place == FileDisposition::Staged {
+            *place = FileDisposition::Staged;
+        }
+    }
+    let is_new = |(path, place): &(&str, FileDisposition)| {
+        matches!(kinds.of(*place, path), ChangeKind::Added | ChangeKind::Untracked)
+    };
+    let (deleted, kept): (Vec<_>, Vec<_>) = places.into_iter().partition(is_new);
+    let has_staged_version = |(path, place): &(&str, FileDisposition)| {
+        *place == FileDisposition::Unstaged && is_in(status.map(|status| &status.staged_files), path)
+    };
+    let loses_later_edits = kept.iter().any(|(path, place)| {
+        *place == FileDisposition::Staged && is_in(status.map(|status| &status.unstaged_files), path)
+    });
+
+    match (deleted.as_slice(), kept.as_slice()) {
+        ([(path, _)], []) => {
+            return DiscardQuestion {
+                title: "Delete this file?",
+                detail: path.to_string(),
+                body: "The file is new, so discarding it deletes it from disk. This cannot be undone.".into(),
+                confirm: "Delete",
+            }
+        }
+        ([], [file @ (path, _)]) => {
+            let mut body = String::from(if has_staged_version(file) {
+                "The file goes back to its staged version. What is staged stays staged."
+            } else {
+                "The file goes back to the last commit."
+            });
+            if loses_later_edits {
+                body.push_str(" Its edits that are not staged go too.");
+            }
+            return DiscardQuestion { title: "Discard this change?", detail: path.to_string(), body, confirm: "Discard" };
+        }
+        _ => {}
+    }
+
+    let mut parts = Vec::new();
+    if !deleted.is_empty() {
+        let count = match deleted.len() {
+            1 => "1 new file is".to_string(),
+            many => format!("{many} new files are"),
+        };
+        let mut part = format!("{count} deleted from disk, which cannot be undone:");
+        for (path, _) in deleted.iter().take(DELETED_NAMES_SHOWN) {
+            part.push('\n');
+            part.push_str(path);
+        }
+        if deleted.len() > DELETED_NAMES_SHOWN {
+            part.push_str(&format!("\nand {} more", deleted.len() - DELETED_NAMES_SHOWN));
+        }
+        parts.push(part);
+    }
+    if !kept.is_empty() {
+        let who = if deleted.is_empty() { "The files go" } else { "The other files go" };
+        let staged_versions = kept.iter().filter(|file| has_staged_version(file)).count();
+        let to = match staged_versions {
+            0 => "to the last commit.",
+            all if all == kept.len() => "to their staged versions. What is staged stays staged.",
+            _ => "to their staged versions, or to the last commit where nothing is staged.",
+        };
+        let edits = if loses_later_edits { " Staged files lose their later edits too." } else { "" };
+        parts.push(format!("{who} back {to}{edits}"));
+    }
+    DiscardQuestion {
+        title: "Discard these changes?",
+        detail: format!("{} files", deleted.len() + kept.len()),
+        body: parts.join("\n\n"),
+        confirm: if kept.is_empty() { "Delete" } else { "Discard" },
+    }
+}
+
 /// A kind or place the changes list can be narrowed to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum ChangeChip {
@@ -483,7 +578,77 @@ mod tests {
             kinds: Default::default(),
             operation: None,
             conflicted_files: vec![],
+            rebase: None,
         }
+    }
+
+    fn asked(files: &[(&str, FileDisposition)], status: &RepoStatus) -> DiscardQuestion {
+        let files: Vec<_> = files.iter().map(|(path, place)| MarkedFile { path: path.to_string(), place: *place }).collect();
+        discard_question(&files, Some(status))
+    }
+
+    #[test]
+    fn an_unstaged_discard_says_where_the_file_goes_back_to() {
+        let plain = asked(&[("a.rs", FileDisposition::Unstaged)], &repo_status(&[], &["a.rs"], &[]));
+        assert_eq!((plain.title, plain.detail.as_str()), ("Discard this change?", "a.rs"));
+        assert_eq!(plain.body, "The file goes back to the last commit.");
+
+        let staged_too = asked(&[("a.rs", FileDisposition::Unstaged)], &repo_status(&["a.rs"], &["a.rs"], &[]));
+        assert_eq!(staged_too.body, "The file goes back to its staged version. What is staged stays staged.");
+    }
+
+    #[test]
+    fn a_staged_discard_says_later_edits_go_too_only_when_there_are_some() {
+        let both = asked(&[("a.rs", FileDisposition::Staged)], &repo_status(&["a.rs"], &["a.rs"], &[]));
+        assert_eq!(both.body, "The file goes back to the last commit. Its edits that are not staged go too.");
+        let staged = asked(&[("a.rs", FileDisposition::Staged)], &repo_status(&["a.rs"], &[], &[]));
+        assert_eq!(staged.body, "The file goes back to the last commit.");
+    }
+
+    #[test]
+    fn a_discard_that_deletes_a_file_says_so() {
+        let mut status = repo_status(&["new.rs"], &[], &["x.log"]);
+        status.kinds.staged.insert("new.rs".into(), ChangeKind::Added);
+        for file in [("new.rs", FileDisposition::Staged), ("x.log", FileDisposition::Untracked)] {
+            let question = asked(&[file], &status);
+            assert_eq!(question.title, "Delete this file?");
+            assert_eq!(question.confirm, "Delete");
+            assert_eq!(question.body, "The file is new, so discarding it deletes it from disk. This cannot be undone.");
+        }
+    }
+
+    /// A new file that is staged, then edited: only the edit goes.
+    #[test]
+    fn discarding_a_later_edit_to_a_new_file_deletes_nothing() {
+        let mut status = repo_status(&["new.rs"], &["new.rs"], &[]);
+        status.kinds.staged.insert("new.rs".into(), ChangeKind::Added);
+        let question = asked(&[("new.rs", FileDisposition::Unstaged)], &status);
+        assert_eq!(question.confirm, "Discard");
+        assert_eq!(question.body, "The file goes back to its staged version. What is staged stays staged.");
+    }
+
+    #[test]
+    fn a_discard_of_many_names_the_files_it_deletes_once_each() {
+        let mut status = repo_status(&["n1", "n2"], &["a", "n1"], &["n3", "n4", "n5"]);
+        status.kinds.staged.extend([("n1".into(), ChangeKind::Added), ("n2".into(), ChangeKind::Added)]);
+        let question = asked(
+            &[
+                ("a", FileDisposition::Unstaged),
+                ("n1", FileDisposition::Unstaged),
+                ("n1", FileDisposition::Staged),
+                ("n2", FileDisposition::Staged),
+                ("n3", FileDisposition::Untracked),
+                ("n4", FileDisposition::Untracked),
+                ("n5", FileDisposition::Untracked),
+            ],
+            &status,
+        );
+        assert_eq!((question.title, question.detail.as_str()), ("Discard these changes?", "6 files"));
+        assert_eq!(
+            question.body,
+            "5 new files are deleted from disk, which cannot be undone:\nn1\nn2\nn3\nand 2 more\n\n\
+             The other files go back to the last commit."
+        );
     }
 
     #[test]

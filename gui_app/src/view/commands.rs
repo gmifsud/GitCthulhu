@@ -153,14 +153,8 @@ fn command_message(command: RibbonCommand, selection: &Selection, app: &GitApp) 
             Message::EditWorktree(app.session().commit_edit())
         }
         RibbonCommand::Stash => Message::StashPush,
-        RibbonCommand::Apply => match selection {
-            Selection::Stash { index, .. } => Message::StashApply(*index),
-            _ => Message::RefreshRepository,
-        },
-        RibbonCommand::Pop => match selection {
-            Selection::Stash { index, .. } => Message::StashPop(*index),
-            _ => Message::RefreshRepository,
-        },
+        RibbonCommand::Apply => selection.as_stash().map_or(Message::RefreshRepository, Message::StashApply),
+        RibbonCommand::Pop => selection.as_stash().map_or(Message::RefreshRepository, Message::StashPop),
         RibbonCommand::Drop => Message::AskDropStash,
         RibbonCommand::CreateBranch => Message::AskCreateBranch,
         RibbonCommand::RenameBranch => Message::AskRenameBranch,
@@ -212,6 +206,7 @@ mod tests {
             kinds: Default::default(),
             operation: None,
             conflicted_files: vec![],
+            rebase: None,
         });
         app
     }

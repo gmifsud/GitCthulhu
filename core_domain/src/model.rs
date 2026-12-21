@@ -108,6 +108,36 @@ pub struct Worktree {
     pub locked: bool,
 }
 
+/// What removing a worktree deletes that git cannot bring back. Paths are from the worktree's
+/// own folder; a folder ends in `/`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorktreeLosses {
+    /// Changed, staged and untracked files.
+    pub uncommitted: Vec<String>,
+    /// Files git ignores, such as `.env`. A wholly ignored folder is one entry.
+    pub ignored: Vec<String>,
+    /// Submodules: what was committed in them and not pushed goes too.
+    pub submodules: Vec<String>,
+    /// Commits that no branch or tag holds, newest first.
+    pub commits: Vec<LooseCommit>,
+}
+
+/// A commit no branch or tag holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LooseCommit {
+    pub id: String,
+    pub subject: String,
+}
+
+/// How a worktree's removal ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorktreeRemoval {
+    /// Git's record and the folder are both gone.
+    Done,
+    /// Git no longer lists it, but its folder is still on disk: a program holds a file in it open.
+    FolderLeft,
+}
+
 /// How the current branch compares with its upstream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackingStatus {
@@ -334,9 +364,9 @@ impl RepoOperation {
 /// Which side of a conflict to keep for a whole file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConflictSide {
-    /// The branch you are on (`--ours`).
+    /// The branch you are on (`--ours`); in a rebase, the branch rebased onto.
     Yours,
-    /// The branch being merged in, or the commit being replayed (`--theirs`).
+    /// The branch being merged in, or the commit being replayed (`--theirs`); in a rebase, your own.
     Theirs,
 }
 
@@ -356,6 +386,27 @@ pub struct RepoStatus {
     pub operation: Option<RepoOperation>,
     /// Paths with unresolved conflicts. They are in no other list.
     pub conflicted_files: Vec<String>,
+    /// What a rebase in progress replays, and onto what. `None` when there is none.
+    pub rebase: Option<RebaseSides>,
+}
+
+/// The two sides of a conflict in a rebase, by name. Git calls the branch rebased onto "ours" and
+/// the user's own commit "theirs", the other way round from a merge, so the names are shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RebaseSides {
+    /// The branch rebased onto, or a short commit id when no branch is there.
+    pub onto: String,
+    /// The branch being rebased, or a short commit id when HEAD was detached.
+    pub branch: String,
+}
+
+impl RebaseSides {
+    pub fn name(&self, side: ConflictSide) -> &str {
+        match side {
+            ConflictSide::Yours => &self.onto,
+            ConflictSide::Theirs => &self.branch,
+        }
+    }
 }
 
 /// Domain errors that can occur during Git operations.

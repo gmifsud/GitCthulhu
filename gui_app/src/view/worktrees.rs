@@ -7,7 +7,9 @@
 use crate::app::{Message, WorktreePrompt};
 use crate::sidebar::DETACHED;
 use crate::theme::DesignTokens;
-use iced::widget::{column, container, row, text, text_input};
+use crate::worktree_removal::{RemovalCheck, RemovePrompt};
+use core_domain::WorktreeLosses;
+use iced::widget::{column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Background, Border, Element, Length, Shadow, Theme};
 
 use super::chrome::{accent_button, command_button, field_style, tick_box, Reading};
@@ -36,11 +38,7 @@ pub(super) fn worktree_prompt<'a>(
             tokens,
             reading,
         ),
-        WorktreePrompt::Remove {
-            path,
-            branch,
-            force,
-        } => remove_card(path, branch, *force, busy, tokens, reading),
+        WorktreePrompt::Remove(prompt) => remove_card(prompt, busy, tokens, reading),
     };
     if let Some(error) = error {
         card = card.push(
@@ -175,51 +173,150 @@ fn create_card<'a>(
     )
 }
 
-const REMOVE_WIDTH: f32 = 460.0;
+const REMOVE_WIDTH: f32 = 560.0;
+/// Tallest the list of what would go is drawn; the rest scrolls.
+const LOSSES_HEIGHT: f32 = 260.0;
+/// Most names drawn of each kind; the rest are counted.
+const NAMES_SHOWN: usize = 100;
 
 fn remove_card<'a>(
-    path: &'a str,
-    branch: &'a str,
-    force: bool,
+    prompt: &'a RemovePrompt,
     busy: bool,
     tokens: DesignTokens,
     reading: Reading,
 ) -> iced::widget::Column<'a, Message> {
-    let branch = if branch.is_empty() { DETACHED } else { branch };
+    let branch = if prompt.branch.is_empty() { DETACHED } else { &prompt.branch };
     let room = REMOVE_WIDTH - tokens.space.dialog_inset * 2.0;
-    let path = crate::text_measure::break_at_folders(&crate::session::shown_path(path), reading.mono, reading.size, room);
-    column![
-        heading("Remove this worktree?", tokens, reading),
-        text(path)
-            .font(reading.mono)
-            .size(reading.size)
-            .style(move |_| text::Style {
-                color: Some(tokens.accent_primary),
-            }),
-        body_text(format!("Branch: {branch}"), tokens, reading),
-        body_text(
-            "The folder is deleted from disk. Closing its tab does not do this. A worktree with uncommitted changes needs Force.",
-            tokens,
-            reading,
-        ),
-        tick_box("Force remove (discards uncommitted changes)", force, tokens, reading)
-            .on_toggle(Message::WorktreeForceToggled),
-        row![
-            accent_button(
-                "Remove",
-                Message::ConfirmRemoveWorktree { force },
-                !busy,
-                tokens,
-                reading,
-            ),
-            command_button("Cancel", Message::CancelWorktree, true, tokens, reading),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
+    let path = crate::text_measure::break_at_folders(&crate::session::shown_path(&prompt.path), reading.mono, reading.size, room);
+    let left = prompt.check == RemovalCheck::FolderLeft;
+    let mut card = column![
+        heading(if left { "The folder is still there" } else { "Remove this worktree?" }, tokens, reading),
+        text(path).font(reading.mono).size(reading.size).style(move |_| text::Style { color: Some(tokens.accent_primary) }),
     ]
     .spacing(12)
     .padding(tokens.space.dialog_inset)
-    .width(Length::Fixed(REMOVE_WIDTH))
+    .width(Length::Fixed(REMOVE_WIDTH));
+
+    if !left {
+        card = card.push(body_text(format!("Branch: {branch}"), tokens, reading));
+    }
+    match &prompt.check {
+        RemovalCheck::Reading => card = card.push(body_text("Looking for files that would be lost…", tokens, reading)),
+        RemovalCheck::Failed(error) => {
+            card = card.push(body_text(
+                format!("What it holds could not be read, so files may be lost that are not named here. {error}"),
+                tokens,
+                reading,
+            ));
+        }
+        RemovalCheck::FolderLeft => {
+            card = card.push(body_text(
+                "Git has removed the worktree, but a program has a file in its folder open. Close that program, then delete what is left.",
+                tokens,
+                reading,
+            ));
+        }
+        RemovalCheck::Ready(losses) => {
+            let sections = loss_sections(losses);
+            card = card.push(body_text(
+                if sections.is_empty() {
+                    "The folder is deleted from disk. Everything in it is committed to a branch, so no work is lost."
+                } else {
+                    "The folder is deleted from disk. It holds work that is nowhere else:"
+                },
+                tokens,
+                reading,
+            ));
+            if !sections.is_empty() {
+                card = card.push(loss_list(sections, tokens, reading));
+            }
+            if !losses.commits.is_empty() {
+                card = card.push(body_text("Keep the commits on a new branch (clear the name to let them go):", tokens, reading));
+                card = card.push(
+                    text_input("Branch name", &prompt.keep_on)
+                        .on_input(Message::WorktreeKeepBranchChanged)
+                        .font(reading.font)
+                        .size(reading.size)
+                        .padding(6)
+                        .width(Length::Fill)
+                        .style(field_style(tokens)),
+                );
+            }
+        }
+    }
+    if prompt.needs_agreement() {
+        let label = match &prompt.check {
+            RemovalCheck::Failed(_) => "Delete it anyway",
+            RemovalCheck::Ready(losses) if !losses.commits.is_empty() && !prompt.keep_on.trim().is_empty() => "Delete the files listed",
+            _ => "Delete everything listed",
+        };
+        card = card.push(
+            tick_box(format!("{label}. This cannot be undone."), prompt.agreed, tokens, reading).on_toggle(Message::WorktreeForceToggled),
+        );
+    }
+    let ready = prompt.request().is_some() && !busy;
+    card.push(
+        row![
+            accent_button(
+                if left { "Delete the folder" } else { "Remove" },
+                Message::ConfirmRemoveWorktree,
+                ready,
+                tokens,
+                reading,
+            ),
+            command_button(if left { "Leave it" } else { "Cancel" }, Message::CancelWorktree, true, tokens, reading),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+}
+
+/// A title and the lines under it, for each kind of loss there is.
+fn loss_sections(losses: &WorktreeLosses) -> Vec<(String, Vec<String>)> {
+    let commits: Vec<String> = losses
+        .commits
+        .iter()
+        .map(|commit| format!("{} {}", crate::selection::short_hash(&commit.id), commit.subject))
+        .collect();
+    [
+        ("Uncommitted files", losses.uncommitted.clone()),
+        ("Files git ignores", losses.ignored.clone()),
+        ("Submodules, with any commits not pushed from them", losses.submodules.clone()),
+        ("Commits on no branch", commits),
+    ]
+    .into_iter()
+    .filter(|(_, lines)| !lines.is_empty())
+    .map(|(title, mut lines)| {
+        let count = lines.len();
+        if count > NAMES_SHOWN {
+            lines.truncate(NAMES_SHOWN);
+            lines.push(format!("and {} more", count - NAMES_SHOWN));
+        }
+        (format!("{title} ({count})"), lines)
+    })
+    .collect()
+}
+
+fn loss_list<'a>(sections: Vec<(String, Vec<String>)>, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let mut list = column![].spacing(8).width(Length::Fill);
+    for (title, lines) in sections {
+        list = list.push(
+            column![
+                text(title).font(reading.font).size(reading.size).style(move |_| text::Style { color: Some(tokens.text_primary) }),
+                text(lines.join("\n")).font(reading.mono).size(reading.size).style(move |_| text::Style { color: Some(tokens.text_secondary) }),
+            ]
+            .spacing(2),
+        );
+    }
+    container(scrollable(container(list).padding([8, 12])).style(super::chrome::scroll_style(tokens)))
+        .width(Length::Fill)
+        .max_height(LOSSES_HEIGHT)
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(Background::Color(tokens.bg_app)),
+            border: Border { color: tokens.border, width: 1.0, radius: tokens.radius.control.into() },
+            ..container::Style::default()
+        })
+        .into()
 }
 
 fn modal<'a>(
@@ -249,4 +346,22 @@ fn modal<'a>(
         shadow: Shadow::default(),
     })
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_kind_of_loss_is_titled_with_its_whole_count() {
+        let losses = WorktreeLosses {
+            ignored: (0..NAMES_SHOWN + 5).map(|n| format!("{n}.log")).collect(),
+            commits: vec![core_domain::LooseCommit { id: "ab12cd34ef".into(), subject: "Fix".into() }],
+            ..Default::default()
+        };
+        let sections = loss_sections(&losses);
+        let titles: Vec<_> = sections.iter().map(|(title, _)| title.as_str()).collect();
+        assert_eq!(titles, ["Files git ignores (105)", "Commits on no branch (1)"]);
+        assert_eq!(sections[0].1.last().map(String::as_str), Some("and 5 more"));
+    }
 }

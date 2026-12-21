@@ -4,7 +4,7 @@
 
 use core_domain::{
     Branch, Commit, DiffSource, DiffTexts, DiffWindowLauncher, DiffWindowReceiver, DiffWindowSender, FromWindow, ToWindow, DomainError, FileDisposition, ForceGuard, GitRepository, Hunk, LineCounts, LostStash, Patch,
-    PullMode, RemoteBranch, RepoStatus, Stash, Tag, Worktree,
+    PullMode, RemoteBranch, RepoStatus, Stash, Tag, Worktree, WorktreeLosses, WorktreeRemoval,
 };
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
@@ -29,7 +29,12 @@ pub struct FakeGitRepository {
     pub line_counts_result: Result<LineCounts, DomainError>,
     pub worktrees_result: Result<Vec<Worktree>, DomainError>,
     pub add_worktree_result: Result<(), DomainError>,
-    pub remove_worktree_result: Result<(), DomainError>,
+    pub worktree_losses_result: Result<WorktreeLosses, DomainError>,
+    pub remove_worktree_result: Result<WorktreeRemoval, DomainError>,
+    /// The `force` of every `remove_worktree`, oldest first.
+    pub worktree_removals: Mutex<Vec<bool>>,
+    /// Every branch `create_branch` was asked for, with its start point.
+    pub branches_created: Mutex<Vec<(String, String)>>,
     pub checkout_result: Result<(), DomainError>,
     pub create_branch_result: Result<(), DomainError>,
     pub rename_branch_result: Result<(), DomainError>,
@@ -80,6 +85,8 @@ pub struct FakeGitRepository {
     pub file_patch_calls: std::sync::Mutex<usize>,
     pub compare_result: Result<Patch, DomainError>,
     pub discard_result: Result<(), DomainError>,
+    /// Every `(path, place)` `discard_path` was called with, oldest first.
+    pub discards: std::sync::Mutex<Vec<(String, FileDisposition)>>,
     pub stage_hunk_result: Result<(), DomainError>,
     pub discard_hunk_result: Result<(), DomainError>,
     pub stash_push_result: Result<(), DomainError>,
@@ -103,6 +110,7 @@ impl FakeGitRepository {
                 kinds: Default::default(),
                 operation: None,
                 conflicted_files: vec![],
+                rebase: None,
             }),
             log_result: Ok(vec![]),
             branches_result: Ok(vec![]),
@@ -115,7 +123,10 @@ impl FakeGitRepository {
             line_counts_result: Ok(LineCounts::default()),
             worktrees_result: Ok(vec![]),
             add_worktree_result: Ok(()),
-            remove_worktree_result: Ok(()),
+            worktree_losses_result: Ok(WorktreeLosses::default()),
+            remove_worktree_result: Ok(WorktreeRemoval::Done),
+            worktree_removals: Mutex::default(),
+            branches_created: Mutex::default(),
             checkout_result: Ok(()),
             create_branch_result: Ok(()),
             rename_branch_result: Ok(()),
@@ -168,6 +179,7 @@ impl FakeGitRepository {
                 old_path: None,
             }),
             discard_result: Ok(()),
+            discards: Default::default(),
             stage_hunk_result: Ok(()),
             discard_hunk_result: Ok(()),
             stash_push_result: Ok(()),
@@ -227,7 +239,16 @@ impl GitRepository for FakeGitRepository {
         self.add_worktree_result.clone()
     }
 
-    fn remove_worktree(&self, _path: &str, _force: bool) -> Result<(), DomainError> {
+    fn worktree_losses(&self, _path: &str) -> Result<WorktreeLosses, DomainError> {
+        self.worktree_losses_result.clone()
+    }
+
+    fn remove_worktree_folder(&self, _path: &str) -> Result<(), DomainError> {
+        Ok(())
+    }
+
+    fn remove_worktree(&self, _path: &str, force: bool) -> Result<WorktreeRemoval, DomainError> {
+        self.worktree_removals.lock().expect("removals").push(force);
         self.remove_worktree_result.clone()
     }
 
@@ -239,7 +260,8 @@ impl GitRepository for FakeGitRepository {
         self.checkout_result.clone()
     }
 
-    fn create_branch(&self, _name: &str, _start_point: &str) -> Result<(), DomainError> {
+    fn create_branch(&self, name: &str, start_point: &str) -> Result<(), DomainError> {
+        self.branches_created.lock().expect("branches").push((name.to_string(), start_point.to_string()));
         self.create_branch_result.clone()
     }
 
@@ -355,7 +377,8 @@ impl GitRepository for FakeGitRepository {
         self.file_patch_result.clone()
     }
 
-    fn discard_path(&self, _path: &str, _place: FileDisposition) -> Result<(), DomainError> {
+    fn discard_path(&self, path: &str, place: FileDisposition) -> Result<(), DomainError> {
+        self.discards.lock().expect("discards").push((path.to_string(), place));
         self.discard_result.clone()
     }
 
@@ -385,16 +408,16 @@ impl GitRepository for FakeGitRepository {
         Ok(())
     }
 
-    fn stash_apply(&self, _index: usize) -> Result<(), DomainError> {
+    fn stash_apply(&self, _commit_id: &str) -> Result<(), DomainError> {
         self.stash_apply_result.clone()
     }
 
-    fn stash_pop(&self, _index: usize) -> Result<(), DomainError> {
+    fn stash_pop(&self, _commit_id: &str) -> Result<(), DomainError> {
         self.stash_pop_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.stash_pop_result.clone()
     }
 
-    fn stash_drop(&self, _index: usize) -> Result<(), DomainError> {
+    fn stash_drop(&self, _commit_id: &str) -> Result<(), DomainError> {
         self.stash_drop_result.clone()
     }
 

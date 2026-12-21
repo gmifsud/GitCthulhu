@@ -82,10 +82,7 @@ pub(crate) enum PaletteTarget {
         name: String,
         commit_id: String,
     },
-    Stash {
-        index: usize,
-        message: String,
-    },
+    Stash(core_domain::Stash),
     File {
         path: String,
         place: FileDisposition,
@@ -322,10 +319,7 @@ pub(crate) fn palette_items(source: &PaletteSource<'_>) -> Vec<PaletteItem> {
             kind: PaletteKind::Stash,
             label: stash.message.clone(),
             detail: format!("stash@{{{}}}", stash.index),
-            target: PaletteTarget::Stash {
-                index: stash.index,
-                message: stash.message.clone(),
-            },
+            target: PaletteTarget::Stash(stash.clone()),
         });
     }
     if let Some(status) = source.status {
@@ -426,6 +420,7 @@ pub(crate) fn compare_side_items(
     tags: &[Tag],
     commits: &[Commit],
     conflicted: bool,
+    rebase: Option<&core_domain::RebaseSides>,
 ) -> Vec<PaletteItem> {
     let pick = |side: CompareSide| PaletteTarget::CompareSide { left, side };
     let mut specials = vec![
@@ -441,7 +436,7 @@ pub(crate) fn compare_side_items(
         .into_iter()
         .map(|(side, detail)| PaletteItem {
             kind: PaletteKind::Side,
-            label: side.to_string(),
+            label: side.title(rebase),
             detail: detail.to_string(),
             target: pick(side),
         })

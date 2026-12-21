@@ -1,6 +1,7 @@
 use super::{MergePreview, 
     ActivityRecord, AppSettings, Branch, Commit, ConflictSide, DagNode, DomainError, FileDisposition, ForceGuard, Hunk, DiffSource, DiffTexts, LineCounts, LostStash, Patch,
     PullMode, RemoteBranch, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
+    WorktreeLosses, WorktreeRemoval,
 };
 
 /// Older commits one page at a time, from a walk that continues where the last page ended.
@@ -72,8 +73,19 @@ pub trait GitRepository {
         create_branch: bool,
         start_point: Option<&str>,
     ) -> Result<(), DomainError>;
-    /// `git worktree remove`. `force` also removes a worktree with uncommitted changes; git refuses the main one.
-    fn remove_worktree(&self, path: &str, force: bool) -> Result<(), DomainError>;
+    /// What removing the worktree at `path` would delete for good. Nothing when its folder is gone.
+    fn worktree_losses(&self, _path: &str) -> Result<WorktreeLosses, DomainError> {
+        Err(DomainError::Unknown("this repository cannot list what a worktree holds".to_string()))
+    }
+    /// `git worktree remove`. `force` also removes a worktree with uncommitted changes; git refuses
+    /// the main one. It deletes ignored files and loose commits without asking: read
+    /// `worktree_losses` first.
+    fn remove_worktree(&self, path: &str, force: bool) -> Result<WorktreeRemoval, DomainError>;
+    /// Delete the folder a removal left behind (`WorktreeRemoval::FolderLeft`). Refuses a folder
+    /// that git still uses, or that holds one.
+    fn remove_worktree_folder(&self, _path: &str) -> Result<(), DomainError> {
+        Err(DomainError::Unknown("this repository cannot delete a worktree's folder".to_string()))
+    }
     fn checkout_branch(&self, branch_name: &str) -> Result<(), DomainError>;
     /// `git checkout --detach <commit_id>`. Refuses empty or option-like ids.
     fn checkout_detached(&self, commit_id: &str) -> Result<(), DomainError>;
@@ -190,7 +202,9 @@ pub trait GitRepository {
     fn diff_texts(&self, _source: &DiffSource) -> Result<DiffTexts, DomainError> {
         Err(DomainError::Unknown("this repository cannot read file versions".to_string()))
     }
-    /// Drop the worktree change for one path. Untracked files are deleted. Tracked files are restored to `HEAD`.
+    /// Drop the change to one path at `place`. An unstaged change goes back to the staged version,
+    /// which stays staged; a file with none (untracked, or `git add -N`) is deleted. A staged
+    /// change goes back to `HEAD`, later edits with it; a file `HEAD` does not have is deleted.
     fn discard_path(&self, path: &str, place: FileDisposition) -> Result<(), DomainError>;
     /// Apply one hunk to the index.
     fn stage_hunk(&self, path: &str, hunk: &Hunk) -> Result<(), DomainError>;
@@ -203,16 +217,19 @@ pub trait GitRepository {
     ) -> Result<(), DomainError>;
     /// `git stash push [--include-untracked]`. A blank message keeps git's own subject.
     fn stash_push(&self, message: &str, include_untracked: bool) -> Result<(), DomainError>;
-    /// `git stash push [-- <paths>…]`. Empty `paths` matches [`Self::stash_push`].
+    /// `git stash push` of `paths` and nothing else; untracked files among them are taken too, but
+    /// not those in a folder that is named. Empty `paths` matches [`Self::stash_push`]. Refuses, changing nothing, a choice too long for git to carry out.
     fn stash_push_paths(&self, message: &str, paths: &[String]) -> Result<(), DomainError>;
     /// Append `patterns` to `.gitignore` (creating the file when missing). Patterns are relative.
     fn append_gitignore(&self, patterns: &[String]) -> Result<(), DomainError>;
-    /// `git stash apply stash@{index}`. The stash entry remains.
-    fn stash_apply(&self, index: usize) -> Result<(), DomainError>;
-    /// `git stash pop stash@{index}`. Git drops the entry only when the apply succeeds.
-    fn stash_pop(&self, index: usize) -> Result<(), DomainError>;
-    /// `git stash drop stash@{index}`. The saved change is discarded.
-    fn stash_drop(&self, index: usize) -> Result<(), DomainError>;
+    /// `git stash apply`. The stash entry remains. A stash is named by its commit
+    /// ([`Stash::commit_id`]) here, in `stash_pop` and in `stash_drop`: every worktree shares one
+    /// list, so its position may have moved since it was read. One no longer listed is refused.
+    fn stash_apply(&self, commit_id: &str) -> Result<(), DomainError>;
+    /// `git stash pop`. Git drops the entry only when the apply succeeds.
+    fn stash_pop(&self, commit_id: &str) -> Result<(), DomainError>;
+    /// `git stash drop`. The saved change is discarded.
+    fn stash_drop(&self, commit_id: &str) -> Result<(), DomainError>;
     /// Stash commits that are no longer listed, newest first: unreachable commits shaped like
     /// a stash (two or more parents, a `WIP on` or `On` subject). Can take seconds.
     fn lost_stashes(&self) -> Result<Vec<LostStash>, DomainError> {

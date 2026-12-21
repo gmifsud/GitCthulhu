@@ -172,7 +172,7 @@ fn details<'a>(app: &'a GitApp, selection: &Selection, tokens: DesignTokens, rea
     let mut body = column![].spacing(4).padding([8, 12]).width(Length::Fill);
 
     match selection {
-        Selection::Stash { index, message } => {
+        Selection::Stash { index, message, .. } => {
             body = body
                 .push(subject(message, tokens, reading))
                 .push(field("Stash", format!("stash@{{{index}}}"), tokens, reading))
@@ -257,6 +257,7 @@ mod tests {
             kinds: Default::default(),
             operation: None,
             conflicted_files: vec![],
+            rebase: None,
         }
     }
 
@@ -270,6 +271,7 @@ mod tests {
             kinds: Default::default(),
             operation: None,
             conflicted_files: vec![],
+            rebase: None,
         }
     }
 
@@ -288,7 +290,7 @@ mod tests {
     fn only_history_objects_replace_the_working_tree() {
         assert!(shows_object(&Selection::Commit { id: "abc".into() }));
         assert!(shows_object(&Selection::Tag { name: "v1".into(), commit_id: "abc".into() }));
-        assert!(shows_object(&Selection::Stash { index: 0, message: "wip".into() }));
+        assert!(shows_object(&Selection::Stash { index: 0, message: "wip".into(), commit_id: "abc".into() }));
         assert!(!shows_object(&Selection::Branch { name: "main".into(), current: false }));
     }
 

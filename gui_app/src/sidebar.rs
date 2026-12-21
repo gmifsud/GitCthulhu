@@ -5012,6 +5012,7 @@ mod tests {
                 kinds: Default::default(),
                 operation: None,
                 conflicted_files: vec![],
+                rebase: None,
             }
         }
 

@@ -4,6 +4,21 @@
 
 use core_domain::{Branch, Commit, FileDisposition, RepoStatus, Stash, Tag};
 
+impl Selection {
+    pub(crate) fn stash(stash: &Stash) -> Self {
+        Self::Stash { index: stash.index, message: stash.message.clone(), commit_id: stash.commit_id.clone() }
+    }
+
+    pub(crate) fn as_stash(&self) -> Option<Stash> {
+        match self {
+            Self::Stash { index, message, commit_id } => {
+                Some(Stash { index: *index, message: message.clone(), commit_id: commit_id.clone() })
+            }
+            _ => None,
+        }
+    }
+}
+
 /// The row the ribbon is describing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Selection {
@@ -21,9 +36,11 @@ pub(crate) enum Selection {
         path: String,
         place: FileDisposition,
     },
+    /// Told apart by its commit: another worktree's stash moves the positions.
     Stash {
         index: usize,
         message: String,
+        commit_id: String,
     },
     Tag {
         name: String,
@@ -136,18 +153,8 @@ pub(crate) fn visible_selection(
                 place,
             }
         }
-        Selection::Stash { index, message } => {
-            if stashes
-                .iter()
-                .any(|stash| stash.index == *index && stash.message == *message)
-            {
-                Selection::Stash {
-                    index: *index,
-                    message: message.clone(),
-                }
-            } else {
-                fallback
-            }
+        Selection::Stash { commit_id, .. } => {
+            stashes.iter().find(|stash| stash.commit_id == *commit_id).map_or(fallback, Selection::stash)
         }
         Selection::Tag { name, .. } => match tags.iter().find(|tag| tag.name == *name) {
             Some(tag) => Selection::Tag {
@@ -307,6 +314,7 @@ mod tests {
             kinds: Default::default(),
             operation: None,
             conflicted_files: vec![],
+            rebase: None,
         }
     }
 
@@ -492,6 +500,7 @@ mod tests {
         let selection = Selection::Stash {
             index: 2,
             message: "WIP on dev".to_string(),
+            commit_id: "5ta5h0".to_string(),
         };
         let items = ribbon_commands(&selection, false, false);
         assert_eq!(labels(&items), ["Apply", "Pop", "Drop"]);
@@ -504,11 +513,12 @@ mod tests {
         let stored = Selection::Stash {
             index: 0,
             message: "WIP on dev".to_string(),
+            commit_id: "5ta5h0".to_string(),
         };
         let stashes = vec![Stash {
             index: 0,
             message: "On main: other".to_string(),
-            commit_id: "5ta5h0".to_string(),
+            commit_id: "newer".to_string(),
         }];
         let branches = vec![branch("dev", false, true)];
         let visible = visible_selection(Some(&stored), &branches, &[], &stashes, &[], None);

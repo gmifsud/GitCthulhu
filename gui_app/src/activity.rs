@@ -340,9 +340,9 @@ pub(crate) fn stash_action(action: &crate::jobs::StashAction) -> Action {
             if *include_untracked { "git stash push --include-untracked" } else { "git stash push" },
         ),
         StashAction::PushPaths { paths, .. } => Action::new("Stash", files(paths), "git stash push --"),
-        StashAction::Apply(index) => Action::new("Stash apply", format!("stash@{{{index}}}"), "git stash apply"),
-        StashAction::Pop(index) => Action::new("Stash pop", format!("stash@{{{index}}}"), "git stash pop"),
-        StashAction::Drop(index) => Action::new("Stash drop", format!("stash@{{{index}}}"), "git stash drop"),
+        StashAction::Apply(stash) => Action::new("Stash apply", stash.message.clone(), "git stash apply"),
+        StashAction::Pop(stash) => Action::new("Stash pop", stash.message.clone(), "git stash pop"),
+        StashAction::Drop(stash) => Action::new("Stash drop", stash.message.clone(), "git stash drop"),
     }
 }
 
@@ -394,12 +394,12 @@ pub(crate) fn history_action(action: &crate::jobs::HistoryAction) -> Action {
             let (name, command) = operation(*op);
             Action::new("Continue", name, format!("git {command} --continue"))
         }
-        HistoryAction::Resolve { path, side } => {
+        HistoryAction::Resolve { path, side, kept } => {
             let (label, flag) = match side {
                 ConflictSide::Yours => ("yours", "--ours"),
                 ConflictSide::Theirs => ("theirs", "--theirs"),
             };
-            Action::new("Resolve conflict", format!("{path}: {label}"), format!("git checkout {flag} + git add"))
+            Action::new("Resolve conflict", format!("{path}: {}", kept.as_deref().unwrap_or(label)), format!("git checkout {flag} + git add"))
         }
         HistoryAction::ResolveInTool { path } => {
             Action::new("Resolve conflict", path.clone(), format!("git mergetool --no-prompt -- {path}"))
@@ -517,8 +517,8 @@ mod tests {
         assert_eq!((stage.title.as_str(), stage.detail.as_str()), ("Stage", "2 files"));
         let commit = edit_action(&WorktreeEdit::Commit("feat: x\n\nbody".into()));
         assert_eq!(commit.detail, "feat: x");
-        let pop = stash_action(&StashAction::Pop(2));
-        assert_eq!((pop.detail.as_str(), pop.command.as_str()), ("stash@{2}", "git stash pop"));
+        let pop = stash_action(&StashAction::Pop(core_domain::Stash { index: 2, message: "On main: wip".into(), commit_id: "abc".into() }));
+        assert_eq!((pop.detail.as_str(), pop.command.as_str()), ("On main: wip", "git stash pop"));
         let reset = history_action(&HistoryAction::Reset { id: "abcdef0123".into(), mode: core_domain::ResetMode::Hard });
         assert_eq!(reset.command, "git reset --hard abcdef01");
         let abort = history_action(&HistoryAction::Abort(core_domain::RepoOperation::CherryPick));

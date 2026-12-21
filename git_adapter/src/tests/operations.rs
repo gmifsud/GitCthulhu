@@ -1,0 +1,501 @@
+//! What each command does on awkward repositories. Two rules hold throughout: a refusal changes
+//! nothing, and a file that was not named is not touched.
+//! Design: `docs/superpowers/specs/2026-12-21-git-operations-and-worktrees-design.md`.
+
+use super::*;
+
+/// As a pattern it matches `a.txt`; as a name it is only itself.
+const BRACKETS: &str = "[ab].txt";
+
+fn paths(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| (*name).to_string()).collect()
+}
+
+/// `git status --porcelain`, one entry per line: git's own word on what changed.
+fn porcelain(repo: &TestRepo) -> Vec<String> {
+    let output = fixture_git(repo.workdir(), &["status", "--porcelain", "--untracked-files=all"])
+        .output()
+        .expect("git status");
+    String::from_utf8_lossy(&output.stdout).lines().map(str::to_string).collect()
+}
+
+/// The text the index holds for `path`.
+fn staged_text(repo: &TestRepo, path: &str) -> String {
+    let output = fixture_git(repo.workdir(), &["show", &format!(":{path}")]).output().expect("git show");
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn message_of(result: Result<(), DomainError>) -> String {
+    match result {
+        Err(DomainError::Unknown(message)) => message,
+        other => panic!("expected a refusal with a message, got {other:?}"),
+    }
+}
+
+/// `[ab].txt` and `a.txt`, both committed, both edited since.
+fn odd_names() -> TestRepo {
+    let repo = TestRepo::new();
+    let files = [(BRACKETS, "odd\n"), ("a.txt", "plain\n")];
+    repo.commit("first", &files, 0);
+    repo.stage_and_write(&files);
+    repo.write_file(BRACKETS, "odd edited\n");
+    repo.write_file("a.txt", "plain edited\n");
+    repo
+}
+
+// ── Names are names, not patterns ─────────────────────────────────────────
+
+#[test]
+fn staging_and_unstaging_a_name_with_brackets_leaves_its_lookalike() {
+    let repo = odd_names();
+    let adapter = repo.adapter();
+
+    adapter.stage_paths(&paths(&[BRACKETS])).expect("stage");
+    assert_eq!(porcelain(&repo), ["M  [ab].txt", " M a.txt"]);
+
+    adapter.stage_paths(&paths(&["a.txt"])).expect("stage the other");
+    adapter.unstage_paths(&paths(&[BRACKETS])).expect("unstage");
+    assert_eq!(porcelain(&repo), [" M [ab].txt", "M  a.txt"]);
+}
+
+#[test]
+fn untracking_a_name_with_brackets_leaves_its_lookalike() {
+    let repo = odd_names();
+    repo.adapter().untrack_paths(&paths(&[BRACKETS])).expect("untrack");
+    assert_eq!(porcelain(&repo), ["D  [ab].txt", " M a.txt", "?? [ab].txt"]);
+}
+
+#[test]
+fn stashing_a_name_with_brackets_leaves_its_lookalike() {
+    let repo = odd_names();
+    repo.adapter().stash_push_paths("odd", &paths(&[BRACKETS])).expect("stash");
+    assert_eq!(porcelain(&repo), [" M a.txt"]);
+}
+
+#[test]
+fn stashing_chosen_files_takes_an_untracked_one_and_no_other() {
+    let repo = odd_names();
+    repo.write_file("new.txt", "new\n");
+    repo.write_file("other.txt", "other\n");
+    repo.adapter().stash_push_paths("two", &paths(&["a.txt", "new.txt"])).expect("stash");
+    assert_eq!(porcelain(&repo), [" M [ab].txt", "?? other.txt"]);
+}
+
+#[test]
+fn a_diff_of_a_name_with_brackets_is_of_that_file() {
+    let repo = odd_names();
+    let patch = repo.adapter().file_patch(BRACKETS, FileDisposition::Unstaged).expect("patch");
+    assert_eq!(patch.path, BRACKETS);
+    let texts: Vec<_> = patch.hunks.iter().flat_map(|hunk| &hunk.lines).map(|line| line.text.as_str()).collect();
+    assert_eq!(texts, ["odd", "odd edited"]);
+}
+
+#[test]
+fn taking_a_side_of_a_name_with_brackets_leaves_the_other_conflict() {
+    let repo = TestRepo::new();
+    let base = [(BRACKETS, "base\n"), ("a.txt", "base\n")];
+    repo.commit("base", &base, 0);
+    repo.stage_and_write(&base);
+    git_in(repo.workdir(), &["checkout", "-q", "-b", "feature"]);
+    repo.write_file(BRACKETS, "theirs\n");
+    repo.write_file("a.txt", "theirs\n");
+    git_in(repo.workdir(), &["commit", "-qam", "theirs"]);
+    git_in(repo.workdir(), &["checkout", "-q", "-"]);
+    repo.write_file(BRACKETS, "yours\n");
+    repo.write_file("a.txt", "yours\n");
+    git_in(repo.workdir(), &["commit", "-qam", "yours"]);
+    let adapter = repo.adapter();
+    assert!(adapter.merge_branch("feature", false).is_err(), "both files conflict");
+
+    adapter.resolve_conflict(BRACKETS, core_domain::ConflictSide::Theirs).expect("take theirs");
+
+    assert_eq!(repo.read_file(BRACKETS).as_deref(), Some("theirs\n"));
+    assert_eq!(adapter.status().expect("status").conflicted_files, ["a.txt"]);
+}
+
+// ── Long lists ────────────────────────────────────────────────────────────
+
+/// More names than Windows takes on one command line.
+fn many_files() -> (TestRepo, Vec<String>) {
+    let repo = TestRepo::new();
+    repo.commit("first", &[("a.txt", "a\n")], 0);
+    repo.stage_and_write(&[("a.txt", "a\n")]);
+    let names: Vec<String> = (0..900).map(|n| format!("a-long-enough-file-name-to-fill-the-line-{n:04}.txt")).collect();
+    for name in &names {
+        repo.write_file(name, "x\n");
+    }
+    (repo, names)
+}
+
+#[test]
+fn a_long_list_is_staged_unstaged_and_stashed_whole() {
+    let (repo, names) = many_files();
+    let adapter = repo.adapter();
+    adapter.stage_paths(&names).expect("stage");
+    assert_eq!(adapter.status().expect("status").staged_files.len(), names.len());
+    adapter.unstage_paths(&names).expect("unstage");
+    assert_eq!(adapter.status().expect("status").untracked_files.len(), names.len());
+    adapter.stash_push_paths("all of it", &names).expect("every change is a plain stash");
+    assert!(porcelain(&repo).is_empty());
+}
+
+/// git's own `--pathspec-from-file` fails half way here, leaving a stash and every change.
+#[cfg(windows)]
+#[test]
+fn a_stash_of_too_many_chosen_files_is_refused_before_it_starts() {
+    let (repo, names) = many_files();
+    let adapter = repo.adapter();
+    let before = porcelain(&repo);
+    let message = message_of(adapter.stash_push_paths("most", &names[1..]));
+    assert!(message.contains("too many files"), "{message}");
+    assert_eq!(porcelain(&repo), before);
+    assert!(adapter.stashes().expect("stashes").is_empty());
+}
+
+// ── Discard ───────────────────────────────────────────────────────────────
+
+#[test]
+fn discarding_an_unstaged_change_goes_back_to_the_staged_version() {
+    let repo = TestRepo::new();
+    repo.commit("first", &[("a.txt", "one\n")], 0);
+    repo.stage_and_write(&[("a.txt", "staged\n")]);
+    repo.write_file("a.txt", "later\n");
+
+    repo.adapter().discard_path("a.txt", FileDisposition::Unstaged).expect("discard");
+
+    assert_eq!(repo.read_file("a.txt").as_deref(), Some("staged\n"));
+    assert_eq!(staged_text(&repo, "a.txt"), "staged\n");
+}
+
+#[test]
+fn discarding_later_edits_to_a_new_file_keeps_the_file() {
+    let repo = TestRepo::new();
+    repo.commit("first", &[("a.txt", "one\n")], 0);
+    repo.stage_and_write(&[("a.txt", "one\n"), ("new.txt", "staged\n")]);
+    repo.write_file("new.txt", "later\n");
+
+    repo.adapter().discard_path("new.txt", FileDisposition::Unstaged).expect("discard");
+
+    assert_eq!(repo.read_file("new.txt").as_deref(), Some("staged\n"));
+    assert_eq!(porcelain(&repo), ["A  new.txt"]);
+}
+
+#[test]
+fn discarding_a_deletion_that_is_not_staged_brings_the_file_back() {
+    let repo = TestRepo::new();
+    repo.commit("first", &[("a.txt", "one\n")], 0);
+    repo.stage_and_write(&[("a.txt", "one\n")]);
+    std::fs::remove_file(repo.workdir().join("a.txt")).expect("delete");
+    repo.adapter().discard_path("a.txt", FileDisposition::Unstaged).expect("discard");
+    assert_eq!(repo.read_file("a.txt").as_deref(), Some("one\n"));
+}
+
+/// `git add -N`: the index has the name and no text, so there is no version to go back to.
+#[test]
+fn discarding_a_file_only_meant_to_be_added_deletes_it() {
+    let repo = TestRepo::new();
+    repo.commit("first", &[("a.txt", "one\n")], 0);
+    repo.stage_and_write(&[("a.txt", "one\n")]);
+    repo.write_file("new.txt", "new\n");
+    git_in(repo.workdir(), &["add", "-N", "new.txt"]);
+    let status = repo.adapter().status().expect("status");
+    assert_eq!(status.kinds.unstaged.get("new.txt"), Some(&core_domain::ChangeKind::Added), "{status:?}");
+
+    repo.adapter().discard_path("new.txt", FileDisposition::Unstaged).expect("discard");
+
+    assert_eq!(repo.read_file("new.txt"), None);
+    assert!(porcelain(&repo).is_empty(), "{:?}", porcelain(&repo));
+}
+
+#[test]
+fn discarding_a_staged_change_takes_the_later_edits_too() {
+    let repo = TestRepo::new();
+    repo.commit("first", &[("a.txt", "one\n")], 0);
+    repo.stage_and_write(&[("a.txt", "staged\n")]);
+    repo.write_file("a.txt", "later\n");
+    repo.adapter().discard_path("a.txt", FileDisposition::Staged).expect("discard");
+    assert_eq!(repo.read_file("a.txt").as_deref(), Some("one\n"));
+    assert!(porcelain(&repo).is_empty());
+}
+
+#[test]
+fn discarding_a_name_with_brackets_leaves_its_lookalike() {
+    for place in [FileDisposition::Unstaged, FileDisposition::Staged] {
+        let repo = odd_names();
+        repo.adapter().discard_path(BRACKETS, place).expect("discard");
+        assert_eq!(repo.read_file(BRACKETS).as_deref(), Some("odd\n"));
+        assert_eq!(repo.read_file("a.txt").as_deref(), Some("plain edited\n"), "{place:?}");
+    }
+}
+
+#[test]
+fn discarding_a_new_file_with_brackets_never_deletes_its_lookalike() {
+    let repo = TestRepo::new();
+    repo.commit("first", &[("a.txt", "plain\n")], 0);
+    repo.stage_and_write(&[(BRACKETS, "odd\n"), ("a.txt", "plain\n")]);
+    repo.adapter().discard_path(BRACKETS, FileDisposition::Staged).expect("discard");
+    assert_eq!(repo.read_file(BRACKETS), None);
+    assert_eq!(repo.read_file("a.txt").as_deref(), Some("plain\n"));
+}
+
+// ── Stashes ───────────────────────────────────────────────────────────────
+
+/// Two stashes of `a.txt`, "mine" and then "theirs", the second made since the list was read.
+fn a_stash_that_moved() -> (TestRepo, core_domain::Stash) {
+    let repo = TestRepo::new();
+    repo.commit("first", &[("a.txt", "one\n")], 0);
+    repo.stage_and_write(&[("a.txt", "one\n")]);
+    let adapter = repo.adapter();
+    repo.write_file("a.txt", "mine\n");
+    adapter.stash_push("mine", false).expect("stash");
+    let mine = adapter.stashes().expect("stashes").remove(0);
+    repo.write_file("a.txt", "theirs\n");
+    adapter.stash_push("theirs", false).expect("stash");
+    (repo, mine)
+}
+
+fn stash_messages(repo: &TestRepo) -> Vec<String> {
+    repo.adapter().stashes().expect("stashes").into_iter().map(|stash| stash.message).collect()
+}
+
+#[test]
+fn a_stash_whose_position_moved_is_still_the_one_applied_popped_and_dropped() {
+    let (repo, mine) = a_stash_that_moved();
+    repo.adapter().stash_apply(&mine.commit_id).expect("apply");
+    assert_eq!(repo.read_file("a.txt").as_deref(), Some("mine\n"));
+
+    let (repo, mine) = a_stash_that_moved();
+    repo.adapter().stash_pop(&mine.commit_id).expect("pop");
+    assert_eq!(repo.read_file("a.txt").as_deref(), Some("mine\n"));
+    assert_eq!(stash_messages(&repo), ["On main: theirs"]);
+
+    let (repo, mine) = a_stash_that_moved();
+    repo.adapter().stash_drop(&mine.commit_id).expect("drop");
+    assert_eq!(stash_messages(&repo), ["On main: theirs"]);
+}
+
+#[test]
+fn a_stash_that_is_gone_is_refused_and_no_other_is_touched() {
+    let (repo, mine) = a_stash_that_moved();
+    let adapter = repo.adapter();
+    adapter.stash_drop(&mine.commit_id).expect("drop");
+    for refused in [adapter.stash_apply(&mine.commit_id), adapter.stash_pop(&mine.commit_id), adapter.stash_drop(&mine.commit_id)] {
+        let message = message_of(refused);
+        assert!(message.contains("no longer in the list"), "{message}");
+    }
+    assert_eq!(stash_messages(&repo), ["On main: theirs"]);
+    assert_eq!(repo.read_file("a.txt").as_deref(), Some("one\n"));
+}
+
+#[test]
+fn stashing_a_folder_leaves_its_untracked_files() {
+    let repo = TestRepo::new();
+    std::fs::create_dir(repo.workdir().join("src")).expect("folder");
+    commit_file(repo.workdir(), "src/a.txt", "one\n", "first");
+    repo.write_file("src/a.txt", "two\n");
+    repo.write_file("src/new.txt", "new\n");
+    repo.write_file("top.txt", "top\n");
+    repo.adapter().stash_push_paths("folder", &paths(&["src"])).expect("stash");
+    assert_eq!(porcelain(&repo), ["?? src/new.txt", "?? top.txt"]);
+}
+
+// ── Who is who in a rebase ────────────────────────────────────────────────
+
+/// `feature` and the first branch both change `a.txt`; HEAD is on `feature`.
+fn about_to_rebase() -> (TestRepo, String) {
+    let repo = conflicting_branches();
+    let onto = repo.head_branch();
+    git_in(repo.workdir(), &["checkout", "-q", "feature"]);
+    (repo, onto)
+}
+
+fn sides(onto: &str, branch: &str) -> Option<core_domain::RebaseSides> {
+    Some(core_domain::RebaseSides { onto: onto.to_string(), branch: branch.to_string() })
+}
+
+#[test]
+fn a_stopped_rebase_names_both_sides_and_each_keeps_its_own_text() {
+    use core_domain::ConflictSide::{Theirs, Yours};
+    for (side, text) in [(Yours, "yours\n"), (Theirs, "theirs\n")] {
+        let (repo, onto) = about_to_rebase();
+        let adapter = repo.adapter();
+        assert_eq!(adapter.status().expect("status").rebase, None);
+        assert!(adapter.rebase_onto(&onto).is_err(), "it stops on the conflict");
+        let named = adapter.status().expect("status").rebase;
+        assert_eq!(named, sides(&onto, "feature"));
+        // `conflicting_branches` wrote "theirs" on feature and "yours" on the branch rebased onto.
+        adapter.resolve_conflict("a.txt", side).expect("take a side");
+        assert_eq!(repo.read_file("a.txt").as_deref(), Some(text), "{}", named.expect("named").name(side));
+    }
+}
+
+#[test]
+fn a_rebase_names_the_branch_it_was_given_when_two_are_at_that_commit() {
+    let (repo, onto) = about_to_rebase();
+    git_in(repo.workdir(), &["branch", "aaa", &onto]);
+    assert!(repo.adapter().rebase_onto(&onto).is_err());
+    assert_eq!(repo.adapter().status().expect("status").rebase, sides(&onto, "feature"));
+}
+
+#[test]
+fn a_rebase_started_by_a_pull_names_the_remote_branch() {
+    let origin = TestRepo::new();
+    origin.commit("first", &[("a.txt", "one\n")], 0);
+    let clone = cloned_from(&origin);
+    origin.commit("from origin", &[("a.txt", "origin\n")], 60);
+    commit_file(clone.path(), "a.txt", "clone\n", "from the clone");
+    let adapter = GitoxideAdapter::new(clone.path().to_str().expect("utf-8 temp path"));
+    assert!(adapter.pull(PullMode::Rebase).is_err(), "it stops on the conflict");
+    assert_eq!(adapter.status().expect("status").rebase, sides("origin/main", "main"));
+}
+
+#[test]
+fn a_rebase_between_bare_commits_names_them_by_short_id() {
+    let (repo, onto) = about_to_rebase();
+    let id = |name: &str| {
+        let output = fixture_git(repo.workdir(), &["rev-parse", name]).output().expect("rev-parse");
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+    let (onto_id, own_id) = (id(&onto), id("feature"));
+    git_in(repo.workdir(), &["checkout", "-q", "--detach", "feature"]);
+    git_in(repo.workdir(), &["branch", "-D", &onto]);
+    assert!(repo.adapter().rebase_onto(&onto_id).is_err());
+    assert_eq!(repo.adapter().status().expect("status").rebase, sides(&onto_id[..8], &own_id[..8]));
+}
+
+#[test]
+fn a_merge_has_no_rebase_sides() {
+    let repo = conflicting_branches();
+    assert!(repo.adapter().merge_branch("feature", false).is_err());
+    assert_eq!(repo.adapter().status().expect("status").rebase, None);
+}
+
+// ── What removing a worktree deletes ──────────────────────────────────────
+
+use core_domain::{WorktreeLosses, WorktreeRemoval};
+
+/// A repository with a worktree on `feature`, and the worktree's path.
+fn with_linked_worktree() -> (TestRepo, tempfile::TempDir, String) {
+    let repo = TestRepo::with_feature_branch();
+    let parent = tempfile::tempdir().expect("temp dir");
+    let path = linked_path(&parent, "linked");
+    repo.adapter().add_worktree(&path, "feature", false, None).expect("add worktree");
+    (repo, parent, path)
+}
+
+fn write_in(dir: &str, name: &str, text: &str) {
+    let path = std::path::Path::new(dir).join(name);
+    std::fs::create_dir_all(path.parent().expect("a folder")).expect("make folder");
+    std::fs::write(path, text).expect("write");
+}
+
+#[test]
+fn a_clean_worktree_loses_nothing_when_removed() {
+    let (repo, _parent, path) = with_linked_worktree();
+    assert_eq!(repo.adapter().worktree_losses(&path), Ok(WorktreeLosses::default()));
+}
+
+#[test]
+fn removing_a_worktree_would_lose_its_edits_new_files_and_ignored_files() {
+    let (repo, _parent, path) = with_linked_worktree();
+    write_in(&path, ".gitignore", ".env\nnode_modules/\n");
+    write_in(&path, "a.txt", "edited\n");
+    write_in(&path, "name with [brackets].txt", "new\n");
+    write_in(&path, ".env", "KEY=1\n");
+    write_in(&path, "node_modules/a/one.js", "1\n");
+    write_in(&path, "node_modules/b/two.js", "2\n");
+
+    let losses = repo.adapter().worktree_losses(&path).expect("losses");
+    assert_eq!(losses.uncommitted, [".gitignore", "a.txt", "name with [brackets].txt"]);
+    assert_eq!(losses.ignored, [".env", "node_modules/"], "a wholly ignored folder is one line");
+    assert_eq!(losses.commits, []);
+}
+
+#[test]
+fn a_renamed_file_is_one_loss_under_its_new_name() {
+    let (repo, _parent, path) = with_linked_worktree();
+    let dir = std::path::Path::new(&path);
+    git_in(dir, &["mv", "a.txt", "moved.txt"]);
+    assert_eq!(repo.adapter().worktree_losses(&path).expect("losses").uncommitted, ["moved.txt"]);
+}
+
+#[test]
+fn commits_on_no_branch_are_lost_newest_first_until_a_branch_holds_them() {
+    let (repo, _parent, path) = with_linked_worktree();
+    let dir = std::path::Path::new(&path);
+    commit_file(dir, "on-branch.txt", "1\n", "on the branch");
+    git_in(dir, &["checkout", "-q", "--detach"]);
+    commit_file(dir, "x.txt", "1\n", "first loose");
+    commit_file(dir, "x.txt", "2\n", "second loose");
+    let adapter = repo.adapter();
+
+    let commits = adapter.worktree_losses(&path).expect("losses").commits;
+    let subjects: Vec<_> = commits.iter().map(|commit| commit.subject.as_str()).collect();
+    assert_eq!(subjects, ["second loose", "first loose"]);
+
+    adapter.create_branch("kept", &commits[0].id).expect("branch");
+    assert_eq!(adapter.worktree_losses(&path).expect("losses").commits, []);
+}
+
+#[test]
+fn a_worktree_whose_folder_is_gone_has_nothing_left_to_lose() {
+    let (repo, _parent, path) = with_linked_worktree();
+    std::fs::remove_dir_all(&path).expect("remove folder");
+    let adapter = repo.adapter();
+    assert_eq!(adapter.worktree_losses(&path), Ok(WorktreeLosses::default()));
+    assert_eq!(adapter.remove_worktree(&path, false), Ok(WorktreeRemoval::Done));
+}
+
+#[test]
+fn a_locked_worktree_is_refused_and_keeps_its_files() {
+    let (repo, _parent, path) = with_linked_worktree();
+    write_in(&path, "new.txt", "new\n");
+    git_in(repo.workdir(), &["worktree", "lock", &path]);
+    let adapter = repo.adapter();
+    assert!(adapter.remove_worktree(&path, true).is_err());
+    assert!(std::path::Path::new(&path).join("new.txt").exists());
+    assert_eq!(adapter.worktrees().expect("list").len(), 2);
+}
+
+/// Windows refuses to delete a file another program holds open. Git then forgets the worktree
+/// all the same and leaves the folder.
+#[cfg(windows)]
+#[test]
+fn a_folder_left_by_a_held_file_is_reported_and_can_be_finished() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (repo, _parent, path) = with_linked_worktree();
+    let adapter = repo.adapter();
+    // Others may read the file, as git's own check does, but not delete it.
+    const FILE_SHARE_READ: u32 = 1;
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(std::path::Path::new(&path).join("a.txt"))
+        .expect("hold a file");
+
+    let removed = adapter.remove_worktree(&path, false).expect("git's record is gone");
+    assert_eq!(removed, WorktreeRemoval::FolderLeft);
+    assert!(std::path::Path::new(&path).exists());
+    assert_eq!(adapter.worktrees().expect("list").len(), 1);
+    assert!(adapter.remove_worktree_folder(&path).is_err(), "still held");
+
+    drop(held);
+    adapter.remove_worktree_folder(&path).expect("finish");
+    assert!(!std::path::Path::new(&path).exists());
+}
+
+#[test]
+fn finishing_never_deletes_a_folder_git_still_uses() {
+    let (repo, parent, path) = with_linked_worktree();
+    let adapter = repo.adapter();
+    let other = TestRepo::new();
+    let main = repo.workdir().to_str().expect("utf-8").to_string();
+    let holds_the_worktree = parent.path().to_str().expect("utf-8").to_string();
+    let another_repository = other.workdir().to_str().expect("utf-8").to_string();
+    let inside = std::path::Path::new(&main).join(".git").to_str().expect("utf-8").to_string();
+    for folder in [&path, &main, &holds_the_worktree, &another_repository, &inside, &"relative".to_string(), &String::new()] {
+        assert!(adapter.remove_worktree_folder(folder).is_err(), "{folder}");
+    }
+    assert!(std::path::Path::new(&path).join("a.txt").exists());
+    assert!(other.workdir().join(".git").exists());
+}

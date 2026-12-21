@@ -206,8 +206,8 @@ impl GitApp {
             }
         }
         if let Some(files) = &self.confirm_discard {
-            let paths: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
-            return Some(confirm_discard(&paths, tokens, reading));
+            let question = crate::changes::discard_question(files, self.session().state.current_status.as_ref());
+            return Some(confirm_discard(&question, tokens, reading));
         }
         if let Some(stash) = &self.confirm_drop {
             return Some(confirm_drop_stash(&stash.message, tokens, reading));

@@ -10,6 +10,7 @@ use iced::Task;
 use crate::appearance::font_size;
 use crate::changes::{filtered_marked_paths, matching_change_paths, ChangeChip, MarkedFile};
 use crate::context_menu::{gitignore_pattern, ContextTarget, PageLink};
+use crate::worktree_removal::{RemovalCheck, RemovalOutcome, RemovalRequest, RemovePrompt};
 use crate::jobs::{
     add_worktree_in_background, append_gitignore_in_background, branch_in_background,
     checkout_in_background, choose_repository_folder, stash_and_checkout_in_background,
@@ -960,8 +961,8 @@ pub(crate) enum Message {
     ResolveConflict { path: String, side: core_domain::ConflictSide },
     /// `git add` a conflicted file the user fixed by hand.
     MarkResolved(String),
-    StashApply(usize),
-    StashPop(usize),
+    StashApply(Stash),
+    StashPop(Stash),
     AskDropStash,
     CancelDropStash,
     ConfirmDropStash,
@@ -1051,9 +1052,14 @@ pub(crate) enum Message {
     ChooseWorktreeFolder,
     WorktreeFolderChosen(Option<String>),
     ConfirmCreateWorktree,
-    ConfirmRemoveWorktree {
-        force: bool,
+    /// The branch the remove dialog keeps loose commits on.
+    WorktreeKeepBranchChanged(String),
+    /// What removing `path` would delete was read, for the open remove dialog.
+    WorktreeLossesRead {
+        path: String,
+        result: Result<core_domain::WorktreeLosses, DomainError>,
     },
+    ConfirmRemoveWorktree,
     CancelWorktree,
     /// Toggle Focus-current on the active session's graph.
     ToggleFocusCurrentBranch,
@@ -1110,7 +1116,7 @@ pub(crate) enum Message {
     WorktreeRemoved {
         session: SessionKey,
         path: String,
-        result: Result<(), DomainError>,
+        result: Result<RemovalOutcome, DomainError>,
     },
     /// Top-bar search text changed.
     HistoryQueryChanged(String),
@@ -1387,6 +1393,15 @@ fn finished_outcome(message: &Message) -> Option<(crate::activity::Lane, core_do
         };
         return Some((Lane::Worktree(path.path.clone()), outcome));
     }
+    if let Message::WorktreeRemoved { result, .. } = message {
+        let outcome = match result {
+            Ok(RemovalOutcome::Removed) => core_domain::ActivityOutcome::Succeeded,
+            Ok(RemovalOutcome::FolderLeft) => core_domain::ActivityOutcome::Failed(FOLDER_LEFT.to_string()),
+            Ok(RemovalOutcome::Changed(_)) => core_domain::ActivityOutcome::Failed(WORKTREE_CHANGED.to_string()),
+            Err(error) => core_domain::ActivityOutcome::Failed(error_message(error)),
+        };
+        return Some((Lane::Worktrees, outcome));
+    }
     let (lane, result) = match message {
         Message::CheckoutFinished(path, result)
         | Message::FetchFinished(path, result)
@@ -1399,7 +1414,7 @@ fn finished_outcome(message: &Message) -> Option<(crate::activity::Lane, core_do
         | Message::BranchFinished(path, result)
         | Message::HistoryFinished(path, result)
         | Message::WorktreeEditFinished(path, _, result) => (Lane::Worktree(path.path.clone()), result),
-        Message::WorktreeCreated { result, .. } | Message::WorktreeRemoved { result, .. } => (Lane::Worktrees, result),
+        Message::WorktreeCreated { result, .. } => (Lane::Worktrees, result),
         _ => return None,
     };
     let outcome = match result {
@@ -1435,12 +1450,13 @@ pub(crate) enum WorktreePrompt {
         /// When creating a branch, tip to start from (`None` = HEAD).
         start_point: Option<String>,
     },
-    Remove {
-        path: String,
-        branch: String,
-        force: bool,
-    },
+    Remove(RemovePrompt),
 }
+
+/// The removal stopped half way: git forgot the worktree and could not delete the folder.
+const FOLDER_LEFT: &str = "The folder could not be deleted: a program has a file in it open.";
+/// The worktree holds something the remove dialog had not listed.
+const WORKTREE_CHANGED: &str = "The worktree changed while this was open, so nothing was removed. Read the list again.";
 
 /// What the lost-stash dialog shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1838,6 +1854,14 @@ impl GitApp {
     #[cfg(test)]
     pub(crate) fn active_key(&self) -> SessionKey {
         self.active_session().map(WorktreeSession::key).expect("an open session")
+    }
+
+    #[cfg(test)]
+    fn removal(&self) -> &RemovePrompt {
+        match &self.worktree_prompt {
+            Some(WorktreePrompt::Remove(prompt)) => prompt,
+            other => panic!("not the remove dialog: {other:?}"),
+        }
     }
 
     /// The open session for `path`, or a key that matches no session (a closed tab).
@@ -5335,14 +5359,15 @@ impl GitApp {
             },
             Message::ResolveConflict { path, side } => {
                 self.close_compare();
-                self.run_history(HistoryAction::Resolve { path, side })
+                let kept = self.rebase_sides().map(|sides| sides.name(side).to_string());
+                self.run_history(HistoryAction::Resolve { path, side, kept })
             }
             Message::MarkResolved(path) => {
                 self.close_compare();
                 self.update(Message::EditWorktree(WorktreeEdit::Stage(vec![path])))
             }
-            Message::StashApply(index) => self.run_stash(StashAction::Apply(index)),
-            Message::StashPop(index) => self.run_stash(StashAction::Pop(index)),
+            Message::StashApply(stash) => self.run_stash(StashAction::Apply(stash)),
+            Message::StashPop(stash) => self.run_stash(StashAction::Pop(stash)),
             Message::AskDropStash => {
                 let Some(session) = self.active_session() else {
                     return Task::none();
@@ -5350,15 +5375,10 @@ impl GitApp {
                 if session.state.loading {
                     return Task::none();
                 }
-                if let Selection::Stash { index, message } = session.shown_selection() {
-                    let listed = session
-                        .state
-                        .stashes
-                        .iter()
-                        .find(|stash| stash.index == index && stash.message == message)
-                        .cloned();
+                // The selection shown is always one that is listed.
+                if let Some(stash) = session.shown_selection().as_stash() {
                     self.confirm_discard = None;
-                    self.confirm_drop = listed;
+                    self.confirm_drop = Some(stash);
                 }
                 Task::none()
             }
@@ -5375,14 +5395,14 @@ impl GitApp {
                         .state
                         .stashes
                         .iter()
-                        .any(|entry| entry.index == stash.index && entry.message == stash.message)
+                        .any(|entry| entry.commit_id == stash.commit_id)
                 });
                 if !still_there {
                     self.confirm_drop = None;
                     self.error = Some("That stash is no longer there.".to_string());
                     return Task::none();
                 }
-                self.run_stash(StashAction::Drop(stash.index))
+                self.run_stash(StashAction::Drop(stash))
             }
             Message::StashFinished(path, result) => self.finish_reload(&path, result),
             Message::AskCreateBranch => self.ask_branch(BranchAsk::Create),
@@ -5669,8 +5689,25 @@ impl GitApp {
                 Task::none()
             }
             Message::WorktreeForceToggled(value) => {
-                if let Some(WorktreePrompt::Remove { force, .. }) = &mut self.worktree_prompt {
-                    *force = value;
+                if let Some(WorktreePrompt::Remove(prompt)) = &mut self.worktree_prompt {
+                    prompt.agreed = value;
+                }
+                Task::none()
+            }
+            Message::WorktreeKeepBranchChanged(value) => {
+                if let Some(WorktreePrompt::Remove(prompt)) = &mut self.worktree_prompt {
+                    prompt.keep_on = value;
+                }
+                Task::none()
+            }
+            Message::WorktreeLossesRead { path, result } => {
+                if let Some(WorktreePrompt::Remove(prompt)) = &mut self.worktree_prompt {
+                    if same_path(&prompt.path, &path) && prompt.check == RemovalCheck::Reading {
+                        match result {
+                            Ok(losses) => prompt.show(losses),
+                            Err(error) => prompt.check = RemovalCheck::Failed(error_message(&error)),
+                        }
+                    }
                 }
                 Task::none()
             }
@@ -5691,7 +5728,7 @@ impl GitApp {
                 Task::none()
             }
             Message::ConfirmCreateWorktree => self.confirm_create_worktree(),
-            Message::ConfirmRemoveWorktree { force } => self.confirm_remove_worktree(force),
+            Message::ConfirmRemoveWorktree => self.confirm_remove_worktree(),
             Message::CancelWorktree => {
                 self.worktree_prompt = None;
                 Task::none()
@@ -5876,20 +5913,42 @@ impl GitApp {
                 result,
             } => {
                 if self.parked_session_mut_for(&session).is_some() {
-                    if result.is_ok() {
+                    if matches!(result, Ok(RemovalOutcome::Removed | RemovalOutcome::FolderLeft)) {
                         self.drop_parked_tabs_at(&session, &path);
                     }
-                    let failure = result.err().map(|error| error_message(&error));
+                    let failure = match result {
+                        Ok(RemovalOutcome::Removed) => None,
+                        Ok(RemovalOutcome::FolderLeft) => Some(format!("{path}: {FOLDER_LEFT}")),
+                        Ok(RemovalOutcome::Changed(_)) => Some(WORKTREE_CHANGED.to_string()),
+                        Err(error) => Some(error_message(&error)),
+                    };
                     return self.land_parked(&session, failure).unwrap_or_else(Task::none);
                 }
                 self.worktree_busy = false;
                 match result {
-                    Ok(()) => {
+                    Ok(RemovalOutcome::Removed) => {
                         self.worktree_prompt = None;
                         self.drop_sessions_at(&path);
                         self.load_catalogue_for(&session)
                     }
-                    // Stay open: a dirty worktree is retried with Force ticked.
+                    Ok(RemovalOutcome::FolderLeft) => {
+                        // Dropping a tab closes the dialog, so it is put back to offer the rest.
+                        let prompt = self.worktree_prompt.take();
+                        self.drop_sessions_at(&path);
+                        if let Some(WorktreePrompt::Remove(mut prompt)) = prompt {
+                            prompt.check = RemovalCheck::FolderLeft;
+                            self.worktree_prompt = Some(WorktreePrompt::Remove(prompt));
+                        }
+                        self.load_catalogue_for(&session)
+                    }
+                    Ok(RemovalOutcome::Changed(losses)) => {
+                        if let Some(WorktreePrompt::Remove(prompt)) = &mut self.worktree_prompt {
+                            prompt.show(losses);
+                        }
+                        self.error = Some(WORKTREE_CHANGED.to_string());
+                        Task::none()
+                    }
+                    // Stay open, with git's message.
                     Err(error) => {
                         self.error = Some(error_message(&error));
                         Task::none()
@@ -6993,19 +7052,22 @@ impl GitApp {
             self.error = Some("The main worktree cannot be removed.".to_string());
             return Task::none();
         }
-        let prompt = WorktreePrompt::Remove {
-            path: entry.path.clone(),
-            branch: entry.branch.clone(),
-            force: false,
-        };
+        let prompt = RemovePrompt::new(entry.path.clone(), entry.branch.clone());
         if self.only_session_is(path) {
             self.error = Some("Open another worktree tab before removing this one.".to_string());
             return Task::none();
         }
         self.close_prompts();
         self.error = None;
-        self.worktree_prompt = Some(prompt);
-        Task::none()
+        let Some(repo) = self.active_session().map(|session| session.adapter.clone()) else {
+            return Task::none();
+        };
+        let path = prompt.path.clone();
+        self.worktree_prompt = Some(WorktreePrompt::Remove(prompt));
+        Task::perform(
+            crate::jobs::worktree_losses_in_background(repo, path.clone()),
+            move |result| Message::WorktreeLossesRead { path: path.clone(), result },
+        )
     }
 
     /// True when `path` is the only open session, so removing it would leave no tab.
@@ -7115,10 +7177,15 @@ impl GitApp {
         )
     }
 
-    fn confirm_remove_worktree(&mut self, force: bool) -> Task<Message> {
-        let Some(WorktreePrompt::Remove { path, .. }) = self.worktree_prompt.clone() else {
+    fn confirm_remove_worktree(&mut self) -> Task<Message> {
+        let Some(WorktreePrompt::Remove(prompt)) = &self.worktree_prompt else {
             return Task::none();
         };
+        let Some(request) = prompt.request() else {
+            return Task::none();
+        };
+        let path = prompt.path.clone();
+        let finishing = request == RemovalRequest::Finish;
         if self.worktree_busy {
             return Task::none();
         }
@@ -7127,7 +7194,7 @@ impl GitApp {
             .worktree_catalogue
             .iter()
             .any(|entry| same_path(&entry.path, &path) && !entry.is_main);
-        if !still_removable || self.only_session_is(&path) {
+        if (!still_removable && !finishing) || self.only_session_is(&path) {
             self.worktree_prompt = None;
             self.error = Some("That worktree can no longer be removed here.".to_string());
             return Task::none();
@@ -7153,12 +7220,12 @@ impl GitApp {
             crate::activity::Action::new(
                 "Remove worktree",
                 path.clone(),
-                if force { "git worktree remove --force" } else { "git worktree remove" },
+                if finishing { "delete the folder left on disk" } else { "git worktree remove" },
             ),
         );
         let removed = path.clone();
         Task::perform(
-            remove_worktree_in_background(repo, path, force),
+            remove_worktree_in_background(repo, path, request),
             move |result| Message::WorktreeRemoved {
                 session: session.clone(),
                 path: removed.clone(),
@@ -9101,6 +9168,11 @@ impl GitApp {
         })
     }
 
+    /// The names of a rebase's two sides, while the tab in front is stopped in one.
+    pub(crate) fn rebase_sides(&self) -> Option<&core_domain::RebaseSides> {
+        self.active_session()?.state.current_status.as_ref()?.rebase.as_ref()
+    }
+
     fn ask_discard_change(
         &mut self,
         path: String,
@@ -9340,16 +9412,16 @@ impl GitApp {
             Kind::ToggleGroupByKind => self.update(Message::GroupByKindToggled),
             Kind::RenameInSet { set, folder } => self.update(Message::AskRenameSetRow { set, folder }),
             Kind::RemoveFromSet { set, folder } => self.update(Message::RemoveFromSet { set, folder }),
-            Kind::StashApply { index, message } => {
-                select(self, Selection::Stash { index, message });
-                self.update(Message::StashApply(index))
+            Kind::StashApply(stash) => {
+                select(self, Selection::stash(&stash));
+                self.update(Message::StashApply(stash))
             }
-            Kind::StashPop { index, message } => {
-                select(self, Selection::Stash { index, message });
-                self.update(Message::StashPop(index))
+            Kind::StashPop(stash) => {
+                select(self, Selection::stash(&stash));
+                self.update(Message::StashPop(stash))
             }
-            Kind::StashDrop { index, message } => {
-                select(self, Selection::Stash { index, message });
+            Kind::StashDrop(stash) => {
+                select(self, Selection::stash(&stash));
                 self.update(Message::AskDropStash)
             }
             // Handled by the caller.
@@ -10064,9 +10136,7 @@ fn palette_message(target: crate::palette::PaletteTarget) -> Message {
         PaletteTarget::Tag { name, commit_id } => {
             Message::Select(Selection::Tag { name, commit_id })
         }
-        PaletteTarget::Stash { index, message } => {
-            Message::Select(Selection::Stash { index, message })
-        }
+        PaletteTarget::Stash(stash) => Message::Select(Selection::stash(&stash)),
         PaletteTarget::Commit { id } => Message::Select(Selection::Commit { id }),
         PaletteTarget::File { path, place } => Message::FocusFile { path, place },
         // Same rule as a single click: inspect, never activate.
@@ -10329,6 +10399,7 @@ impl GitApp {
                     &session.state.tags,
                     &session.state.commits,
                     crate::compare::is_conflicted(status, &compare.path),
+                    status.and_then(|status| status.rebase.as_ref()),
                 ),
                 _ => crate::palette::compare_file_items(status),
             };
@@ -10451,6 +10522,7 @@ pub(crate) mod tests {
                     kinds: Default::default(),
                     operation: None,
                     conflicted_files: vec![],
+                    rebase: None,
                 }),
                 ..populated_repo()
             })
@@ -10516,6 +10588,7 @@ pub(crate) mod tests {
             kinds: Default::default(),
             operation: None,
             conflicted_files: vec![],
+            rebase: None,
         });
         assert_eq!(app.session().branch_counts(&main), (1, 3), "the header's numbers, not a second read");
         assert_eq!(app.session().branch_counts(&other), (4, 0), "other branches keep their own");
@@ -11247,6 +11320,7 @@ pub(crate) mod tests {
             kinds: Default::default(),
             operation: None,
             conflicted_files: vec![],
+            rebase: None,
         });
 
         let _ = app.update(Message::SelectAllFiles);
@@ -11273,6 +11347,7 @@ pub(crate) mod tests {
             kinds: Default::default(),
             operation: None,
             conflicted_files: vec![],
+            rebase: None,
         }
     }
 
@@ -12226,6 +12301,7 @@ pub(crate) mod tests {
             kinds: Default::default(),
             operation: None,
             conflicted_files: vec![],
+            rebase: None,
         });
         let _ = app.update(Message::SelectAllFiles);
         // Set directly: the update path already drops hidden marks, this is the backstop.
@@ -12374,6 +12450,7 @@ pub(crate) mod tests {
             kinds: Default::default(),
             operation: None,
             conflicted_files: list(conflicted),
+            rebase: None,
         }
     }
 
@@ -12956,8 +13033,12 @@ pub(crate) mod tests {
         let _ = app.update(Message::ConfirmStash);
         assert!(app.session_mut().state.loading);
         app.error = Some("still showing".to_string());
-        let _ = app.update(Message::StashApply(0));
+        let _ = app.update(Message::StashApply(listed_stash(0, "WIP", "5ta5h0")));
         assert_eq!(app.error.as_deref(), Some("still showing"));
+    }
+
+    fn listed_stash(index: usize, message: &str, commit_id: &str) -> Stash {
+        Stash { index, message: message.to_string(), commit_id: commit_id.to_string() }
     }
 
     #[test]
@@ -12968,10 +13049,7 @@ pub(crate) mod tests {
             message: "WIP on dev".to_string(),
             commit_id: "5ta5h0".to_string(),
         }];
-        app.session_mut().selection = Some(Selection::Stash {
-            index: 0,
-            message: "WIP on dev".to_string(),
-        });
+        app.session_mut().selection = Some(Selection::stash(&listed_stash(0, "WIP on dev", "5ta5h0")));
 
         let _ = app.update(Message::AskDropStash);
         assert_eq!(app.confirm_drop.as_ref().map(|stash| stash.index), Some(0));
@@ -13028,10 +13106,7 @@ pub(crate) mod tests {
             message: "On dev: wip".to_string(),
             commit_id: "abc123".to_string(),
         }];
-        app.session_mut().selection = Some(Selection::Stash {
-            index: 0,
-            message: "On dev: wip".to_string(),
-        });
+        app.session_mut().selection = Some(Selection::stash(&listed_stash(0, "On dev: wip", "abc123")));
         assert!(matches!(
             app.session().patch_query(),
             Some(crate::jobs::PatchQuery::Commit(id)) if id == "abc123"
@@ -13039,18 +13114,30 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn drop_refuses_a_stash_whose_slot_moved() {
+    fn drop_follows_a_stash_whose_position_moved() {
         let mut app = GitApp::with_repo(std::sync::Arc::new(FakeGitRepository::ok()));
-        app.confirm_drop = Some(Stash {
-            index: 0,
-            message: "WIP on dev".to_string(),
-            commit_id: "5ta5h0".to_string(),
-        });
-        app.session_mut().state.stashes = vec![Stash {
-            index: 0,
-            message: "On main: other".to_string(),
-            commit_id: "5ta5h0".to_string(),
-        }];
+        app.confirm_drop = Some(listed_stash(0, "WIP on dev", "5ta5h0"));
+        app.session_mut().state.stashes =
+            vec![listed_stash(0, "WIP on dev", "newer"), listed_stash(1, "WIP on dev", "5ta5h0")];
+        let _ = app.update(Message::ConfirmDropStash);
+        assert!(app.session().state.loading, "the drop runs");
+        assert_eq!(app.error, None);
+    }
+
+    #[test]
+    fn a_selected_stash_stays_selected_when_its_position_moves() {
+        let mut app = GitApp::with_repo(std::sync::Arc::new(FakeGitRepository::ok()));
+        app.session_mut().selection = Some(Selection::stash(&listed_stash(0, "WIP on dev", "5ta5h0")));
+        app.session_mut().state.stashes =
+            vec![listed_stash(0, "WIP on dev", "newer"), listed_stash(1, "WIP on dev", "5ta5h0")];
+        assert_eq!(app.session().shown_selection(), Selection::stash(&listed_stash(1, "WIP on dev", "5ta5h0")));
+    }
+
+    #[test]
+    fn drop_refuses_a_stash_that_is_gone() {
+        let mut app = GitApp::with_repo(std::sync::Arc::new(FakeGitRepository::ok()));
+        app.confirm_drop = Some(listed_stash(0, "WIP on dev", "5ta5h0"));
+        app.session_mut().state.stashes = vec![listed_stash(0, "WIP on dev", "newer")];
 
         let _ = app.update(Message::ConfirmDropStash);
         assert!(!app.session_mut().state.loading);
@@ -14013,7 +14100,7 @@ pub(crate) mod tests {
         }
         let key = parked_key_of(&app, WARM_A);
 
-        let task = app.handle(Message::WorktreeRemoved { session: key, path: WARM_A_LINKED.to_string(), result: Ok(()) });
+        let task = app.handle(Message::WorktreeRemoved { session: key, path: WARM_A_LINKED.to_string(), result: Ok(RemovalOutcome::Removed) });
 
         let (paths, front) = parked_tabs_of_a(&app);
         assert_eq!(paths, vec![WARM_A.to_string(), WARM_A_OTHER.to_string()], "only the removed worktree's tab goes");
@@ -14033,7 +14120,7 @@ pub(crate) mod tests {
         }
         let key = parked_key_of(&app, WARM_A_LINKED);
 
-        let _ = app.handle(Message::WorktreeRemoved { session: key, path: WARM_A_LINKED.to_string(), result: Ok(()) });
+        let _ = app.handle(Message::WorktreeRemoved { session: key, path: WARM_A_LINKED.to_string(), result: Ok(RemovalOutcome::Removed) });
 
         let (paths, front) = parked_tabs_of_a(&app);
         assert_eq!(paths, vec![WARM_A_LINKED.to_string()], "the repository keeps one tab");
@@ -15115,7 +15202,7 @@ pub(crate) mod tests {
         });
         assert!(matches!(
             app.worktree_prompt,
-            Some(WorktreePrompt::Remove { .. })
+            Some(WorktreePrompt::Remove(_))
         ));
         assert_eq!(app.error, None);
     }
@@ -15223,7 +15310,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn removing_asks_first_with_force_off() {
+    fn removing_asks_first_and_lists_what_would_go() {
         let mut app = catalogued_app();
 
         let _ = app.update(Message::AskRemoveWorktree {
@@ -15232,17 +15319,55 @@ pub(crate) mod tests {
 
         assert_eq!(
             app.worktree_prompt,
-            Some(WorktreePrompt::Remove {
-                path: THIRD.to_string(),
-                branch: "other".to_string(),
-                force: false,
-            })
+            Some(WorktreePrompt::Remove(RemovePrompt::new(THIRD.to_string(), "other".to_string())))
         );
+        let _ = app.update(Message::ConfirmRemoveWorktree);
+        assert!(!app.worktree_busy, "nothing is removed before the list is read");
+
+        let losses = core_domain::WorktreeLosses { ignored: vec![".env".into()], ..Default::default() };
+        let _ = app.update(Message::WorktreeLossesRead { path: SECOND.to_string(), result: Ok(Default::default()) });
+        assert!(app.removal().request().is_none(), "another worktree's list is not this one's");
+        let _ = app.update(Message::WorktreeLossesRead { path: THIRD.to_string(), result: Ok(losses) });
+        let _ = app.update(Message::ConfirmRemoveWorktree);
+        assert!(!app.worktree_busy, "an ignored file needs the tick");
         let _ = app.update(Message::WorktreeForceToggled(true));
-        assert!(matches!(
-            app.worktree_prompt,
-            Some(WorktreePrompt::Remove { force: true, .. })
-        ));
+        let _ = app.update(Message::ConfirmRemoveWorktree);
+        assert!(app.worktree_busy);
+    }
+
+    #[test]
+    fn a_folder_left_behind_drops_the_tab_and_offers_to_finish() {
+        let mut app = catalogued_app();
+        app.activate(1);
+        app.worktree_prompt = Some(WorktreePrompt::Remove(RemovePrompt::new(SECOND.to_string(), "feature".to_string())));
+        app.worktree_busy = true;
+
+        let session = app.key_of(FIRST);
+        let _ = app.update(Message::WorktreeRemoved { session: session.clone(), path: SECOND.to_string(), result: Ok(RemovalOutcome::FolderLeft) });
+        assert_eq!(app.sessions.len(), 1);
+        assert_eq!(app.removal().check, RemovalCheck::FolderLeft);
+
+        // Git no longer lists it, and it can still be finished.
+        let _ = app.update(Message::WorktreesLoaded(session, Ok(vec![linked(FIRST, "main", true)])));
+        let _ = app.update(Message::ConfirmRemoveWorktree);
+        assert!(app.worktree_busy);
+    }
+
+    #[test]
+    fn a_worktree_that_changed_shows_its_new_list_and_asks_again() {
+        let mut app = catalogued_app();
+        app.worktree_prompt = Some(WorktreePrompt::Remove(RemovePrompt::new(SECOND.to_string(), "feature".to_string())));
+        app.worktree_busy = true;
+        let losses = core_domain::WorktreeLosses { uncommitted: vec!["a.txt".into()], ..Default::default() };
+        let _ = app.update(Message::WorktreeRemoved {
+            session: app.key_of(FIRST),
+            path: SECOND.to_string(),
+            result: Ok(RemovalOutcome::Changed(losses.clone())),
+        });
+        assert_eq!(app.sessions.len(), 2);
+        assert_eq!(app.removal().check, RemovalCheck::Ready(losses));
+        assert!(app.removal().request().is_none());
+        assert!(app.error.is_some());
     }
 
     #[test]
@@ -15268,12 +15393,13 @@ pub(crate) mod tests {
         let _ = app.update(Message::AskRemoveWorktree {
             path: SECOND.to_string(),
         });
+        let _ = app.update(Message::WorktreeLossesRead { path: SECOND.to_string(), result: Ok(Default::default()) });
 
-        let _ = app.update(Message::ConfirmRemoveWorktree { force: true });
+        let _ = app.update(Message::ConfirmRemoveWorktree);
         assert!(app.worktree_busy);
 
         // A second confirm while the job runs is ignored; the prompt is still the same one.
-        let _ = app.update(Message::ConfirmRemoveWorktree { force: true });
+        let _ = app.update(Message::ConfirmRemoveWorktree);
         assert!(app.worktree_busy);
         assert_eq!(app.sessions.len(), 2);
     }
@@ -15282,17 +15408,13 @@ pub(crate) mod tests {
     fn a_removed_worktree_drops_its_session_and_reselects() {
         let mut app = catalogued_app();
         app.activate(1);
-        app.worktree_prompt = Some(WorktreePrompt::Remove {
-            path: SECOND.to_string(),
-            branch: "feature".to_string(),
-            force: false,
-        });
+        app.worktree_prompt = Some(WorktreePrompt::Remove(RemovePrompt::new(SECOND.to_string(), "feature".to_string())));
         app.worktree_busy = true;
 
         let _ = app.update(Message::WorktreeRemoved {
             session: app.key_of(FIRST),
             path: "D:/second".to_string(),
-            result: Ok(()),
+            result: Ok(RemovalOutcome::Removed),
         });
 
         assert_eq!(app.sessions.len(), 1);
@@ -15304,11 +15426,7 @@ pub(crate) mod tests {
     #[test]
     fn a_failed_remove_keeps_the_prompt_open_with_git_s_message() {
         let mut app = catalogued_app();
-        app.worktree_prompt = Some(WorktreePrompt::Remove {
-            path: SECOND.to_string(),
-            branch: "feature".to_string(),
-            force: false,
-        });
+        app.worktree_prompt = Some(WorktreePrompt::Remove(RemovePrompt::new(SECOND.to_string(), "feature".to_string())));
         app.worktree_busy = true;
 
         let _ = app.update(Message::WorktreeRemoved {
@@ -15411,6 +15529,7 @@ pub(crate) mod tests {
             kinds: Default::default(),
             operation: None,
             conflicted_files: vec![],
+            rebase: None,
         }
     }
 
@@ -15896,7 +16015,7 @@ pub(crate) mod tests {
         let mut app = GitApp::with_repo(std::sync::Arc::new(FakeGitRepository::ok()));
         let (key, generation) = start_load(&mut app);
         let _ = app.update(Message::RepositoryLoaded(key.clone(), graph_part()));
-        app.session_mut().selection = Some(Selection::Stash { index: 0, message: "WIP".into() });
+        app.session_mut().selection = Some(Selection::stash(&listed_stash(0, "WIP", "5ta5h0")));
 
         let _ = app.update(Message::RepositoryDetailsLoaded(key, generation, LoadPart::Extras, vec![ViewEvent::StashesUpdated(vec![])]));
 
@@ -15965,6 +16084,7 @@ pub(crate) mod tests {
             kinds: Default::default(),
             operation: None,
             conflicted_files: vec![],
+            rebase: None,
         });
 
         let _ = app.update(Message::AskDetachHead {
@@ -15987,6 +16107,7 @@ pub(crate) mod tests {
             kinds: Default::default(),
             operation: None,
             conflicted_files: vec![],
+            rebase: None,
         });
 
         let _ = app.update(Message::AskDetachHead {
@@ -16007,6 +16128,7 @@ pub(crate) mod tests {
             kinds: Default::default(),
             operation: None,
             conflicted_files: vec![],
+            rebase: None,
         }
     }
 
@@ -17090,6 +17212,7 @@ pub(crate) mod tests {
             kinds: Default::default(),
             operation: None,
             conflicted_files: vec!["clash.rs".into()],
+            rebase: None,
         });
         let _ = app.update(Message::OpenCompare { path: None, against: None });
         let compare = app.compare.as_ref().expect("open");
@@ -17116,6 +17239,7 @@ pub(crate) mod tests {
             kinds: Default::default(),
             operation: Some(core_domain::RepoOperation::Merge),
             conflicted_files: vec!["clash.rs".into()],
+            rebase: None,
         }
     }
 
@@ -17263,6 +17387,7 @@ pub(crate) mod tests {
             kinds: Default::default(),
             operation: None,
             conflicted_files: vec!["clash.rs".into()],
+            rebase: None,
         });
         let _ = app.update(Message::OpenCompare { path: Some("plain.rs".into()), against: None });
         app
@@ -17403,7 +17528,7 @@ pub(crate) mod tests {
     fn stash_and_branch_actions_are_named_after_what_they_did() {
         let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
         let repository = app.repository_root().expect("open");
-        let _ = app.update(Message::StashPop(1));
+        let _ = app.update(Message::StashPop(listed_stash(1, "On main: wip", "5ta5h1")));
         let _ = app.update(Message::StashFinished(app.active_key(), Ok(())));
         let _ = app.update(Message::EditWorktree(WorktreeEdit::Untrack { paths: vec!["bin".into()], ignore: vec!["bin/".into()] }));
         let _ = app.update(Message::WorktreeEditFinished(
@@ -17603,7 +17728,7 @@ pub(crate) mod tests {
         let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
         crate::pointer::record(iced::Point::new(321.0, 45.5));
         let _ = app.update(Message::OpenContextMenu {
-            target: crate::context_menu::ContextTarget::Stash { index: 0, message: "m".into() },
+            target: crate::context_menu::ContextTarget::Stash(listed_stash(0, "m", "5ta5h0")),
         });
         let menu = app.context_menu.as_ref().expect("open");
         assert_eq!((menu.x, menu.y), (321.0, 45.5));
@@ -17628,6 +17753,7 @@ pub(crate) mod tests {
             kinds: Default::default(),
             operation: None,
             conflicted_files: vec![],
+            rebase: None,
         });
         app
     }
@@ -17964,6 +18090,7 @@ pub(crate) mod tests {
             kinds: Default::default(),
             operation: None,
             conflicted_files: vec![],
+            rebase: None,
         }));
         assert_eq!(
             availability(ActionId::Publish, &app.action_context()),
@@ -17990,6 +18117,7 @@ pub(crate) mod tests {
             kinds: Default::default(),
             operation: None,
             conflicted_files: vec![],
+            rebase: None,
         }));
         session.state.loading = false;
         let _ = app.update(Message::SetUpstream { upstream: "origin/other".to_string() });
@@ -18012,6 +18140,7 @@ pub(crate) mod tests {
             kinds: Default::default(),
             operation: None,
             conflicted_files: vec![],
+            rebase: None,
         }));
         session.state.branches = vec![
             branch("topic", true),
@@ -18748,6 +18877,7 @@ mod diff_window_tests {
             kinds: core_domain::ChangeKinds { staged: map(staged), unstaged: map(unstaged) },
             operation: None,
             conflicted_files: vec![],
+            rebase: None,
         }
     }
 
@@ -19168,6 +19298,7 @@ mod diff_window_tests {
             kinds: Default::default(),
             operation: None,
             conflicted_files: vec![],
+            rebase: None,
         });
         select(&mut app, file("a.txt", FileDisposition::Unstaged), vec![patch("a.txt", &["@@ -1 +1 @@"])]);
         let _ = app.update(request(2, 0, HunkAction::Stage));

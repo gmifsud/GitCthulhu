@@ -27,6 +27,7 @@ pub(super) fn compare_window<'a>(
     let session = app.sessions.iter().find(|session| session.path == state.session_path);
     let status = session.and_then(|session| session.state.current_status.as_ref());
     let conflicted = compare::is_conflicted(status, &state.path);
+    let rebase = status.and_then(|status| status.rebase.as_ref());
 
     let mut title = row![
         glyph(Icon::Compare, reading.size + 2.0, tokens.accent_primary, &reading),
@@ -72,7 +73,7 @@ pub(super) fn compare_window<'a>(
     .align_y(Alignment::Center);
 
     let sides = row![
-        side_picker(true, &state.left, &state.left_draft, tokens, reading),
+        side_picker(true, state.left.title(rebase), &state.left_draft, tokens, reading),
         button(glyph(Icon::SwitchBranch, reading.size + 1.0, tokens.text_secondary, &reading))
             .padding([4, 8])
             .on_press(Message::CompareSwap)
@@ -89,16 +90,16 @@ pub(super) fn compare_window<'a>(
                     shadow: Shadow::default(),
                 }
             }),
-        side_picker(false, &state.right, &state.right_draft, tokens, reading),
+        side_picker(false, state.right.title(rebase), &state.right_draft, tokens, reading),
     ]
     .spacing(10)
     .align_y(Alignment::Center);
 
     let mut card = column![head, file_row, sides].spacing(12);
     if conflicted {
-        card = card.push(conflict_actions(&state.path, &state.merge_tool, tokens, reading));
+        card = card.push(conflict_actions(&state.path, rebase, &state.merge_tool, tokens, reading));
     }
-    card = card.push(column_titles(state, tokens, reading));
+    card = card.push(column_titles(state, rebase, tokens, reading));
     card = card.push(body(app, state, tokens, reading));
 
     container(
@@ -161,12 +162,12 @@ fn pill<'a>(value: &'a str, tokens: DesignTokens, reading: Reading) -> Element<'
 /// them), and a field for any other commit or ref (applied with Enter).
 fn side_picker<'a>(
     left: bool,
-    current: &CompareSide,
+    current: String,
     draft: &str,
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
-    let picker = finder(current.to_string(), PalettePurpose::CompareSide { left }, tokens, reading);
+    let picker = finder(current, PalettePurpose::CompareSide { left }, tokens, reading);
     let typed = text_input("or type a commit, branch or tag ↵", draft)
         .font(reading.mono)
         .size(reading.size)
@@ -227,10 +228,16 @@ fn finder<'a>(face: impl Into<String>, purpose: PalettePurpose, tokens: DesignTo
 /// the window.
 fn conflict_actions<'a>(
     path: &str,
+    rebase: Option<&core_domain::RebaseSides>,
     merge_tool: &MergeTool,
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
+    let accept = |side: ConflictSide| match (rebase, side) {
+        (Some(sides), side) => format!("Accept {}", sides.name(side)),
+        (None, ConflictSide::Yours) => "Accept yours".to_string(),
+        (None, ConflictSide::Theirs) => "Accept theirs".to_string(),
+    };
     let take = |side| Message::ResolveConflict { path: path.to_string(), side };
     let open_tool = match merge_tool {
         MergeTool::Named(tool) => {
@@ -258,20 +265,25 @@ fn conflict_actions<'a>(
             .into()
         }
     };
+    // The buttons take their own line, and wrap: two long branch names do not fit beside the text.
     container(
-        row![
+        column![
             text("This file has conflicts. Keep one side, resolve it in your merge tool, or edit the file and mark it resolved.")
                 .font(reading.font)
                 .size(reading.size)
                 .style(move |_| text::Style { color: Some(tokens.text_secondary) }),
-            horizontal_space(),
-            labelled_button(Icon::ArrowSmallUp, "Accept yours".into(), take(ConflictSide::Yours), true, false, tokens, reading),
-            labelled_button(Icon::ArrowSmallDown, "Accept theirs".into(), take(ConflictSide::Theirs), true, false, tokens, reading),
-            open_tool,
-            accent_button("Mark resolved", Message::MarkResolved(path.to_string()), true, tokens, reading),
+            row![
+                labelled_button(Icon::ArrowSmallUp, accept(ConflictSide::Yours), take(ConflictSide::Yours), true, false, tokens, reading),
+                labelled_button(Icon::ArrowSmallDown, accept(ConflictSide::Theirs), take(ConflictSide::Theirs), true, false, tokens, reading),
+                open_tool,
+                accent_button("Mark resolved", Message::MarkResolved(path.to_string()), true, tokens, reading),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .wrap(),
         ]
         .spacing(8)
-        .align_y(Alignment::Center),
+        .width(Length::Fill),
     )
     .padding([6, 10])
     .style(move |_theme: &Theme| container::Style {
@@ -287,10 +299,10 @@ fn conflict_actions<'a>(
 }
 
 /// What each half of the diff shows, above it.
-fn column_titles<'a>(state: &CompareState, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+fn column_titles<'a>(state: &CompareState, rebase: Option<&core_domain::RebaseSides>, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let title = |side: &CompareSide, removed: bool| {
         container(
-            text(side.to_string())
+            text(side.title(rebase))
                 .font(reading.mono)
                 .size(reading.size)
                 .style(move |_| text::Style {

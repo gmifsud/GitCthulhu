@@ -10,16 +10,18 @@ mod glance;
 mod stash;
 mod status;
 mod worktree;
+mod worktree_removal;
 
 #[cfg(test)]
 mod tests;
 
 use std::fmt::Display;
 
-use command::{run_git, run_git_patch, run_git_paths, run_git_stdin, run_git_stdout, BLANK_COMMIT_MESSAGE};
+use command::{run_git, run_git_patch, run_git_paths, run_git_stdin, run_git_stdout, BLANK_COMMIT_MESSAGE, LITERAL};
 use core_domain::{
     Branch, CloneRequest, Commit, ConflictSide, DiffSource, DiffTexts, DomainError, FileDisposition, ForceGuard, GitRepository, Hunk, LineCounts, LogCursor, LostStash, MergePreview,
     Patch, PullMode, RemoteBranch, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
+    WorktreeLosses, WorktreeRemoval,
 };
 use diff::{parse_patches, patch_from_worktree, render_hunk, single_patch, FileChange};
 use disk::{Found, OnDisk, WorkingTree};
@@ -458,8 +460,10 @@ impl GitoxideAdapter {
                 .and_then(|head| head.id().map(|id| id.to_string()))
         };
         let (staged, conflicted_files) = staged_changes(&repo, head_is_unborn)?;
+        let operation = operation_of(repo.state());
         let mut status = RepoStatus {
-            operation: operation_of(repo.state()),
+            rebase: (operation == Some(RepoOperation::Rebase)).then(|| self.rebase_sides(repo.git_dir())).flatten(),
+            operation,
             conflicted_files,
             staged_files: staged.keys().cloned().collect(),
             unstaged_files: vec![],
@@ -678,17 +682,18 @@ impl GitRepository for GitoxideAdapter {
         }
     }
 
-    fn remove_worktree(&self, path: &str, force: bool) -> Result<(), DomainError> {
+    fn worktree_losses(&self, path: &str) -> Result<WorktreeLosses, DomainError> {
+        worktree_removal::losses(path)
+    }
+
+    fn remove_worktree(&self, path: &str, force: bool) -> Result<WorktreeRemoval, DomainError> {
         self.open_repo()?;
-        require_worktree_path(path)?;
-        if force {
-            run_git(
-                &self.repo_path,
-                &["worktree", "remove", "--force", "--", path],
-            )
-        } else {
-            run_git(&self.repo_path, &["worktree", "remove", "--", path])
-        }
+        worktree_removal::remove(&self.repo_path, path, force)
+    }
+
+    fn remove_worktree_folder(&self, path: &str) -> Result<(), DomainError> {
+        self.open_repo()?;
+        worktree_removal::remove_leftover(&self.repo_path, path)
     }
 
     /// Switch to a local branch with `git switch`.
@@ -1006,7 +1011,7 @@ impl GitRepository for GitoxideAdapter {
                 }
             };
         }
-        let mut args = vec!["diff", "--unified=3"];
+        let mut args = vec![LITERAL, "diff", "--unified=3"];
         if place == FileDisposition::Staged {
             args.push("--cached");
         } else if self.find_on_disk(path)? == Found::Outside {
@@ -1110,21 +1115,15 @@ impl GitRepository for GitoxideAdapter {
                 DomainError::Unknown(format!("could not discard {path}: {error}"))
             });
         }
-        if tracked_at_head(&self.repo_path, path)? {
-            run_git(
-                &self.repo_path,
-                &[
-                    "restore",
-                    "--source=HEAD",
-                    "--staged",
-                    "--worktree",
-                    "--",
-                    path,
-                ],
-            )
+        let command: &[&str] = if place == FileDisposition::Unstaged && self.staged_text_exists(path)? {
+            // From the index, so what is staged stays, in the index and on disk.
+            &["restore", "--worktree"]
+        } else if tracked_at_head(&self.repo_path, path)? {
+            &["restore", "--source=HEAD", "--staged", "--worktree"]
         } else {
-            run_git(&self.repo_path, &["rm", "-f", "--", path])
-        }
+            &["rm", "--quiet", "-f"]
+        };
+        run_git_paths(&self.repo_path, command, &[path.to_string()])
     }
 
     fn stage_hunk(&self, path: &str, hunk: &Hunk) -> Result<(), DomainError> {
@@ -1202,7 +1201,29 @@ impl GitRepository for GitoxideAdapter {
     }
 
     fn stash_push_paths(&self, message: &str, paths: &[String]) -> Result<(), DomainError> {
-        self.stash(message, paths, false)
+        if paths.is_empty() {
+            return self.stash(message, &[], false);
+        }
+        let status = self.read_status(false)?;
+        let chosen: std::collections::HashSet<&str> = paths.iter().map(String::as_str).collect();
+        let covers = |files: &[String]| files.iter().all(|file| chosen.contains(file.as_str()));
+        // Every change is a plain stash, which has no list to be too long.
+        if covers(&status.staged_files) && covers(&status.unstaged_files) && covers(&status.untracked_files) {
+            return self.stash(message, &[], true);
+        }
+        // git hands the names on to commands of its own, on their command lines. Too many and it
+        // stops half way, with a stash made and every change still in place.
+        let length: usize = paths.iter().map(|path| path.encode_utf16().count() + 3).sum();
+        if length > STASH_NAMES_LIMIT {
+            return Err(DomainError::Unknown(format!(
+                "{} are too many files to stash by name. Nothing was changed. Stash every change, or choose fewer files.",
+                paths.len()
+            )));
+        }
+        // git refuses the whole list over one untracked file, unless told to take those too. Only
+        // when one was chosen: a folder's name would otherwise take every untracked file in it.
+        let untracked = status.untracked_files.iter().any(|file| chosen.contains(file.as_str()));
+        self.stash(message, paths, untracked)
     }
 
     fn abort_operation(&self, operation: RepoOperation) -> Result<(), DomainError> {
@@ -1291,6 +1312,7 @@ impl GitRepository for GitoxideAdapter {
 
     fn run_merge_tool(&self, path: &str, tool: &str) -> Result<(), DomainError> {
         self.open_repo()?;
+        require_safe_path(path)?;
         if tool.is_empty() || tool.starts_with('-') || tool.contains(char::is_whitespace) {
             return Err(unknown(format!("not a merge tool name: {tool:?}")));
         }
@@ -1304,17 +1326,12 @@ impl GitRepository for GitoxideAdapter {
             );
             let trust = format!("mergetool.{tool}.trustExitCode=true");
             // The resolver keeps its own backup before the first save.
-            return run_git_paths(
+            return run_git(
                 &self.repo_path,
-                &["-c", &command, "-c", &trust, "-c", "mergetool.keepBackup=false", "mergetool", "--no-prompt", "--tool", tool],
-                &[path.to_string()],
+                &[LITERAL, "-c", &command, "-c", &trust, "-c", "mergetool.keepBackup=false", "mergetool", "--no-prompt", "--tool", tool, "--", path],
             );
         }
-        run_git_paths(
-            &self.repo_path,
-            &["mergetool", "--no-prompt", "--tool", tool],
-            &[path.to_string()],
-        )
+        run_git(&self.repo_path, &[LITERAL, "mergetool", "--no-prompt", "--tool", tool, "--", path])
     }
 
     fn compare_file(&self, path: &str, left: &str, right: Option<&str>) -> Result<Patch, DomainError> {
@@ -1389,21 +1406,18 @@ impl GitRepository for GitoxideAdapter {
         std::fs::write(&path, body).map_err(unknown)
     }
 
-    fn stash_apply(&self, index: usize) -> Result<(), DomainError> {
-        self.open_repo()?;
-        let stash_ref = stash_ref(index);
+    fn stash_apply(&self, commit_id: &str) -> Result<(), DomainError> {
+        let stash_ref = self.listed_stash(commit_id)?;
         run_git(&self.repo_path, &["stash", "apply", &stash_ref])
     }
 
-    fn stash_pop(&self, index: usize) -> Result<(), DomainError> {
-        self.open_repo()?;
-        let stash_ref = stash_ref(index);
+    fn stash_pop(&self, commit_id: &str) -> Result<(), DomainError> {
+        let stash_ref = self.listed_stash(commit_id)?;
         run_git(&self.repo_path, &["stash", "pop", &stash_ref])
     }
 
-    fn stash_drop(&self, index: usize) -> Result<(), DomainError> {
-        self.open_repo()?;
-        let stash_ref = stash_ref(index);
+    fn stash_drop(&self, commit_id: &str) -> Result<(), DomainError> {
+        let stash_ref = self.listed_stash(commit_id)?;
         run_git(&self.repo_path, &["stash", "drop", &stash_ref])
     }
 
@@ -2016,8 +2030,12 @@ fn require_gitignore_pattern(pattern: &str) -> Result<(), DomainError> {
     require_safe_path(for_path)
 }
 
+/// Characters of file names, with a space and quotes each, that git can pass to a command of its own.
+/// Windows allows 32,767 for the whole line; elsewhere the limit is about a million.
+const STASH_NAMES_LIMIT: usize = if cfg!(windows) { 30_000 } else { 900_000 };
+
 fn tracked_at_head(repo_path: &str, path: &str) -> Result<bool, DomainError> {
-    match run_git_stdout(repo_path, &["ls-tree", "--name-only", "HEAD", "--", path]) {
+    match run_git_stdout(repo_path, &[LITERAL, "ls-tree", "--name-only", "HEAD", "--", path]) {
         Ok(names) => Ok(!names.is_empty()),
         Err(DomainError::Unknown(message))
             if message.to_ascii_lowercase().contains("not a valid object")
@@ -2077,6 +2095,59 @@ impl GitoxideAdapter {
         } else {
             run_git_paths(&self.repo_path, &args, paths)
         }
+    }
+
+    /// The names of a rebase's two sides, from the files git keeps while it is stopped.
+    fn rebase_sides(&self, git_dir: &std::path::Path) -> Option<core_domain::RebaseSides> {
+        let read = |name: &str| {
+            ["rebase-merge", "rebase-apply"]
+                .iter()
+                .find_map(|folder| std::fs::read_to_string(git_dir.join(folder).join(name)).ok())
+                .map(|text| text.trim().to_string())
+        };
+        let short = |id: &str| id.chars().take(8).collect::<String>();
+        let onto_id = read("onto")?;
+        // The reflog has the name the rebase was given; several branches can be at that commit.
+        let given = std::fs::read_to_string(git_dir.join("logs").join("HEAD")).ok().and_then(|log| {
+            let (_, name) = log.lines().rev().find_map(|line| line.split_once(" (start): checkout "))?;
+            (!is_hex_revision(name)).then(|| name.to_string())
+        });
+        let onto = given.or_else(|| self.branch_at(&onto_id)).unwrap_or_else(|| short(&onto_id));
+        // `head-name` is "detached HEAD" when no branch is being rebased.
+        let branch = read("head-name")
+            .and_then(|name| name.strip_prefix("refs/heads/").map(str::to_string))
+            .or_else(|| read("orig-head").map(|id| short(&id)))?;
+        Some(core_domain::RebaseSides { onto, branch })
+    }
+
+    /// A branch whose tip is `commit_id`, a remote one first: a pull rebases onto those.
+    fn branch_at(&self, commit_id: &str) -> Option<String> {
+        let points_at = format!("--points-at={commit_id}");
+        ["refs/remotes", "refs/heads"].iter().find_map(|refs| {
+            let names = run_git_stdout(&self.repo_path, &["for-each-ref", "--format=%(refname:short)%00%(symref)", &points_at, refs]).ok()?;
+            // `origin/HEAD` only stands for another branch.
+            let name = names.lines().find_map(|line| line.trim_end().strip_suffix('\0'))?;
+            (!name.is_empty()).then(|| name.to_string())
+        })
+    }
+
+    /// Where the stash whose commit is `commit_id` is in the list now. Pop and drop take only a
+    /// position, and another worktree's stash moves them all.
+    fn listed_stash(&self, commit_id: &str) -> Result<String, DomainError> {
+        let found = self.stashes()?.into_iter().find(|stash| stash.commit_id == commit_id);
+        found.map(|stash| stash_ref(stash.index)).ok_or_else(|| {
+            DomainError::Unknown("That stash is no longer in the list. Nothing was changed.".to_string())
+        })
+    }
+
+    /// Whether the index holds a version of `path` to go back to. `git add -N` lists a file
+    /// without one, which `diff-files` calls added.
+    fn staged_text_exists(&self, path: &str) -> Result<bool, DomainError> {
+        let added = run_git_stdout(
+            &self.repo_path,
+            &[LITERAL, "diff-files", "--name-only", "--diff-filter=A", "--", path],
+        )?;
+        Ok(added.is_empty())
     }
 
     /// The short name of the branch HEAD is on. A detached HEAD has none to push.

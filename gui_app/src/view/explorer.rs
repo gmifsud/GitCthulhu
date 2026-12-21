@@ -154,7 +154,7 @@ pub(super) fn explorer_pane<'a>(app: &'a GitApp, tokens: DesignTokens, reading: 
     tree = tree.push(group_header("Stashes", stashes.len(), ExplorerSection::Stashes, collapsed.stashes, None, tokens, reading));
     if !collapsed.stashes {
         for stash in stashes.iter().filter(|stash| matches_filter(filter, &[&stash.message])) {
-            let is_selected = matches!(selected, Some(Selection::Stash { index, message }) if *index == stash.index && *message == stash.message);
+            let is_selected = matches!(selected, Some(Selection::Stash { commit_id, .. }) if *commit_id == stash.commit_id);
             tree = tree.push(tree_row(
                 1,
                 None,
@@ -166,14 +166,8 @@ pub(super) fn explorer_pane<'a>(app: &'a GitApp, tokens: DesignTokens, reading: 
                 .spacing(6)
                 .into(),
                 is_selected,
-                Message::Select(Selection::Stash {
-                    index: stash.index,
-                    message: stash.message.clone(),
-                }),
-                Some(ContextTarget::Stash {
-                    index: stash.index,
-                    message: stash.message.clone(),
-                }),
+                Message::Select(Selection::stash(stash)),
+                Some(ContextTarget::Stash(stash.clone())),
                 tokens,
                 reading,
             ));

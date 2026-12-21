@@ -445,11 +445,11 @@ impl WorktreeSession {
             }
             Some(Selection::File { path, place }) => Some(PatchQuery::File { path, place }),
             // A stash is a commit; its first-parent diff is the stashed change.
-            Some(Selection::Stash { index, message }) => self
+            Some(Selection::Stash { commit_id, .. }) => self
                 .state
                 .stashes
                 .iter()
-                .find(|stash| stash.index == index && stash.message == message)
+                .find(|stash| stash.commit_id == commit_id)
                 .map(|stash| PatchQuery::Commit(stash.commit_id.clone())),
             _ => None,
         }
@@ -977,6 +977,7 @@ mod tests {
                 kinds: Default::default(),
                 operation: None,
                 conflicted_files: vec![],
+                rebase: None,
             };
             status.kinds.unstaged.insert("a.rs".into(), kind);
             status

@@ -660,6 +660,7 @@ mod tests {
             kinds: Default::default(),
             operation: None,
             conflicted_files: vec![],
+            rebase: None,
         };
         let remotes = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
         let cases = [

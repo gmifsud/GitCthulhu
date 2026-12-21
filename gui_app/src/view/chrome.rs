@@ -365,13 +365,13 @@ pub(super) fn embedded_field_style(
 }
 
 pub(super) fn command_button<'a>(
-    label: &'a str,
+    label: impl iced::widget::text::IntoFragment<'a>,
     message: Message,
     enabled: bool,
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
-    button(text(label).font(reading.font).size(reading.size))
+    button(text(label).font(reading.font).size(reading.size).wrapping(iced::widget::text::Wrapping::None))
         .padding([2, 6])
         .on_press_maybe(enabled.then_some(message))
         .style(move |_theme, status| bordered_button(tokens, status, enabled, false))

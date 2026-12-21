@@ -323,6 +323,7 @@ mod tests {
                 kinds: Default::default(),
                 operation: None,
                 conflicted_files: vec![],
+                rebase: None,
             })),
             "No upstream"
         );
@@ -341,6 +342,7 @@ mod tests {
                 kinds: Default::default(),
                 operation: None,
                 conflicted_files: vec![],
+                rebase: None,
             })),
             "origin/dev ↑1"
         );

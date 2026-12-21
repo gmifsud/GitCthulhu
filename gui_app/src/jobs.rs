@@ -754,18 +754,16 @@ fn stash_and_checkout(repo: &dyn GitRepository, name: &str) -> Result<(), Domain
     })?;
     // `git stash push` succeeds without making a stash when nothing needs saving; popping then
     // would restore an older, unrelated stash.
-    let made = after.len() > before.len()
-        || after.first().map(|stash| &stash.commit_id) != before.first().map(|stash| &stash.commit_id);
-    if !made {
+    let made = after.into_iter().find(|stash| !before.iter().any(|old| old.commit_id == stash.commit_id));
+    let Some(made) = made else {
         return repo.checkout_branch(name);
-    }
+    };
     match repo.checkout_branch(name) {
         Ok(()) => Ok(()),
         Err(error) => {
             let reason = error_message(&error);
-            // The stash just made is the newest one. Where the changes are comes first: the
-            // collapsed status strip shows only the first line.
-            Err(DomainError::Unknown(match repo.stash_pop(0) {
+            // Where the changes are comes first: the collapsed status strip shows only the first line.
+            Err(DomainError::Unknown(match repo.stash_pop(&made.commit_id) {
                 Ok(()) => format!("Your changes are back.\n{reason}"),
                 Err(pop) => format!(
                     "Your changes are saved in the stash '{message}'.\n{reason}\n{}",
@@ -1049,13 +1047,23 @@ pub(crate) fn add_worktree_in_background(
     )
 }
 
+pub(crate) fn worktree_losses_in_background(
+    repo: SharedRepository,
+    path: String,
+) -> impl Future<Output = Result<core_domain::WorktreeLosses, DomainError>> {
+    in_background(
+        move || repo.worktree_losses(&path),
+        || Err(DomainError::Unknown("reading the worktree was interrupted".to_string())),
+    )
+}
+
 pub(crate) fn remove_worktree_in_background(
     repo: SharedRepository,
     path: String,
-    force: bool,
-) -> impl Future<Output = Result<(), DomainError>> {
+    request: crate::worktree_removal::RemovalRequest,
+) -> impl Future<Output = Result<crate::worktree_removal::RemovalOutcome, DomainError>> {
     in_background(
-        move || repo.remove_worktree(&path, force),
+        move || crate::worktree_removal::run(repo.as_ref(), &path, request),
         || {
             Err(DomainError::Unknown(
                 "worktree remove was interrupted".to_string(),
@@ -1182,16 +1190,16 @@ pub(crate) fn open_file_in_background(
     )
 }
 
-/// Push, apply, pop, or drop. The index is the `stash@{n}` slot from the last list.
+/// Push, apply, pop, or drop.
 #[derive(Debug, Clone)]
 pub(crate) enum StashAction {
     /// `git stash push [-u] [-m <message>]`.
     Push { message: String, include_untracked: bool },
     /// `git stash push [-m <message>] -- <paths>…`
     PushPaths { message: String, paths: Vec<String> },
-    Apply(usize),
-    Pop(usize),
-    Drop(usize),
+    Apply(core_domain::Stash),
+    Pop(core_domain::Stash),
+    Drop(core_domain::Stash),
 }
 
 /// Create, rename, or delete one local branch, or set the upstream it tracks.
@@ -1218,7 +1226,8 @@ pub(crate) enum HistoryAction {
     /// Finish it once conflicts are resolved.
     Continue(core_domain::RepoOperation),
     /// Keep one side of a conflicted file and stage it.
-    Resolve { path: String, side: core_domain::ConflictSide },
+    /// `kept` is the side's name in a rebase, for the activity log.
+    Resolve { path: String, side: core_domain::ConflictSide, kept: Option<String> },
     /// Resolve a conflicted file in the user's merge tool; git stages it when the tool saves.
     MergeTool { path: String, tool: String },
     /// Resolve a conflicted file in whichever merge tool applies here: the one the user chose
@@ -1248,7 +1257,7 @@ pub(crate) fn history_in_background(
             HistoryAction::Merge { name, no_ff } => repo.merge_branch(&name, no_ff),
             HistoryAction::Abort(operation) => repo.abort_operation(operation),
             HistoryAction::Continue(operation) => repo.continue_operation(operation),
-            HistoryAction::Resolve { path, side } => repo.resolve_conflict(&path, side),
+            HistoryAction::Resolve { path, side, .. } => repo.resolve_conflict(&path, side),
             HistoryAction::Rebase { name } => repo.rebase_onto(&name),
             HistoryAction::MergeTool { path, tool } => repo.run_merge_tool(&path, &tool),
             HistoryAction::ResolveInTool { path } => match repo.merge_tool()? {
@@ -1347,9 +1356,9 @@ pub(crate) fn stash_in_background(
         move || match action {
             StashAction::Push { message, include_untracked } => repo.stash_push(&message, include_untracked),
             StashAction::PushPaths { message, paths } => repo.stash_push_paths(&message, &paths),
-            StashAction::Apply(index) => repo.stash_apply(index),
-            StashAction::Pop(index) => repo.stash_pop(index),
-            StashAction::Drop(index) => repo.stash_drop(index),
+            StashAction::Apply(stash) => repo.stash_apply(&stash.commit_id),
+            StashAction::Pop(stash) => repo.stash_pop(&stash.commit_id),
+            StashAction::Drop(stash) => repo.stash_drop(&stash.commit_id),
         },
         || Err(DomainError::Unknown("stash was interrupted".to_string())),
     )
@@ -1362,7 +1371,10 @@ pub(crate) fn discard_paths_in_background(
 ) -> impl Future<Output = Result<(), DomainError>> {
     in_background(
         move || {
-            for file in &files {
+            // Unstaged edits first: discarding a file's staged change can delete it.
+            let (staged, others): (Vec<_>, Vec<_>) =
+                files.into_iter().partition(|file| file.place == core_domain::FileDisposition::Staged);
+            for file in others.iter().chain(&staged) {
                 repo.discard_path(&file.path, file.place)?;
             }
             Ok(())
@@ -1552,7 +1564,7 @@ mod tests {
         ) -> Result<(), DomainError> {
             unreachable!("not used by load_repository")
         }
-        fn remove_worktree(&self, _path: &str, _force: bool) -> Result<(), DomainError> {
+        fn remove_worktree(&self, _path: &str, _force: bool) -> Result<core_domain::WorktreeRemoval, DomainError> {
             unreachable!("not used by load_repository")
         }
         fn checkout_branch(&self, _branch_name: &str) -> Result<(), DomainError> {
@@ -1656,13 +1668,13 @@ mod tests {
         fn append_gitignore(&self, _patterns: &[String]) -> Result<(), DomainError> {
             unreachable!("not used by load_repository")
         }
-        fn stash_apply(&self, _index: usize) -> Result<(), DomainError> {
+        fn stash_apply(&self, _commit_id: &str) -> Result<(), DomainError> {
             unreachable!("not used by load_repository")
         }
-        fn stash_pop(&self, _index: usize) -> Result<(), DomainError> {
+        fn stash_pop(&self, _commit_id: &str) -> Result<(), DomainError> {
             unreachable!("not used by load_repository")
         }
-        fn stash_drop(&self, _index: usize) -> Result<(), DomainError> {
+        fn stash_drop(&self, _commit_id: &str) -> Result<(), DomainError> {
             unreachable!("not used by load_repository")
         }
     }
@@ -2002,6 +2014,20 @@ mod tests {
         crate::git_error::present(&message).summary
     }
 
+    /// A new file staged and then edited is in both lists. Its staged change is a deletion, after
+    /// which there is no later edit left to discard.
+    #[test]
+    fn a_discard_takes_unstaged_edits_before_staged_changes() {
+        use core_domain::FileDisposition::{Staged, Unstaged, Untracked};
+        let file = |path: &str, place| crate::changes::MarkedFile { path: path.to_string(), place };
+        let repo = Arc::new(FakeGitRepository::ok());
+        let files = vec![file("new.rs", Staged), file("new.rs", Unstaged), file("x.log", Untracked)];
+        let done = iced::futures::executor::block_on(discard_paths_in_background(repo.clone(), files));
+        assert_eq!(done, Ok(()));
+        let order: Vec<_> = repo.discards.lock().expect("discards").iter().map(|(_, place)| *place).collect();
+        assert_eq!(order, [Unstaged, Untracked, Staged]);
+    }
+
     fn a_stash(commit_id: &str) -> core_domain::Stash {
         core_domain::Stash { index: 0, message: "x".to_string(), commit_id: commit_id.to_string() }
     }
@@ -2267,12 +2293,12 @@ mod tests {
         let removed = iced::futures::executor::block_on(remove_worktree_in_background(
             shared,
             r"D:\repo-wt".to_string(),
-            false,
+            crate::worktree_removal::RemovalRequest::RemoveUnseen,
         ));
 
         assert_eq!(listed, Ok(vec![linked]));
         assert_eq!(added, Err(DomainError::Unknown("path exists".to_string())));
-        assert_eq!(removed, Ok(()));
+        assert_eq!(removed, Ok(crate::worktree_removal::RemovalOutcome::Removed));
     }
 
     #[test]

@@ -347,12 +347,34 @@ fn conflict_section<'a>(app: &'a GitApp, status: &core_domain::RepoStatus, token
     .align_y(Alignment::Center);
     let band = container(title).width(Length::Fill).style(move |_theme| super::chrome::section_header_band_style(tokens));
     let mut rows = column![band].width(Length::Fill);
+    // "Yours" and "Theirs" are the other way round in a rebase, so there each goes by its name.
+    let side_button = |side: ConflictSide, message| match &status.rebase {
+        Some(sides) => hover_tip_at(
+            super::chrome::command_button(middle_cut(sides.name(side), SIDE_NAME_CHARS), message, !busy, tokens, reading),
+            format!("Keep the version from {}", sides.name(side)),
+            iced::widget::tooltip::Position::Bottom,
+            tokens,
+            reading,
+        ),
+        None => super::chrome::command_button(
+            if side == ConflictSide::Yours { "Yours" } else { "Theirs" },
+            message,
+            !busy,
+            tokens,
+            reading,
+        ),
+    };
     for path in &status.conflicted_files {
         let side = |side| Message::ResolveConflict { path: path.clone(), side };
-        let line = row![
+        let name = row![
             Space::with_width(Length::Fixed(INDENT)),
             glyph(Icon::File, reading.size, tokens.vcs_conflicted, &reading),
             container(label(path, tokens.vcs_conflicted, reading)).width(Length::Fill).clip(true),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center);
+        // Under the name, and wrapped: beside it, four buttons leave the name no room.
+        let buttons = row![
             super::chrome::accent_button(
                 "Resolve…",
                 Message::OpenCompare { path: Some(path.clone()), against: None },
@@ -360,18 +382,34 @@ fn conflict_section<'a>(app: &'a GitApp, status: &core_domain::RepoStatus, token
                 tokens,
                 reading,
             ),
-            super::chrome::command_button("Yours", side(ConflictSide::Yours), !busy, tokens, reading),
-            super::chrome::command_button("Theirs", side(ConflictSide::Theirs), !busy, tokens, reading),
+            side_button(ConflictSide::Yours, side(ConflictSide::Yours)),
+            side_button(ConflictSide::Theirs, side(ConflictSide::Theirs)),
             super::chrome::command_button("Resolved", Message::MarkResolved(path.clone()), !busy, tokens, reading),
         ]
         .spacing(5)
-        .align_y(Alignment::Center);
+        .align_y(Alignment::Center)
+        .wrap();
+        let line = column![name, row![Space::with_width(Length::Fixed(INDENT)), buttons]].spacing(4);
         rows = rows.push(
             mouse_area(container(line).padding(ROW_PAD).width(Length::Fill))
-                .on_right_press(Message::OpenContextMenu { target: crate::context_menu::ContextTarget::Conflict { path: path.clone() } }),
+                .on_right_press(Message::OpenContextMenu { target: crate::context_menu::ContextTarget::Conflict { path: path.clone(), rebase: status.rebase.clone() } }),
         );
     }
     rows.into()
+}
+
+/// Characters of a branch's name on a conflict row's button; the tip has all of it.
+const SIDE_NAME_CHARS: usize = 14;
+
+/// `name` in at most `room` characters, cut in the middle: branches of one ticket start alike.
+fn middle_cut(name: &str, room: usize) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    if chars.len() <= room {
+        return name.to_string();
+    }
+    let tail = (room - 1) / 2;
+    let head = room - 1 - tail;
+    chars[..head].iter().chain(&['…']).chain(&chars[chars.len() - tail..]).collect()
 }
 
 fn collapsed_prefixes(app: &GitApp, place: FileDisposition) -> HashSet<String> {
@@ -580,6 +618,13 @@ mod tests {
     }
 
     #[test]
+    fn a_long_branch_name_is_cut_in_the_middle() {
+        assert_eq!(middle_cut("main", 14), "main");
+        assert_eq!(middle_cut("23542-Eyesel-SL-CustomerOn", 14), "23542-E…omerOn");
+        assert_eq!(middle_cut("23542-Eyesel-SL-CustomerOn", 14).chars().count(), 14);
+    }
+
+    #[test]
     fn ctrl_enter_in_the_body_commits_without_breaking_the_line() {
         use iced::keyboard::key::Named;
         use iced::keyboard::{Key, Modifiers};
@@ -615,6 +660,7 @@ mod tests {
             kinds: Default::default(),
             operation: None,
             conflicted_files: vec![],
+            rebase: None,
         };
         app.session_mut().state.current_status = Some(changes(&[], &[]));
         assert!(!can_suggest(&app), "a clean tree");

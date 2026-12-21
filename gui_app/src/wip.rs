@@ -270,6 +270,7 @@ mod tests {
             kinds: Default::default(),
             operation: None,
             conflicted_files: vec![],
+            rebase: None,
         };
         assert!(!is_dirty(&status));
         status.conflicted_files.push("c".into());

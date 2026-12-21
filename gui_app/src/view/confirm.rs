@@ -9,24 +9,16 @@ use super::chrome::{accent_button, command_button, field_style, pick_menu_style,
 const DIALOG_WIDTH: f32 = 420.0;
 
 pub(super) fn confirm_discard<'a>(
-    paths: &[String],
+    question: &crate::changes::DiscardQuestion,
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
-    let (title, detail) = match paths {
-        [] => ("Discard changes?", "No matching files.".to_string()),
-        [path] => ("Discard this file?", path.clone()),
-        _ => (
-            "Discard these changes?",
-            format!("{} files", paths.len()),
-        ),
-    };
     dialog(
-        title,
-        &detail,
-        "A tracked file is restored to HEAD. An untracked file is deleted.",
+        question.title,
+        &question.detail,
+        &question.body,
         true,
-        "Discard",
+        question.confirm,
         Message::ConfirmDiscard,
         Message::CancelDiscard,
         tokens,

@@ -4,7 +4,7 @@
 //! theirs (`:3`) and offers to take a side; for any other file it compares the working tree
 //! with a branch, tag or commit.
 
-use core_domain::{DiffLine, DiffLineKind, Hunk, Patch, RepoStatus};
+use core_domain::{ConflictSide, DiffLine, DiffLineKind, Hunk, Patch, RebaseSides, RepoStatus};
 
 pub(crate) const STAGE_BASE: &str = ":1";
 pub(crate) const STAGE_YOURS: &str = ":2";
@@ -18,6 +18,22 @@ pub(crate) enum CompareSide {
     WorkingTree,
     /// A branch, tag, commit, or index stage of a conflict.
     Revision(String),
+}
+
+impl CompareSide {
+    /// What to call this side. In a rebase git's two stages are the other way round from a merge,
+    /// so they go by the names of their branches.
+    pub(crate) fn title(&self, rebase: Option<&RebaseSides>) -> String {
+        match (self, rebase) {
+            (CompareSide::Revision(stage), Some(sides)) if stage == STAGE_YOURS => {
+                format!("{} (rebasing onto)", sides.name(ConflictSide::Yours))
+            }
+            (CompareSide::Revision(stage), Some(sides)) if stage == STAGE_THEIRS => {
+                format!("{} (your commit)", sides.name(ConflictSide::Theirs))
+            }
+            _ => self.to_string(),
+        }
+    }
 }
 
 impl std::fmt::Display for CompareSide {
@@ -226,6 +242,16 @@ mod tests {
     }
 
     #[test]
+    fn a_rebase_names_its_sides_by_branch() {
+        let sides = RebaseSides { onto: "main".into(), branch: "feature".into() };
+        let title = |stage: &str, rebase| CompareSide::Revision(stage.into()).title(rebase);
+        assert_eq!(title(STAGE_YOURS, Some(&sides)), "main (rebasing onto)");
+        assert_eq!(title(STAGE_THEIRS, Some(&sides)), "feature (your commit)");
+        assert_eq!(title(STAGE_BASE, Some(&sides)), "Base (common ancestor)");
+        assert_eq!(title(STAGE_YOURS, None), "Yours (current branch)");
+    }
+
+    #[test]
     fn a_full_commit_id_reads_short_but_is_asked_for_in_full() {
         let id = "0a1b99a000000000000000000000000000000006";
         let side = CompareSide::Revision(id.into());
@@ -305,6 +331,7 @@ mod tests {
             kinds: Default::default(),
             operation: None,
             conflicted_files: vec!["a".into()],
+            rebase: None,
         };
         assert_eq!(changed_paths(Some(&status)), vec!["a", "b", "c", "d"]);
         assert!(is_conflicted(Some(&status), "a"));

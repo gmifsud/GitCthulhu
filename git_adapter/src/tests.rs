@@ -4,6 +4,7 @@ use super::*;
 mod glance;
 mod hunks;
 pub(crate) mod links;
+mod operations;
 #[cfg(windows)]
 mod packs;
 
@@ -1403,6 +1404,7 @@ fn file_patch_stage_hunk_and_discard_hunk_round_trip() {
 fn discard_path_deletes_an_untracked_file_and_restores_a_tracked_one() {
     let fixture = TestRepo::new();
     fixture.commit("first", &[("a.txt", "one\n")], 0);
+    fixture.stage_and_write(&[("a.txt", "one\n")]);
     fixture.write_file("a.txt", "changed\n");
     fixture.write_file("extra.txt", "new\n");
     let adapter = fixture.adapter();
@@ -1563,6 +1565,10 @@ fn a_merge_commit_patch_is_its_first_parent_diff() {
     assert_eq!(patches.iter().map(|patch| patch.path.as_str()).collect::<Vec<_>>(), ["b.txt"]);
 }
 
+fn newest_stash(adapter: &GitoxideAdapter) -> String {
+    adapter.stashes().expect("stashes")[0].commit_id.clone()
+}
+
 #[test]
 fn a_dropped_stash_is_found_and_restored_without_dropping_anything() {
     let fixture = TestRepo::new();
@@ -1574,7 +1580,7 @@ fn a_dropped_stash_is_found_and_restored_without_dropping_anything() {
     assert!(adapter.lost_stashes().expect("nothing lost yet").is_empty());
 
     adapter.stash_push("keep me", true).expect("stash");
-    adapter.stash_drop(0).expect("drop");
+    adapter.stash_drop(&newest_stash(&adapter)).expect("drop");
     assert!(!fixture.workdir().join("extra.txt").exists());
 
     let lost = adapter.lost_stashes().expect("find lost stashes");
@@ -1618,7 +1624,7 @@ fn among_several_unreachable_commits_only_the_dropped_stash_is_listed() {
     fixture.write_file("a.txt", "three\n");
     let adapter = fixture.adapter();
     adapter.stash_push("only me", false).expect("stash");
-    adapter.stash_drop(0).expect("drop");
+    adapter.stash_drop(&newest_stash(&adapter)).expect("drop");
 
     let lost = adapter.lost_stashes().expect("search");
     assert_eq!(lost.len(), 1, "{lost:?}");
@@ -1654,7 +1660,7 @@ fn stash_push_apply_pop_and_drop_round_trip() {
     assert_eq!(stashed.replace("\r\n", "\n"), "one\n");
     assert!(fixture.workdir().join("extra.txt").exists());
 
-    adapter.stash_apply(0).expect("apply");
+    adapter.stash_apply(&newest_stash(&adapter)).expect("apply");
     let applied = std::fs::read_to_string(fixture.workdir().join("a.txt")).expect("read");
     assert_eq!(applied.replace("\r\n", "\n"), "one\ntwo\n");
     assert_eq!(adapter.stashes().expect("list after apply").len(), 1);
@@ -1662,7 +1668,7 @@ fn stash_push_apply_pop_and_drop_round_trip() {
     adapter
         .discard_path("a.txt", core_domain::FileDisposition::Unstaged)
         .expect("clean the applied edit so pop can replay it");
-    adapter.stash_pop(0).expect("pop");
+    adapter.stash_pop(&newest_stash(&adapter)).expect("pop");
     assert!(adapter.stashes().expect("list after pop").is_empty());
     let popped = std::fs::read_to_string(fixture.workdir().join("a.txt")).expect("read");
     assert_eq!(popped.replace("\r\n", "\n"), "one\ntwo\n");
@@ -1671,7 +1677,7 @@ fn stash_push_apply_pop_and_drop_round_trip() {
         .stash_push("", false)
         .expect("stash with git's own subject");
     assert_eq!(adapter.stashes().expect("list before drop").len(), 1);
-    adapter.stash_drop(0).expect("drop");
+    adapter.stash_drop(&newest_stash(&adapter)).expect("drop");
     assert!(adapter.stashes().expect("list after drop").is_empty());
     let dropped = std::fs::read_to_string(fixture.workdir().join("a.txt")).expect("read");
     assert_eq!(dropped.replace("\r\n", "\n"), "one\n");

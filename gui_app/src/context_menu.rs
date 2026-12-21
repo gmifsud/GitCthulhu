@@ -17,7 +17,7 @@ pub(crate) enum ContextTarget {
     /// A remote-tracking branch such as `origin/feature/x`.
     RemoteBranch { name: String, tip: String },
     Tag { name: String, commit_id: String },
-    Stash { index: usize, message: String },
+    Stash(core_domain::Stash),
     /// A worktree: a tab, an Explorer row, a sidebar row or the history graph's working-copy row.
     /// `repository` is the folder of the repository it belongs to.
     Worktree { path: String, branch: String, is_main: bool, repository: String, marks: WorktreeMarks },
@@ -44,7 +44,7 @@ pub(crate) enum ContextTarget {
     /// Several selected files in the working tree. The menu acts on all of them.
     Changes { files: Vec<crate::changes::MarkedFile> },
     /// A file with unresolved conflicts.
-    Conflict { path: String },
+    Conflict { path: String, rebase: Option<core_domain::RebaseSides> },
 }
 
 impl ContextTarget {
@@ -194,9 +194,9 @@ pub(crate) enum ContextActionKind {
     RemoveFromSet { set: u32, folder: String },
     /// Reveal an absolute folder (a worktree) in the OS file manager.
     OpenFolder { path: String },
-    StashApply { index: usize, message: String },
-    StashPop { index: usize, message: String },
-    StashDrop { index: usize, message: String },
+    StashApply(core_domain::Stash),
+    StashPop(core_domain::Stash),
+    StashDrop(core_domain::Stash),
 }
 
 /// The local name a remote branch checks out as: `origin/feature/x` → `feature/x`.
@@ -484,10 +484,10 @@ pub(crate) fn context_actions(
             ),
             action("Copy name", true, ContextActionKind::CopyText { text: name.clone() }),
         ],
-        ContextTarget::Stash { index, message } => vec![
-            action("Apply", idle, ContextActionKind::StashApply { index: *index, message: message.clone() }),
-            action("Pop", idle, ContextActionKind::StashPop { index: *index, message: message.clone() }),
-            action("Drop…", idle, ContextActionKind::StashDrop { index: *index, message: message.clone() }),
+        ContextTarget::Stash(stash @ core_domain::Stash { index, message, .. }) => vec![
+            action("Apply", idle, ContextActionKind::StashApply(stash.clone())),
+            action("Pop", idle, ContextActionKind::StashPop(stash.clone())),
+            action("Drop…", idle, ContextActionKind::StashDrop(stash.clone())),
             action("Copy message", !message.is_empty(), ContextActionKind::CopyText { text: message.clone() }),
             // The name git commands take: `git stash show stash@{2}`.
             action(format!("Copy name (stash@{{{index}}})"), true, ContextActionKind::CopyText { text: format!("stash@{{{index}}}") }),
@@ -622,7 +622,7 @@ pub(crate) fn context_actions(
             is_dir,
         } => change_path_actions(path, *place, *is_dir, loading),
         ContextTarget::Changes { files } => selection_actions(files, loading),
-        ContextTarget::Conflict { path } => conflict_actions(path, loading),
+        ContextTarget::Conflict { path, rebase } => conflict_actions(path, rebase.as_ref(), loading),
     }
 }
 
@@ -708,12 +708,19 @@ fn selection_actions(files: &[crate::changes::MarkedFile], loading: bool) -> Vec
     ]
 }
 
-fn conflict_actions(path: &str, loading: bool) -> Vec<ContextAction> {
+fn conflict_actions(path: &str, rebase: Option<&core_domain::RebaseSides>, loading: bool) -> Vec<ContextAction> {
     let idle = !loading;
     let side = |side| ContextActionKind::ResolveConflict { path: path.to_string(), side };
+    let (yours, theirs) = match rebase {
+        Some(sides) => (
+            format!("Accept '{}' (the branch you rebase onto)", sides.onto),
+            format!("Accept '{}' (your commit)", sides.branch),
+        ),
+        None => ("Accept yours (keep this branch)".to_string(), "Accept theirs (take the incoming change)".to_string()),
+    };
     vec![
-        action("Accept yours (keep this branch)", idle, side(core_domain::ConflictSide::Yours)),
-        action("Accept theirs (take the incoming change)", idle, side(core_domain::ConflictSide::Theirs)),
+        action(yours, idle, side(core_domain::ConflictSide::Yours)),
+        action(theirs, idle, side(core_domain::ConflictSide::Theirs)),
         action("Mark resolved (I edited the file)", idle, ContextActionKind::MarkResolved(path.to_string())),
         action("Copy path", true, ContextActionKind::CopyText { text: path.to_string() }),
     ]
@@ -897,6 +904,17 @@ mod tests {
             ContextTarget::SetRow { set: 3, set_name: "CIM Wolt".into(), item: WorkingSetItem::new("/r", "/r/wt") },
             ContextTarget::Repository { path: "/r".into(), current: true },
         ]
+    }
+
+    #[test]
+    fn a_conflict_in_a_rebase_names_both_branches() {
+        let conflict = |rebase| ContextTarget::Conflict { path: "a.txt".into(), rebase };
+        let labels = |target: &ContextTarget| -> Vec<String> {
+            context_actions(target, &[], &[], None, false, false, false).into_iter().take(2).map(|action| action.label.to_string()).collect()
+        };
+        assert_eq!(labels(&conflict(None)), ["Accept yours (keep this branch)", "Accept theirs (take the incoming change)"]);
+        let sides = core_domain::RebaseSides { onto: "main".into(), branch: "feature".into() };
+        assert_eq!(labels(&conflict(Some(sides))), ["Accept 'main' (the branch you rebase onto)", "Accept 'feature' (your commit)"]);
     }
 
     #[test]
@@ -1288,7 +1306,7 @@ mod tests {
 
     #[test]
     fn a_stash_copies_its_message_and_the_name_git_takes() {
-        let target = ContextTarget::Stash { index: 2, message: "WIP on main: tidy".into() };
+        let target = ContextTarget::Stash(core_domain::Stash { index: 2, message: "WIP on main: tidy".into(), commit_id: "abc".into() });
         let actions = context_actions(&target, &[], &[], None, false, false, false);
         assert!(matches!(&find(&actions, "Copy message").kind, ContextActionKind::CopyText { text } if text == "WIP on main: tidy"));
         assert!(matches!(&find(&actions, "Copy name (stash@{2})").kind, ContextActionKind::CopyText { text } if text == "stash@{2}"));
@@ -1558,6 +1576,7 @@ mod tests {
             kinds: Default::default(),
             operation: None,
             conflicted_files: vec![],
+            rebase: None,
         };
         let folder = ContextTarget::ChangePath { path: "src/".into(), place: FileDisposition::Unstaged, is_dir: true };
         let only_rs = ChangeFilter { text: "rs".into(), ..ChangeFilter::default() };
