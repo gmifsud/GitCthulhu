@@ -1,46 +1,88 @@
-//! Tracked files whose folder has become a symbolic link.
+//! Tracked files whose folder has become a link.
 //!
-//! git takes such a file for deleted, wherever the link leads. gix 0.66 on Windows looks the file
-//! up through the link instead, which reads outside the repository and may contact a server the
-//! link names. So these files are found first, by their folders alone, and kept from gix.
-//! gix 0.91 makes the check itself, but takes a junction for a link as well, which git does not.
+//! git takes a file behind a symbolic link for deleted, wherever the link leads, and a Windows
+//! junction for an ordinary folder. gix 0.91 takes both for links, and every file behind them for
+//! deleted. So these files are found first, by their folders alone, and kept from gix: those behind
+//! a symbolic link are deleted, and git is asked about those behind a junction, which are rare.
 
 use std::path::Path;
 
 use gix::bstr::{BStr, ByteSlice};
 use gix::index::entry::{Flags, Stage};
+use gix::status::index_worktree::iter::Summary;
 use gix::worktree::IndexPersistedOrInMemory;
 
+use super::command::run_git_patch;
 use super::{unknown, DomainError};
 
-/// The index to compare the working tree with, less the files behind a symbolic link, and those
-/// of them to report as deleted.
+/// The index to compare the working tree with, less the files behind a link, and the changes of
+/// those files.
 pub(crate) fn index_without_linked(
     repo: &gix::Repository,
-) -> Result<(IndexPersistedOrInMemory, Vec<String>), DomainError> {
+    repo_path: &str,
+) -> Result<(IndexPersistedOrInMemory, Vec<(Summary, String)>), DomainError> {
     let index = repo.index_or_empty().map_err(unknown)?;
-    let Some(root) = repo.work_dir() else {
+    let Some(root) = repo.workdir() else {
         return Ok((index.into(), vec![]));
     };
     let paths: Vec<&BStr> = index.entries().iter().map(|entry| entry.path(&index)).collect();
     let linked = behind_a_link_in_parts(&paths, part_size(paths.len()), &|folder| {
-        is_symbolic_link(&root.join(gix::path::from_bstr(folder)))
+        gix::path::from_bstr(folder).is_ok_and(|folder| is_link(&root.join(folder)))
     });
     if linked.is_empty() {
         return Ok((index.into(), vec![]));
     }
+    let mut links: Vec<&BStr> = linked.iter().map(|&(_, link)| link).collect();
+    links.dedup();
+    let junctions: Vec<&BStr> = links
+        .into_iter()
+        .filter(|link| gix::path::from_bstr(*link).is_ok_and(|link| is_junction(&root.join(link))))
+        .collect();
+    let mut changes = changes_by_git(repo_path, &junctions)?;
     let mut kept = gix::index::File::clone(&index);
-    let mut deleted = Vec::new();
     kept.remove_entries(|position, path, entry| {
-        let behind = linked.binary_search(&position).is_ok();
+        let Ok(found) = linked.binary_search_by_key(&position, |&(position, _)| position) else {
+            return false;
+        };
         // git says nothing of a file it was told to leave alone, and a conflict is listed as one.
         let told_to_skip = entry.flags.intersects(Flags::ASSUME_VALID | Flags::SKIP_WORKTREE);
-        if behind && !told_to_skip && entry.stage() == Stage::Unconflicted {
-            deleted.push(path.to_string());
+        if !junctions.contains(&linked[found].1) && !told_to_skip && entry.stage() == Stage::Unconflicted {
+            changes.push((Summary::Removed, path.to_string()));
         }
-        behind
+        true
     });
-    Ok((kept.into(), deleted))
+    Ok((kept.into(), changes))
+}
+
+/// What git says has changed on disk of the tracked files in `folders`.
+fn changes_by_git(repo_path: &str, folders: &[&BStr]) -> Result<Vec<(Summary, String)>, DomainError> {
+    if folders.is_empty() {
+        return Ok(vec![]);
+    }
+    let folders: Vec<String> = folders.iter().map(|folder| format!(":(top,literal){folder}")).collect();
+    // No optional locks: a refresh in the background is not to write the index.
+    let mut args =
+        vec!["--no-optional-locks", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=no", "--"];
+    args.extend(folders.iter().map(String::as_str));
+    Ok(parse_status_z(&String::from_utf8_lossy(&run_git_patch(repo_path, &args)?)))
+}
+
+/// The changes on disk in `git status --porcelain=v1 -z --no-renames`: `XY path<NUL>`, where `Y`
+/// is the disk against the index. A conflict is left out: it is listed from the index.
+fn parse_status_z(text: &str) -> Vec<(Summary, String)> {
+    let changes = text.split('\0').filter_map(|record| {
+        let (state, path) = record.split_at_checked(3)?;
+        let summary = match state.as_bytes() {
+            b"DD " | b"AA " | [b'U', ..] | [_, b'U', _] => return None,
+            [_, b'M', _] => Summary::Modified,
+            [_, b'T', _] => Summary::TypeChange,
+            [_, b'D', _] => Summary::Removed,
+            [_, b'A', _] => Summary::IntentToAdd,
+            _ => return None,
+        };
+        Some((summary, path.to_string()))
+    });
+    changes.collect()
 }
 
 /// Files one thread looks at, at least: as many as git gives a thread when it reads the disk.
@@ -54,7 +96,11 @@ fn part_size(files: usize) -> usize {
 }
 
 /// [`behind_a_link`], a thread to every `size` paths.
-fn behind_a_link_in_parts(paths: &[&BStr], size: usize, is_link: &(dyn Fn(&BStr) -> bool + Sync)) -> Vec<usize> {
+fn behind_a_link_in_parts<'a>(
+    paths: &[&'a BStr],
+    size: usize,
+    is_link: &(dyn Fn(&BStr) -> bool + Sync),
+) -> Vec<(usize, &'a BStr)> {
     std::thread::scope(|scope| {
         let parts: Vec<_> = paths
             .chunks(size)
@@ -62,35 +108,38 @@ fn behind_a_link_in_parts(paths: &[&BStr], size: usize, is_link: &(dyn Fn(&BStr)
             .collect();
         let found = parts.into_iter().enumerate().flat_map(|(part, thread)| {
             let behind = thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-            behind.into_iter().map(move |position| part * size + position)
+            behind.into_iter().map(move |(position, link)| (part * size + position, link))
         });
         found.collect()
     })
 }
 
 /// The positions of the `paths`, in index order, with a folder on the way that `is_link` says is
-/// one. Every folder is asked about once, and none behind a link.
-fn behind_a_link<'a>(paths: impl Iterator<Item = &'a BStr>, is_link: &mut dyn FnMut(&BStr) -> bool) -> Vec<usize> {
+/// one, each with that folder. Every folder is asked about once, and none behind a link.
+fn behind_a_link<'a>(
+    paths: impl Iterator<Item = &'a BStr>,
+    is_link: &mut dyn FnMut(&BStr) -> bool,
+) -> Vec<(usize, &'a BStr)> {
     let mut behind = Vec::new();
     // The last folder found to have no link on the way, and the last link. Index order keeps all
     // that is below a folder together, so no earlier one is needed.
     let mut real: &[u8] = b"";
-    let mut link: Option<&[u8]> = None;
+    let mut link: Option<&'a [u8]> = None;
     for (position, path) in paths.enumerate() {
         let Some(end) = path.rfind_byte(b'/') else {
             continue;
         };
-        let folder: &[u8] = &path[..end];
-        if link.is_some_and(|link| is_or_below(folder, link)) {
-            behind.push(position);
+        let folder: &'a [u8] = &path[..end];
+        if let Some(link) = link.filter(|link| is_or_below(folder, link)) {
+            behind.push((position, link.as_bstr()));
             continue;
         }
         let ends = folder.find_iter(b"/").chain([folder.len()]);
         let found = ends.map(|end| &folder[..end]).find(|part| !is_or_below(real, part) && is_link(part.as_bstr()));
         match found {
-            Some(_) => {
+            Some(at) => {
                 link = found;
-                behind.push(position);
+                behind.push((position, at.as_bstr()));
             }
             None => real = folder,
         }
@@ -102,9 +151,9 @@ fn is_or_below(path: &[u8], folder: &[u8]) -> bool {
     path.strip_prefix(folder).is_some_and(|rest| rest.is_empty() || rest[0] == b'/')
 }
 
-/// Whether `path` is itself a symbolic link, as git tells one. Nothing follows it.
-fn is_symbolic_link(path: &Path) -> bool {
-    path.symlink_metadata().is_ok_and(|found| found.is_symlink()) && !is_junction(path)
+/// Whether `path` is itself a link, a junction too. Nothing follows it.
+fn is_link(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|found| found.is_symlink())
 }
 
 /// Whether the link at `path` is a junction or the like, which git takes for a folder. The
@@ -151,7 +200,7 @@ mod tests {
             asked.push(folder.to_string());
             links.contains(&folder.to_string().as_str())
         });
-        (behind.into_iter().map(|position| sorted[position]).collect(), asked)
+        (behind.into_iter().map(|(position, _)| sorted[position]).collect(), asked)
     }
 
     const PATHS: [&str; 8] =
@@ -169,9 +218,24 @@ mod tests {
         let is_link = |folder: &BStr| folder == "a/b" || folder == "a-b";
         for size in 1..=paths.len() {
             let found = behind_a_link_in_parts(&paths, size, &is_link);
-            assert_eq!(found.iter().map(|&at| paths[at]).collect::<Vec<_>>(), ["a-b/x", "a/b/c/x", "a/b/x"], "{size}");
+            assert_eq!(found.iter().map(|&(at, _)| paths[at]).collect::<Vec<_>>(), ["a-b/x", "a/b/c/x", "a/b/x"], "{size}");
         }
+        let links: Vec<_> = behind_a_link_in_parts(&paths, 2, &is_link).iter().map(|&(_, link)| link).collect();
+        assert_eq!(links, ["a-b", "a/b", "a/b"]);
         assert!(behind_a_link_in_parts(&[], PART_MIN, &is_link).is_empty());
+    }
+
+    #[test]
+    fn a_status_line_gives_the_change_on_disk() {
+        let text = " M a b.txt\0M  staged\0MD gone\0 T kind\0 A new\0UU x\0AA x\0DD x\0DU x\0";
+        let wanted = [
+            (Summary::Modified, "a b.txt"),
+            (Summary::Removed, "gone"),
+            (Summary::TypeChange, "kind"),
+            (Summary::IntentToAdd, "new"),
+        ];
+        assert_eq!(parse_status_z(text), wanted.map(|(summary, path)| (summary, path.to_string())));
+        assert_eq!(parse_status_z(""), []);
     }
 
     #[test]

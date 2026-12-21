@@ -6,7 +6,7 @@ Desktop Git client. The window is iced. Git work goes through a port; one adapte
 
 **Port.** `GitRepository` in `core_domain`. Sync methods. The window depends on this interface, not on gitoxide.
 
-**Adapter.** `GitoxideAdapter` in `git_adapter`. Reads history, branches, and status with gix. Checkout, stage, unstage, and commit go through the `git` executable, because gix 0.66 keeps the worktree options those commands need private.
+**Adapter.** `GitoxideAdapter` in `git_adapter`. Reads history, branches, and status with gix. Checkout, stage, unstage, and commit go through the `git` executable, which applies filters, attributes and line endings and refuses to overwrite uncommitted changes.
 
 **Composition root.** The `app` crate. The only module that constructs `GitoxideAdapter` and `ConfyConfigStore`, and passes the repository port into `gui_app::run`. `gui_app` does not depend on `git_adapter` or `config_adapter`.
 

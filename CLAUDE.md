@@ -5,7 +5,7 @@
 
 ## 1. Project Snapshot
 - **Name:** GitCthulhu
-- **Stack:** Rust 1.97 (iced 0.13, gix 0.66) for the app; .NET 10 + Avalonia for `resolver/`
+- **Stack:** Rust 1.97 (iced 0.13, gix 0.91) for the app; .NET 10 + Avalonia for `resolver/`
 - **Owner:** grego
 - **Repo root:** `D:\Repos\GitCthulhu`, always the D: path (`C:\Repos` is a junction that agent file bridges cannot traverse)
 - **Bootstrapped:** 2026-06-30 via `agentforge`

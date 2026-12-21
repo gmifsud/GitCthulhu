@@ -6,7 +6,7 @@ description = "Gitoxide adapter for the core domain"
 
 [dependencies]
 core_domain = { path = "../core_domain" }
-gix = "0.66.0" # Pure Rust Git implementation
+gix = { version = "0.91.0", features = ["sha256"] } # Pure Rust Git implementation
 serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]

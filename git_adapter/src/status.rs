@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::sync::atomic::AtomicBool;
 
 use core_domain::{ChangeKind, DomainError, RepoStatus};
@@ -24,7 +23,7 @@ fn entries_by_path(
 }
 
 /// Paths whose index entry differs from `HEAD` — what `git status` calls "Changes to be committed" —
-/// each with how it differs. gix 0.66 has no tree-to-index status, so the two are compared directly.
+/// each with how it differs. The two are compared directly.
 ///
 /// Also returns the conflicted paths (index entries at stages 1–3). They are left out of the
 /// staged map: their stage-0 entry is missing, which would otherwise read as a deletion.
@@ -86,21 +85,18 @@ pub(crate) fn record_change(status: &mut RepoStatus, summary: Summary, path: Str
 
 /// Submodule checker that never reports a change.
 ///
-/// Only used while `HEAD` is unborn: gix 0.66's built-in checker looks up `.gitmodules`
-/// in the `HEAD` commit and fails when there is none. With no commits there are no
-/// committed submodules to report anyway.
+/// Only used while `HEAD` is unborn: with no commits there are no committed submodules to report.
 #[derive(Clone)]
 struct NoSubmodules;
 
 impl SubmoduleStatus for NoSubmodules {
     type Output = ();
-    type Error = Infallible;
 
     fn status(
         &mut self,
         _entry: &gix::index::Entry,
         _rela_path: &BStr,
-    ) -> Result<Option<()>, Infallible> {
+    ) -> Result<Option<()>, gix::Error> {
         Ok(None)
     }
 }
@@ -121,7 +117,7 @@ impl<'index> VisitEntry<'index> for CollectChanges {
 }
 
 /// Index ↔ worktree changes for a repository whose `HEAD` is unborn.
-/// Same comparison as `Repository::status()`, minus the submodule lookup that fails there.
+/// Same comparison as `Repository::status()`, minus the submodule lookup.
 pub(crate) fn unborn_worktree_changes(
     repo: &gix::Repository,
     index: &gix::index::State,
@@ -182,15 +178,11 @@ pub(crate) fn parse_numstat_z(text: &str) -> BTreeMap<String, Option<(u32, u32)>
     counts
 }
 
-/// The empty tree, which the index is compared with while `HEAD` is unborn.
-pub(crate) const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-
-/// Added and removed lines for the staged changes: the index against `HEAD` (the empty tree
-/// while `HEAD` is unborn). Plumbing, so a background reload never refreshes `.git/index` or
+/// Added and removed lines for the staged changes: the index against `base`, which is `HEAD` (the
+/// empty tree while `HEAD` is unborn). Plumbing, so a background reload never refreshes `.git/index` or
 /// takes `index.lock` the way porcelain `git diff` does when stat data is stale. A failed
 /// read counts nothing rather than failing every count.
-pub(crate) fn staged_line_counts(repo_path: &str, head_is_born: bool) -> BTreeMap<String, Option<(u32, u32)>> {
-    let base = if head_is_born { "HEAD" } else { EMPTY_TREE };
+pub(crate) fn staged_line_counts(repo_path: &str, base: &str) -> BTreeMap<String, Option<(u32, u32)>> {
     numstat_or_empty(
         repo_path,
         &["diff-index", "--cached", "--numstat", "-z", "-M", "--no-textconv", "--no-ext-diff", base],

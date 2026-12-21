@@ -32,40 +32,51 @@ fn discover_opens_a_repository() {
     let repo = TestRepo::new();
     assert!(GitoxideAdapter::discover(repo.workdir().to_str().expect("utf-8 temp path")).is_ok());
 }
-/// Appends `extra` to the repository's own config file, after `replace` swaps text in it.
-fn edit_config(repo: &TestRepo, replace: (&str, &str), extra: &str) {
-    let config = repo.repo.git_dir().join("config");
-    let contents = std::fs::read_to_string(&config).expect("read repo config");
-    std::fs::write(&config, contents.replace(replace.0, replace.1) + extra).expect("write repo config");
+/// A repository that names its objects by SHA-256, with `a.txt` committed, made by git itself.
+fn sha256_repo() -> (tempfile::TempDir, GitoxideAdapter) {
+    let dir = tempfile::tempdir().expect("create temp dir");
+    git_in(dir.path(), &["init", "-q", "--object-format=sha256"]);
+    git_in(dir.path(), &["config", "core.autocrlf", "false"]);
+    std::fs::write(dir.path().join("a.txt"), "one\n").expect("write file");
+    git_in(dir.path(), &["add", "a.txt"]);
+    let adapter = GitoxideAdapter::discover(dir.path().to_str().expect("utf-8 temp path")).expect("it opens");
+    (dir, adapter)
 }
 
 #[test]
-fn a_sha256_repository_is_refused_in_plain_words() {
-    let repo = TestRepo::new();
-    edit_config(
-        &repo,
-        ("repositoryformatversion = 0", "repositoryformatversion = 1"),
-        "[extensions]\n\tobjectformat = sha256\n",
-    );
-    let error = GitoxideAdapter::discover(repo.workdir().to_str().expect("utf-8 temp path"))
-        .err()
-        .expect("gix 0.66 cannot read a SHA-256 repository");
-    let DomainError::Unknown(message) = error else { panic!("expected a message, got {error:?}") };
-    assert!(message.contains("SHA-256 repositories are not supported yet"), "{message}");
-    assert_eq!(message.lines().count(), 1, "the banner shows the first line only: {message}");
+fn a_sha256_repository_opens_and_reads() {
+    let (dir, adapter) = sha256_repo();
+    git_in(dir.path(), &["-c", "commit.gpgsign=false", "commit", "-qm", "first"]);
+    std::fs::write(dir.path().join("a.txt"), "two\n").expect("write file");
+    std::fs::write(dir.path().join("new.txt"), "new\n").expect("write file");
+
+    let status = adapter.status().expect("status");
+    assert_eq!((status.unstaged_files, status.untracked_files), (vec!["a.txt".to_string()], vec!["new.txt".to_string()]));
+    assert!(status.staged_files.is_empty(), "{:?}", status.staged_files);
+    let commits = adapter.log(None).expect("log");
+    assert_eq!(commits.len(), 1);
+    let id = &commits[0].id;
+    assert_eq!(id.len(), 64, "{id}");
+    // The whole id is a name to ask git for.
+    assert_eq!(adapter.commit_message(id).expect("message"), "first");
+    assert_eq!(adapter.commit_patch(id).expect("patch").len(), 1);
+}
+
+/// The empty tree has another id in such a repository.
+#[test]
+fn an_unborn_sha256_branch_counts_its_staged_lines() {
+    let (_dir, adapter) = sha256_repo();
+    assert_eq!(adapter.status().expect("status").staged_files, ["a.txt"]);
+    assert_eq!(adapter.line_counts(&[]).expect("line counts").staged.get("a.txt"), Some(&Some((1, 0))));
 }
 
 #[test]
 fn a_configuration_fault_keeps_its_reason() {
-    let unreadable = gix::config::Error::Io {
-        source: std::io::Error::other("access denied"),
-        path: "D:/x/.git/config".into(),
-    };
-    let DomainError::Unknown(message) = open_error(gix::open::Error::Config(unreadable)) else {
-        panic!("expected a message")
-    };
-    assert!(message.starts_with("Failed to load the git configuration: "), "{message}");
-    assert!(message.contains("access denied"), "the cause is kept: {message}");
+    let repo = TestRepo::new();
+    std::fs::write(repo.repo.git_dir().join("config"), "[core\n").expect("write repo config");
+    let error = GitoxideAdapter::discover(repo.workdir().to_str().expect("utf-8 temp path")).err();
+    let Some(DomainError::Unknown(message)) = error else { panic!("expected a message, got {error:?}") };
+    assert!(message.contains("line 1"), "the cause is kept: {message}");
 }
 // ── Fixture ───────────────────────────────────────────────────────────────
 //
@@ -101,7 +112,7 @@ impl TestRepo {
     }
 
     fn workdir(&self) -> &std::path::Path {
-        self.repo.work_dir().expect("non-bare repository")
+        self.repo.workdir().expect("non-bare repository")
     }
 
     fn adapter(&self) -> GitoxideAdapter {
@@ -151,8 +162,8 @@ impl TestRepo {
             .collect();
         self.repo
             .commit_as(
-                signature.to_ref(),
-                signature.to_ref(),
+                signature.to_ref(&mut Default::default()),
+                signature.to_ref(&mut Default::default()),
                 "HEAD",
                 message,
                 tree,
@@ -166,7 +177,7 @@ impl TestRepo {
     fn stage_and_write(&self, files: &[(&str, &str)]) {
         let tree = self.write_tree(files);
         let mut index = self.repo.index_from_tree(&tree).expect("index from tree");
-        index.write(Default::default()).expect("write index");
+        index.write(Default::default(), Default::default()).expect("write index");
         for (name, content) in files {
             self.write_file(name, content);
         }
@@ -193,8 +204,8 @@ impl TestRepo {
         };
         self.repo
             .commit_as(
-                signature.to_ref(),
-                signature.to_ref(),
+                signature.to_ref(&mut Default::default()),
+                signature.to_ref(&mut Default::default()),
                 reference,
                 message,
                 tree,
@@ -3580,7 +3591,7 @@ fn a_remote_branch_is_read_from_a_linked_worktree_and_keeps_its_address_as_writt
 #[test]
 fn a_remote_branch_is_found_in_a_folder_the_user_does_not_own() {
     let (_origin, dest) = clone_of_a_hosted_origin();
-    let repo = gix::open_opts(dest.path(), whoever_owns_it().with(gix::sec::Trust::Reduced)).expect("open");
+    let repo = gix::open_opts(dest.path(), whoever_owns_it().with_enforced_trust(gix::sec::Trust::Reduced)).expect("open");
     assert_eq!(repo.git_dir_trust(), gix::sec::Trust::Reduced);
     for (branch, is_remote) in [("main", false), ("origin/main", true)] {
         assert_eq!(

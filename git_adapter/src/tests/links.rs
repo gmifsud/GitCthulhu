@@ -14,12 +14,18 @@ struct Linked {
 impl Linked {
     /// `a.txt` (two lines), `same.txt` and `dir/b.txt`, all committed.
     fn new() -> Self {
+        Self::named_by("sha1")
+    }
+
+    /// The same, its objects named by `format`.
+    fn named_by(format: &str) -> Self {
         let folder = tempfile::tempdir().expect("a folder");
         std::fs::write(folder.path().join("secret.txt"), SECRET).expect("a file");
         std::fs::write(folder.path().join("b.txt"), SECRET).expect("a file");
         let linked = Self { folder };
         let root = linked.root();
-        gix::init(&root).expect("init repository");
+        std::fs::create_dir(&root).expect("a folder");
+        git_in(&root, &["init", "-q", &format!("--object-format={format}")]);
         for (key, value) in
             [("core.autocrlf", "false"), ("core.symlinks", "true"), ("user.name", "a"), ("user.email", "a@example.com")]
         {
@@ -223,6 +229,16 @@ fn a_link_under_another_case_of_the_name_is_not_followed() {
     assert_eq!(repo.texts("a.txt", FileDisposition::Unstaged), wanted);
 }
 
+/// Its patch is made from the empty tree, whose id depends on how the objects are named.
+#[test]
+fn a_file_behind_a_folder_link_out_of_a_sha256_repository_is_shown_as_deleted() {
+    let repo = Linked::named_by("sha256");
+    std::fs::remove_dir_all(repo.at("dir")).expect("removed");
+    junction(&repo.at("dir"), repo.folder.path());
+    let patch = repo.adapter().file_patch("dir/b.txt", FileDisposition::Unstaged).expect("patch");
+    assert_eq!((patch.path.as_str(), patch.kind), ("dir/b.txt", core_domain::ChangeKind::Deleted));
+}
+
 #[test]
 fn a_file_behind_a_folder_link_out_is_shown_as_deleted() {
     for symbolic in [true, false] {
@@ -400,6 +416,26 @@ fn status_reads_through_a_junction_as_git_does() {
         assert_eq!(unstaged(&repo).0, wanted, "{text:?}");
         let counts = repo.adapter().line_counts(&[]).expect("counts");
         assert_eq!(counts.unstaged.contains_key("dir/b.txt"), !wanted.is_empty(), "{text:?}");
+    }
+}
+
+/// Before the first commit too, and a file that is gone behind the junction is still deleted.
+#[cfg(windows)]
+#[test]
+fn status_reads_through_a_junction_before_the_first_commit() {
+    let changed = ("dir/b.txt".to_string(), core_domain::ChangeKind::Modified);
+    for (text, wanted) in [(Some("b\n"), vec![]), (Some(SECRET), vec![changed]), (None, vec![deleted("dir/b.txt")])] {
+        let repo = Linked::new();
+        git_in(&repo.root(), &["update-ref", "-d", "HEAD"]);
+        let outside = repo.folder.path().join("[outside]");
+        std::fs::create_dir(&outside).expect("a folder");
+        std::fs::write(outside.join("new.txt"), "new\n").expect("a file");
+        if let Some(text) = text {
+            std::fs::write(outside.join("b.txt"), text).expect("a file");
+        }
+        std::fs::remove_dir_all(repo.at("dir")).expect("removed");
+        junction(&repo.at("dir"), &outside);
+        assert_eq!(unstaged(&repo).0, wanted, "{text:?}");
     }
 }
 

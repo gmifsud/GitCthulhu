@@ -1,6 +1,6 @@
 use core_domain::DomainError;
 
-/// The git executable, used only for porcelain operations gix 0.66 can't perform safely.
+/// The git executable, used only for porcelain operations gix can't perform safely.
 const GIT_EXECUTABLE: &str = "git";
 
 pub(crate) const NO_PATHS: &str = "no paths to update";

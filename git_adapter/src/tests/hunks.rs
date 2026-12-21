@@ -33,7 +33,7 @@ fn git_text(repo: &TestRepo, args: &[&str]) -> String {
 }
 
 fn entry(mode: &str, text: impl AsRef<[u8]>) -> Option<String> {
-    let id = gix::objs::compute_hash(gix::hash::Kind::Sha1, gix::objs::Kind::Blob, text.as_ref());
+    let id = gix::objs::compute_hash(gix::hash::Kind::Sha1, gix::objs::Kind::Blob, text.as_ref()).expect("hash");
     Some(format!("{mode} {}", id))
 }
 

@@ -1,5 +1,5 @@
 //! Implements the `GitRepository` port using `gix` (gitoxide).
-//! Porcelain that gix 0.66 cannot do safely goes through [`command`].
+//! Porcelain that gix cannot do safely goes through [`command`].
 
 mod command;
 mod diff;
@@ -26,7 +26,7 @@ use disk::{Found, OnDisk, WorkingTree};
 use folder_links::index_without_linked;
 use gix::bstr::BString;
 use gix::refs::TargetRef;
-use gix::status::index_worktree::iter::Summary;
+use gix::traverse::commit::simple::CommitTimeOrder;
 use status::{record_change, staged_changes, tracking_status, unborn_worktree_changes};
 use worktree::{parse_worktree_porcelain, require_worktree_path};
 
@@ -221,7 +221,7 @@ fn walk_commits(
     }
     let walk = repo
         .rev_walk(tips)
-        .sorting(gix::traverse::commit::simple::Sorting::ByCommitTimeNewestFirst)
+        .sorting(gix::revision::walk::Sorting::ByCommitTime(CommitTimeOrder::NewestFirst))
         .all()
         .map_err(unknown)?;
 
@@ -381,7 +381,7 @@ fn walk_pages(
     }
     let mut walk = match repo
         .rev_walk(tips)
-        .sorting(gix::traverse::commit::simple::Sorting::ByCommitTimeNewestFirst)
+        .sorting(gix::revision::walk::Sorting::ByCommitTime(CommitTimeOrder::NewestFirst))
         .all()
     {
         Ok(walk) => walk,
@@ -473,9 +473,9 @@ impl GitoxideAdapter {
         };
 
         // Index ↔ worktree: modified/removed tracked files and untracked files, one path each.
-        let (index, behind_links) = index_without_linked(&repo)?;
-        for path in behind_links {
-            record_change(&mut status, Summary::Removed, path);
+        let (index, behind_links) = index_without_linked(&repo, &self.repo_path)?;
+        for (summary, path) in behind_links {
+            record_change(&mut status, summary, path);
         }
         if head_is_unborn {
             for (summary, path) in unborn_worktree_changes(&repo, &index)? {
@@ -693,9 +693,8 @@ impl GitRepository for GitoxideAdapter {
 
     /// Switch to a local branch with `git switch`.
     ///
-    /// gix 0.66 keeps the checkout options a correct worktree update needs (filters,
-    /// attributes, line endings) private, so this delegates to git, which also refuses
-    /// to overwrite uncommitted changes. `--no-guess` stops a remote branch name from
+    /// Left to git, which applies filters, attributes and line endings and refuses to
+    /// overwrite uncommitted changes. `--no-guess` stops a remote branch name from
     /// silently creating a new local tracking branch.
     fn checkout_branch(&self, branch_name: &str) -> Result<(), DomainError> {
         self.open_repo()?;
@@ -995,7 +994,7 @@ impl GitRepository for GitoxideAdapter {
     }
 
     fn file_patch(&self, path: &str, place: FileDisposition) -> Result<Patch, DomainError> {
-        self.open_repo()?;
+        let empty_tree = empty_tree(&self.open_repo()?);
         require_safe_path(path)?;
         if place == FileDisposition::Untracked {
             return match self.on_disk(path, u64::MAX)? {
@@ -1013,7 +1012,7 @@ impl GitRepository for GitoxideAdapter {
         } else if self.find_on_disk(path)? == Found::Outside {
             // git reads through a junction, wherever it leads. Behind a link out of the tree there
             // is no file of this repository, so this is the index's one deleted, the disk not read.
-            args.extend(["--cached", "-R", "--src-prefix=b/", "--dst-prefix=a/", status::EMPTY_TREE]);
+            args.extend(["--cached", "-R", "--src-prefix=b/", "--dst-prefix=a/", &empty_tree]);
         }
         args.push("--");
         args.push(path);
@@ -1189,9 +1188,10 @@ impl GitRepository for GitoxideAdapter {
 
     fn line_counts(&self, untracked: &[String]) -> Result<LineCounts, DomainError> {
         let repo = self.open_repo()?;
-        let workdir = repo.work_dir().ok_or_else(|| unknown("a bare repository has no working tree"))?;
+        let workdir = repo.workdir().ok_or_else(|| unknown("a bare repository has no working tree"))?;
+        let staged_base = if repo.head_id().is_ok() { "HEAD".to_string() } else { empty_tree(&repo) };
         Ok(LineCounts {
-            staged: status::staged_line_counts(&self.repo_path, repo.head_id().is_ok()),
+            staged: status::staged_line_counts(&self.repo_path, &staged_base),
             unstaged: status::unstaged_line_counts(&self.repo_path),
             untracked: status::untracked_line_counts(workdir, untracked),
         })
@@ -1438,26 +1438,14 @@ impl GitRepository for GitoxideAdapter {
 }
 
 /// gix's message for a failed open says what failed ("Failed to load the git configuration"); the
-/// why is in its causes, so they are kept. A SHA-256 repository, which gix 0.66 cannot read but git
-/// can, is named in plain words.
-fn open_error(error: gix::open::Error) -> DomainError {
-    match error {
-        gix::open::Error::NotARepository { .. } => DomainError::RepositoryNotFound,
-        gix::open::Error::Config(gix::config::Error::ConfigTypedString(ref invalid))
-            if invalid.key.eq_ignore_ascii_case(OBJECT_FORMAT_KEY) =>
-        {
-            let format = invalid.value.as_ref().map_or_else(|| "unknown".to_string(), ToString::to_string);
-            DomainError::Unknown(format!(
-                "SHA-256 repositories are not supported yet: this one stores its objects as {format} \
-                 (extensions.objectFormat). Git and other clients can open it."
-            ))
-        }
-        _ => unknown_with_causes(error),
+/// why is in its causes, so they are kept.
+fn open_error(error: gix::Error) -> DomainError {
+    if gix::error::classify(&error).is_not_found() {
+        DomainError::RepositoryNotFound
+    } else {
+        unknown_with_causes(error)
     }
 }
-
-/// The key gix names when it refuses a repository's object format.
-const OBJECT_FORMAT_KEY: &[u8] = b"extensions.objectFormat";
 
 /// Opens a repository so that its own settings are read whoever owns its folder. By default `gix`
 /// leaves out, without a word, the `remote.*` settings of a folder the user does not own, such as
@@ -1956,9 +1944,15 @@ impl Drop for CompareScratch {
     }
 }
 
+/// The id of the empty tree, which depends on how the repository names its objects.
+fn empty_tree(repo: &gix::Repository) -> String {
+    gix::ObjectId::empty_tree(repo.object_hash()).to_string()
+}
+
 fn is_hex_revision(commit_id: &str) -> bool {
     let length = commit_id.len();
-    (4..=40).contains(&length) && commit_id.chars().all(|c| c.is_ascii_hexdigit())
+    // Up to a whole SHA-256 id.
+    (4..=64).contains(&length) && commit_id.chars().all(|c| c.is_ascii_hexdigit())
 }
 
 fn require_hex_commit(commit_id: &str) -> Result<(), DomainError> {

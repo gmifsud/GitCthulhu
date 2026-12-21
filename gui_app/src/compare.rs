@@ -29,7 +29,7 @@ impl std::fmt::Display for CompareSide {
                 STAGE_YOURS => f.write_str("Yours (current branch)"),
                 STAGE_THEIRS => f.write_str("Theirs (incoming)"),
                 // A commit picked from the list: its full id is for git, ten characters for people.
-                id if id.len() == 40 && id.bytes().all(|byte| byte.is_ascii_hexdigit()) => f.write_str(&id[..10]),
+                id if matches!(id.len(), 40 | 64) && id.bytes().all(|byte| byte.is_ascii_hexdigit()) => f.write_str(&id[..10]),
                 other => f.write_str(other),
             },
         }
@@ -232,6 +232,8 @@ mod tests {
         assert_eq!(side.to_string(), "0a1b99a000");
         assert_eq!(query(&side, &CompareSide::WorkingTree), Some((id.to_string(), None, false)));
         assert_eq!(CompareSide::Revision("feature/a".into()).to_string(), "feature/a");
+        let sha256 = format!("0a1b99a000{}", "0".repeat(54));
+        assert_eq!(CompareSide::Revision(sha256).to_string(), "0a1b99a000");
     }
 
     #[test]
