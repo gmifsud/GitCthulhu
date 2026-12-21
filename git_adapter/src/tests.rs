@@ -110,6 +110,8 @@ impl TestRepo {
                  [commit]\n\tgpgsign = false\n",
         );
         std::fs::write(&config, contents).expect("write repo config");
+        // The first branch too: `init.defaultBranch` is `master` on some machines, GitHub's among them.
+        std::fs::write(repo.git_dir().join("HEAD"), "ref: refs/heads/main\n").expect("write HEAD");
         let repo = gix::open(dir.path()).expect("reopen with pinned config");
         Self { _dir: dir, repo }
     }
@@ -122,7 +124,7 @@ impl TestRepo {
         GitoxideAdapter::new(self.workdir().to_str().expect("utf-8 temp path"))
     }
 
-    /// Short name of the branch HEAD points at (`main` unless `init.defaultBranch` says otherwise).
+    /// Short name of the branch HEAD points at (`main` at first).
     fn head_branch(&self) -> String {
         self.repo
             .head_name()
