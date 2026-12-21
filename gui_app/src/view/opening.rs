@@ -23,7 +23,7 @@ pub(crate) fn progress_label(app: &GitApp) -> Option<String> {
 
 /// The loading card over a dimmed window: what is running, and for how long. It is in the
 /// middle of the window and large on purpose: the window takes no input while it shows.
-pub(super) fn loading_cover<'a>(label: String, seconds: u64, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+pub(super) fn loading_cover<'a>(label: String, seconds: u64, cancel: Option<&str>, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let card = container(
         iced::widget::column![
             row![
@@ -41,6 +41,10 @@ pub(super) fn loading_cover<'a>(label: String, seconds: u64, tokens: DesignToken
                 .size(reading.size)
                 .style(move |_| text::Style { color: Some(tokens.text_secondary) }),
         ]
+        // `cancel` is the title of what waits on a server.
+        .push_maybe(cancel.map(|title| {
+            super::chrome::command_button(format!("Cancel {}", title.to_lowercase()), Message::CancelRemote, true, tokens, reading)
+        }))
         .spacing(10),
     )
     .padding([20, 28])

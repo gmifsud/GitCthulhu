@@ -5,6 +5,7 @@ use core_domain::NewWorktree;
 mod glance;
 mod hunks;
 pub(crate) mod links;
+mod every_operation;
 mod operations;
 #[cfg(windows)]
 mod packs;
@@ -707,10 +708,10 @@ fn fetch_brings_new_commits_from_a_local_remote() {
 
     let second = origin.commit("second", &[("a.txt", "two\n")], 60);
     let adapter = GitoxideAdapter::new(dest.path().to_str().expect("utf-8 clone"));
-    assert!(adapter.fetch(false).expect("fetch"), "a fetch that moved a ref reports a change");
+    assert!(adapter.fetch(false, None).expect("fetch"), "a fetch that moved a ref reports a change");
 
     assert_eq!(remote_tip(dest.path(), &branch), second);
-    assert!(!adapter.fetch(false).expect("fetch again"), "nothing new is no change");
+    assert!(!adapter.fetch(false, None).expect("fetch again"), "nothing new is no change");
 }
 
 #[test]
@@ -730,10 +731,10 @@ fn fetch_prunes_a_deleted_remote_branch_only_when_asked() {
     assert!(has_gone(), "the clone tracks the branch");
     git_in(origin.workdir(), &["branch", "-D", "gone"]);
 
-    assert!(!adapter.fetch(false).expect("plain fetch"), "a plain fetch prunes nothing and fetches nothing");
+    assert!(!adapter.fetch(false, None).expect("plain fetch"), "a plain fetch prunes nothing and fetches nothing");
     assert!(has_gone(), "without --prune the stale remote branch stays");
 
-    assert!(adapter.fetch(true).expect("fetch --prune"), "a pruned ref is a change");
+    assert!(adapter.fetch(true, None).expect("fetch --prune"), "a pruned ref is a change");
     assert!(!has_gone(), "--prune drops it");
 }
 
@@ -750,7 +751,7 @@ fn fetch_of_a_missing_remote_reports_git_message() {
     .expect("git remote add");
     assert!(added.success(), "git remote add failed");
 
-    let error = fixture.adapter().fetch(false).expect_err("missing remote");
+    let error = fixture.adapter().fetch(false, None).expect_err("missing remote");
 
     match error {
         DomainError::Unknown(message) => {
@@ -1032,7 +1033,7 @@ fn status_reports_ahead_and_behind_the_upstream() {
     assert_eq!((tracking.ahead, tracking.behind), (0, 0));
 
     origin.commit("second", &[("b.txt", "b\n")], 60);
-    adapter.fetch(false).expect("fetch");
+    adapter.fetch(false, None).expect("fetch");
     let tracking = adapter
         .status()
         .expect("status")
@@ -1175,7 +1176,7 @@ fn directory_that_is_not_a_repository_is_reported_as_not_found() {
         adapter.commit("hello"),
         Err(DomainError::RepositoryNotFound)
     );
-    assert_eq!(adapter.fetch(false), Err(DomainError::RepositoryNotFound));
+    assert_eq!(adapter.fetch(false, None), Err(DomainError::RepositoryNotFound));
     assert_eq!(adapter.push(), Err(DomainError::RepositoryNotFound));
     assert_eq!(adapter.pull(PullMode::FastForwardOnly), Err(DomainError::RepositoryNotFound));
 }

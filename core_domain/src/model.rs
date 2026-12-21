@@ -351,6 +351,11 @@ pub enum RepoOperation {
 }
 
 impl RepoOperation {
+    /// Whether it goes commit by commit, so that one can be left out. A merge is all or nothing.
+    pub fn can_skip(self) -> bool {
+        self != Self::Merge
+    }
+
     /// "merge", "rebase"… for messages.
     pub fn noun(self) -> &'static str {
         match self {
@@ -410,6 +415,9 @@ impl RebaseSides {
     }
 }
 
+/// Stop tracking was asked for files of which git tracks none.
+pub const NOTHING_TRACKED: &str = "Git does not track anything there, so there is nothing to stop tracking.";
+
 /// Domain errors that can occur during Git operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DomainError {
@@ -419,6 +427,11 @@ pub enum DomainError {
     /// An operation prepared against one HEAD found another: nothing was changed.
     /// `actual` is empty when HEAD is unborn.
     HeadMoved { expected: String, actual: String },
+    /// The switch was made, but the post-checkout hook then failed, with these words.
+    SwitchedWithWarning(String),
+    /// `branch` follows `upstream`, a branch of `remote` with another name, so git will not guess
+    /// which of the two a push is for. Nothing was sent.
+    UpstreamHasAnotherName { branch: String, remote: String, upstream: String },
     Unknown(String),
 }
 

@@ -90,22 +90,29 @@ fn a_diff_of_a_name_with_brackets_is_of_that_file() {
     assert_eq!(texts, ["odd", "odd edited"]);
 }
 
+/// Stopped in a merge of `other`, with each of `names` in conflict.
+pub(super) fn conflicting_edits(names: &[&str]) -> TestRepo {
+    let repo = TestRepo::new();
+    let commit_as = |text: &str| {
+        for name in names {
+            repo.write_file(name, &format!("{text}\n"));
+        }
+        git_in(repo.workdir(), &["add", "--all"]);
+        git_in(repo.workdir(), &["commit", "-qm", text]);
+    };
+    commit_as("base");
+    git_in(repo.workdir(), &["checkout", "-q", "-b", "other"]);
+    commit_as("theirs");
+    git_in(repo.workdir(), &["checkout", "-q", "-"]);
+    commit_as("yours");
+    assert!(repo.adapter().merge_branch("other", false).is_err(), "every file conflicts");
+    repo
+}
+
 #[test]
 fn taking_a_side_of_a_name_with_brackets_leaves_the_other_conflict() {
-    let repo = TestRepo::new();
-    let base = [(BRACKETS, "base\n"), ("a.txt", "base\n")];
-    repo.commit("base", &base, 0);
-    repo.stage_and_write(&base);
-    git_in(repo.workdir(), &["checkout", "-q", "-b", "feature"]);
-    repo.write_file(BRACKETS, "theirs\n");
-    repo.write_file("a.txt", "theirs\n");
-    git_in(repo.workdir(), &["commit", "-qam", "theirs"]);
-    git_in(repo.workdir(), &["checkout", "-q", "-"]);
-    repo.write_file(BRACKETS, "yours\n");
-    repo.write_file("a.txt", "yours\n");
-    git_in(repo.workdir(), &["commit", "-qam", "yours"]);
+    let repo = conflicting_edits(&[BRACKETS, "a.txt"]);
     let adapter = repo.adapter();
-    assert!(adapter.merge_branch("feature", false).is_err(), "both files conflict");
 
     adapter.resolve_conflict(BRACKETS, core_domain::ConflictSide::Theirs).expect("take theirs");
 
@@ -504,7 +511,7 @@ fn finishing_never_deletes_a_folder_git_still_uses() {
 
 use core_domain::{WorktreeBranch, WorktreeFault};
 
-fn git_text(repo: &TestRepo, args: &[&str]) -> String {
+pub(super) fn git_text(repo: &TestRepo, args: &[&str]) -> String {
     let output = fixture_git(repo.workdir(), args).output().expect("run git");
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
@@ -779,4 +786,356 @@ fn a_record_that_alone_holds_commits_is_not_cleared_but_can_be_made_again() {
     adapter.restore_worktree(&path).expect("restore");
     let now = fixture_git(path.as_ref(), &["rev-parse", "HEAD"]).output().expect("git");
     assert_eq!(String::from_utf8_lossy(&now.stdout).trim(), head);
+}
+
+// ── Merge, rebase and conflicts ───────────────────────────────────────────
+
+const NUMBERED: &str = "subject\n\n#23542 the ticket\nbody";
+
+fn commit_all(repo: &TestRepo, message: &str) {
+    git_in(repo.workdir(), &["add", "--all"]);
+    git_in(repo.workdir(), &["commit", "-q", "--cleanup=whitespace", "-m", message]);
+}
+
+/// On `main` with `a.txt` changed there and on `feature`, whose commit is `NUMBERED`.
+/// `theirs` and `yours` are the file on each side; `None` deletes it.
+fn about_to_conflict(yours: Option<&str>, theirs: Option<&str>) -> TestRepo {
+    let repo = TestRepo::new();
+    repo.write_file("a.txt", "base\n");
+    repo.write_file("keep.txt", "keep\n");
+    commit_all(&repo, "base");
+    git_in(repo.workdir(), &["branch", "-M", "main"]);
+    let set = |text: Option<&str>| match text {
+        Some(text) => repo.write_file("a.txt", text),
+        None => std::fs::remove_file(repo.workdir().join("a.txt")).expect("delete"),
+    };
+    git_in(repo.workdir(), &["switch", "-q", "-c", "feature"]);
+    set(theirs);
+    commit_all(&repo, NUMBERED);
+    git_in(repo.workdir(), &["switch", "-q", "main"]);
+    set(yours);
+    commit_all(&repo, "yours");
+    repo
+}
+
+fn tip(repo: &TestRepo, name: &str) -> String {
+    git_text(repo, &["rev-parse", name])
+}
+
+fn operation(repo: &TestRepo) -> Option<RepoOperation> {
+    repo.adapter().status().expect("status").operation
+}
+
+#[test]
+fn continuing_keeps_message_lines_that_start_with_a_hash() {
+    for operation in [RepoOperation::CherryPick, RepoOperation::Rebase, RepoOperation::Merge] {
+        let repo = about_to_conflict(Some("yours\n"), Some("theirs\n"));
+        let adapter = repo.adapter();
+        let stopped = match operation {
+            RepoOperation::Rebase => {
+                git_in(repo.workdir(), &["switch", "-q", "feature"]);
+                adapter.rebase_onto("main")
+            }
+            RepoOperation::Merge => {
+                let merge = fixture_git(repo.workdir(), &["merge", "-m", NUMBERED, "feature"]).output().expect("merge");
+                if merge.status.success() { Ok(()) } else { Err(DomainError::Unknown(String::new())) }
+            }
+            _ => adapter.cherry_pick(&tip(&repo, "feature")),
+        };
+        assert!(stopped.is_err(), "{operation:?} conflicts");
+        repo.write_file("a.txt", "both\n");
+        adapter.stage_paths(&paths(&["a.txt"])).expect("resolve");
+        adapter.continue_operation(operation).expect("continue");
+        assert_eq!(git_text(&repo, &["log", "-1", "--format=%B"]), NUMBERED, "{operation:?}");
+    }
+}
+
+#[test]
+fn a_rebase_that_stops_again_leaves_a_message_the_terminal_can_finish() {
+    let repo = about_to_conflict(Some("yours\n"), Some("theirs\n"));
+    git_in(repo.workdir(), &["switch", "-q", "feature"]);
+    repo.write_file("a.txt", "theirs again\n");
+    commit_all(&repo, "second");
+    let adapter = repo.adapter();
+    assert!(adapter.rebase_onto("main").is_err());
+    repo.write_file("a.txt", "both\n");
+    adapter.stage_paths(&paths(&["a.txt"])).expect("resolve");
+    assert!(adapter.continue_operation(RepoOperation::Rebase).is_err(), "the second conflicts too");
+    let message = std::fs::read_to_string(repo.workdir().join(".git/MERGE_MSG")).expect("message");
+    assert_eq!(message.trim_end(), "second\n\n# Conflicts:\n#\ta.txt");
+}
+
+#[test]
+fn a_cherry_pick_with_nothing_left_can_be_skipped() {
+    let repo = about_to_conflict(Some("yours\n"), Some("theirs\n"));
+    let adapter = repo.adapter();
+    let before = tip(&repo, "main");
+    assert!(adapter.cherry_pick(&tip(&repo, "feature")).is_err());
+    adapter.resolve_conflict("a.txt", core_domain::ConflictSide::Yours).expect("yours");
+    assert!(adapter.continue_operation(RepoOperation::CherryPick).is_err(), "there is nothing to commit");
+    adapter.skip_operation(RepoOperation::CherryPick).expect("skip");
+    assert_eq!((operation(&repo), tip(&repo, "main")), (None, before));
+    assert!(porcelain(&repo).is_empty());
+}
+
+#[test]
+fn a_rebase_skips_one_commit_and_replays_the_rest() {
+    let repo = about_to_conflict(Some("yours\n"), Some("theirs\n"));
+    git_in(repo.workdir(), &["switch", "-q", "feature"]);
+    repo.write_file("other.txt", "other\n");
+    commit_all(&repo, "other");
+    let adapter = repo.adapter();
+    assert!(adapter.rebase_onto("main").is_err());
+    adapter.skip_operation(RepoOperation::Rebase).expect("skip");
+    assert_eq!(operation(&repo), None);
+    assert_eq!(git_text(&repo, &["log", "--format=%s"]), "other\nyours\nbase");
+}
+
+#[test]
+fn a_merge_cannot_be_skipped() {
+    let repo = about_to_conflict(Some("yours\n"), Some("theirs\n"));
+    let adapter = repo.adapter();
+    assert!(adapter.merge_branch("feature", false).is_err());
+    assert!(adapter.skip_operation(RepoOperation::Merge).is_err());
+    assert_eq!(operation(&repo), Some(RepoOperation::Merge));
+}
+
+#[test]
+fn taking_the_side_that_deleted_a_file_deletes_it() {
+    use core_domain::ConflictSide::{Theirs, Yours};
+    for (yours, theirs, side, left) in [
+        (None, Some("theirs\n"), Yours, None),
+        (None, Some("theirs\n"), Theirs, Some("theirs\n")),
+        (Some("yours\n"), None, Theirs, None),
+        (Some("yours\n"), None, Yours, Some("yours\n")),
+    ] {
+        let repo = about_to_conflict(yours, theirs);
+        let adapter = repo.adapter();
+        assert!(adapter.merge_branch("feature", false).is_err());
+        adapter.resolve_conflict("a.txt", side).expect("take a side");
+        assert_eq!(repo.read_file("a.txt").as_deref(), left, "{yours:?} {theirs:?} {side:?}");
+        assert!(adapter.status().expect("status").conflicted_files.is_empty());
+        assert_eq!(repo.read_file("keep.txt").as_deref(), Some("keep\n"));
+    }
+}
+
+#[test]
+fn the_merge_tool_is_not_opened_for_a_file_deleted_on_one_side() {
+    let repo = about_to_conflict(None, Some("theirs\n"));
+    let adapter = repo.adapter();
+    assert!(adapter.merge_branch("feature", false).is_err());
+    let before = porcelain(&repo);
+    let refusal = message_of(adapter.run_merge_tool("a.txt", "no-such-tool"));
+    assert!(refusal.contains("a.txt was deleted on one side"), "{refusal}");
+    assert_eq!(porcelain(&repo), before);
+}
+
+// ── Before the first commit ───────────────────────────────────────────────
+
+#[test]
+fn unstaging_before_the_first_commit_keeps_the_file() {
+    let repo = TestRepo::new();
+    repo.write_file(BRACKETS, "odd\n");
+    repo.write_file("a.txt", "plain\n");
+    let adapter = repo.adapter();
+    adapter.stage_paths(&paths(&[BRACKETS, "a.txt"])).expect("stage");
+    repo.write_file(BRACKETS, "odd edited\n");
+    adapter.unstage_paths(&paths(&[BRACKETS])).expect("unstage");
+    assert_eq!(porcelain(&repo), ["A  a.txt", "?? [ab].txt"]);
+    assert_eq!(repo.read_file(BRACKETS).as_deref(), Some("odd edited\n"));
+}
+
+// ── Stop tracking ─────────────────────────────────────────────────────────
+
+#[test]
+fn stop_tracking_passes_over_what_is_not_tracked() {
+    let repo = odd_names();
+    repo.write_file("new.txt", "new\n");
+    repo.adapter().untrack_paths(&paths(&["a.txt", "new.txt"])).expect("untrack");
+    assert_eq!(porcelain(&repo), [" M [ab].txt", "D  a.txt", "?? a.txt", "?? new.txt"]);
+}
+
+#[test]
+fn stop_tracking_says_so_when_nothing_is_tracked() {
+    let repo = odd_names();
+    std::fs::create_dir(repo.workdir().join("bin")).expect("folder");
+    repo.write_file("bin/x.txt", "x\n");
+    let before = porcelain(&repo);
+    assert_eq!(message_of(repo.adapter().untrack_paths(&paths(&["bin"]))), core_domain::NOTHING_TRACKED);
+    assert_eq!(porcelain(&repo), before);
+}
+
+// ── Switching ─────────────────────────────────────────────────────────────
+
+#[test]
+fn a_switch_whose_hook_fails_says_the_switch_was_made() {
+    let repo = about_to_conflict(Some("yours\n"), Some("theirs\n"));
+    hook(&repo, "post-checkout", "echo hook says no >&2\nexit 1");
+    let error = repo.adapter().checkout_branch("feature").expect_err("the hook failed");
+    assert_eq!(error, DomainError::SwitchedWithWarning("hook says no".into()));
+    assert_eq!(git_text(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]), "feature");
+    // Asked again from there, nothing moves, and it is no different.
+    let refused = repo.adapter().checkout_branch("no-such-branch").expect_err("not there");
+    assert!(matches!(refused, DomainError::Unknown(_)), "{refused:?}");
+}
+
+// ── Tracking and Push ─────────────────────────────────────────────────────
+
+fn config(dir: &std::path::Path, key: &str) -> Option<String> {
+    let output = fixture_git(dir, &["config", "--get", key]).output().expect("config");
+    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+#[test]
+fn a_new_branch_tracks_a_remote_branch_only_of_its_own_name() {
+    let (origin, dest) = origin_and_clone();
+    git_in(origin.workdir(), &["branch", "release"]);
+    git_in(dest.path(), &["fetch", "-q"]);
+    let base = format!("origin/{}", origin.head_branch());
+    let adapter = GitoxideAdapter::new(dest.path().to_str().expect("utf-8"));
+    adapter.create_branch("fix", &base).expect("from another name");
+    adapter.create_branch("release", "origin/release").expect("same name");
+    assert_eq!(config(dest.path(), "branch.fix.merge"), None);
+    assert_eq!(config(dest.path(), "branch.release.merge").as_deref(), Some("refs/heads/release"));
+}
+
+/// A clone on `fix`, which follows the remote's default branch, with a commit to push.
+fn follows_another_name() -> (TestRepo, tempfile::TempDir, String) {
+    let (origin, dest) = origin_and_clone();
+    let base = format!("origin/{}", origin.head_branch());
+    git_in(dest.path(), &["switch", "-q", "-c", "fix", "--track", &base]);
+    commit_file(dest.path(), "b.txt", "b\n", "fix");
+    (origin, dest, base)
+}
+
+#[test]
+fn pushing_a_branch_that_follows_another_name_asks_and_can_go_either_way() {
+    let (origin, dest, base) = follows_another_name();
+    let adapter = GitoxideAdapter::new(dest.path().to_str().expect("utf-8"));
+    let refs = git_text(&origin, &["for-each-ref"]);
+    assert_eq!(
+        adapter.push(),
+        Err(DomainError::UpstreamHasAnotherName { branch: "fix".into(), remote: "origin".into(), upstream: base.clone() })
+    );
+    assert_eq!(git_text(&origin, &["for-each-ref"]), refs);
+
+    adapter.push_to_upstream(&base).expect("to the followed branch");
+    let sent = head_at(dest.path()).to_string();
+    assert_eq!(tip(&origin, &origin.head_branch()), sent);
+    assert!(!has_branch(&origin, "fix"));
+
+    assert!(adapter.push_to_upstream("origin/elsewhere").is_err(), "not the one the question named");
+    adapter.publish("origin").expect("to its own name");
+    assert_eq!(tip(&origin, "fix"), sent);
+    assert_eq!(config(dest.path(), "branch.fix.merge").as_deref(), Some("refs/heads/fix"));
+}
+
+#[test]
+fn a_push_default_of_the_users_own_is_followed() {
+    let (origin, dest, _) = follows_another_name();
+    git_in(dest.path(), &["config", "push.default", "upstream"]);
+    GitoxideAdapter::new(dest.path().to_str().expect("utf-8")).push().expect("push");
+    assert_eq!(tip(&origin, &origin.head_branch()), head_at(dest.path()).to_string());
+}
+
+// ── Stopping a fetch, pull or push ────────────────────────────────────────
+
+const STALL: &str = "sleep 30";
+/// Far under the stall, far over what stopping takes.
+const SOON: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// A clone whose server never answers a fetch, one commit behind and one ahead.
+fn stalled() -> (TestRepo, tempfile::TempDir) {
+    let (origin, dest) = origin_and_clone();
+    origin.commit("second", &[("a.txt", "two\n")], 1);
+    git_in(dest.path(), &["config", "remote.origin.uploadpack", &format!("{STALL}; git-upload-pack")]);
+    commit_file(dest.path(), "b.txt", "b\n", "mine");
+    (origin, dest)
+}
+
+/// Run `work`, ask for it to be cancelled until it ends, and return its error.
+fn cancelled<T: Send>(dir: &std::path::Path, work: impl Fn(&GitoxideAdapter) -> Result<T, DomainError> + Sync) -> String {
+    let adapter = GitoxideAdapter::new(dir.to_str().expect("utf-8"));
+    let started = std::time::Instant::now();
+    let result = std::thread::scope(|scope| {
+        let run = scope.spawn(|| work(&adapter).map(|_| ()));
+        while !run.is_finished() {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            adapter.cancel_remote();
+        }
+        run.join().expect("no panic")
+    });
+    assert!(started.elapsed() < SOON, "took {:?}", started.elapsed());
+    message_of(result)
+}
+
+fn refs_of(dir: &std::path::Path) -> String {
+    let output = fixture_git(dir, &["for-each-ref"]).output().expect("refs");
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+#[test]
+fn a_stalled_fetch_and_pull_can_be_cancelled_and_change_nothing() {
+    let (_origin, dest) = stalled();
+    let before = refs_of(dest.path());
+    assert_eq!(cancelled(dest.path(), |adapter| adapter.fetch(false, None)), "Fetch cancelled.");
+    assert_eq!(cancelled(dest.path(), |adapter| adapter.pull(PullMode::Merge)), "Pull cancelled. Nothing was changed.");
+    assert_eq!(refs_of(dest.path()), before);
+}
+
+#[test]
+fn every_push_can_be_cancelled() {
+    let (origin, dest) = origin_and_clone();
+    commit_file(dest.path(), "b.txt", "b\n", "mine");
+    write_in(&dest.path().to_string_lossy(), ".git/hooks/pre-push", &format!("#!/bin/sh\n{STALL}\n"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dest.path().join(".git/hooks/pre-push"), std::fs::Permissions::from_mode(0o755)).expect("make it run");
+    }
+    let upstream = format!("origin/{}", origin.head_branch());
+    let before = refs_of(origin.workdir());
+    let said = "Push cancelled. If it had already reached the server, the next fetch shows it.";
+    assert_eq!(cancelled(dest.path(), |adapter| adapter.push()), said);
+    assert_eq!(cancelled(dest.path(), |adapter| adapter.publish("origin")), said);
+    assert_eq!(cancelled(dest.path(), |adapter| adapter.push_to_upstream(&upstream)), said);
+    assert_eq!(cancelled(dest.path(), |adapter| adapter.force_push(&upstream)), said);
+    assert_eq!(refs_of(origin.workdir()), before);
+}
+
+#[test]
+fn a_fetch_nobody_watches_gives_up_after_its_limit() {
+    let (_origin, dest) = stalled();
+    let started = std::time::Instant::now();
+    let adapter = GitoxideAdapter::new(dest.path().to_str().expect("utf-8"));
+    let said = message_of(adapter.fetch(false, Some(std::time::Duration::from_secs(1))).map(|_| ()));
+    assert_eq!(said, "Fetch stopped: the server did not finish in 1 s.");
+    assert!(started.elapsed() < SOON);
+}
+
+#[test]
+fn a_cancel_with_nothing_running_does_not_stop_the_next_one() {
+    let (_origin, dest) = origin_and_clone();
+    let adapter = GitoxideAdapter::new(dest.path().to_str().expect("utf-8"));
+    adapter.cancel_remote();
+    adapter.fetch(false, None).expect("fetch");
+}
+
+#[test]
+fn a_pull_says_why_there_is_nothing_to_pull() {
+    let (origin, dest) = origin_and_clone();
+    let adapter = GitoxideAdapter::new(dest.path().to_str().expect("utf-8"));
+    let main = origin.head_branch();
+    git_in(dest.path(), &["switch", "-q", "-c", "loose"]);
+    assert_eq!(message_of(adapter.pull(PullMode::Merge)), "loose does not follow a remote branch, so there is nothing to pull.");
+
+    git_in(origin.workdir(), &["branch", "gone"]);
+    git_in(dest.path(), &["fetch", "-q"]);
+    git_in(dest.path(), &["switch", "-q", "gone"]);
+    git_in(origin.workdir(), &["branch", "-D", "gone"]);
+    for mode in [PullMode::Merge, PullMode::Rebase, PullMode::FastForwardOnly] {
+        assert_eq!(message_of(adapter.pull(mode)), "origin no longer has the branch gone follows, so there is nothing to pull.");
+    }
+    git_in(dest.path(), &["switch", "-q", &main]);
+    adapter.pull(PullMode::FastForwardOnly).expect("up to date");
 }

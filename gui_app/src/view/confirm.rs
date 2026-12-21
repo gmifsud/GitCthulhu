@@ -170,8 +170,59 @@ pub(super) fn history_prompt<'a>(
             tokens,
             reading,
         ),
+        HistoryPrompt::Abort(operation) => {
+            let (title, body) = abort_text(*operation);
+            dialog(&title, "", &body, false, "Abort", Message::ConfirmAbort, Message::CancelHistory, tokens, reading)
+        }
+        HistoryPrompt::Skip(operation) => dialog(
+            "Skip this commit?",
+            "",
+            &skip_text(*operation),
+            false,
+            "Skip",
+            Message::ConfirmSkip,
+            Message::CancelHistory,
+            tokens,
+            reading,
+        ),
+        HistoryPrompt::PushElsewhere { branch, remote, upstream } => push_elsewhere_dialog(branch, remote, upstream, tokens, reading),
         HistoryPrompt::ForcePush { upstream, behind, .. } => force_push_dialog(upstream, *behind, tokens, reading),
     }
+}
+
+/// The Abort question's title and body.
+pub(crate) fn abort_text(operation: core_domain::RepoOperation) -> (String, String) {
+    let noun = operation.noun();
+    (
+        format!("Abort the {noun}?"),
+        format!("The branch and its files go back to how they were before the {noun}. Conflicts you have already resolved are lost."),
+    )
+}
+
+pub(crate) fn skip_text(operation: core_domain::RepoOperation) -> String {
+    format!(
+        "The {} goes on without the commit it stopped at. What you have changed or resolved for it is lost.",
+        operation.noun()
+    )
+}
+
+/// The question when a branch follows one of another name.
+fn push_elsewhere_dialog<'a>(branch: &str, remote: &str, upstream: &str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let body = format!(
+        "{branch} follows {upstream}, which has another name. Pushed as {remote}/{branch}, it follows that one from then on. Pushed to {upstream}, its commits are added there."
+    );
+    let card = column![
+        heading("Where should this push go?".to_string(), tokens, reading),
+        text(body)
+            .font(reading.font)
+            .size(reading.size)
+            .style(move |_| text::Style { color: Some(tokens.text_secondary) }),
+        // One under the other: branch names are long.
+        accent_button(format!("Push as {remote}/{branch}"), Message::ConfirmPushOwnName, true, tokens, reading),
+        command_button(format!("Push to {upstream}"), Message::ConfirmPushUpstream, true, tokens, reading),
+        command_button("Cancel", Message::CancelHistory, true, tokens, reading),
+    ];
+    modal(card, tokens)
 }
 
 /// The force push confirm's title and body: what is replaced, and what the lease guards.

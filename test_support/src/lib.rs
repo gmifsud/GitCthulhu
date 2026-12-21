@@ -65,6 +65,8 @@ pub struct FakeGitRepository {
     pub fetch_result: Result<bool, DomainError>,
     /// Every `prune` `fetch` was called with, oldest first.
     pub fetch_prunes: std::sync::Mutex<Vec<bool>>,
+    /// How many times `cancel_remote` was called.
+    pub remote_cancels: std::sync::atomic::AtomicUsize,
     pub push_result: Result<(), DomainError>,
     pub pull_result: Result<(), DomainError>,
     /// Every mode `pull` was called with, oldest first.
@@ -155,6 +157,7 @@ impl FakeGitRepository {
             commit_message_result: Ok(String::new()),
             fetch_result: Ok(true),
             fetch_prunes: Default::default(),
+            remote_cancels: Default::default(),
             push_result: Ok(()),
             pull_result: Ok(()),
             pull_modes: Default::default(),
@@ -325,9 +328,13 @@ impl GitRepository for FakeGitRepository {
         self.commit_message_result.clone()
     }
 
-    fn fetch(&self, prune: bool) -> Result<bool, DomainError> {
+    fn fetch(&self, prune: bool, _limit: Option<std::time::Duration>) -> Result<bool, DomainError> {
         self.fetch_prunes.lock().expect("unpoisoned").push(prune);
         self.fetch_result.clone()
+    }
+
+    fn cancel_remote(&self) {
+        self.remote_cancels.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn push(&self) -> Result<(), DomainError> {

@@ -20,7 +20,7 @@ use crate::jobs::{
     init_in_background, list_models_in_background, load_patch_in_background,
     load_part_in_background, open_repository_in_background, open_worktree_in_background, LoadPart,
     probe_worktree_in_background, pull_in_background, ReadKind,
-    publish_in_background, push_in_background, remove_worktree_in_background, save_settings_in_background,
+    publish_in_background, push_in_background, push_to_upstream_in_background, remove_worktree_in_background, save_settings_in_background,
     apply_stash_commit_in_background, compare_in_background, lost_stashes_in_background, shell_stream, stage_hunk_in_background, stash_in_background,
     stop_shell, suggest_commit_in_background, undo_commit_in_background, commit_message_in_background, worktrees_in_background,
     check_worktree_in_background, missing_worktrees_in_background, upkeep_in_background, worktree_choices_in_background,
@@ -957,8 +957,17 @@ pub(crate) enum Message {
     CancelStash,
     MergeTargetPicked(String),
     MergeNoFfToggled(bool),
-    /// Stop the merge, rebase… in progress.
+    /// Ask before stopping the merge, rebase… in progress.
     AbortOperation,
+    ConfirmAbort,
+    /// Leave out the commit a rebase, cherry-pick or revert is stopped at; asks when that loses work.
+    SkipOperation,
+    ConfirmSkip,
+    /// Push a branch that follows one of another name: under its own, or to the one it follows.
+    ConfirmPushOwnName,
+    ConfirmPushUpstream,
+    /// Stop the fetch, pull or push in the tab in front.
+    CancelRemote,
     /// Commit the merge, or continue the rebase…, once conflicts are resolved.
     ContinueOperation,
     /// Keep one side of a conflicted file and stage it.
@@ -1197,6 +1206,8 @@ const HOLD_CARD_AFTER: std::time::Duration = std::time::Duration::from_millis(30
 
 /// The Activity title of a fetch the auto-fetch interval started.
 pub(crate) const AUTO_FETCH_TITLE: &str = "Auto-fetch";
+/// Nobody watches an automatic fetch, so a server that never answers must not hold the tab.
+const AUTO_FETCH_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// The Merge dialog's preview of what the merge would do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1519,6 +1530,12 @@ pub(crate) enum HistoryPrompt {
     /// Force push the current branch over `upstream`, which has `behind` commits the branch
     /// does not; the branch has `ahead` of its own.
     ForcePush { upstream: String, ahead: usize, behind: usize },
+    /// Stop the merge, rebase… and lose the conflicts already resolved.
+    Abort(core_domain::RepoOperation),
+    /// Leave out the commit it is stopped at, and lose what was done for it.
+    Skip(core_domain::RepoOperation),
+    /// `branch` follows `upstream`, a branch of `remote` with another name.
+    PushElsewhere { branch: String, remote: String, upstream: String },
 }
 
 /// A stash waiting for its message. `paths` empty stashes every tracked change.
@@ -3558,6 +3575,11 @@ impl GitApp {
                     let publish = self.start_publish(&path, pending.remote, pending.branch);
                     return Task::batch([publish, self.load_catalogue_for(&path)]);
                 }
+                // The hook failed after the switch, so the screen still shows the old branch.
+                if matches!(result, Err(DomainError::SwitchedWithWarning(_))) {
+                    let _ = self.finish_reload(&path, result);
+                    return Task::batch([self.begin_refresh_for(&path, false), self.load_catalogue_for(&path)]);
+                }
                 let reload = self.finish_reload(&path, result);
                 if moved {
                     Task::batch([reload, self.load_catalogue_for(&path)])
@@ -3583,7 +3605,7 @@ impl GitApp {
                     crate::activity::Action::new("Fetch", "default remote", crate::activity::fetch_command(prune)),
                 );
                 // Asked for: the reload runs whether or not git reported anything.
-                Task::perform(fetch_in_background(repo, prune), move |result| {
+                Task::perform(fetch_in_background(repo, prune, None), move |result| {
                     Message::FetchFinished(key.clone(), result.map(|_| ()))
                 })
             }
@@ -3622,6 +3644,14 @@ impl GitApp {
             Message::PushFinished(path, result) => {
                 let chained = self.session_mut_for(&path).is_some_and(|session| std::mem::take(&mut session.chained_publish));
                 match result {
+                    // Asked only over the tab it was pressed in, and never over another question.
+                    Err(DomainError::UpstreamHasAnotherName { branch, remote, upstream })
+                        if self.active_session().is_some_and(|session| session.key() == path) && !self.modal_open() =>
+                    {
+                        self.session_mut().state.loading = false;
+                        self.history_prompt = Some(HistoryPrompt::PushElsewhere { branch, remote, upstream });
+                        Task::none()
+                    }
                     // A publish chained after a create fails with the new branch already
                     // checked out: re-read anyway, keeping the error, or the screen still says
                     // detached. Any other failed push leaves the repository as it was.
@@ -5385,9 +5415,26 @@ impl GitApp {
                 Task::none()
             }
             Message::AbortOperation => match self.current_operation() {
-                Some(operation) => self.run_history(HistoryAction::Abort(operation)),
+                Some(operation) => self.ask_about_operation(HistoryPrompt::Abort(operation)),
                 None => Task::none(),
             },
+            Message::ConfirmAbort => match self.history_prompt.clone() {
+                Some(HistoryPrompt::Abort(operation)) => self.run_history(HistoryAction::Abort(operation)),
+                _ => Task::none(),
+            },
+            Message::SkipOperation => self.skip_operation(),
+            Message::ConfirmSkip => match self.history_prompt.clone() {
+                Some(HistoryPrompt::Skip(operation)) => self.run_history(HistoryAction::Skip(operation)),
+                _ => Task::none(),
+            },
+            Message::ConfirmPushOwnName => self.confirm_push_elsewhere(true),
+            Message::ConfirmPushUpstream => self.confirm_push_elsewhere(false),
+            Message::CancelRemote => {
+                if let (Some(session), Some(_)) = (self.active_session(), self.cancellable()) {
+                    session.adapter.cancel_remote();
+                }
+                Task::none()
+            }
             Message::ContinueOperation => match self.current_operation() {
                 Some(operation) => self.run_history(HistoryAction::Continue(operation)),
                 None => Task::none(),
@@ -7464,7 +7511,7 @@ impl GitApp {
             &path,
             crate::activity::Action::new(AUTO_FETCH_TITLE, "default remote", crate::activity::fetch_command(prune)),
         );
-        Task::perform(fetch_in_background(repo, prune), move |result| {
+        Task::perform(fetch_in_background(repo, prune, Some(AUTO_FETCH_LIMIT)), move |result| {
             Message::AutoFetchFinished(key.clone(), result)
         })
     }
@@ -9007,6 +9054,67 @@ impl GitApp {
         self.branch_prompt = None;
         self.history_prompt = Some(prompt);
         Task::none()
+    }
+
+    /// Ask before what cannot be taken back in the merge, rebase… that is stopped.
+    fn ask_about_operation(&mut self, prompt: HistoryPrompt) -> Task<Message> {
+        if self.active_session().is_some_and(|session| !session.state.loading) {
+            self.history_prompt = Some(prompt);
+        }
+        Task::none()
+    }
+
+    fn skip_operation(&mut self) -> Task<Message> {
+        let Some(operation) = self.current_operation().filter(|operation| operation.can_skip()) else {
+            return Task::none();
+        };
+        let status = self.active_session().and_then(|session| session.state.current_status.as_ref());
+        let loses = status.is_some_and(|status| {
+            [&status.conflicted_files, &status.staged_files, &status.unstaged_files].iter().any(|files| !files.is_empty())
+        });
+        if loses {
+            self.ask_about_operation(HistoryPrompt::Skip(operation))
+        } else {
+            self.run_history(HistoryAction::Skip(operation))
+        }
+    }
+
+    /// Push where the user chose. The adapter refuses when the branch no longer follows `upstream`.
+    fn confirm_push_elsewhere(&mut self, own_name: bool) -> Task<Message> {
+        let Some(HistoryPrompt::PushElsewhere { branch, remote, upstream }) = self.history_prompt.clone() else {
+            return Task::none();
+        };
+        let Some(session) = self.active_session() else {
+            return Task::none();
+        };
+        if session.state.loading {
+            self.error = Some(WAIT_FOR_GIT.to_string());
+            return Task::none();
+        }
+        let key = session.key();
+        let repo = session.adapter.clone();
+        self.history_prompt = None;
+        if crate::view::current_branch(&self.session().state.branches) != branch {
+            self.error = Some(format!("{branch} is no longer checked out here, so nothing was pushed."));
+            return Task::none();
+        }
+        if own_name {
+            return self.start_publish(&key, remote, branch);
+        }
+        self.session_mut().state.loading = true;
+        self.error = None;
+        let there = upstream.strip_prefix(&format!("{remote}/")).unwrap_or(&upstream);
+        let command = format!("git push {remote} HEAD:{there}");
+        self.begin_activity(&key.path, crate::activity::Action::new("Push", format!("{branch} to {upstream}"), command));
+        Task::perform(push_to_upstream_in_background(repo, upstream), move |result| {
+            Message::PushFinished(key.clone(), result)
+        })
+    }
+
+    /// What the tab in front is waiting on a server for, by its title in Activity.
+    pub(crate) fn cancellable(&self) -> Option<&str> {
+        let session = self.active_session().filter(|session| session.state.loading)?;
+        self.activity.talking_to_a_server(&crate::activity::Lane::Worktree(session.key().path))
     }
 
     fn confirm_cherry_pick(&mut self) -> Task<Message> {
@@ -17598,6 +17706,115 @@ pub(crate) mod tests {
             conflicted_files: vec!["clash.rs".into()],
             rebase: None,
         }
+    }
+
+    fn stopped_at(operation: core_domain::RepoOperation, conflicted: &[&str]) -> GitApp {
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        app.session_mut().state.current_status = Some(core_domain::RepoStatus {
+            operation: Some(operation),
+            conflicted_files: conflicted.iter().map(|name| name.to_string()).collect(),
+            ..conflicted_status()
+        });
+        app
+    }
+
+    fn running_command(app: &GitApp) -> &str {
+        &app.activity.running().expect("something runs").record.command
+    }
+
+    #[test]
+    fn abort_asks_first() {
+        let mut app = stopped_at(core_domain::RepoOperation::Merge, &[]);
+        let _ = app.update(Message::AbortOperation);
+        assert_eq!(app.history_prompt, Some(HistoryPrompt::Abort(core_domain::RepoOperation::Merge)));
+        assert!(!app.session().state.loading, "nothing runs yet");
+        let _ = app.update(Message::Escape);
+        assert!(app.history_prompt.is_none() && !app.session().state.loading);
+
+        let _ = app.update(Message::ConfirmAbort);
+        assert!(!app.session().state.loading, "nothing was asked");
+        let _ = app.update(Message::AbortOperation);
+        let _ = app.update(Message::ConfirmAbort);
+        assert_eq!(running_command(&app), "git merge --abort");
+    }
+
+    #[test]
+    fn skip_asks_only_when_there_is_something_to_lose() {
+        use core_domain::RepoOperation::{CherryPick, Merge, Rebase};
+        let mut app = stopped_at(Rebase, &["clash.rs"]);
+        let _ = app.update(Message::SkipOperation);
+        assert_eq!(app.history_prompt, Some(HistoryPrompt::Skip(Rebase)));
+        let _ = app.update(Message::ConfirmSkip);
+        assert_eq!(running_command(&app), "git rebase --skip");
+
+        let mut empty = stopped_at(CherryPick, &[]);
+        let _ = empty.update(Message::SkipOperation);
+        assert_eq!(running_command(&empty), "git cherry-pick --skip");
+
+        let mut merge = stopped_at(Merge, &[]);
+        let _ = merge.update(Message::SkipOperation);
+        assert!(merge.history_prompt.is_none() && !merge.session().state.loading);
+    }
+
+    fn refused_push() -> GitApp {
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        app.session_mut().state.branches = vec![branch("fix", true)];
+        let _ = app.update(Message::Push);
+        let refusal = DomainError::UpstreamHasAnotherName {
+            branch: "fix".into(),
+            remote: "origin".into(),
+            upstream: "origin/main".into(),
+        };
+        let _ = app.update(Message::PushFinished(app.active_key(), Err(refusal)));
+        app
+    }
+
+    #[test]
+    fn a_push_to_a_branch_of_another_name_asks_where_it_goes() {
+        let mut own = refused_push();
+        assert!(!own.session().state.loading);
+        assert!(matches!(&own.history_prompt, Some(HistoryPrompt::PushElsewhere { upstream, .. }) if upstream == "origin/main"));
+        let _ = own.update(Message::ConfirmPushOwnName);
+        assert_eq!(running_command(&own), "git push --set-upstream origin HEAD");
+
+        let mut followed = refused_push();
+        let _ = followed.update(Message::ConfirmPushUpstream);
+        assert_eq!(running_command(&followed), "git push origin HEAD:main");
+        assert!(followed.history_prompt.is_none());
+
+        let mut moved = refused_push();
+        moved.session_mut().state.branches = vec![branch("other", true)];
+        let _ = moved.update(Message::ConfirmPushOwnName);
+        assert!(moved.activity.running().is_none(), "another branch is checked out now");
+    }
+
+    #[test]
+    fn what_waits_on_a_server_can_be_cancelled_and_nothing_else() {
+        let repo = Arc::new(FakeGitRepository::ok());
+        let mut app = GitApp::with_repo(repo.clone());
+        let cancels = || repo.remote_cancels.load(std::sync::atomic::Ordering::SeqCst);
+        let _ = app.update(Message::CancelRemote);
+        assert_eq!((app.cancellable(), cancels()), (None, 0));
+        let _ = app.update(Message::Fetch);
+        assert_eq!(app.cancellable(), Some("Fetch"));
+        let _ = app.update(Message::CancelRemote);
+        assert_eq!(cancels(), 1);
+
+        let mut other = stopped_at(core_domain::RepoOperation::Rebase, &[]);
+        let _ = other.update(Message::ContinueOperation);
+        assert!(other.session().state.loading);
+        assert_eq!(other.cancellable(), None);
+    }
+
+    #[test]
+    fn a_switch_whose_hook_failed_is_read_again_and_keeps_its_message() {
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        app.session_mut().state.loading = true;
+        let failed = Err(DomainError::SwitchedWithWarning("hook says no".into()));
+        let _ = app.update(Message::CheckoutFinished(app.active_key(), failed));
+        assert!(app.session().state.loading, "the new branch is being read");
+        let error = app.error.as_deref().expect("still says why");
+        assert!(error.contains("was switched") && error.contains("hook says no"), "{error}");
     }
 
     #[test]

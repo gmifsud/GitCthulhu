@@ -59,6 +59,9 @@ impl Action {
     }
 }
 
+/// The titles of the actions that wait on a server, and can be cancelled.
+const SERVER_TITLES: [&str; 5] = ["Fetch", "Pull", "Push", "Publish", "Force push"];
+
 #[derive(Debug, Default)]
 pub(crate) struct ActivityLog {
     /// Oldest first, all repositories.
@@ -172,6 +175,12 @@ impl ActivityLog {
     /// The newest entry still running anywhere, for the status bar.
     pub(crate) fn running(&self) -> Option<&Entry> {
         self.entries.iter().rev().find(|entry| entry.is_running())
+    }
+
+    /// The title of what runs in `lane`, when it is waiting on a server.
+    pub(crate) fn talking_to_a_server(&self, lane: &Lane) -> Option<&str> {
+        let running = self.entries.iter().rev().find(|entry| entry.running.as_ref().is_some_and(|(l, _)| l == lane))?;
+        SERVER_TITLES.contains(&running.record.title.as_str()).then_some(running.record.title.as_str())
     }
 
     /// The newest entry that finished within [`RESULT_SHOWN_FOR`], for the status bar.
@@ -393,6 +402,10 @@ pub(crate) fn history_action(action: &crate::jobs::HistoryAction) -> Action {
         HistoryAction::Continue(op) => {
             let (name, command) = operation(*op);
             Action::new("Continue", name, format!("git {command} --continue"))
+        }
+        HistoryAction::Skip(op) => {
+            let (name, command) = operation(*op);
+            Action::new("Skip", format!("one commit of the {name}"), format!("git {command} --skip"))
         }
         HistoryAction::Resolve { path, side, kept } => {
             let (label, flag) = match side {

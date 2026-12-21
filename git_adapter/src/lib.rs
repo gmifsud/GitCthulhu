@@ -7,6 +7,8 @@ mod diff_window;
 mod disk;
 mod folder_links;
 mod glance;
+mod operation;
+mod remote;
 mod stash;
 mod status;
 mod worktree;
@@ -31,6 +33,7 @@ use gix::bstr::BString;
 use gix::refs::TargetRef;
 use gix::traverse::commit::simple::CommitTimeOrder;
 use status::{record_change, staged_changes, tracking_status, unborn_worktree_changes};
+use remote::{Stopped, Stopper};
 use worktree::{WorktreeRecord, require_worktree_path};
 
 /// Why the root commit cannot be undone.
@@ -68,12 +71,15 @@ pub(crate) fn unknown_with_causes(error: impl std::error::Error) -> DomainError 
 
 pub struct GitoxideAdapter {
     repo_path: String,
+    /// Stops the command that is talking to a server.
+    stopper: Stopper,
 }
 
 impl GitoxideAdapter {
     pub fn new(repo_path: &str) -> Self {
         Self {
             repo_path: repo_path.to_string(),
+            stopper: Stopper::default(),
         }
     }
 
@@ -718,7 +724,19 @@ impl GitRepository for GitoxideAdapter {
                 "invalid branch name: {branch_name:?}"
             )));
         }
-        run_git(&self.repo_path, &["switch", "--no-guess", branch_name])
+        let on = || self.current_branch().ok();
+        let before = on();
+        let Err(error) = run_git(&self.repo_path, &["switch", "--no-guess", branch_name]) else {
+            return Ok(());
+        };
+        // A post-checkout hook runs once the switch is made, and its failure is the command's.
+        match error {
+            DomainError::Unknown(text) if before.as_deref() != Some(branch_name) && on().as_deref() == Some(branch_name) => {
+                let said: Vec<&str> = text.lines().filter(|line| !line.starts_with("Switched to ")).collect();
+                Err(DomainError::SwitchedWithWarning(said.join("\n")))
+            }
+            error => Err(error),
+        }
     }
 
     fn checkout_detached(&self, commit_id: &str) -> Result<(), DomainError> {
@@ -735,6 +753,16 @@ impl GitRepository for GitoxideAdapter {
         self.open_repo()?;
         require_branch_name(name)?;
         require_branch_name(start_point)?;
+        // Following a branch of another name makes Pull bring that one in, and git refuse to push.
+        let of_its_own_name = self.remotes()?.iter().any(|remote| start_point == format!("{remote}/{name}"));
+        let is_remote = run_git(
+            &self.repo_path,
+            &["show-ref", "--verify", "--quiet", &format!("refs/remotes/{start_point}")],
+        )
+        .is_ok();
+        if is_remote && !of_its_own_name {
+            return run_git(&self.repo_path, &["branch", "--no-track", "--", name, start_point]);
+        }
         run_git(&self.repo_path, &["branch", "--", name, start_point])
     }
 
@@ -800,8 +828,9 @@ impl GitRepository for GitoxideAdapter {
     }
 
     fn unstage_paths(&self, paths: &[String]) -> Result<(), DomainError> {
-        self.open_repo()?;
-        run_git_paths(&self.repo_path, &["restore", "--staged"], paths)
+        let repo = self.open_repo()?;
+        let unborn = repo.head_id().is_err();
+        operation::unstage(&self.repo_path, unborn, paths)
     }
 
     fn untrack_paths(&self, paths: &[String]) -> Result<(), DomainError> {
@@ -809,8 +838,11 @@ impl GitRepository for GitoxideAdapter {
         for path in paths {
             require_safe_path(path)?;
         }
+        if !paths.is_empty() && !operation::tracks_any(&self.repo_path, paths)? {
+            return Err(DomainError::Unknown(core_domain::NOTHING_TRACKED.to_string()));
+        }
         // No --force: git keeps a staged version that differs from both HEAD and the disk.
-        run_git_paths(&self.repo_path, &["rm", "--cached", "-r", "--quiet"], paths)
+        run_git_paths(&self.repo_path, &["rm", "--cached", "-r", "--quiet", "--ignore-unmatch"], paths)
     }
 
     /// Commit the index with `git commit -m`.
@@ -896,14 +928,25 @@ impl GitRepository for GitoxideAdapter {
     /// ref) and prints nothing when there was nothing new. So an empty stderr is "nothing
     /// changed"; anything else, a warning included, counts as changed, which at worst costs
     /// one reload.
-    fn fetch(&self, prune: bool) -> Result<bool, DomainError> {
+    fn fetch(&self, prune: bool, limit: Option<std::time::Duration>) -> Result<bool, DomainError> {
         self.open_repo()?;
         let args: &[&str] = if prune { &["fetch", "--prune"] } else { &["fetch"] };
-        let output = command::git_output(&self.repo_path, args)?;
+        let output = self.stopper.output(&self.repo_path, args, limit)?.map_err(|stopped| {
+            unknown(match stopped {
+                Stopped::Cancelled => "Fetch cancelled.".to_string(),
+                Stopped::OutOfTime(limit) => {
+                    format!("Fetch stopped: the server did not finish in {} s.", limit.as_secs())
+                }
+            })
+        })?;
         if !output.status.success() {
             return Err(DomainError::Unknown(command::git_failure_text(&output)));
         }
         Ok(!String::from_utf8_lossy(&output.stderr).trim().is_empty())
+    }
+
+    fn cancel_remote(&self) {
+        self.stopper.stop();
     }
 
     /// Push the current branch with `git push` and no refspec.
@@ -911,7 +954,26 @@ impl GitRepository for GitoxideAdapter {
     /// Git applies the branch's upstream. Credential helpers and SSH config stay the user's.
     fn push(&self) -> Result<(), DomainError> {
         self.open_repo()?;
-        run_git(&self.repo_path, &["push"])
+        let Err(error) = self.stopper.push(&self.repo_path, &["push"]) else {
+            return Ok(());
+        };
+        // git refuses before it reaches the server, and only when `push.default` leaves it to it.
+        let left_to_git = self.config("push.default").is_none_or(|choice| choice == "simple");
+        if let (true, Ok(branch)) = (left_to_git, self.current_branch()) {
+            if let Some(followed) = self.followed(&branch) {
+                if followed.merge != format!("refs/heads/{branch}") {
+                    let Followed { remote, upstream, .. } = followed;
+                    return Err(DomainError::UpstreamHasAnotherName { branch, remote, upstream });
+                }
+            }
+        }
+        Err(error)
+    }
+
+    fn push_to_upstream(&self, expected_upstream: &str) -> Result<(), DomainError> {
+        self.open_repo()?;
+        let Followed { remote, merge, .. } = self.require_followed(&self.current_branch()?, expected_upstream)?;
+        self.stopper.push(&self.repo_path, &["push", "--", &remote, &format!("HEAD:{merge}")])
     }
 
     /// `git remote`, one name per line.
@@ -933,7 +995,7 @@ impl GitRepository for GitoxideAdapter {
         self.open_repo()?;
         require_remote_name(remote)?;
         self.current_branch()?;
-        run_git(&self.repo_path, &["push", "--set-upstream", "--", remote, "HEAD"])
+        self.stopper.push(&self.repo_path, &["push", "--set-upstream", "--", remote, "HEAD"])
     }
 
     fn set_upstream(&self, branch: &str, upstream: &str) -> Result<(), DomainError> {
@@ -954,17 +1016,7 @@ impl GitRepository for GitoxideAdapter {
         self.open_repo()?;
         let version = run_git_stdout(&self.repo_path, &["version"]).ok().and_then(|text| parse_git_version(&text));
         let branch = self.current_branch()?;
-        let config = |key: String| {
-            run_git_stdout(&self.repo_path, &["config", "--get", &key]).ok().filter(|value| !value.is_empty())
-        };
-        let changed = || DomainError::Unknown(UPSTREAM_CHANGED.to_string());
-        let remote = config(format!("branch.{branch}.remote")).ok_or_else(changed)?;
-        let merge = config(format!("branch.{branch}.merge")).ok_or_else(changed)?;
-        let upstream = format!("{remote}/{}", merge.strip_prefix("refs/heads/").unwrap_or(&merge));
-        if upstream != expected_upstream {
-            return Err(changed());
-        }
-        require_remote_name(&remote)?;
+        let Followed { remote, merge, .. } = self.require_followed(&branch, expected_upstream)?;
         let has_reflog = command::git_output(&self.repo_path, &["reflog", "exists", &format!("refs/heads/{branch}")])?
             .status
             .success();
@@ -975,21 +1027,50 @@ impl GitRepository for GitoxideAdapter {
             args.push("--force-if-includes");
         }
         args.extend(["--", remote.as_str(), refspec.as_str()]);
-        run_git(&self.repo_path, &args)?;
+        self.stopper.push(&self.repo_path, &args)?;
         Ok(guard)
     }
 
-    /// Pull as `mode` says. Every mode names its own flags, so `pull.rebase` and `pull.ff` in
-    /// the user's config never change what the chosen mode does.
+    /// Pull as `mode` says, in git's own two steps: fetch, then merge or rebase. Only the first
+    /// waits on a server, and only it can be cancelled, so files are never left half changed.
     ///
-    /// - Fast-forward only: `--no-rebase` wins over `pull.rebase`, so a diverged branch is
-    ///   refused instead of replayed; `--ff-only` refuses a merge commit.
-    /// - Merge: `--ff` wins over `pull.ff=only`; `--no-edit` keeps git's message, since stdin
-    ///   is closed and an editor would wait for ever.
-    /// - Rebase: `--rebase` wins over `pull.rebase=false`. git refuses a dirty worktree itself.
+    /// Every mode names its own flags, so `merge.ff` in the user's config never changes what the
+    /// chosen mode does. `--no-edit` keeps git's message, since stdin is closed and an editor
+    /// would wait for ever. git refuses a dirty worktree itself.
     fn pull(&self, mode: PullMode) -> Result<(), DomainError> {
-        self.open_repo()?;
-        run_git(&self.repo_path, pull_args(mode))
+        let repo = self.open_repo()?;
+        let branch = self.current_branch()?;
+        let followed = self
+            .followed(&branch)
+            .ok_or_else(|| unknown(format!("{branch} does not follow a remote branch, so there is nothing to pull.")))?;
+        let fetched = self
+            .stopper
+            .output(&self.repo_path, &["fetch"], None)?
+            .map_err(|_| unknown("Pull cancelled. Nothing was changed."))?;
+        if !fetched.status.success() {
+            return Err(DomainError::Unknown(command::git_failure_text(&fetched)));
+        }
+        // git marks what this branch does not follow. With nothing else the branch is gone, and its
+        // last known commit is still here to be merged by mistake.
+        let heads = std::fs::read_to_string(repo.git_dir().join("FETCH_HEAD")).unwrap_or_default();
+        if !heads.lines().any(|line| !line.contains("\tnot-for-merge\t")) {
+            return Err(unknown(format!(
+                "{} no longer has the branch {branch} follows, so there is nothing to pull.",
+                followed.remote
+            )));
+        }
+        // Only `git pull` moves submodules along; its own fetch then finds nothing new.
+        if self.config("submodule.recurse").is_some_and(|value| value == "true") {
+            return run_git(&self.repo_path, pull_args(mode));
+        }
+        // No commit yet: there is nothing to rebase, and the branch simply starts there.
+        let unborn = repo.head_id().is_err();
+        run_git(&self.repo_path, match mode {
+            _ if unborn => &["merge", "--ff-only", "FETCH_HEAD"],
+            PullMode::FastForwardOnly => &["merge", "--ff-only", "FETCH_HEAD"],
+            PullMode::Merge => &["merge", "--ff", "--no-edit", "FETCH_HEAD"],
+            PullMode::Rebase => &["rebase"],
+        })
     }
 
     fn commit_patch(&self, commit_id: &str) -> Result<Vec<Patch>, DomainError> {
@@ -1242,27 +1323,16 @@ impl GitRepository for GitoxideAdapter {
     }
 
     fn continue_operation(&self, operation: RepoOperation) -> Result<(), DomainError> {
-        self.open_repo()?;
-        // `true` as the editor keeps git's prepared message without opening anything.
-        let quiet = ["-c", "core.editor=true", "-c", "sequence.editor=true"];
-        match operation {
-            RepoOperation::Merge => run_git(&self.repo_path, &[quiet[0], quiet[1], "commit", "--no-edit"]),
-            other => run_git(
-                &self.repo_path,
-                &[quiet[0], quiet[1], quiet[2], quiet[3], operation_command(other), "--continue"],
-            ),
-        }
+        operation::finish(&self.repo_path, self.open_repo()?.git_dir(), operation)
+    }
+
+    fn skip_operation(&self, operation: RepoOperation) -> Result<(), DomainError> {
+        operation::skip(&self.repo_path, self.open_repo()?.git_dir(), operation)
     }
 
     fn resolve_conflict(&self, path: &str, side: ConflictSide) -> Result<(), DomainError> {
         self.open_repo()?;
-        let flag = match side {
-            ConflictSide::Yours => "--ours",
-            ConflictSide::Theirs => "--theirs",
-        };
-        let paths = [path.to_string()];
-        run_git_paths(&self.repo_path, &["checkout", flag], &paths)?;
-        run_git_paths(&self.repo_path, &["add"], &paths)
+        operation::take_side(&self.repo_path, path, side)
     }
 
     fn merge_tool(&self) -> Result<Option<String>, DomainError> {
@@ -1326,6 +1396,7 @@ impl GitRepository for GitoxideAdapter {
         if tool.is_empty() || tool.starts_with('-') || tool.contains(char::is_whitespace) {
             return Err(unknown(format!("not a merge tool name: {tool:?}")));
         }
+        operation::require_both_sides(&self.repo_path, path)?;
         if tool == BUILTIN_MERGE_TOOL {
             let resolver = bundled_resolver()
                 .ok_or_else(|| unknown("Cthulhu Resolve is not built or installed beside the app"))?;
@@ -2082,7 +2153,37 @@ fn operation_of(state: Option<gix::state::InProgress>) -> Option<RepoOperation> 
     }
 }
 
+/// The branch a local one follows, from its own configuration.
+struct Followed {
+    remote: String,
+    /// Its full name there, such as `refs/heads/main`.
+    merge: String,
+    /// Its short name here, such as `origin/main`.
+    upstream: String,
+}
+
 impl GitoxideAdapter {
+    fn config(&self, key: &str) -> Option<String> {
+        run_git_stdout(&self.repo_path, &["config", "--get", key]).ok().filter(|value| !value.is_empty())
+    }
+
+    fn followed(&self, branch: &str) -> Option<Followed> {
+        let remote = self.config(&format!("branch.{branch}.remote"))?;
+        let merge = self.config(&format!("branch.{branch}.merge"))?;
+        let upstream = format!("{remote}/{}", merge.strip_prefix("refs/heads/").unwrap_or(&merge));
+        Some(Followed { remote, merge, upstream })
+    }
+
+    /// The branch `branch` follows, once it is the one the user was shown.
+    fn require_followed(&self, branch: &str, expected_upstream: &str) -> Result<Followed, DomainError> {
+        let followed = self
+            .followed(branch)
+            .filter(|followed| followed.upstream == expected_upstream)
+            .ok_or_else(|| DomainError::Unknown(UPSTREAM_CHANGED.to_string()))?;
+        require_remote_name(&followed.remote)?;
+        Ok(followed)
+    }
+
     /// `git stash push [-u] [-m <message>] [-- <paths>…]`.
     fn stash(&self, message: &str, paths: &[String], include_untracked: bool) -> Result<(), DomainError> {
         self.open_repo()?;
@@ -2120,7 +2221,8 @@ impl GitoxideAdapter {
         // The reflog has the name the rebase was given; several branches can be at that commit.
         let given = std::fs::read_to_string(git_dir.join("logs").join("HEAD")).ok().and_then(|log| {
             let (_, name) = log.lines().rev().find_map(|line| line.split_once(" (start): checkout "))?;
-            (!is_hex_revision(name)).then(|| name.to_string())
+            // `git rebase` without a name writes the whole of the one it follows.
+            (!is_hex_revision(name)).then(|| name.strip_prefix("refs/remotes/").unwrap_or(name).to_string())
         });
         let onto = given.or_else(|| self.branch_at(&onto_id)).unwrap_or_else(|| short(&onto_id));
         // `head-name` is "detached HEAD" when no branch is being rebased.
@@ -2206,7 +2308,8 @@ fn force_guard(version: Option<(u32, u32)>, has_reflog: bool) -> ForceGuard {
     }
 }
 
-/// The `git pull` arguments for each [`PullMode`].
+/// The `git pull` arguments for each [`PullMode`]. `--no-rebase` and `--rebase` win over
+/// `pull.rebase`, and `--ff` over `pull.ff`.
 fn pull_args(mode: PullMode) -> &'static [&'static str] {
     match mode {
         PullMode::FastForwardOnly => &["pull", "--no-rebase", "--ff-only"],

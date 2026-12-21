@@ -748,7 +748,20 @@ pub(crate) fn stash_and_checkout_in_background(
 fn stash_and_checkout(repo: &dyn GitRepository, name: &str) -> Result<(), DomainError> {
     let message = format!("Switching to {name}");
     let before = repo.stashes()?;
-    repo.stash_push(&message, true)?;
+    if let Err(error) = repo.stash_push(&message, true) {
+        // git makes the stash first and clears the folder after, which a file held open can stop.
+        let made = repo
+            .stashes()
+            .is_ok_and(|after| after.iter().any(|stash| !before.iter().any(|old| old.commit_id == stash.commit_id)));
+        return Err(if made {
+            DomainError::Unknown(format!(
+                "Your changes are saved in the stash '{message}', but not all of them could be cleared from the folder. Nothing was switched.\n{}",
+                error_message(&error)
+            ))
+        } else {
+            error
+        });
+    }
     // The push may have made the stash, so a failed read says where the changes may be.
     let after = repo.stashes().map_err(|read| {
         DomainError::Unknown(format!("Your changes may be in the stash '{message}'. {}", error_message(&read)))
@@ -761,6 +774,10 @@ fn stash_and_checkout(repo: &dyn GitRepository, name: &str) -> Result<(), Domain
     };
     match repo.checkout_branch(name) {
         Ok(()) => Ok(()),
+        // On the new branch already: popping now would put the changes there.
+        Err(DomainError::SwitchedWithWarning(reason)) => {
+            Err(DomainError::SwitchedWithWarning(format!("Your changes are in the stash '{message}'.\n{reason}")))
+        }
         Err(error) => {
             let reason = error_message(&error);
             // Where the changes are comes first: the collapsed status strip shows only the first line.
@@ -789,9 +806,10 @@ pub(crate) fn checkout_detached_in_background(
 pub(crate) fn fetch_in_background(
     repo: SharedRepository,
     prune: bool,
+    limit: Option<std::time::Duration>,
 ) -> impl Future<Output = Result<bool, DomainError>> {
     in_background(
-        move || repo.fetch(prune),
+        move || repo.fetch(prune, limit),
         || Err(DomainError::Unknown("fetch was interrupted".to_string())),
     )
 }
@@ -801,6 +819,17 @@ pub(crate) fn push_in_background(
 ) -> impl Future<Output = Result<(), DomainError>> {
     in_background(
         move || repo.push(),
+        || Err(DomainError::Unknown("push was interrupted".to_string())),
+    )
+}
+
+/// Push to `upstream`, the branch of another name that the user chose.
+pub(crate) fn push_to_upstream_in_background(
+    repo: SharedRepository,
+    upstream: String,
+) -> impl Future<Output = Result<(), DomainError>> {
+    in_background(
+        move || repo.push_to_upstream(&upstream),
         || Err(DomainError::Unknown("push was interrupted".to_string())),
     )
 }
@@ -845,7 +874,11 @@ pub(crate) fn edit_in_background(
             WorktreeEdit::Stage(paths) => repo.stage_paths(paths),
             WorktreeEdit::Unstage(paths) => repo.unstage_paths(paths),
             WorktreeEdit::Untrack { paths, ignore } => {
-                repo.untrack_paths(paths)?;
+                match repo.untrack_paths(paths) {
+                    // Nothing to stop tracking is no reason not to ignore it.
+                    Err(DomainError::Unknown(reason)) if reason == core_domain::NOTHING_TRACKED && !ignore.is_empty() => {}
+                    result => result?,
+                }
                 if ignore.is_empty() {
                     Ok(())
                 } else {
@@ -1280,6 +1313,8 @@ pub(crate) enum HistoryAction {
     Abort(core_domain::RepoOperation),
     /// Finish it once conflicts are resolved.
     Continue(core_domain::RepoOperation),
+    /// Leave out the commit it is stopped at.
+    Skip(core_domain::RepoOperation),
     /// Keep one side of a conflicted file and stage it.
     /// `kept` is the side's name in a rebase, for the activity log.
     Resolve { path: String, side: core_domain::ConflictSide, kept: Option<String> },
@@ -1312,6 +1347,7 @@ pub(crate) fn history_in_background(
             HistoryAction::Merge { name, no_ff } => repo.merge_branch(&name, no_ff),
             HistoryAction::Abort(operation) => repo.abort_operation(operation),
             HistoryAction::Continue(operation) => repo.continue_operation(operation),
+            HistoryAction::Skip(operation) => repo.skip_operation(operation),
             HistoryAction::Resolve { path, side, .. } => repo.resolve_conflict(&path, side),
             HistoryAction::Rebase { name } => repo.rebase_onto(&name),
             HistoryAction::MergeTool { path, tool } => repo.run_merge_tool(&path, &tool),
@@ -1492,6 +1528,12 @@ pub(crate) fn error_message(error: &DomainError) -> String {
                 .to_string()
         }
         DomainError::HeadMoved { .. } => crate::git_error::HEAD_MOVED.to_string(),
+        DomainError::SwitchedWithWarning(reason) => {
+            format!("The branch was switched, but the post-checkout hook failed.\n{reason}")
+        }
+        DomainError::UpstreamHasAnotherName { branch, upstream, .. } => {
+            format!("{branch} follows {upstream}, which has another name. Push again to choose where it goes.")
+        }
         DomainError::Unknown(message) => message.clone(),
     }
 }
@@ -1647,7 +1689,7 @@ mod tests {
         fn rebase_onto(&self, _name: &str) -> Result<(), DomainError> {
             unreachable!("not used by load_repository")
         }
-        fn fetch(&self, _prune: bool) -> Result<bool, DomainError> {
+        fn fetch(&self, _prune: bool, _limit: Option<std::time::Duration>) -> Result<bool, DomainError> {
             unreachable!("not used by load_repository")
         }
         fn push(&self) -> Result<(), DomainError> {
@@ -2153,6 +2195,34 @@ mod tests {
     }
 
     #[test]
+    fn stash_and_switch_leaves_the_stash_when_only_the_hook_failed() {
+        let repo = Arc::new(stashing_repo(FakeGitRepository {
+            checkout_result: Err(DomainError::SwitchedWithWarning("hook says no".to_string())),
+            ..FakeGitRepository::ok()
+        }));
+        let done = iced::futures::executor::block_on(stash_and_checkout_in_background(repo.clone(), "feature".to_string()));
+        assert_eq!(
+            done,
+            Err(DomainError::SwitchedWithWarning(
+                "Your changes are in the stash 'Switching to feature'.\nhook says no".to_string()
+            ))
+        );
+        assert_eq!(pops(&repo), 0, "they would land on the wrong branch");
+    }
+
+    #[test]
+    fn stash_and_switch_says_so_when_the_stash_was_made_but_the_folder_not_cleared() {
+        let half = stash_and_switch(stashing_repo(FakeGitRepository {
+            stash_push_result: Err(DomainError::Unknown("unable to unlink".to_string())),
+            ..FakeGitRepository::ok()
+        }));
+        assert_eq!(
+            summary_of(half),
+            "Your changes are saved in the stash 'Switching to feature', but not all of them could be cleared from the folder. Nothing was switched."
+        );
+    }
+
+    #[test]
     fn stash_and_switch_stops_when_nothing_could_be_stashed() {
         let refused = stash_and_switch(FakeGitRepository {
             stash_push_result: Err(DomainError::Unknown("no stash".to_string())),
@@ -2168,8 +2238,8 @@ mod tests {
             ..FakeGitRepository::ok()
         };
         let fine = Arc::new(FakeGitRepository::ok());
-        let ok = iced::futures::executor::block_on(fetch_in_background(fine.clone(), true));
-        let failed = iced::futures::executor::block_on(fetch_in_background(Arc::new(failing), false));
+        let ok = iced::futures::executor::block_on(fetch_in_background(fine.clone(), true, None));
+        let failed = iced::futures::executor::block_on(fetch_in_background(Arc::new(failing), false, None));
         assert_eq!(ok, Ok(true));
         assert_eq!(failed, Err(DomainError::Unknown("no remote".to_string())));
         assert_eq!(fine.fetch_prunes.lock().expect("unpoisoned").as_slice(), [true], "--prune reaches the port");

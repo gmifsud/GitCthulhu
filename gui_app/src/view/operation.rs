@@ -5,13 +5,15 @@ use crate::app::{GitApp, Message};
 use crate::icons::Icon;
 use crate::theme::DesignTokens;
 use core_domain::RepoOperation;
-use iced::widget::{container, horizontal_space, row, text, Space};
+use iced::widget::{container, row, text, Space};
 use iced::{Alignment, Background, Border, Element, Length, Shadow, Theme};
 
 use super::chrome::{glyph, labelled_button, one_line, Reading};
 
-/// What the bar says, and whether Continue is ready. Pure, for the tests.
-pub(crate) fn banner_text(operation: RepoOperation, conflicts: usize) -> (String, String, bool) {
+/// What the bar says, and whether Continue is ready. `staged` is how many files are. Pure, for the tests.
+pub(crate) fn banner_text(operation: RepoOperation, conflicts: usize, staged: usize) -> (String, String, bool) {
+    // git refuses to commit these with no change left, and a rebase drops such a commit itself.
+    let empty = conflicts == 0 && staged == 0 && matches!(operation, RepoOperation::CherryPick | RepoOperation::Revert);
     let what = match operation {
         RepoOperation::Merge => "Merge in progress",
         RepoOperation::Rebase => "Rebase in progress",
@@ -19,6 +21,7 @@ pub(crate) fn banner_text(operation: RepoOperation, conflicts: usize) -> (String
         RepoOperation::Revert => "Revert in progress",
     };
     let state = match conflicts {
+        0 if empty => "nothing is left to commit, so skip it".to_string(),
         0 => "all conflicts resolved".to_string(),
         1 => "1 conflicted file: resolve it in the working tree".to_string(),
         n => format!("{n} conflicted files: resolve them in the working tree"),
@@ -27,27 +30,33 @@ pub(crate) fn banner_text(operation: RepoOperation, conflicts: usize) -> (String
         RepoOperation::Merge => "Commit merge".to_string(),
         other => format!("Continue {}", other.noun()),
     };
-    (format!("{what} · {state}"), finish, conflicts == 0)
+    (format!("{what} · {state}"), finish, conflicts == 0 && !empty)
 }
 
 /// The bar, or an empty strip. Always one widget, so the tree under it keeps its state.
 pub(super) fn operation_banner<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let status = app.session().state.current_status.as_ref();
-    let Some((operation, conflicts)) = status.and_then(|status| status.operation.map(|op| (op, status.conflicted_files.len()))) else {
+    let counted = |status: &core_domain::RepoStatus| {
+        status.operation.map(|operation| (operation, status.conflicted_files.len(), status.staged_files.len()))
+    };
+    let Some((operation, conflicts, staged)) = status.and_then(counted) else {
         return Space::new(Length::Fill, Length::Fixed(0.0)).into();
     };
-    let (message, finish, ready) = banner_text(operation, conflicts);
+    let (message, finish, ready) = banner_text(operation, conflicts, staged);
     let busy = app.session().state.loading;
     let ink = if ready { tokens.vcs_added } else { tokens.vcs_conflicted };
+    let skip = operation.can_skip().then(|| {
+        let only_way_on = conflicts == 0 && !ready;
+        labelled_button(Icon::ChevronRight, "Skip this commit".to_string(), Message::SkipOperation, !busy, only_way_on, tokens, reading)
+    });
     container(
         row![
             glyph(Icon::Merge, reading.size + 1.0, ink, &reading),
             one_line(
                 text(message).font(reading.font).size(reading.size).style(move |_| text::Style { color: Some(tokens.text_primary) }),
                 reading.size,
-                Length::Shrink,
+                Length::Fill,
             ),
-            horizontal_space(),
             labelled_button(
                 Icon::Merge,
                 "Resolve next conflict".to_string(),
@@ -58,8 +67,17 @@ pub(super) fn operation_banner<'a>(app: &'a GitApp, tokens: DesignTokens, readin
                 reading,
             ),
             labelled_button(Icon::Check, finish, Message::ContinueOperation, ready && !busy, true, tokens, reading),
-            labelled_button(Icon::Discard, format!("Abort {}", operation.noun()), Message::AbortOperation, !busy, false, tokens, reading),
         ]
+        .push_maybe(skip)
+        .push(labelled_button(
+            Icon::Discard,
+            format!("Abort {}…", operation.noun()),
+            Message::AbortOperation,
+            !busy,
+            false,
+            tokens,
+            reading,
+        ))
         .spacing(8)
         .align_y(Alignment::Center),
     )
@@ -80,12 +98,24 @@ mod tests {
 
     #[test]
     fn continue_waits_for_every_conflict() {
-        let (text, finish, ready) = banner_text(RepoOperation::Merge, 2);
+        let (text, finish, ready) = banner_text(RepoOperation::Merge, 2, 0);
         assert_eq!(text, "Merge in progress · 2 conflicted files: resolve them in the working tree");
         assert_eq!(finish, "Commit merge");
         assert!(!ready);
-        let (_, finish, ready) = banner_text(RepoOperation::Rebase, 0);
+        let (_, finish, ready) = banner_text(RepoOperation::Rebase, 0, 1);
         assert_eq!(finish, "Continue rebase");
         assert!(ready);
+    }
+
+    #[test]
+    fn a_pick_with_nothing_left_offers_only_skip() {
+        for operation in [RepoOperation::CherryPick, RepoOperation::Revert] {
+            let (text, _, ready) = banner_text(operation, 0, 0);
+            assert!(text.ends_with("nothing is left to commit, so skip it"), "{text}");
+            assert!(!ready);
+            assert!(banner_text(operation, 0, 1).2);
+        }
+        assert!(banner_text(RepoOperation::Merge, 0, 0).2, "a merge may change nothing");
+        assert!(banner_text(RepoOperation::Rebase, 0, 0).2, "a rebase drops it itself");
     }
 }

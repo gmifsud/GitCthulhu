@@ -173,9 +173,18 @@ pub trait GitRepository {
     /// helper and SSH config. Returns true when git reported anything (a ref it updated or
     /// pruned, or a warning), false when the fetch found nothing new, so an automatic fetch
     /// can skip the reload.
-    fn fetch(&self, prune: bool) -> Result<bool, DomainError>;
+    /// `limit` is how long it may take when nobody is watching; `None` waits until it ends or
+    /// [`Self::cancel_remote`] is called.
+    fn fetch(&self, prune: bool, limit: Option<std::time::Duration>) -> Result<bool, DomainError>;
+    /// Stop the fetch, pull or push that is talking to a server now. That call then fails, saying
+    /// it was cancelled. Nothing happens when none is.
+    fn cancel_remote(&self) {}
     /// `git push` of the current branch to its upstream, with no refspec.
     fn push(&self) -> Result<(), DomainError>;
+    /// Push to `expected_upstream`, the branch the current one follows, whatever its name.
+    fn push_to_upstream(&self, _expected_upstream: &str) -> Result<(), DomainError> {
+        Err(DomainError::Unknown("pushing to another name is not supported".to_string()))
+    }
     /// The remotes' names, as `git remote` lists them. Empty when there are none.
     fn remotes(&self) -> Result<Vec<String>, DomainError> {
         Err(DomainError::Unknown("this repository cannot list remotes".to_string()))
@@ -270,6 +279,10 @@ pub trait GitRepository {
     /// Finish the operation once every conflict is resolved and staged: the merge commit, or
     /// `--continue` for a rebase, cherry-pick or revert. Git's prepared message is kept.
     fn continue_operation(&self, operation: RepoOperation) -> Result<(), DomainError>;
+    /// Leave out the commit a rebase, cherry-pick or revert is stopped at, and carry on with the rest.
+    fn skip_operation(&self, _operation: RepoOperation) -> Result<(), DomainError> {
+        Err(DomainError::Unknown("skipping is not supported".to_string()))
+    }
     /// Keep one side of a conflicted file (`git checkout --ours|--theirs`) and stage it.
     fn resolve_conflict(&self, path: &str, side: ConflictSide) -> Result<(), DomainError>;
     /// What `git merge <name>` would do, without doing it (`git merge-tree`): nothing in the

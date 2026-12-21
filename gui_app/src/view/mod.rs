@@ -169,7 +169,7 @@ impl GitApp {
             overlay
         } else if let Some((label, seconds)) = self.loading_card() {
             // Covers the window and takes every click until the work lands.
-            covering(opening::loading_cover(label, seconds, tokens, reading), &mut covered)
+            covering(opening::loading_cover(label, seconds, self.cancellable(), tokens, reading), &mut covered)
         } else {
             Space::new(Length::Shrink, Length::Shrink).into()
         };
