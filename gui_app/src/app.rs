@@ -178,6 +178,10 @@ pub(crate) struct GitApp {
     workspace_path: Option<String>,
     /// Putting back the tabs this repository had open at the last launch.
     tab_restore: TabRestore,
+    /// Launch left the tab on screen unread, because another tab is on its way to the front
+    /// (`launch_load`). Over once the tabs are put back, or cannot be: whichever tab is in front
+    /// then loads (`load_shown_tabs`).
+    front_tab_awaited: bool,
     /// The diff that has the caret, if one does: its keys (arrows, Ctrl+C, Ctrl+A) go to it.
     pub(crate) diff_focus: Option<crate::diff_select::Surface>,
     /// The find bar over a diff, while it is open.
@@ -465,6 +469,8 @@ impl HistoryColumn {
 pub(crate) enum Message {
     /// Reload the active session (toolbar, shortcut, welcome-screen open).
     RefreshRepository,
+    /// The first load after launch: the tab that will be in front, and no other.
+    LaunchLoad,
     /// Reload the session at this path. Background finishes use this, never the pathless form.
     RefreshSession(SessionKey),
     CheckoutBranch(String),
@@ -1598,6 +1604,7 @@ impl GitApp {
             add_after_open: None,
             workspace_path,
             tab_restore,
+            front_tab_awaited: false,
             held_since: None,
             diff_focus: None,
             diff_find: None,
@@ -2951,7 +2958,8 @@ impl GitApp {
     /// tab beside it), this is where its first load starts.
     fn load_shown_tabs(&mut self) -> Task<Message> {
         let mut keys: Vec<SessionKey> = Vec::new();
-        if let Some(front) = self.active_session().filter(|session| session.load_on_show) {
+        // While another tab is on its way to the front, the one on screen only stands in for it.
+        if let Some(front) = self.active_session().filter(|session| session.load_on_show && !self.front_tab_awaited) {
             keys.push(front.key());
         }
         if let Some(inspected) = self.inspected_path() {
@@ -2988,6 +2996,7 @@ impl GitApp {
                 self.mark_probes_stale();
                 Task::batch([self.begin_refresh(true), self.load_catalogue()])
             }
+            Message::LaunchLoad => self.launch_load(),
             Message::RefreshSession(path) => self.begin_refresh_for(&path, true),
             Message::RepositoryLoaded(path, events) => {
                 if crate::perf::enabled() {
@@ -5597,6 +5606,8 @@ impl GitApp {
                     // Keep the last good catalogue; the explorer shows why it is stale.
                     Err(error) => {
                         self.catalogue_error = Some(error_message(&error));
+                        // No tab can be put back without the list: the one on screen stays.
+                        self.front_tab_awaited = false;
                         // Without the list a pin's tab cannot be found: nothing stays pending.
                         if self.front_after_open.as_ref().is_some_and(|(repository, _, _)| self.is_current_repository(repository)) {
                             self.front_after_open = None;
@@ -6750,6 +6761,38 @@ impl GitApp {
         Task::batch([landed, self.continue_tab_restore()])
     }
 
+    /// The first load after launch. When the tab remembered in front is another worktree's, the
+    /// tab on screen is left unread and only the worktree list is: two tabs loading at once share
+    /// the read slots, and the one he waits for came second.
+    fn launch_load(&mut self) -> Task<Message> {
+        if !self.another_tab_is_coming_forward() {
+            return self.update(Message::RefreshRepository);
+        }
+        crate::perf::mark("launch-load", "the front tab is awaited");
+        self.front_tab_awaited = true;
+        self.session_mut().load_on_show = true;
+        self.load_catalogue()
+    }
+
+    /// The tabs remembered for this repository are still to be put back, and end with another
+    /// one in front than the tab on screen. One not among them is never opened.
+    fn another_tab_is_coming_forward(&self) -> bool {
+        let (Some(root), Some(on_screen)) = (self.workspace_path.as_deref(), self.active_session()) else {
+            return false;
+        };
+        self.tab_restore == TabRestore::Waiting
+            && self.settings.tabs_of(root).is_some_and(|known| {
+                !same_path(&known.active, &on_screen.path)
+                    && known.tabs.iter().any(|tab| same_path(tab, &known.active))
+            })
+    }
+
+    /// Every remembered tab is back, or cannot be. The tab in front from here on is the one to load.
+    fn finish_tab_restore(&mut self) {
+        self.tab_restore = TabRestore::Done;
+        self.front_tab_awaited = false;
+    }
+
     /// Start putting back the tabs remembered for this repository, once the worktree list
     /// has arrived. Folders git no longer lists as worktrees are left out, silently: a
     /// worktree removed since the last launch is not an error.
@@ -6776,7 +6819,7 @@ impl GitApp {
             None => match &wanted {
                 Some(_) => (Vec::new(), String::new()),
                 None => {
-                    self.tab_restore = TabRestore::Done;
+                    self.finish_tab_restore();
                     return Task::none();
                 }
             },
@@ -6819,7 +6862,7 @@ impl GitApp {
             };
             if queue.is_empty() {
                 let (active, by_hand) = (std::mem::take(active), *by_hand);
-                self.tab_restore = TabRestore::Done;
+                self.finish_tab_restore();
                 crate::perf::mark("tab-restore-done", &active);
                 if let Some(index) = self.sessions.iter().position(|session| same_path(&session.path, &active)) {
                     self.sessions[index].opened_by_hand |= by_hand;
@@ -6920,6 +6963,11 @@ impl GitApp {
                 if behind {
                     crate::perf::mark("tab-restore-lazy", &key.path);
                     return Task::none();
+                }
+                // The last tab put back ends the restore in this same update. Its load starts here, not
+                // by a message, so the loading cover does not lift in between.
+                if matches!(self.tab_restore, TabRestore::Opening { .. }) {
+                    return self.begin_refresh_for(&key, true);
                 }
                 Task::done(Message::RefreshSession(key))
             }
@@ -8408,6 +8456,9 @@ impl GitApp {
         if self.agent_models_loading {
             return Some("Loading models…".to_string());
         }
+        if self.front_tab_awaited {
+            return Some("Restoring worktree tabs…".to_string());
+        }
         let front = self.active_session();
         if let Some(session) = front.filter(|session| session.state.loading) {
             return Some(format!("Loading {}…", basename(&session.path)));
@@ -8432,6 +8483,7 @@ impl GitApp {
             || self.open_progress.is_some()
             || self.worktree_opening.is_some()
             || matches!(self.tab_restore, TabRestore::Opening { .. })
+            || self.front_tab_awaited
             || self.active_session().is_some_and(|session| session.state.loading && !session.quiet_load);
         if !held {
             return None;
@@ -14495,6 +14547,95 @@ pub(crate) mod tests {
         assert!(second.load_on_show, "a tab behind the front one waits to be shown");
         assert!(!second.state.loading, "and reads nothing meanwhile");
         assert!(!app.sessions[2].load_on_show, "the front tab loads at once");
+    }
+
+    /// `app_remembering` once the window has asked for its first load.
+    fn launched_remembering(tabs: &[&str], active: &str) -> GitApp {
+        let mut app = app_remembering(tabs, active);
+        let _ = app.update(Message::LaunchLoad);
+        app
+    }
+
+    #[test]
+    fn a_launch_with_a_linked_worktree_in_front_reads_only_that_tab() {
+        let mut app = launched_remembering(&[FIRST, SECOND, THIRD], THIRD);
+        assert!(!app.sessions[0].state.loading, "the main tab is on screen, but it will not be in front");
+        assert_eq!(app.holding_label().as_deref(), Some("Restoring worktree tabs…"), "covered while the list is read");
+
+        load_catalogue_list(&mut app, all_three());
+        land(&mut app, SECOND);
+        land(&mut app, THIRD);
+
+        assert_eq!(app.sessions[app.active].path, THIRD);
+        for behind in &app.sessions[..2] {
+            assert!(behind.load_on_show && !behind.state.loading, "{} waits to be shown", behind.path);
+        }
+        assert!(app.sessions[2].state.loading, "the front tab loads as it lands");
+        assert!(app.holding_label().is_some(), "so the cover never lifts before its graph is here");
+
+        let _ = app.update(Message::SelectWorktreeTab(0));
+        assert!(app.sessions[0].state.loading, "the main tab loads when it is first shown");
+    }
+
+    #[test]
+    fn a_launch_with_the_main_tab_in_front_loads_it_at_once() {
+        for app in [
+            launched_remembering(&[FIRST, SECOND], FIRST),
+            launched_remembering(&[FIRST], FIRST),
+            // In front of tabs it is not one of: it would never be opened, so nothing waits for it.
+            launched_remembering(&[FIRST, SECOND], THIRD),
+        ] {
+            assert!(app.sessions[0].state.loading);
+        }
+    }
+
+    #[test]
+    fn a_launch_whose_front_worktree_is_gone_loads_the_main_tab() {
+        let mut app = launched_remembering(&[FIRST, THIRD], THIRD);
+
+        load_catalogue_list(&mut app, vec![linked(FIRST, "main", true), linked(SECOND, "feature", false)]);
+
+        assert_eq!(app.active, 0);
+        assert!(app.sessions[0].state.loading, "it is the tab in front after all");
+    }
+
+    #[test]
+    fn a_launch_whose_front_worktree_fails_to_open_loads_the_main_tab() {
+        let mut app = launched_remembering(&[FIRST, THIRD], THIRD);
+        load_catalogue_list(&mut app, all_three());
+        assert!(!app.sessions[0].state.loading);
+
+        let _ = app.update(Message::WorktreeOpened(THIRD.to_string(), Err(DomainError::Unknown("locked".into()))));
+
+        assert_eq!(app.active, 0);
+        assert!(app.sessions[0].state.loading);
+        assert_eq!(app.error.as_deref(), Some("locked"), "and the reason stays on the error line");
+    }
+
+    #[test]
+    fn a_launch_whose_worktree_list_fails_loads_the_main_tab() {
+        let mut app = launched_remembering(&[FIRST, THIRD], THIRD);
+        let key = app.active_key();
+
+        let _ = app.update(Message::WorktreesLoaded(key, Err(DomainError::Unknown("offline".into()))));
+
+        assert!(app.sessions[0].state.loading, "nothing else is coming to the front");
+        assert_eq!(app.tab_restore, TabRestore::Waiting, "a later list still puts the tabs back");
+    }
+
+    #[test]
+    fn a_refresh_after_a_launch_reads_the_tab_in_front() {
+        let mut app = launched_remembering(&[FIRST, THIRD], THIRD);
+        load_catalogue_list(&mut app, all_three());
+        land(&mut app, THIRD);
+        let key = app.sessions[1].key();
+        let _ = app.update(Message::RepositoryLoaded(key, graph_part()));
+        assert!(!app.sessions[1].state.loading, "its first load has ended");
+
+        let _ = app.update(Message::RefreshRepository);
+
+        assert!(app.sessions[1].state.loading);
+        assert!(!app.sessions[0].state.loading, "and the main tab still waits");
     }
 
     #[test]

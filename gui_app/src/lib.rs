@@ -150,7 +150,7 @@ pub fn run(
             app.glancer = Arc::clone(&glancer);
             app.set_diff_window_launcher(Arc::clone(&diff_window));
             let diff_window = app.start_saved_diff_window();
-            (app, Task::batch([Task::done(Message::RefreshRepository), diff_window, Task::done(Message::GlanceSidebar)]))
+            (app, Task::batch([Task::done(Message::LaunchLoad), diff_window, Task::done(Message::GlanceSidebar)]))
         })
 }
 
