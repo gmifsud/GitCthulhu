@@ -13,7 +13,7 @@ Kept up to date with each change; check it before starting work. ✅ done · �
 
 | Request | Item | Status |
 |---|---|---|
-| Worktree load is too slow | 1 | 🔧 P1–P4, P7 done (`4e83df2`, `1b18b94`, `680132f`, `5a42f7c`); P5 fewer processes, P6 refresh splice, incremental streaming, ADR 0007 view fixes open |
+| Worktree load is too slow | 1 | 🔧 P1–P4, P7 done (`4e83df2`, `1b18b94`, `680132f`, `5a42f7c`); P5 fewer processes, P6 refresh splice, incremental streaming, ADR 0007 view fixes open. Timed 2026-12-21 on `D:\Repos\Backend`, warm cache, own-settings release build on a hidden desktop: one tab usable ≈1.6 s (was ≈5.3 s), every read done ≈2.8 s, no probes at launch (were 49, to 26 s), 13 git processes. With Backend's 3 tabs restored, the front tab's graph lands at ≈3.4 s because the main tab, not in front, loads too and takes both read slots (waits up to 1.9 s); `READ_SLOTS` 4 brings it to ≈1.8 s for ≈+45 MB. Next step is grego's choice |
 | Merge from a commit row; no-op merge; git's error text; busy refusal | 3 | ✅ `a58c80d`, `6142c58`, `58c99f7`, `3be2d09` |
 | Context menus stick | 6 | ✅ `fb1c69d` |
 | Settings is a modal that hides the app: make it a horizontally tabbed panel with the app visible | 9 | ✅ built 2026-11-29 (tabs: Appearance, Git, Changes, Worktree tabs, Agents and models); seen on screen. Git tab: below. A hover tip from the graph underneath could draw over the panel: fixed 2026-12-13 (row "Settings look and movement") |
