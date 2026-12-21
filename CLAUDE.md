@@ -7,7 +7,7 @@
 - **Name:** GitCthulhu
 - **Stack:** Rust 1.97 (iced 0.13, gix 0.66) for the app; .NET 10 + Avalonia for `resolver/`
 - **Owner:** grego
-- **Repo root:** `C:\Repos\GitCthulhu`
+- **Repo root:** `D:\Repos\GitCthulhu`, always the D: path (`C:\Repos` is a junction that agent file bridges cannot traverse)
 - **Bootstrapped:** 2026-06-30 via `agentforge`
 
 ## 2. Non-Negotiables
@@ -41,8 +41,8 @@ Tenant logic, module boundaries, plugin scopes — any change crossing a boundar
 <!-- Replace with real commands. Keep terse. -->
 ```bash
 cargo run -p app -- <path-to-repo>
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings   # includes the call rules (clippy.toml)
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings   # includes the call rules (clippy.toml)
 cargo test -p architecture_tests                        # the layering rules, D1–D5
 ```
 
