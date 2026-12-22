@@ -16,6 +16,12 @@ members = [
 ]
 resolver = "2"
 
+# The program's one version (semver). Every crate, the exe's properties, the About section of
+# Settings and Cthulhu Resolve take it from here. Change it with `.\build.ps1 version X.Y.Z`,
+# which keeps Cargo.lock in step; a release's tag is `v` and this number.
+[workspace.package]
+version = "0.1.0"
+
 # Debug builds keep our own crates unoptimised for fast rebuilds and good backtraces, but
 # optimise every dependency: iced's text shaping, tessellation, and gix are unusable at
 # opt-level 0 and made the debug binary feel frozen.

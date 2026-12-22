@@ -6,5 +6,7 @@ fn main() {
     }
     let mut res = winresource::WindowsResource::new();
     res.set_icon("assets/git_cthulhu.ico");
+    // The version comes from the package by itself; its name there is "app".
+    res.set("ProductName", "GitCthulhu").set("FileDescription", "GitCthulhu");
     res.compile().expect("embed the Cthulhu icon");
 }

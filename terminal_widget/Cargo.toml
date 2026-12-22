@@ -1,6 +1,6 @@
 [package]
 name = "terminal_widget"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 license = "MIT"
 description = "Terminal emulator widget for iced: a PTY-backed shell drawn on a canvas. Vendored from iced_term 0.6.0 (MIT, see LICENSE) with click-to-focus and a public write command."

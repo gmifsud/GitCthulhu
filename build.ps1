@@ -8,6 +8,7 @@
 #   .\build.ps1 check        type-check without writing a binary
 #   .\build.ps1 clean        delete target\
 #   .\build.ps1 tools        show rustc, cargo, rustup, and git
+#   .\build.ps1 version      show the program's version; with X.Y.Z after it, change it
 #
 # The debug binary is target\debug\git_cthulhu.exe.
 # The release binary is target\release\git_cthulhu.exe.
@@ -15,7 +16,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('debug', 'release', 'run', 'test', 'check', 'clean', 'tools')]
+    [ValidateSet('debug', 'release', 'run', 'test', 'check', 'clean', 'tools', 'version')]
     [string]$Task = 'debug',
 
     [Parameter(ValueFromRemainingArguments = $true)]
@@ -57,6 +58,30 @@ function Invoke-Cargo {
     }
 }
 
+# The program's one version, in Cargo.toml's [workspace.package].
+$VersionLine = '(?<=\[workspace\.package\]\s+version = ")[^"]+'
+
+function Get-AppVersion {
+    [regex]::Match((Get-Content Cargo.toml -Raw), $VersionLine).Value
+}
+
+function Set-AppVersion {
+    param([Parameter(Mandatory = $true)][string]$New)
+    # Semver's own form: no leading zeros, and an optional pre-release such as 1.0.0-beta.1.
+    $number = '(0|[1-9][0-9]*)'
+    if ($New -notmatch "^$number\.$number\.$number(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$") {
+        throw "'$New' is not a version. Use X.Y.Z, such as 0.2.0."
+    }
+    $file = Join-Path $PSScriptRoot 'Cargo.toml'
+    $text = [regex]::Replace([IO.File]::ReadAllText($file), $VersionLine, $New)
+    [IO.File]::WriteAllText($file, $text)
+    # Cargo.lock names each member's version, and a --locked build refuses one that is behind.
+    & cargo update --workspace --offline --quiet
+    if ($LASTEXITCODE -ne 0) {
+        exit $LASTEXITCODE
+    }
+}
+
 Require-Cargo
 
 switch ($Task) {
@@ -80,6 +105,7 @@ switch ($Task) {
     }
     'release' {
         Invoke-Cargo @('build', '-p', 'app', '--bin', 'git_cthulhu', '--release')
+        Write-Host "GitCthulhu $(Get-AppVersion)"
         Write-Host "Release binary: $(Join-Path $PSScriptRoot 'target\release\git_cthulhu.exe')"
     }
     'run' {
@@ -92,6 +118,13 @@ switch ($Task) {
         else {
             Invoke-Cargo @('test', '--workspace')
         }
+    }
+    'version' {
+        if ($Rest.Count -gt 0) {
+            Set-AppVersion $Rest[0]
+            Write-Host "Commit Cargo.toml and Cargo.lock, then tag the release: git tag v$(Get-AppVersion)"
+        }
+        Write-Host "GitCthulhu $(Get-AppVersion)"
     }
     'clean' {
         Invoke-Cargo @('clean')

@@ -6,6 +6,8 @@ The one panel that floats beside the work instead of stopping it: Settings. Hand
 
 **A setting** is a title, what it does, and its control. The title is `Group: Name` at `body`, the group in `text-secondary` and the name semibold in `text-primary`. The description is one step smaller in `text-muted`. The control is as wide as the page; a tick box stands before its description instead, and a press on the words flips it. Settings are 22 px apart, section headings are +4 semibold.
 
+**About** is the last section. It holds the program's version, which is shown and cannot be changed: plain text in the text font, where a control would be.
+
 **The section list** marks the section in front with a `bg-raised` fill and a 2 px `accent-primary` bar at its left. A section the search left nothing in is `text-muted`.
 
 **Placing.** It opens at the top right under the header, then wherever it was last dragged to by its title bar. It is always wholly inside the window, 8 px from the edges.

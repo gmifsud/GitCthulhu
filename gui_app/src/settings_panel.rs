@@ -159,15 +159,17 @@ pub(crate) enum SettingsSection {
     Changes,
     WorktreeTabs,
     Agents,
+    About,
 }
 
 impl SettingsSection {
-    pub(crate) const ALL: [SettingsSection; 5] = [
+    pub(crate) const ALL: [SettingsSection; 6] = [
         SettingsSection::Appearance,
         SettingsSection::Git,
         SettingsSection::Changes,
         SettingsSection::WorktreeTabs,
         SettingsSection::Agents,
+        SettingsSection::About,
     ];
 
     pub(crate) fn label(self) -> &'static str {
@@ -177,6 +179,7 @@ impl SettingsSection {
             SettingsSection::Changes => "Changes",
             SettingsSection::WorktreeTabs => "Worktree tabs",
             SettingsSection::Agents => "Agents and models",
+            SettingsSection::About => "About",
         }
     }
 
@@ -188,6 +191,7 @@ impl SettingsSection {
             SettingsSection::Changes => "settings-changes",
             SettingsSection::WorktreeTabs => "settings-worktree-tabs",
             SettingsSection::Agents => "settings-agents",
+            SettingsSection::About => "settings-about",
         }
     }
 }
@@ -210,6 +214,8 @@ pub(crate) enum SettingId {
     KeepTab,
     KiloKey,
     KiloModel,
+    /// Shown, not set.
+    Version,
 }
 
 /// One setting, in words. Its title reads "Group: Name", or the name alone.
@@ -358,6 +364,13 @@ pub(crate) const SETTINGS: &[Setting] = &[
         "Model",
         "The model that writes commit messages.",
     ),
+    setting(
+        SettingId::Version,
+        SettingsSection::About,
+        Some("GitCthulhu"),
+        "Version",
+        "The version of the program that is running.",
+    ),
 ];
 
 /// The settings a search leaves, in order: every word typed must appear, in any letter case, in
@@ -440,6 +453,7 @@ mod tests {
         assert_eq!(ids("agents"), [SettingId::KiloKey, SettingId::KiloModel], "by section");
         assert_eq!(ids("lease"), [SettingId::ForcePush], "by description");
         assert_eq!(ids("editor"), [SettingId::EditorCommand]);
+        assert_eq!(ids("gitcthulhu version"), [SettingId::Version]);
         assert_eq!(ids("font prune"), []);
     }
 

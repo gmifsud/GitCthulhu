@@ -128,6 +128,24 @@ public class CommandLineTests
         Assert.True(version.Text.Length > "cthulhu-resolve ".Length);
     }
 
+    /// <summary>Both programs ship together, so they carry one version: the workspace's, in the root Cargo.toml.</summary>
+    [Fact]
+    public void The_version_is_git_cthulhu_s_own()
+    {
+        var folder = new DirectoryInfo(AppContext.BaseDirectory);
+        while (!File.Exists(Path.Combine(folder.FullName, "Cargo.toml")))
+        {
+            folder = folder.Parent ?? throw new InvalidOperationException("No Cargo.toml above the tests.");
+        }
+
+        var line = File.ReadLines(Path.Combine(folder.FullName, "Cargo.toml"))
+            .SkipWhile(text => text != "[workspace.package]")
+            .First(text => text.StartsWith("version = ", StringComparison.Ordinal));
+        var version = Assert.IsType<ParseOutcome.Version>(CommandLine.Parse(["--version"]));
+        // The SDK adds "+" and the commit when it builds from a git checkout.
+        Assert.Equal($"cthulhu-resolve {line.Split('"')[1]}", version.Text.Split('+')[0]);
+    }
+
     [Fact]
     public void Exit_codes_are_the_spec_values() =>
         Assert.Equal(new[] { 0, 1, 2, 3, 4, 5 }, Enum.GetValues<ExitCode>().Select(c => (int)c));

@@ -12,6 +12,17 @@ cargo run -p app -- <path-to-repo>
 
 With no path, the window reopens the last repository when that folder is still a repository. Otherwise it opens on the welcome screen.
 
+## Version
+
+One semver number, in the root `Cargo.toml` under `[workspace.package]`. Every crate, the exe's properties, Settings → About, crash reports and Cthulhu Resolve take it from there.
+
+```
+.\build.ps1 version          # show it
+.\build.ps1 version 0.2.0    # change it, Cargo.lock included
+```
+
+Commit the change, then tag that commit `v0.2.0`.
+
 ## Test
 
 ```
