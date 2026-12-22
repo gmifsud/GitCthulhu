@@ -195,6 +195,8 @@ pub(crate) const TOO_LARGE: &str = "Too large to show here (over 4 MiB).";
 pub(crate) const NOT_IN_TREE: &str = "The file is not in the working tree";
 /// A request made on a diff the window no longer shows.
 pub(crate) const STALE: &str = "The diff changed: try again";
+/// A request for lines that git has not changed.
+pub(crate) const NOT_LINES: &str = "git sees no change in those lines";
 
 /// A short commit id, as the panes' labels show it.
 const SHORT_ID: usize = 7;

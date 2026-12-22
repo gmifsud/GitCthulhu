@@ -4,10 +4,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ChangeKind, DomainError};
+use crate::{ChangeKind, DomainError, LineChoice};
 
 /// The protocol version both sides say in `hello`.
-pub const DIFF_WINDOW_PROTOCOL: u32 = 3;
+pub const DIFF_WINDOW_PROTOCOL: u32 = 4;
 
 // The revision words a `Show` carries for versions that are not commits. The window chooses
 // its lock tool tip from them (`resolver/src/Resolve.App/Shell/DiffWindow.Headers.cs`), so
@@ -124,7 +124,14 @@ pub enum ToWindow {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum FromWindow {
     Hello { protocol: u32 },
-    Request { seq: u64, hunk: usize, action: HunkAction },
+    /// Act on a hunk, or only on `lines` of it.
+    Request {
+        seq: u64,
+        hunk: usize,
+        action: HunkAction,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lines: Option<LineChoice>,
+    },
     PickFile { seq: u64, path: String },
     /// Open the working copy of the file on show in the user's editor, at the 1-based `line`.
     OpenFile { seq: u64, path: String, line: u32 },
@@ -253,7 +260,12 @@ mod tests {
     fn requests_parse_from_the_window() {
         let parsed: FromWindow =
             serde_json::from_str(r#"{"type":"request","seq":4,"hunk":2,"action":"discard"}"#).expect("parses");
-        assert_eq!(parsed, FromWindow::Request { seq: 4, hunk: 2, action: HunkAction::Discard });
+        assert_eq!(parsed, FromWindow::Request { seq: 4, hunk: 2, action: HunkAction::Discard, lines: None });
+        let parsed: FromWindow =
+            serde_json::from_str(r#"{"type":"request","seq":4,"hunk":2,"action":"stage","lines":{"old":[3],"new":[3,4]}}"#)
+                .expect("parses");
+        let lines = Some(LineChoice { old: [3].into(), new: [3, 4].into() });
+        assert_eq!(parsed, FromWindow::Request { seq: 4, hunk: 2, action: HunkAction::Stage, lines });
     }
 
     #[test]

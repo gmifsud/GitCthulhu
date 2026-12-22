@@ -568,7 +568,8 @@ public sealed partial class DiffWindow : Window
 
     /// <summary>
     /// Sends a hunk request named by the diff it was made on, whatever arrives meanwhile: GitCthulhu drops a stale one.
-    /// Discard asks first, in this window; Stage and Unstage lose nothing and do not.
+    /// Discard asks first, in this window; Stage and Unstage lose nothing and do not. With lines of the hunk selected it
+    /// is about those only: the ones selected now, not after the question.
     /// </summary>
     private async Task RequestAsync(int hunk, HunkAction action)
     {
@@ -576,7 +577,9 @@ public sealed partial class DiffWindow : Window
         {
             return;
         }
-        if (action == HunkAction.Discard && !await ConfirmAsync($"Discard this hunk from {show.Path}? This cannot be undone."))
+        var chosen = View?.ChosenIn(hunk);
+        var what = chosen is null ? "Discard this hunk" : DiffView.LabelOf(action, chosen);
+        if (action == HunkAction.Discard && !await ConfirmAsync($"{what} from {show.Path}? This cannot be undone."))
         {
             KeepKeysWorking();
             return;
@@ -586,7 +589,7 @@ public sealed partial class DiffWindow : Window
             return;
         }
         ActedAgain();
-        _link.Send(Protocol.Request(show.Seq, hunk, action));
+        _link.Send(Protocol.Request(show.Seq, hunk, action, chosen?.Lines));
         KeepKeysWorking();
     }
 
@@ -780,14 +783,14 @@ public sealed partial class DiffWindow : Window
             : ((forward ? index + 1 : index - 1) + count) % count;
     }
 
-    /// <summary>The first of <paramref name="wanted"/> that the hunk at the current row offers, if any.</summary>
+    /// <summary>The first of <paramref name="wanted"/> that the hunk at the current row, or the selection's, offers, if any.</summary>
     private void ActAtCurrentRow(params HunkAction[] wanted)
     {
         if (_show is not { } show || View is not { IsVisible: true } view)
         {
             return;
         }
-        var hunk = view.Rows.HunkAt(view.CurrentRow);
+        var hunk = view.HunkToActOn();
         if (hunk < 0 || hunk >= show.Hunks.Count)
         {
             return;

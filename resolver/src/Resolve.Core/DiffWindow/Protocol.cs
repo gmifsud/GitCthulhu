@@ -29,6 +29,9 @@ public sealed record WindowFile(string Path, FileStatus Status, string? OldPath 
 /// <summary>One hunk of the diff on show, with the 1-based ranges from its <c>@@</c> header.</summary>
 public sealed record WindowHunk(int OldStart, int OldLines, int NewStart, int NewLines, IReadOnlyList<HunkAction> Actions);
 
+/// <summary>Changed lines of a hunk, by their 1-based numbers in the old text and in the new one.</summary>
+public sealed record LineChoice(IReadOnlyList<int> Old, IReadOnlyList<int> New);
+
 /// <summary>
 /// GitCthulhu to the window. In a <see cref="Show"/>, an absent side (<c>LeftAbsent</c>, <c>RightAbsent</c>) is a version
 /// that does not exist, such as the left of an added file; its text is empty. A show's <c>OldPath</c> (where a renamed
@@ -81,7 +84,7 @@ public abstract record ToWindow
 /// </summary>
 public static class Protocol
 {
-    public const int Version = 3;
+    public const int Version = 4;
 
     private static readonly JsonSerializerOptions Options = new()
     {
@@ -139,8 +142,9 @@ public static class Protocol
 
     public static string Hello() => JsonSerializer.Serialize(new HelloLine("hello", Version), Options);
 
-    public static string Request(long seq, int hunk, HunkAction action) =>
-        JsonSerializer.Serialize(new RequestLine("request", seq, hunk, action), Options);
+    /// <summary>Asks for the action on a hunk, or only on <paramref name="lines"/> of it.</summary>
+    public static string Request(long seq, int hunk, HunkAction action, LineChoice? lines = null) =>
+        JsonSerializer.Serialize(new RequestLine("request", seq, hunk, action, lines), Options);
 
     public static string PickFile(long seq, string path)
     {
@@ -175,7 +179,12 @@ public static class Protocol
 
     private sealed record HelloLine(string Type, int Protocol);
 
-    private sealed record RequestLine(string Type, long Seq, int Hunk, HunkAction Action);
+    private sealed record RequestLine(
+        string Type,
+        long Seq,
+        int Hunk,
+        HunkAction Action,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] LineChoice? Lines);
 
     private sealed record PickFileLine(string Type, long Seq, string Path);
 

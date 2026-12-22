@@ -924,13 +924,17 @@ pub(crate) enum Message {
     DiscardFinished(SessionKey, Result<(), DomainError>),
     /// Finished appending patterns to `.gitignore`.
     IgnoreFinished(SessionKey, Result<(), DomainError>),
+    /// Stage a hunk, or only `lines` of it.
     StageHunk {
         path: String,
         index: usize,
+        lines: Option<core_domain::LineChoice>,
     },
+    /// Discard a hunk, or only `lines` of it; for a staged file, take them out of the index.
     DiscardHunk {
         path: String,
         index: usize,
+        lines: Option<core_domain::LineChoice>,
     },
     HunkFinished(SessionKey, Result<(), DomainError>),
     ChooseInitFolder,
@@ -2220,7 +2224,7 @@ impl GitApp {
             return Task::none();
         }
         match event {
-            Some(Ok(FromWindow::Request { seq, hunk, action })) => self.window_request(seq, hunk, action),
+            Some(Ok(FromWindow::Request { seq, hunk, action, lines })) => self.window_request(seq, hunk, action, lines),
             // A path from a list the tab no longer has (it moved on) would focus nothing.
             Some(Ok(FromWindow::PickFile { path, .. }))
                 if self.active_session().is_some_and(|session| session.patches.iter().any(|patch| patch.path == path)) =>
@@ -2249,8 +2253,14 @@ impl GitApp {
     /// an older one, from another tab, or on hunks the tab no longer has line for line, is
     /// refused, as is one while git is busy, and the window is told why. Otherwise it is the Diff
     /// pane's own hunk edit.
-    fn window_request(&mut self, seq: u64, index: usize, action: core_domain::HunkAction) -> Task<Message> {
-        use crate::diff_window::{window_hunks, Basis, STALE};
+    fn window_request(
+        &mut self,
+        seq: u64,
+        index: usize,
+        action: core_domain::HunkAction,
+        lines: Option<core_domain::LineChoice>,
+    ) -> Task<Message> {
+        use crate::diff_window::{window_hunks, Basis, NOT_LINES, STALE};
         use core_domain::{HunkAction, ToWindow};
         let Some((current, last, basis)) = self.diff_window.current() else {
             return Task::none();
@@ -2293,11 +2303,15 @@ impl GitApp {
         if !hunks.get(index).is_some_and(|hunk| hunk.actions.contains(&action)) {
             return Task::none();
         }
-        let edit = self.edit_hunk(path, index, action == HunkAction::Stage);
+        let some_lines = lines.is_some();
+        let edit = self.edit_hunk(path, index, lines, action == HunkAction::Stage);
         // It ran: the hunks shown may be applied already, so a second request on this show is
         // stale, even after the reload's graph ends `loading` with the patches not yet read.
         if self.active_session().is_some_and(|session| session.state.loading) {
             self.diff_window.spend();
+        } else if some_lines {
+            // The window finds the changed lines for itself: it may show one git does not count.
+            self.diff_window.say(NOT_LINES);
         }
         edit
     }
@@ -5372,8 +5386,8 @@ impl GitApp {
             }
             Message::DiscardFinished(path, result) => self.finish_reload(&path, result),
             Message::IgnoreFinished(path, result) => self.finish_reload(&path, result),
-            Message::StageHunk { path, index } => self.edit_hunk(path, index, true),
-            Message::DiscardHunk { path, index } => self.edit_hunk(path, index, false),
+            Message::StageHunk { path, index, lines } => self.edit_hunk(path, index, lines, true),
+            Message::DiscardHunk { path, index, lines } => self.edit_hunk(path, index, lines, false),
             Message::HunkFinished(path, result) => {
                 // Only a tab in front has a diff on screen to read again.
                 let failed = result.is_err() && self.session_mut_for(&path).is_some();
@@ -9875,7 +9889,9 @@ impl GitApp {
         })
     }
 
-    fn edit_hunk(&mut self, path: String, index: usize, stage: bool) -> Task<Message> {
+    /// Stages or takes back a hunk, or only `lines` of it. Lines the hunk no longer has do
+    /// nothing: they never widen to the whole hunk.
+    fn edit_hunk(&mut self, path: String, index: usize, lines: Option<core_domain::LineChoice>, stage: bool) -> Task<Message> {
         let Some(session) = self.active_session() else {
             return Task::none();
         };
@@ -9894,6 +9910,16 @@ impl GitApp {
         if stage && place == FileDisposition::Staged {
             return Task::none();
         }
+        let (hunk, [stage_title, unstage_title, discard_title]) = match &lines {
+            None => (hunk, ["Stage hunk", "Unstage hunk", "Discard hunk"]),
+            Some(lines) => {
+                let base = if stage { core_domain::HunkBase::Old } else { core_domain::HunkBase::New };
+                let Some(chosen) = hunk.only(lines, base) else {
+                    return Task::none();
+                };
+                (chosen.hunk, ["Stage lines", "Unstage lines", "Discard lines"])
+            }
+        };
         let repo = session.adapter.clone();
         let session_key = session.key();
         let session_path = session_key.path.clone();
@@ -9902,12 +9928,12 @@ impl GitApp {
         self.begin_activity(
             &session_path,
             if stage {
-                crate::activity::Action::new("Stage hunk", path.clone(), "git apply --cached")
+                crate::activity::Action::new(stage_title, path.clone(), "git apply --cached")
             } else if place == FileDisposition::Staged {
                 // For a staged file the hunk discard only takes the hunk out of the index.
-                crate::activity::Action::new("Unstage hunk", path.clone(), "git apply --cached --reverse")
+                crate::activity::Action::new(unstage_title, path.clone(), "git apply --cached --reverse")
             } else {
-                crate::activity::Action::new("Discard hunk", path.clone(), "git apply --reverse")
+                crate::activity::Action::new(discard_title, path.clone(), "git apply --reverse")
             },
         );
         if stage {
@@ -13463,11 +13489,13 @@ pub(crate) mod tests {
         let _ = app.update(Message::DiscardHunk {
             path: "a.txt".to_string(),
             index: 0,
+            lines: None,
         });
         assert!(!app.session().state.loading, "a commit's hunk reached the working tree");
         let _ = app.update(Message::StageHunk {
             path: "a.txt".to_string(),
             index: 0,
+            lines: None,
         });
         assert!(!app.session().state.loading, "a commit's hunk reached the index");
 
@@ -13478,8 +13506,43 @@ pub(crate) mod tests {
         let _ = app.update(Message::DiscardHunk {
             path: "a.txt".to_string(),
             index: 0,
+            lines: None,
         });
         assert!(app.session().state.loading, "a working-tree hunk is still discardable");
+    }
+
+    #[test]
+    fn git_is_given_only_the_chosen_lines() {
+        let repo = Arc::new(FakeGitRepository::ok());
+        let mut app = app_with_a_diff();
+        app.session_mut().adapter = repo.clone();
+        app.session_mut().selection = Some(Selection::File { path: "a.rs".into(), place: FileDisposition::Unstaged });
+        let lines = Some(core_domain::LineChoice { old: [2].into(), ..Default::default() });
+        for (message, texts) in [
+            (Message::StageHunk { path: "a.rs".into(), index: 0, lines: lines.clone() }, ["fn main() {", "    old_call();", "}"].as_slice()),
+            (Message::DiscardHunk { path: "a.rs".into(), index: 0, lines }, &["fn main() {", "    old_call();", "    new_call(1);", "}"]),
+        ] {
+            app.session_mut().state.loading = false;
+            let _ = messages_from(&mut app, message);
+            let edit = repo.hunk_edits.lock().expect("hunk edits").pop().expect("given to git");
+            assert_eq!(edit.lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>(), texts);
+            assert_eq!(edit.lines.iter().filter(|line| line.kind != core_domain::DiffLineKind::Context).count(), 1);
+        }
+    }
+
+    #[test]
+    fn lines_a_hunk_does_not_have_never_become_the_whole_hunk() {
+        let mut app = app_with_a_diff();
+        app.session_mut().selection = Some(Selection::File { path: "a.rs".into(), place: FileDisposition::Unstaged });
+        let edit = |old: &[u32]| Message::DiscardHunk {
+            path: "a.rs".into(),
+            index: 0,
+            lines: Some(core_domain::LineChoice { old: old.iter().copied().collect(), ..Default::default() }),
+        };
+        let _ = app.update(edit(&[1, 99]));
+        assert!(!app.session().state.loading, "an unchanged line and one of another hunk");
+        let _ = app.update(edit(&[2]));
+        assert!(app.session().state.loading);
     }
 
     #[test]
@@ -19645,7 +19708,7 @@ mod diff_window_tests {
     }
 
     fn request(seq: u64, hunk: usize, action: HunkAction) -> Message {
-        Message::DiffWindowEvent(Some(Ok(FromWindow::Request { seq, hunk, action })))
+        Message::DiffWindowEvent(Some(Ok(FromWindow::Request { seq, hunk, action, lines: None })))
     }
 
     #[test]
@@ -19976,6 +20039,27 @@ mod diff_window_tests {
         let status = ToWindow::Status { seq: 2, text: "The diff changed: try again".into() };
         assert!(sent_once(&window, &status).contains(&status));
         assert_eq!(shown(&app).0, 2, "a status takes no number of its own");
+    }
+
+    #[test]
+    fn a_request_for_lines_runs_on_those_and_is_told_when_git_has_none_there() {
+        use core_domain::{DiffLine, DiffLineKind, LineChoice};
+        let (mut app, window) = on_with(FakeGitRepository::ok());
+        let mut changed = patch("a.txt", &["@@ -1,2 +1,2 @@"]);
+        changed.hunks[0].lines = [(DiffLineKind::Context, "a"), (DiffLineKind::Removed, "b"), (DiffLineKind::Added, "B")]
+            .map(|(kind, text)| DiffLine::new(kind, text))
+            .to_vec();
+        select(&mut app, file("a.txt", FileDisposition::Unstaged), vec![changed]);
+        let stage = |old: u32| {
+            let lines = Some(LineChoice { old: [old].into(), ..Default::default() });
+            Message::DiffWindowEvent(Some(Ok(FromWindow::Request { seq: 2, hunk: 0, action: HunkAction::Stage, lines })))
+        };
+        let _ = app.update(stage(1));
+        assert!(!app.session().state.loading, "an unchanged line stages nothing, least of all the hunk");
+        let status = ToWindow::Status { seq: 2, text: crate::diff_window::NOT_LINES.into() };
+        assert!(sent_once(&window, &status).contains(&status));
+        let _ = app.update(stage(2));
+        assert_eq!(app.activity.running().map(|entry| entry.record.title.as_str()), Some("Stage lines"));
     }
 
     #[test]

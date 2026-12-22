@@ -1293,6 +1293,30 @@ public sealed class DiffViewTests : IDisposable
     }
 
     [AvaloniaFact]
+    public void ASelectionTurnsItsHunksButtonsIntoLineButtons()
+    {
+        var right = Lines(9).Replace("line 2", "LINE 2", StringComparison.Ordinal).Replace("line 3", "LINE 3", StringComparison.Ordinal)
+            .Replace("line 8", "LINE 8", StringComparison.Ordinal);
+        HunkAction[] actions = [HunkAction.Stage, HunkAction.Discard];
+        var (window, _, view, _) = HostDiff(Lines(9), right, new WindowHunk(2, 2, 2, 2, actions), new WindowHunk(8, 1, 8, 1, actions));
+        Render(window, view);
+        var buttons = view.VisibleHunkButtons;
+        IEnumerable<string?> Names() => view.VisibleHunkButtons.Select(AutomationProperties.GetName);
+        Point Row(int row) => view.TranslatePoint(new Point(view.DividerCentre!.Value + 200, (row + 0.5) * view.RowHeight), window)!.Value;
+
+        Drag(window, Row(0), Row(1));
+        Assert.Equal(["Stage 1 line", "Discard 1 line", "Stage hunk", "Discard hunk"], Names());
+        Assert.Equal("Stage 1 line (" + Keymap.ExitKeyName('S', Keymap.Current) + ")", ToolTip.GetTip(view.VisibleHunkButtons[0]));
+        Assert.Equal(buttons, view.VisibleHunkButtons);     // renamed where they are, not made again
+
+        view.SelectAll(RowColumn.New);
+        Assert.Equal(["Stage 2 lines", "Discard 2 lines", "Stage 1 line", "Discard 1 line"], Names());
+
+        Drag(window, Row(4), Row(5));                       // lines that did not change
+        Assert.Equal(["Stage hunk", "Discard hunk", "Stage hunk", "Discard hunk"], Names());
+    }
+
+    [AvaloniaFact]
     public void TheWidestNumberIsClearOfTheButtons()
     {
         var longRight = Lines(100_000).Replace("line 1\n", "LINE 1\n", StringComparison.Ordinal);

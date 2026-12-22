@@ -132,10 +132,10 @@ public class DiffWindowProtocolTests
     }
 
     [Fact]
-    public void HelloSaysVersion3()
+    public void HelloSaysTheVersion()
     {
-        Assert.Equal(3, Protocol.Version);
-        Assert.Equal("{\"type\":\"hello\",\"protocol\":3}", Protocol.Hello());
+        Assert.Equal(4, Protocol.Version);
+        Assert.Equal("{\"type\":\"hello\",\"protocol\":4}", Protocol.Hello());
     }
 
     [Fact]
@@ -177,6 +177,9 @@ public class DiffWindowProtocolTests
     public void RequestIsOneSnakeCaseLine()
     {
         Assert.Equal("{\"type\":\"request\",\"seq\":4,\"hunk\":2,\"action\":\"discard\"}", Protocol.Request(4, 2, HunkAction.Discard));
+        Assert.Equal(
+            "{\"type\":\"request\",\"seq\":4,\"hunk\":2,\"action\":\"stage\",\"lines\":{\"old\":[3],\"new\":[3,4]}}",
+            Protocol.Request(4, 2, HunkAction.Stage, new LineChoice([3], [3, 4])));
         Assert.Equal("{\"type\":\"pick_file\",\"seq\":5,\"path\":\"src/a.rs\"}", Protocol.PickFile(5, "src/a.rs"));
         Assert.Equal("{\"type\":\"open_file\",\"seq\":6,\"path\":\"src/a.rs\",\"line\":12}", Protocol.OpenFile(6, "src/a.rs", 12));
         Assert.Equal("{\"type\":\"closed\"}", Protocol.Closed());

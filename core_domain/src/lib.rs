@@ -1,5 +1,6 @@
 //! Pure business logic and ports. No UI framework and no Git implementation.
 
+mod chosen_lines;
 mod diff_window;
 mod editor;
 mod graph_layout;
@@ -13,6 +14,7 @@ mod sidebar;
 mod state;
 mod working_set;
 
+pub use chosen_lines::{ChosenHunk, HunkBase, LineChoice};
 pub use diff_window::*;
 pub use editor::*;
 pub use graph_layout::build_dag;

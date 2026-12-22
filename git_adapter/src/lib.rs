@@ -23,7 +23,7 @@ use std::fmt::Display;
 
 use command::{run_git, run_git_patch, run_git_paths, run_git_stdin, run_git_stdout, BLANK_COMMIT_MESSAGE, LITERAL};
 use core_domain::{
-    Branch, CloneRequest, Commit, ConflictSide, DiffSource, DiffTexts, DomainError, FileDisposition, ForceGuard, GitRepository, Hunk, LineCounts, LogCursor, LostStash, MergePreview,
+    Branch, CloneRequest, Commit, ConflictSide, DiffSource, DiffTexts, DomainError, FileDisposition, ForceGuard, GitRepository, Hunk, HunkBase, LineCounts, LogCursor, LostStash, MergePreview,
     Patch, PullMode, RemoteBranch, RemoteBranchDeletion, RemoteInfo, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
     MissingWorktree, NewWorktree, WorktreeChoices, WorktreeFault, WorktreeLosses, WorktreeRemoval,
 };
@@ -1313,7 +1313,7 @@ impl GitRepository for GitoxideAdapter {
         self.open_repo()?;
         require_safe_path(path)?;
         let change = self.require_hunks_apply(path, FileDisposition::Unstaged)?;
-        let patch = render_hunk(path, hunk, &change)?;
+        let patch = render_hunk(path, &hunk.clone().placed_on(HunkBase::Old), &change)?;
         run_git_stdin(
             &self.repo_path,
             &["apply", "--cached", "--recount", "--whitespace=nowarn"],
@@ -1330,7 +1330,7 @@ impl GitRepository for GitoxideAdapter {
         self.open_repo()?;
         require_safe_path(path)?;
         let change = self.require_hunks_apply(path, place)?;
-        let patch = render_hunk(path, hunk, &change)?;
+        let patch = render_hunk(path, &hunk.clone().placed_on(HunkBase::New), &change)?;
         let args: &[&str] = if place == FileDisposition::Staged {
             &[
                 "apply",

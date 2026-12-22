@@ -7,7 +7,8 @@ use crate::app::{GitApp, Message, DIFF_SCROLL_ID};
 use crate::diff_view::{self, Cell, Line, Side, FILE_HEIGHT, HUNK_HEIGHT, NOTE_HEIGHT, ROW_HEIGHT};
 use crate::icons::Icon;
 use crate::theme::DesignTokens;
-use core_domain::{DiffLineKind, FileDisposition, Patch};
+use core_domain::{DiffLineKind, FileDisposition, HunkBase, LineChoice, Patch};
+use std::collections::HashMap;
 use iced::widget::{canvas, column, container, horizontal_space, row, scrollable, stack, text, text_input, Space};
 
 use super::diff_overlay::{Columns, DiffOverlay};
@@ -48,7 +49,8 @@ pub(super) fn patch_pane<'a>(
         Some(crate::selection::Selection::File { place, .. }) => Some(*place),
         _ => None,
     };
-    let mut body = diff_rows(layout, hunk_place, busy, session.diff_columns.first, tokens, reading);
+    let chosen = hunk_place.map(|_| chosen_by_hunk(session, layout, app.diff_split)).unwrap_or_default();
+    let mut body = diff_rows(layout, hunk_place, chosen, busy, session.diff_columns.first, tokens, reading);
     if layout.hidden > 0 {
         body = body.push(
             container(
@@ -192,10 +194,11 @@ fn line_widths(layout: &diff_view::Layout, reading: Reading) -> Vec<[Vec<f32>; 2
 }
 
 /// The rows of a laid-out diff. `hunk_place` adds Stage / Discard (or Unstage) hunk buttons for a
-/// working-tree file; `None` draws a read-only diff (commits, compare).
-pub(super) fn diff_rows<'a>(
+/// working-tree file, which act on the lines `chosen` in their hunk; `None` draws a read-only diff.
+fn diff_rows<'a>(
     layout: &diff_view::Layout,
     hunk_place: Option<FileDisposition>,
+    mut chosen: HashMap<(String, usize), ChosenLines>,
     busy: bool,
     first_col: usize,
     tokens: DesignTokens,
@@ -206,12 +209,25 @@ pub(super) fn diff_rows<'a>(
         body = body.push(match line {
             Line::File { path } => file_row(path, tokens, reading),
             Line::Note { text } => note_row(text, NOTE_HEIGHT, tokens, reading),
-            Line::Hunk { path, index, header } => hunk_row(path, *index, header, hunk_place, busy, tokens, reading),
+            Line::Hunk { path, index, header } => {
+                let buttons = hunk_place.map(|place| (place, chosen.remove(&(path.clone(), *index))));
+                hunk_row(path, *index, header, buttons, busy, tokens, reading)
+            }
             Line::Split { left, right } => split_row(left, right, first_col, tokens, reading),
             Line::Unified { old, new, kind, text } => unified_row(*old, *new, *kind, text, first_col, tokens, reading),
         });
     }
     body
+}
+
+/// A diff to read only: a commit's, or the Compare window's.
+pub(super) fn read_only_rows<'a>(
+    layout: &diff_view::Layout,
+    first_col: usize,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> iced::widget::Column<'a, Message> {
+    diff_rows(layout, None, HashMap::new(), false, first_col, tokens, reading)
 }
 
 fn note_pane<'a>(value: &str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
@@ -267,7 +283,7 @@ fn hunk_row<'a>(
     path: &str,
     index: usize,
     header: &str,
-    place: Option<FileDisposition>,
+    buttons: Option<(FileDisposition, Option<ChosenLines>)>,
     busy: bool,
     tokens: DesignTokens,
     reading: Reading,
@@ -281,8 +297,8 @@ fn hunk_row<'a>(
     ]
     .spacing(8)
     .align_y(Alignment::Center);
-    if let Some(place) = place {
-        for (label, message) in hunk_buttons(path, index, place) {
+    if let Some((place, chosen)) = buttons {
+        for (label, message) in hunk_buttons(path, index, place, chosen) {
             line = line.push(command_button(label, message, !busy, tokens, reading));
         }
     }
@@ -298,14 +314,52 @@ fn hunk_row<'a>(
 
 /// A working-tree hunk's buttons. A staged hunk's discard only unstages it (`git apply --cached
 /// --reverse`), so it is called that.
-fn hunk_buttons(path: &str, index: usize, place: FileDisposition) -> Vec<(&'static str, Message)> {
-    let discard = Message::DiscardHunk { path: path.to_string(), index };
+/// With lines `chosen` the buttons act on those, and count them.
+fn hunk_buttons(path: &str, index: usize, place: FileDisposition, chosen: Option<ChosenLines>) -> Vec<(String, Message)> {
+    let what = |count: Option<usize>| match count {
+        None => "hunk".to_string(),
+        Some(1) => "1 line".to_string(),
+        Some(count) => format!("{count} lines"),
+    };
+    let lines = chosen.as_ref().map(|chosen| chosen.lines.clone());
+    let stage = what(chosen.as_ref().map(|chosen| chosen.stage));
+    let take_back = what(chosen.as_ref().map(|chosen| chosen.take_back));
+    let discard = Message::DiscardHunk { path: path.to_string(), index, lines: lines.clone() };
     match place {
-        FileDisposition::Staged => vec![("Unstage hunk", discard)],
+        FileDisposition::Staged => vec![(format!("Unstage {take_back}"), discard)],
         FileDisposition::Unstaged | FileDisposition::Untracked => {
-            vec![("Stage hunk", Message::StageHunk { path: path.to_string(), index }), ("Discard hunk", discard)]
+            vec![
+                (format!("Stage {stage}"), Message::StageHunk { path: path.to_string(), index, lines }),
+                (format!("Discard {take_back}"), discard),
+            ]
         }
     }
+}
+
+/// The lines of one hunk the selection chose, and how many each button would change: the two
+/// differ where a file's missing last newline ties lines together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ChosenLines {
+    lines: LineChoice,
+    stage: usize,
+    take_back: usize,
+}
+
+/// What the pane's selection chose, by hunk; empty for one made in the other mode, whose columns
+/// are not on show.
+fn chosen_by_hunk(session: &crate::session::WorktreeSession, layout: &diff_view::Layout, split: bool) -> HashMap<(String, usize), ChosenLines> {
+    let Some(held) = session.diff_selection.filter(|held| (held.pane == Pane::Unified) != split) else {
+        return HashMap::new();
+    };
+    crate::diff_select::chosen_lines(layout, &held)
+        .into_iter()
+        .filter_map(|((path, index), lines)| {
+            let hunk = session.hunk_at(path, index)?;
+            let count = |base| hunk.only(&lines, base).map(|chosen| if split { chosen.rows } else { chosen.lines });
+            let (stage, take_back) = (count(HunkBase::Old)?, count(HunkBase::New)?);
+            Some(((path.to_string(), index), ChosenLines { lines, stage, take_back }))
+        })
+        .collect()
 }
 
 fn line_number<'a>(number: Option<u32>, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
@@ -530,13 +584,29 @@ mod tests {
 
     #[test]
     fn the_pane_says_unstage_on_a_staged_file() {
-        let labels = |place| hunk_buttons("a.txt", 0, place).into_iter().map(|(label, _)| label).collect::<Vec<_>>();
+        let labels = |place| hunk_buttons("a.txt", 0, place, None).into_iter().map(|(label, _)| label).collect::<Vec<_>>();
         assert_eq!(labels(FileDisposition::Staged), vec!["Unstage hunk"]);
         assert_eq!(labels(FileDisposition::Unstaged), vec!["Stage hunk", "Discard hunk"]);
         assert_eq!(labels(FileDisposition::Untracked), vec!["Stage hunk", "Discard hunk"]);
         // Unstaging is the hunk discard, which for a staged file only unstages.
-        let staged = hunk_buttons("a.txt", 2, FileDisposition::Staged);
-        assert!(matches!(&staged[0].1, Message::DiscardHunk { path, index: 2 } if path == "a.txt"));
+        let staged = hunk_buttons("a.txt", 2, FileDisposition::Staged, None);
+        assert!(matches!(&staged[0].1, Message::DiscardHunk { path, index: 2, lines: None } if path == "a.txt"));
+    }
+
+    #[test]
+    fn with_lines_chosen_the_buttons_count_them_and_carry_them() {
+        let lines = core_domain::LineChoice { old: [3].into(), new: [3, 4].into() };
+        let chosen = |stage, take_back| Some(ChosenLines { lines: lines.clone(), stage, take_back });
+        let labels = |place, chosen| hunk_buttons("a.txt", 0, place, chosen).into_iter().map(|(label, _)| label).collect::<Vec<_>>();
+        assert_eq!(labels(FileDisposition::Unstaged, chosen(3, 4)), vec!["Stage 3 lines", "Discard 4 lines"]);
+        assert_eq!(labels(FileDisposition::Untracked, chosen(1, 1)), vec!["Stage 1 line", "Discard 1 line"]);
+        assert_eq!(labels(FileDisposition::Staged, chosen(3, 2)), vec!["Unstage 2 lines"]);
+        for (_, message) in hunk_buttons("a.txt", 0, FileDisposition::Unstaged, chosen(3, 3)) {
+            let (Message::StageHunk { lines: sent, .. } | Message::DiscardHunk { lines: sent, .. }) = message else {
+                panic!("not a hunk edit: {message:?}");
+            };
+            assert_eq!(sent.as_ref(), Some(&lines));
+        }
     }
 
     #[test]

@@ -72,7 +72,7 @@ impl Line {
         }
     }
 
-    fn is_change(&self) -> bool {
+    pub(crate) fn is_change(&self) -> bool {
         match self {
             Line::Split { left, right } => left.cell != Cell::Context || right.cell != Cell::Context,
             Line::Unified { kind, .. } => *kind != DiffLineKind::Context,

@@ -257,6 +257,7 @@ public sealed partial class DiffView
         }
 
         _selection = selection;
+        NameHunkButtons();
         InvalidateVisual();
     }
 

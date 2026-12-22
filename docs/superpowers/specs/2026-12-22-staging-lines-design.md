@@ -1,6 +1,6 @@
 # Staging single lines: design
 
-2026-12-22, for grego to approve. Step 2 of section 5 of `2026-12-21-git-operations-and-worktrees-design.md`. Nothing here is built.
+2026-12-22, approved by grego the same day. Step 2 of section 5 of `2026-12-21-git-operations-and-worktrees-design.md`.
 
 ## What you will be able to do
 

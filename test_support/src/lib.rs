@@ -100,6 +100,8 @@ pub struct FakeGitRepository {
     pub discard_result: Result<(), DomainError>,
     /// Every `(path, place)` `discard_path` was called with, oldest first.
     pub discards: std::sync::Mutex<Vec<(String, FileDisposition)>>,
+    /// Every hunk `stage_hunk` or `discard_hunk` was given, oldest first.
+    pub hunk_edits: std::sync::Mutex<Vec<Hunk>>,
     pub stage_hunk_result: Result<(), DomainError>,
     pub discard_hunk_result: Result<(), DomainError>,
     pub stash_push_result: Result<(), DomainError>,
@@ -201,6 +203,7 @@ impl FakeGitRepository {
             }),
             discard_result: Ok(()),
             discards: Default::default(),
+            hunk_edits: Default::default(),
             stage_hunk_result: Ok(()),
             discard_hunk_result: Ok(()),
             stash_push_result: Ok(()),
@@ -465,16 +468,18 @@ impl GitRepository for FakeGitRepository {
         self.discard_result.clone()
     }
 
-    fn stage_hunk(&self, _path: &str, _hunk: &Hunk) -> Result<(), DomainError> {
+    fn stage_hunk(&self, _path: &str, hunk: &Hunk) -> Result<(), DomainError> {
+        self.hunk_edits.lock().expect("hunk edits").push(hunk.clone());
         self.stage_hunk_result.clone()
     }
 
     fn discard_hunk(
         &self,
         _path: &str,
-        _hunk: &Hunk,
+        hunk: &Hunk,
         _place: FileDisposition,
     ) -> Result<(), DomainError> {
+        self.hunk_edits.lock().expect("hunk edits").push(hunk.clone());
         self.discard_hunk_result.clone()
     }
 

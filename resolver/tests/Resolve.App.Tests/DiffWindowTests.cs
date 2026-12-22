@@ -272,6 +272,41 @@ public sealed class DiffWindowTests : IDisposable
     }
 
     [AvaloniaFact]
+    public async Task SelectedLinesAreSentWithTheRequest()
+    {
+        const string lines = ",\"lines\":{\"old\":[2],\"new\":[2]}}\n";
+        foreach (var (byKey, discard) in new[] { (true, false), (false, false), (true, true), (false, true) })
+        {
+            using var output = new StringWriter();
+            List<string> asked = [];
+            var (window, input) = Showing(output, MergeWindows.Answering(true, asked), ShowLine());
+            using (input)
+            {
+                var view = window.View!;
+                view.SelectAll(RowColumn.New);
+                Assert.Equal(-1, view.CurrentRow);      // the keys find the selection's hunk without one
+                if (byKey)
+                {
+                    Press(window, discard ? PhysicalKey.D : PhysicalKey.S, Keys.Exit);
+                }
+                else
+                {
+                    var name = discard ? "Discard 1 line" : "Stage 1 line";
+                    Click(VisibleButtons(view).Single(button => AutomationProperties.GetName(button) == name));
+                }
+
+                await Task.Yield();
+                Dispatcher.UIThread.RunJobs();
+
+                Assert.Equal(discard ? ["Discard 1 line from src/file.txt? This cannot be undone."] : [], asked);
+                Assert.Equal(
+                    $"{{\"type\":\"request\",\"seq\":7,\"hunk\":0,\"action\":\"{(discard ? "discard" : "stage")}\"" + lines, output.ToString());
+                window.Close();
+            }
+        }
+    }
+
+    [AvaloniaFact]
     public void PickingAFileSends()
     {
         using var output = new StringWriter();

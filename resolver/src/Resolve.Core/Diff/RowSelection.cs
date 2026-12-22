@@ -86,7 +86,7 @@ public sealed record RowSelection(RowColumn Side, RowPosition Anchor, RowPositio
     }
 
     /// <summary>The source line the row shows in the selection's column; null for a filler or a fold row.</summary>
-    private string? LineOf(DiffDocument document, RowList rows, int row)
+    internal string? LineOf(DiffDocument document, RowList rows, int row)
     {
         if (row < 0 || row >= rows.Rows.Count || rows.Rows[row] is not DiffRow.Line line)
         {

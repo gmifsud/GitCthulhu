@@ -4,6 +4,7 @@ use core_domain::NewWorktree;
 
 mod glance;
 mod hunks;
+mod lines;
 pub(crate) mod links;
 mod every_operation;
 mod operations;

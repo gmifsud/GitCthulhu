@@ -6,6 +6,7 @@
 //! column of a unified diff. Copying a side never drags in the other side's text.
 
 use crate::diff_view::{Cell, Layout, Line, Side};
+use core_domain::LineChoice;
 
 /// Which diff a selection is in: the Diff pane, or the Compare window's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -291,6 +292,45 @@ pub(crate) fn selected_text(layout: &Layout, held: &DiffSelection) -> String {
     lines.join("\n")
 }
 
+/// The changed lines a selection touches, a hunk at a time: `(path, index)` of the hunk and its
+/// lines, whole however little of them is covered. Side by side a row is one change, so both of
+/// its sides go; in one column an old line and its new one are apart. Hunks it touches only in
+/// lines that did not change are left out, and a bare caret chooses nothing.
+pub(crate) fn chosen_lines<'a>(layout: &'a Layout, held: &DiffSelection) -> Vec<((&'a str, usize), LineChoice)> {
+    let (start, end) = held.range();
+    let mut chosen: Vec<((&str, usize), LineChoice)> = Vec::new();
+    if held.is_caret() || start.line >= layout.lines.len() {
+        return chosen;
+    }
+    // Stopping before a line's first character does not touch it, unless it has none.
+    let stops_short = end.line > start.line && end.col == 0 && length(layout, held.pane, end.line) > 0;
+    let last = if stops_short { end.line - 1 } else { end.line.min(layout.lines.len() - 1) };
+    let hunk_of = |line: &'a Line| match line {
+        Line::Hunk { path, index, .. } => Some((path.as_str(), *index)),
+        _ => None,
+    };
+    let mut hunk = layout.lines[..start.line].iter().rev().find_map(hunk_of);
+    for line in &layout.lines[start.line..=last] {
+        hunk = hunk_of(line).or(hunk);
+        let (Some(hunk), true) = (hunk, line.is_change()) else {
+            continue;
+        };
+        let (old, new) = match line {
+            Line::Split { left, right } => (left.number, right.number),
+            Line::Unified { old, new, .. } => (*old, *new),
+            _ => continue,
+        };
+        if chosen.last().is_none_or(|(held, _)| *held != hunk) {
+            chosen.push((hunk, LineChoice::default()));
+        }
+        if let Some((_, lines)) = chosen.last_mut() {
+            lines.old.extend(old);
+            lines.new.extend(new);
+        }
+    }
+    chosen
+}
+
 /// Every place `needle` occurs in `pane`, in reading order, as (start, end) of each match.
 /// Case is ignored; matches never span lines. An empty needle matches nothing.
 pub(crate) fn find(layout: &Layout, pane: Pane, needle: &str) -> Vec<(Pos, Pos)> {
@@ -394,6 +434,63 @@ mod tests {
 
     fn held(pane: Pane, anchor: Pos, caret: Pos) -> DiffSelection {
         DiffSelection { pane, anchor, caret }
+    }
+
+    fn choice(old: &[u32], new: &[u32]) -> LineChoice {
+        LineChoice { old: old.iter().copied().collect(), new: new.iter().copied().collect() }
+    }
+
+    /// Two hunks, laid out as the pane does: 0 file, 1 hunk, then the first's rows.
+    fn two_hunks(split: bool) -> Layout {
+        use core_domain::{ChangeKind, DiffLine, Hunk, Patch};
+        let hunk = |header: &str, lines: &[(DiffLineKind, &str)]| Hunk {
+            header: header.into(),
+            lines: lines.iter().map(|(kind, text)| DiffLine::new(*kind, *text)).collect(),
+        };
+        let (same, gone, came) = (DiffLineKind::Context, DiffLineKind::Removed, DiffLineKind::Added);
+        let patch = Patch {
+            path: "a.rs".into(),
+            hunks: vec![
+                hunk("@@ -5,3 +5,4 @@", &[(same, "top"), (gone, "a"), (gone, "b"), (came, "A"), (came, "B"), (came, "C")]),
+                hunk("@@ -20,2 +21,1 @@", &[(same, "mid"), (gone, "z")]),
+            ],
+            binary: false,
+            kind: ChangeKind::Modified,
+            old_path: None,
+        };
+        crate::diff_view::layout(&[patch], None, 100, split)
+    }
+
+    #[test]
+    fn a_row_side_by_side_is_chosen_with_both_its_sides() {
+        // 2 top · 3 a/A · 4 b/B · 5 C · 6 hunk · 7 mid · 8 z
+        let layout = two_hunks(true);
+        let chosen = |pane, from, to| chosen_lines(&layout, &held(pane, from, to));
+        assert_eq!(chosen(Pane::Right, at(3, 0), at(3, 1)), vec![(("a.rs", 0), choice(&[6], &[6]))]);
+        assert_eq!(chosen(Pane::Left, at(4, 1), at(3, 0)), vec![(("a.rs", 0), choice(&[6, 7], &[6, 7]))], "dragged upwards");
+        assert_eq!(
+            chosen(Pane::Left, at(4, 0), at(8, 1)),
+            vec![(("a.rs", 0), choice(&[7], &[7, 8])), (("a.rs", 1), choice(&[21], &[]))],
+            "each hunk its own"
+        );
+        assert_eq!(chosen(Pane::Left, at(2, 0), at(2, 3)), vec![], "a line that did not change");
+        assert_eq!(chosen(Pane::Left, at(3, 1), at(3, 1)), vec![], "a caret");
+    }
+
+    #[test]
+    fn in_one_column_an_old_line_and_its_new_one_are_apart() {
+        // 2 top · 3 -a · 4 -b · 5 +A · 6 +B · 7 +C
+        let layout = two_hunks(false);
+        let chosen = |from, to| chosen_lines(&layout, &held(Pane::Unified, from, to));
+        assert_eq!(chosen(at(3, 0), at(3, 1)), vec![(("a.rs", 0), choice(&[6], &[]))]);
+        assert_eq!(chosen(at(4, 0), at(5, 1)), vec![(("a.rs", 0), choice(&[7], &[6]))]);
+    }
+
+    #[test]
+    fn a_selection_that_stops_before_a_lines_first_character_does_not_touch_it() {
+        let layout = two_hunks(false);
+        let chosen = |from, to| chosen_lines(&layout, &held(Pane::Unified, from, to));
+        assert_eq!(chosen(at(3, 0), at(4, 0)), vec![(("a.rs", 0), choice(&[6], &[]))]);
     }
 
     #[test]

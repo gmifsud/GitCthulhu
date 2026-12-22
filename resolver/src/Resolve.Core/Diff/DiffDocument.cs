@@ -23,7 +23,9 @@ public sealed class DiffDocument
         IReadOnlyList<Run> runs,
         IReadOnlyList<WordSpan> oldWords,
         IReadOnlyList<WordSpan> newWords,
-        string? note)
+        string? note,
+        bool oldEndsOpen,
+        bool newEndsOpen)
     {
         LeftAbsent = leftAbsent;
         RightAbsent = rightAbsent;
@@ -34,6 +36,8 @@ public sealed class DiffDocument
         OldWords = oldWords;
         NewWords = newWords;
         Note = note;
+        OldEndsOpen = oldEndsOpen;
+        NewEndsOpen = newEndsOpen;
     }
 
     public bool LeftAbsent { get; }
@@ -44,6 +48,12 @@ public sealed class DiffDocument
     public IReadOnlyList<string> OldLines { get; }
 
     public IReadOnlyList<string> NewLines { get; }
+
+    /// <summary>Whether the old text's last line has no newline.</summary>
+    public bool OldEndsOpen { get; }
+
+    /// <summary>Whether the new text's last line has no newline.</summary>
+    public bool NewEndsOpen { get; }
 
     /// <summary>Git's hunks as 0-based half-open ranges; empty when <see cref="Note"/> is set.</summary>
     public IReadOnlyList<(LineRange Old, LineRange New)> Hunks { get; }
@@ -73,7 +83,7 @@ public sealed class DiffDocument
         }
         catch (ArgumentException)
         {
-            return new DiffDocument(leftText is null, rightText is null, oldLines, newLines, [], [], [], [], MismatchNote);
+            return new DiffDocument(leftText is null, rightText is null, oldLines, newLines, [], [], [], [], MismatchNote, false, false);
         }
 
         List<Run> runs = [];
@@ -95,8 +105,10 @@ public sealed class DiffDocument
             }
         }
 
-        return new DiffDocument(leftText is null, rightText is null, oldLines, newLines, [.. blocks], runs, oldWords, newWords, null);
+        return new DiffDocument(leftText is null, rightText is null, oldLines, newLines, [.. blocks], runs, oldWords, newWords, null, EndsOpen(leftText), EndsOpen(rightText));
     }
+
+    private static bool EndsOpen(string? text) => !string.IsNullOrEmpty(text) && !text.EndsWith('\n');
 
     private static string[] SplitLines(string? text)
     {
