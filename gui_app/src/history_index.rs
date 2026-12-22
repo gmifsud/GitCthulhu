@@ -21,9 +21,9 @@ pub(crate) const AUTHOR_WIDTH: f32 = 110.0;
 pub(crate) const MIN_DESCRIPTION_WIDTH: f32 = 240.0;
 /// The Refs column fits the widest label in view, between these, unless the user sized it.
 pub(crate) const MIN_REFS_WIDTH: f32 = 110.0;
-pub(crate) const MAX_REFS_WIDTH: f32 = 320.0;
+pub(crate) const MAX_REFS_WIDTH: f32 = 400.0;
 /// The most of the pane a fitted Refs column takes, so long names do not crowd out the rest.
-const REFS_SHARE: f32 = 0.2;
+const REFS_SHARE: f32 = 1.0 / 3.0;
 
 /// What an index was built from. Any difference means rebuilding it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -270,9 +270,16 @@ mod tests {
     #[test]
     fn long_refs_take_no_more_than_their_share_of_the_pane() {
         let long = ColumnFit { refs: MAX_REFS_WIDTH, ..FIT };
-        assert_eq!(Columns::for_space(1_000.0, long, &auto()).refs, 200.0);
+        assert_eq!(Columns::for_space(900.0, long, &auto()).refs, 300.0);
         assert_eq!(Columns::for_space(300.0, long, &auto()).refs, MIN_REFS_WIDTH, "nor less than the least");
         assert_eq!(Columns::for_space(4_000.0, long, &auto()).refs, MAX_REFS_WIDTH);
+    }
+
+    #[test]
+    fn an_ordinary_label_is_whole_in_a_1280_px_window() {
+        // "feature/login" with its mark and "+3", in the history pane between both side panels.
+        let columns = Columns::for_space(612.0, FIT, &auto());
+        assert_eq!(columns.refs, FIT.refs);
     }
 
     #[test]
@@ -304,8 +311,8 @@ mod tests {
         assert_eq!(columns.description, MIN_DESCRIPTION_WIDTH, "a readable description");
         assert_eq!((columns.when, columns.author, columns.hash), (WHEN_WIDTH, AUTHOR_WIDTH, HASH_WIDTH));
         assert!(columns.total() > space, "what does not fit is reached by scrolling sideways");
-        let date_ends = columns.refs + columns.graph + columns.description + columns.when + COL_GAP * 3.0;
-        assert!(date_ends <= space, "the date is in view before any scrolling");
+        let description_ends = columns.refs + columns.graph + columns.description + COL_GAP * 2.0;
+        assert!(description_ends <= space, "the description is in view before any scrolling");
     }
 
     #[test]

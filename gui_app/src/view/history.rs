@@ -529,7 +529,7 @@ fn refs_need(pills: &[RefPill], reading: Reading) -> f32 {
         return 0.0;
     };
     let size = pill_size(reading);
-    let label = crate::text_measure::width(&pill_label(first), reading.mono, size);
+    let label = crate::text_measure::room_for(&pill_label(first), reading.mono, size);
     let pill = size + PILL_MARK_GAP + PILL_PAD_X * 2.0 + 2.0 + label;
     let others = pills.len() - 1;
     let more = if others > 0 { more_width(others, reading) + PILL_GAP } else { 0.0 };
@@ -931,7 +931,7 @@ fn ref_names_at<'s>(commit_id: &str, session: &'s WorktreeSession) -> Vec<&'s st
 /// [`wip_refs_cell`] gives its text, plus the label.
 fn wip_refs_need(wip: &WipRow, reading: Reading) -> f32 {
     let size = pill_size(reading);
-    CELL_PAD * 2.0 + size + PILL_MARK_GAP + PILL_PAD_X * 2.0 + 2.0 + crate::text_measure::width(&wip.label, reading.mono, size)
+    CELL_PAD * 2.0 + size + PILL_MARK_GAP + PILL_PAD_X * 2.0 + 2.0 + crate::text_measure::room_for(&wip.label, reading.mono, size)
 }
 
 fn wip_refs_cell<'a>(wip: &WipRow, worktree: Color, width: f32, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {

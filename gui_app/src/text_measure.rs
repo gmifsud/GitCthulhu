@@ -145,6 +145,12 @@ pub(crate) fn break_at_folders(path: &str, font: Font, size: f32, width: f32) ->
     lines.join("\n")
 }
 
+/// The width at which [`ellipsize`] leaves `text` whole.
+pub(crate) fn room_for(text: &str, font: Font, size: f32) -> f32 {
+    // One more, as summed advances can come out a little wider than the laid-out line.
+    width(text, font, size) + FIT_MARGIN + 1.0
+}
+
 /// `text` on one line `width` wide: whole when it fits, else cut and ended with "…".
 ///
 /// Called for every row in view on every frame, so plain-ASCII text is cut with the advance
@@ -262,6 +268,17 @@ mod tests {
         }
         assert!(!fits_on_one_line("café", Font::DEFAULT, 14.0, 10_000.0), "not ASCII: laid out instead");
         assert!(!fits_on_one_line("", Font::DEFAULT, 14.0, 10_000.0));
+    }
+
+    #[test]
+    fn text_given_the_room_it_asks_for_is_whole() {
+        for font in [Font::DEFAULT, Font::MONOSPACE] {
+            for size in [6.0, 10.0, 11.0, 12.0, 16.0] {
+                for text in ["main", "feature/login", "HEAD → main", "23542-Eyesel-SL-ExternalServices-CustomerOn"] {
+                    assert_eq!(ellipsize(text, font, size, room_for(text, font, size)), text, "size {size}");
+                }
+            }
+        }
     }
 
     #[test]
