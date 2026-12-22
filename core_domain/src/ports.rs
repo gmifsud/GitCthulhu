@@ -1,6 +1,6 @@
 use super::{MergePreview, 
     ActivityRecord, AppSettings, Branch, Commit, ConflictSide, DagNode, DomainError, FileDisposition, ForceGuard, Hunk, DiffSource, DiffTexts, LineCounts, LostStash, Patch,
-    PullMode, RemoteBranch, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
+    PullMode, RemoteBranch, RemoteBranchDeletion, RemoteInfo, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
     MissingWorktree, NewWorktree, WorktreeChoices, WorktreeFault, WorktreeLosses, WorktreeRemoval,
 };
 
@@ -220,6 +220,51 @@ pub trait GitRepository {
     fn remote_branch(&self, branch: &str, is_remote: bool) -> Result<Option<RemoteBranch>, DomainError> {
         let _ = (branch, is_remote);
         Err(DomainError::Unknown("this repository cannot look up a remote branch".to_string()))
+    }
+    /// What deleting the remote branch `name`, such as `origin/feature/x`, would do. Read from the
+    /// last fetch; the network is not asked.
+    fn remote_branch_deletion(&self, name: &str) -> Result<RemoteBranchDeletion, DomainError> {
+        let _ = name;
+        Err(DomainError::Unknown("this repository cannot look up a remote branch".to_string()))
+    }
+    /// Delete `branch` on `remote`. Refused, changing nothing, when its tip there is no longer
+    /// `expected_tip`, and for the remote's default branch.
+    fn delete_remote_branch(&self, remote: &str, branch: &str, expected_tip: &str) -> Result<(), DomainError> {
+        let _ = (remote, branch, expected_tip);
+        Err(DomainError::Unknown("this repository cannot delete a remote branch".to_string()))
+    }
+    /// One remote's configuration and what depends on it.
+    fn remote_info(&self, name: &str) -> Result<RemoteInfo, DomainError> {
+        let _ = name;
+        Err(DomainError::Unknown("this repository cannot look up a remote".to_string()))
+    }
+    /// `git remote add <name> <address>`. Fetches nothing.
+    fn add_remote(&self, name: &str, address: &str) -> Result<(), DomainError> {
+        let _ = (name, address);
+        Err(DomainError::Unknown("this repository cannot add a remote".to_string()))
+    }
+    /// Rename a remote, its branches and upstreams with it, and give it `address` when there is
+    /// one. A push address of its own is left as it is.
+    fn edit_remote(&self, name: &str, new_name: &str, address: Option<&str>) -> Result<(), DomainError> {
+        let _ = (name, new_name, address);
+        Err(DomainError::Unknown("this repository cannot change a remote".to_string()))
+    }
+    /// `git remote remove <name>`: its branches leave the list, and local branches that followed
+    /// them follow nothing. Nothing changes on the server.
+    fn remove_remote(&self, name: &str) -> Result<(), DomainError> {
+        let _ = name;
+        Err(DomainError::Unknown("this repository cannot remove a remote".to_string()))
+    }
+    /// `git fetch [--prune] <remote>`.
+    fn fetch_remote(&self, name: &str, prune: bool) -> Result<(), DomainError> {
+        let _ = (name, prune);
+        Err(DomainError::Unknown("this repository cannot fetch from a remote".to_string()))
+    }
+    /// `git fetch --all [--prune]`. A remote that fails does not stop the others; the error then
+    /// names the ones that did.
+    fn fetch_all(&self, prune: bool) -> Result<(), DomainError> {
+        let _ = prune;
+        Err(DomainError::Unknown("this repository cannot fetch every remote".to_string()))
     }
     /// `git push --set-upstream -- <remote> HEAD`: send the current branch to `remote` under
     /// its own name and track it from now on. Refuses an empty or option-like remote.

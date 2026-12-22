@@ -1,6 +1,6 @@
 # Tags and remotes: design
 
-2026-12-22, for grego to approve. Step 1 of section 5 of `2026-12-21-git-operations-and-worktrees-design.md`. Nothing here is built.
+2026-12-22, approved by grego the same day, with the box for the local branch starting unticked. Step 1 of section 5 of `2026-12-21-git-operations-and-worktrees-design.md`. Built 2026-12-22.
 
 ## What you will be able to do
 

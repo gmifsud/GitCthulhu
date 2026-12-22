@@ -17,6 +17,7 @@ use iced::keyboard::{Key, Modifiers};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ActionId {
     Fetch,
+    FetchAll,
     Pull,
     Push,
     /// Push a branch that has no upstream and track it.
@@ -159,6 +160,7 @@ const fn spec(
 /// purpose.
 pub(crate) const ACTIONS: &[ActionSpec] = &[
     spec(ActionId::Fetch, "Fetch", "Git", bare(ChordKey::F5)),
+    spec(ActionId::FetchAll, "Fetch every remote", "Git", None),
     spec(ActionId::Pull, "Pull", "Git", None),
     spec(ActionId::Push, "Push", "Git", None),
     spec(ActionId::Publish, "Publish branch", "Git", None),
@@ -286,6 +288,7 @@ pub(crate) fn touches_git(id: ActionId) -> bool {
     matches!(
         id,
         ActionId::Fetch
+            | ActionId::FetchAll
             | ActionId::Pull
             | ActionId::Push
             | ActionId::Publish

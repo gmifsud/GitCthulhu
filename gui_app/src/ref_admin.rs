@@ -1,24 +1,66 @@
-//! Tags: the dialogs that make and delete them, and the git commands behind those.
+//! Tags, remotes and the branches on them: the dialogs that change them, and the git commands
+//! behind those.
 //! Design: `docs/superpowers/specs/2026-12-22-tags-and-remotes-design.md`.
 
-use crate::activity::{Action, CREATE_AND_PUSH_TAG, DELETE_TAG_EVERYWHERE, PUSH_TAG};
+use crate::activity::{Action, ADD_REMOTE, CREATE_AND_PUSH_TAG, DELETE_REMOTE_BRANCH, DELETE_TAG_EVERYWHERE, FETCH_ALL, PUSH_TAG};
 use crate::app::{GitApp, Message, WAIT_FOR_GIT};
 use crate::jobs::{error_message, in_background};
+use crate::opening::redact;
 use crate::selection::short_hash;
 use crate::session::SessionKey;
-use core_domain::{DomainError, GitRepository};
+use core_domain::{DomainError, GitRepository, RemoteBranchDeletion, RemoteInfo};
 use iced::Task;
 
-/// The name field of the New tag dialog, which has the keyboard when it opens.
-pub(crate) const TAG_NAME_ID: &str = "tag-name";
+/// The name field of these dialogs, which has the keyboard when one opens.
+pub(crate) const REF_NAME_ID: &str = "ref-name";
 
-/// A question about a tag, over the window.
+/// What [`redact`] leaves where a password or a token was.
+const HIDDEN_PART: &str = "***@";
+
+/// A question about a tag, a remote or a branch on one, over the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RefPrompt {
     /// `push` sends it to the remote that [`GitApp::publish_box_remote`] names.
     NewTag { commit_id: String, name: String, message: String, push: bool },
     /// `everywhere` deletes it on that remote too.
     DeleteTag { name: String, everywhere: bool },
+    /// `local_too` deletes the branch of that name here as well.
+    DeleteRemoteBranch { found: RemoteBranchDeletion, local_too: bool },
+    AddRemote { name: String, address: String },
+    /// `address` starts as [`redact`] shows the one the remote has.
+    EditRemote { was: RemoteInfo, name: String, address: String },
+    RemoveRemote(RemoteInfo),
+}
+
+/// A dialog that git is asked about before it opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RefQuestion {
+    /// A remote branch, such as `origin/feature/x`.
+    DeleteRemoteBranch(String),
+    EditRemote(String),
+    RemoveRemote(String),
+}
+
+impl RefQuestion {
+    fn read(&self, repo: &dyn GitRepository) -> Result<RefPrompt, DomainError> {
+        match self {
+            Self::DeleteRemoteBranch(name) => {
+                let found = repo.remote_branch_deletion(name)?;
+                if found.is_default {
+                    let (branch, remote) = (&found.branch, &found.remote);
+                    return Err(DomainError::Unknown(format!(
+                        "{branch} is the default branch of {remote}, so it is not deleted from here."
+                    )));
+                }
+                Ok(RefPrompt::DeleteRemoteBranch { found, local_too: false })
+            }
+            Self::EditRemote(name) => {
+                let was = repo.remote_info(name)?;
+                Ok(RefPrompt::EditRemote { name: was.name.clone(), address: redact(&was.address), was })
+            }
+            Self::RemoveRemote(name) => repo.remote_info(name).map(RefPrompt::RemoveRemote),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -26,7 +68,13 @@ pub(crate) enum RefMessage {
     AskNewTag { commit_id: String },
     AskDeleteTag { name: String },
     PushTag { remote: String, name: String },
+    AskAddRemote,
+    /// Read what the dialog shows, then open it.
+    Ask(RefQuestion),
+    Read(SessionKey, Result<RefPrompt, DomainError>),
+    FetchAll,
     NameChanged(String),
+    /// The dialog's other field: a tag's message, a remote's address.
     TextChanged(String),
     /// The dialog's one tick box.
     BoxToggled(bool),
@@ -41,11 +89,24 @@ pub(crate) enum RefAction {
     CreateTag { name: String, commit_id: String, message: String, push_to: Option<String> },
     DeleteTag { name: String, remote: Option<String> },
     PushTag { remote: String, name: String },
+    DeleteRemoteBranch { remote: String, branch: String, tip: String, local_too: bool },
+    AddRemote { name: String, address: String },
+    EditRemote { name: String, new_name: String, address: Option<String> },
+    RemoveRemote { name: String },
+    FetchAll { prune: bool },
 }
 
 impl RefAction {
-    /// `Ok` carries what the user should know although it worked.
+    /// `Ok` carries what the user should know although it worked. No password or token of a
+    /// remote's address is in what comes back.
     fn run(&self, repo: &dyn GitRepository) -> Result<Option<String>, DomainError> {
+        self.run_plain(repo).map_err(|error| match error {
+            DomainError::Unknown(text) => DomainError::Unknown(redact(&text)),
+            other => other,
+        })
+    }
+
+    fn run_plain(&self, repo: &dyn GitRepository) -> Result<Option<String>, DomainError> {
         match self {
             Self::CreateTag { name, commit_id, message, push_to } => {
                 repo.create_tag(name, commit_id, message)?;
@@ -67,6 +128,28 @@ impl RefAction {
                 Ok(missing.map(|remote| format!("{name} was deleted here. {remote} did not have it.")))
             }
             Self::PushTag { remote, name } => repo.push_tag(remote, name).map(|()| None),
+            Self::DeleteRemoteBranch { remote, branch, tip, local_too } => {
+                repo.delete_remote_branch(remote, branch, tip)?;
+                if *local_too {
+                    repo.delete_branch(branch).map_err(|error| {
+                        let reason = error_message(&error);
+                        DomainError::Unknown(format!("{branch} was deleted on {remote}, but not here.\n{reason}"))
+                    })?;
+                }
+                Ok(None)
+            }
+            Self::AddRemote { name, address } => {
+                repo.add_remote(name, address)?;
+                repo.fetch_remote(name, false).map(|()| None).map_err(|error| {
+                    let reason = error_message(&error);
+                    DomainError::Unknown(format!("{name} was added, but nothing was fetched from it.\n{reason}"))
+                })
+            }
+            Self::EditRemote { name, new_name, address } => {
+                repo.edit_remote(name, new_name, address.as_deref()).map(|()| None)
+            }
+            Self::RemoveRemote { name } => repo.remove_remote(name).map(|()| None),
+            Self::FetchAll { prune } => repo.fetch_all(*prune).map(|()| None),
         }
     }
 
@@ -97,6 +180,29 @@ impl RefAction {
             Self::PushTag { remote, name } => {
                 Action::new(PUSH_TAG, format!("{name} → {remote}"), format!("git push {remote} refs/tags/{name}"))
             }
+            Self::DeleteRemoteBranch { remote, branch, tip, local_too } => {
+                let push = format!("git push --force-with-lease={branch}:{} {remote} :{branch}", short_hash(tip));
+                let (detail, command) = if *local_too {
+                    (format!("{remote}/{branch}, and {branch} here"), format!("{push} && git branch -d {branch}"))
+                } else {
+                    (format!("{remote}/{branch}"), push)
+                };
+                Action::new(DELETE_REMOTE_BRANCH, detail, command)
+            }
+            Self::AddRemote { name, address } => {
+                let address = redact(address);
+                Action::new(ADD_REMOTE, format!("{name}, {address}"), format!("git remote add {name} {address} && git fetch {name}"))
+            }
+            Self::EditRemote { name, new_name, address } => {
+                let rename = (new_name != name).then(|| format!("git remote rename {name} {new_name}"));
+                let set = address.as_ref().map(|address| format!("git remote set-url {new_name} {}", redact(address)));
+                let detail = if new_name == name { name.clone() } else { format!("{name} → {new_name}") };
+                Action::new("Edit remote", detail, rename.into_iter().chain(set).collect::<Vec<_>>().join(" && "))
+            }
+            Self::RemoveRemote { name } => Action::new("Remove remote", name.clone(), format!("git remote remove {name}")),
+            Self::FetchAll { prune } => {
+                Action::new(FETCH_ALL, "all remotes", if *prune { "git fetch --all --prune" } else { "git fetch --all" })
+            }
         }
     }
 }
@@ -111,26 +217,61 @@ impl GitApp {
                     message: String::new(),
                     push: false,
                 });
-                Task::batch([asked, iced::widget::text_input::focus(TAG_NAME_ID)])
+                Task::batch([asked, iced::widget::text_input::focus(REF_NAME_ID)])
             }
+            RefMessage::AskAddRemote => {
+                let asked = self.ask_ref(RefPrompt::AddRemote { name: String::new(), address: String::new() });
+                Task::batch([asked, iced::widget::text_input::focus(REF_NAME_ID)])
+            }
+            RefMessage::Ask(question) => self.read_for(question),
+            RefMessage::Read(key, result) => {
+                // The user has gone on to something else.
+                if self.active_session().map(|session| session.key()) != Some(key) || self.modal_open() {
+                    return Task::none();
+                }
+                match result {
+                    Ok(prompt) => {
+                        let asked = self.ask_ref(prompt);
+                        // Does nothing in a dialog without the field.
+                        Task::batch([asked, iced::widget::text_input::focus(REF_NAME_ID)])
+                    }
+                    Err(error) => {
+                        self.error = Some(redact(&error_message(&error)));
+                        Task::none()
+                    }
+                }
+            }
+            RefMessage::FetchAll => self.run_ref(RefAction::FetchAll { prune: self.settings.git.fetch_prune }),
             RefMessage::AskDeleteTag { name } => self.ask_ref(RefPrompt::DeleteTag { name, everywhere: false }),
             RefMessage::PushTag { remote, name } => self.run_ref(RefAction::PushTag { remote, name }),
             RefMessage::NameChanged(typed) => {
-                if let Some(RefPrompt::NewTag { name, .. }) = &mut self.ref_prompt {
+                if let Some(
+                    RefPrompt::NewTag { name, .. } | RefPrompt::AddRemote { name, .. } | RefPrompt::EditRemote { name, .. },
+                ) = &mut self.ref_prompt
+                {
                     *name = typed;
                 }
                 Task::none()
             }
             RefMessage::TextChanged(typed) => {
-                if let Some(RefPrompt::NewTag { message, .. }) = &mut self.ref_prompt {
-                    *message = typed;
+                if let Some(
+                    RefPrompt::NewTag { message: text, .. }
+                    | RefPrompt::AddRemote { address: text, .. }
+                    | RefPrompt::EditRemote { address: text, .. },
+                ) = &mut self.ref_prompt
+                {
+                    *text = typed;
                 }
                 Task::none()
             }
             RefMessage::BoxToggled(on) => {
-                match &mut self.ref_prompt {
-                    Some(RefPrompt::NewTag { push: ticked, .. } | RefPrompt::DeleteTag { everywhere: ticked, .. }) => *ticked = on,
-                    None => {}
+                if let Some(
+                    RefPrompt::NewTag { push: ticked, .. }
+                    | RefPrompt::DeleteTag { everywhere: ticked, .. }
+                    | RefPrompt::DeleteRemoteBranch { local_too: ticked, .. },
+                ) = &mut self.ref_prompt
+                {
+                    *ticked = on;
                 }
                 Task::none()
             }
@@ -156,6 +297,19 @@ impl GitApp {
         }
     }
 
+    fn read_for(&mut self, question: RefQuestion) -> Task<Message> {
+        let Some(session) = self.active_session() else {
+            return Task::none();
+        };
+        let repo = session.adapter.clone();
+        let key = session.key();
+        let job = in_background(
+            move || question.read(repo.as_ref()),
+            || Err(DomainError::Unknown("the git action was interrupted".to_string())),
+        );
+        Task::perform(job, move |result| Message::Refs(RefMessage::Read(key.clone(), result)))
+    }
+
     fn ask_ref(&mut self, prompt: RefPrompt) -> Task<Message> {
         if self.active_session().is_none_or(|session| session.state.loading) {
             self.error = Some(WAIT_FOR_GIT.to_string());
@@ -170,13 +324,13 @@ impl GitApp {
         let Some(prompt) = self.ref_prompt.clone() else {
             return Task::none();
         };
+        if !self.ref_prompt_ready() {
+            return Task::none();
+        }
         let remote = self.publish_box_remote().map(str::to_string);
         match prompt {
             RefPrompt::NewTag { commit_id, name, message, push } => {
                 let name = name.trim().to_string();
-                if name.is_empty() || self.new_tag_fault().is_some() {
-                    return Task::none();
-                }
                 self.run_ref(RefAction::CreateTag { name, commit_id, message, push_to: remote.filter(|_| push) })
             }
             RefPrompt::DeleteTag { name, everywhere } => {
@@ -187,6 +341,20 @@ impl GitApp {
                 }
                 self.run_ref(RefAction::DeleteTag { name, remote: remote.filter(|_| everywhere) })
             }
+            RefPrompt::DeleteRemoteBranch { found, local_too } => self.run_ref(RefAction::DeleteRemoteBranch {
+                local_too: local_too && found.local_can_go,
+                remote: found.remote,
+                branch: found.branch,
+                tip: found.tip,
+            }),
+            RefPrompt::AddRemote { name, address } => {
+                self.run_ref(RefAction::AddRemote { name: name.trim().to_string(), address: address.trim().to_string() })
+            }
+            RefPrompt::EditRemote { was, name, address } => {
+                let address = Some(address.trim().to_string()).filter(|address| *address != redact(&was.address));
+                self.run_ref(RefAction::EditRemote { name: was.name, new_name: name.trim().to_string(), address })
+            }
+            RefPrompt::RemoveRemote(was) => self.run_ref(RefAction::RemoveRemote { name: was.name }),
         }
     }
 
@@ -215,13 +383,42 @@ impl GitApp {
         self.active_session().is_some_and(|session| session.state.tags.iter().any(|tag| tag.name == name))
     }
 
-    /// Why the New tag dialog will not make this tag.
-    pub(crate) fn new_tag_fault(&self) -> Option<String> {
-        let Some(RefPrompt::NewTag { name, .. }) = &self.ref_prompt else {
-            return None;
+    fn has_remote(&self, name: &str) -> bool {
+        self.active_session().is_some_and(|session| session.state.remotes.iter().any(|remote| remote == name))
+    }
+
+    /// Why the dialog will not take what is typed in it.
+    pub(crate) fn ref_prompt_fault(&self) -> Option<String> {
+        let taken = |what: &str, name: &str| Some(format!("There is already a {what} named {name}."));
+        match self.ref_prompt.as_ref()? {
+            RefPrompt::NewTag { name, .. } if self.has_tag(name.trim()) => taken("tag", name.trim()),
+            RefPrompt::AddRemote { name, .. } if self.has_remote(name.trim()) => taken("remote", name.trim()),
+            RefPrompt::EditRemote { was, name, .. } if name.trim() != was.name && self.has_remote(name.trim()) => {
+                taken("remote", name.trim())
+            }
+            RefPrompt::EditRemote { was, address, .. }
+                if address.contains(HIDDEN_PART) && address.trim() != redact(&was.address) =>
+            {
+                Some("Type the whole address: its hidden part is not kept in a new one.".to_string())
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the dialog's main button does anything.
+    pub(crate) fn ref_prompt_ready(&self) -> bool {
+        let filled = |text: &str| !text.trim().is_empty();
+        let complete = match &self.ref_prompt {
+            None => false,
+            Some(RefPrompt::NewTag { name, .. }) => filled(name),
+            Some(RefPrompt::AddRemote { name, address }) => filled(name) && filled(address),
+            Some(RefPrompt::EditRemote { was, name, address }) => {
+                let changed = name.trim() != was.name || address.trim() != redact(&was.address);
+                filled(name) && filled(address) && changed
+            }
+            Some(RefPrompt::DeleteTag { .. } | RefPrompt::DeleteRemoteBranch { .. } | RefPrompt::RemoveRemote(_)) => true,
         };
-        let name = name.trim();
-        self.has_tag(name).then(|| format!("There is already a tag named {name}."))
+        complete && self.ref_prompt_fault().is_none()
     }
 }
 
@@ -315,12 +512,12 @@ mod tests {
         assert!(app.activity.running().is_none(), "no name yet");
 
         send(&mut app, RefMessage::NameChanged("v0".into()));
-        assert_eq!(app.new_tag_fault().as_deref(), Some("There is already a tag named v0."));
+        assert_eq!(app.ref_prompt_fault().as_deref(), Some("There is already a tag named v0."));
         send(&mut app, RefMessage::Confirm);
         assert!(app.activity.running().is_none(), "taken");
 
         send(&mut app, RefMessage::NameChanged(" v1 ".into()));
-        assert_eq!(app.new_tag_fault(), None);
+        assert_eq!(app.ref_prompt_fault(), None);
         send(&mut app, RefMessage::Confirm);
         assert_eq!(running(&app), ("Create tag".into(), "git tag v1 1111111".into()));
         assert!(app.ref_prompt.is_none());
@@ -396,6 +593,169 @@ mod tests {
             assert_eq!(app.error.as_deref(), shown);
             assert_ne!(app.session_mut().load_generation, before, "read again");
             assert_eq!(app.activity.recent_result().expect("logged").record.outcome, outcome);
+        }
+    }
+
+    // ── Branches on a remote, and remotes ─────────────────────────────────────
+
+    const SECRET: &str = "https://bob:hunter2@example.com/a.git";
+
+    fn found(local_can_go: bool) -> RemoteBranchDeletion {
+        RemoteBranchDeletion {
+            remote: "origin".into(),
+            branch: "feature/x".into(),
+            tip: HEAD.into(),
+            local_can_go,
+            ..RemoteBranchDeletion::default()
+        }
+    }
+
+    fn origin() -> RemoteInfo {
+        RemoteInfo { name: "origin".into(), address: SECRET.into(), ..RemoteInfo::default() }
+    }
+
+    fn open(app: &mut GitApp, question: RefQuestion, repo: &FakeGitRepository) {
+        let key = app.active_key();
+        send(app, RefMessage::Read(key, question.read(repo)));
+    }
+
+    #[test]
+    fn deleting_on_the_remote_keeps_the_local_branch_unless_ticked() {
+        for (can_go, ticked, command) in [
+            (true, false, "git push --force-with-lease=feature/x:1111111 origin :feature/x"),
+            (true, true, "git push --force-with-lease=feature/x:1111111 origin :feature/x && git branch -d feature/x"),
+            (false, true, "git push --force-with-lease=feature/x:1111111 origin :feature/x"),
+        ] {
+            let mut app = app();
+            let repo = FakeGitRepository { remote_branch_deletion: found(can_go), ..FakeGitRepository::ok() };
+            open(&mut app, RefQuestion::DeleteRemoteBranch("origin/feature/x".into()), &repo);
+            assert_eq!(app.ref_prompt, Some(RefPrompt::DeleteRemoteBranch { found: found(can_go), local_too: false }));
+            send(&mut app, RefMessage::BoxToggled(ticked));
+            send(&mut app, RefMessage::Confirm);
+            assert_eq!(running(&app), ("Delete branch on the remote".into(), command.into()));
+            assert!(app.cancellable().is_some());
+        }
+    }
+
+    #[test]
+    fn a_default_branch_is_not_asked_about() {
+        let mut app = app();
+        let default = RemoteBranchDeletion { is_default: true, branch: "main".into(), ..found(false) };
+        let repo = FakeGitRepository { remote_branch_deletion: default, ..FakeGitRepository::ok() };
+        open(&mut app, RefQuestion::DeleteRemoteBranch("origin/main".into()), &repo);
+        assert!(app.ref_prompt.is_none());
+        assert_eq!(app.error.as_deref(), Some("main is the default branch of origin, so it is not deleted from here."));
+    }
+
+    #[test]
+    fn a_local_branch_that_stays_after_all_is_told() {
+        let delete = RefAction::DeleteRemoteBranch {
+            remote: "origin".into(),
+            branch: "x".into(),
+            tip: HEAD.into(),
+            local_too: true,
+        };
+        let refused = Err(DomainError::Unknown("in use".into()));
+        let repo = FakeGitRepository { delete_branch_result: refused, ..FakeGitRepository::ok() };
+        let error = delete.run(&repo).expect_err("half done");
+        assert_eq!(error_message(&error), "x was deleted on origin, but not here.\nin use");
+        assert_eq!(calls(&repo), [format!("delete_remote_branch origin x {HEAD}")]);
+
+        // The remote refused, so the local branch is not touched.
+        let repo = FakeGitRepository {
+            delete_branch_result: Err(DomainError::Unknown("asked".into())),
+            ..failing("delete_remote_branch")
+        };
+        assert_eq!(error_message(&delete.run(&repo).expect_err("refused")), "delete_remote_branch refused");
+    }
+
+    #[test]
+    fn a_question_that_comes_late_does_not_open_over_something_else() {
+        let mut app = app();
+        send(&mut app, RefMessage::AskDeleteTag { name: "v0".into() });
+        let before = app.ref_prompt.clone();
+        let repo = FakeGitRepository { remote_info: origin(), ..FakeGitRepository::ok() };
+        open(&mut app, RefQuestion::RemoveRemote("origin".into()), &repo);
+        assert_eq!(app.ref_prompt, before);
+    }
+
+    #[test]
+    fn a_remote_is_added_then_fetched_and_its_password_is_not_shown() {
+        let mut app = app();
+        send(&mut app, RefMessage::AskAddRemote);
+        send(&mut app, RefMessage::NameChanged("origin".into()));
+        send(&mut app, RefMessage::TextChanged(SECRET.into()));
+        assert_eq!(app.ref_prompt_fault().as_deref(), Some("There is already a remote named origin."));
+        send(&mut app, RefMessage::NameChanged(" fork ".into()));
+        assert!(app.ref_prompt_ready());
+        send(&mut app, RefMessage::Confirm);
+        assert_eq!(
+            running(&app),
+            ("Add remote".into(), "git remote add fork https://***@example.com/a.git && git fetch fork".into())
+        );
+        assert!(!format!("{:?}", app.activity.running().expect("runs").record).contains("hunter2"));
+        assert_eq!(app.cancellable(), Some("Add remote"));
+
+        let add = RefAction::AddRemote { name: "fork".into(), address: SECRET.into() };
+        let repo = failing("fetch_remote");
+        let error = add.run(&repo).expect_err("not fetched");
+        assert_eq!(error_message(&error), "fork was added, but nothing was fetched from it.\nfetch_remote refused");
+        assert_eq!(calls(&repo), [format!("add_remote fork {SECRET}"), "fetch_remote fork".to_string()]);
+    }
+
+    #[test]
+    fn a_failure_never_shows_a_password() {
+        let text = format!("unable to access '{SECRET}'");
+        let repo = FakeGitRepository {
+            delete_branch_result: Err(DomainError::Unknown(text)),
+            ..FakeGitRepository::ok()
+        };
+        let delete = RefAction::DeleteRemoteBranch { remote: "o".into(), branch: "x".into(), tip: HEAD.into(), local_too: true };
+        assert!(!error_message(&delete.run(&repo).expect_err("fails")).contains("hunter2"));
+    }
+
+    #[test]
+    fn editing_a_remote_leaves_a_hidden_password_alone_unless_the_address_is_replaced() {
+        let repo = FakeGitRepository { remote_info: origin(), ..FakeGitRepository::ok() };
+        let mut app = app();
+        open(&mut app, RefQuestion::EditRemote("origin".into()), &repo);
+        let Some(RefPrompt::EditRemote { address, .. }) = &app.ref_prompt else { panic!("not open") };
+        assert_eq!(address, "https://***@example.com/a.git");
+        assert!(!app.ref_prompt_ready(), "nothing changed");
+
+        send(&mut app, RefMessage::TextChanged("https://***@example.com/b.git".into()));
+        assert!(app.ref_prompt_fault().is_some(), "the password would be lost");
+        send(&mut app, RefMessage::TextChanged("https://***@example.com/a.git".into()));
+        send(&mut app, RefMessage::NameChanged("up".into()));
+        send(&mut app, RefMessage::Confirm);
+        assert_eq!(running(&app), ("Edit remote".into(), "git remote rename origin up".into()));
+        assert_eq!(app.cancellable(), None);
+
+        let mut app = self::app();
+        open(&mut app, RefQuestion::EditRemote("origin".into()), &repo);
+        send(&mut app, RefMessage::TextChanged("https://eve:pw@example.com/b.git".into()));
+        send(&mut app, RefMessage::Confirm);
+        assert_eq!(running(&app).1, "git remote set-url origin https://***@example.com/b.git");
+    }
+
+    #[test]
+    fn a_remote_is_removed_after_a_question() {
+        let repo = FakeGitRepository { remote_info: origin(), ..FakeGitRepository::ok() };
+        let mut app = app();
+        open(&mut app, RefQuestion::RemoveRemote("origin".into()), &repo);
+        assert!(app.modal_open());
+        send(&mut app, RefMessage::Confirm);
+        assert_eq!(running(&app), ("Remove remote".into(), "git remote remove origin".into()));
+    }
+
+    #[test]
+    fn every_remote_is_fetched_with_the_prune_setting_and_can_be_cancelled() {
+        for (prune, command) in [(false, "git fetch --all"), (true, "git fetch --all --prune")] {
+            let mut app = app();
+            app.settings.git.fetch_prune = prune;
+            let _ = app.update(app.message_for(crate::actions::ActionId::FetchAll));
+            assert_eq!(running(&app), ("Fetch every remote".into(), command.into()));
+            assert_eq!(app.cancellable(), Some("Fetch every remote"));
         }
     }
 

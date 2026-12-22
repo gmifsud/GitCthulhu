@@ -9676,6 +9676,8 @@ impl GitApp {
             Kind::NewTag { commit_id } => self.on_ref_message(RefMessage::AskNewTag { commit_id }),
             Kind::DeleteTag { name } => self.on_ref_message(RefMessage::AskDeleteTag { name }),
             Kind::PushTag { remote, name } => self.on_ref_message(RefMessage::PushTag { remote, name }),
+            Kind::AskRef(question) => self.on_ref_message(RefMessage::Ask(question)),
+            Kind::FetchAll => self.on_ref_message(RefMessage::FetchAll),
             Kind::MergeIntoCurrent { name } => {
                 select(self, branch_or_remote(&name, self.has_local_branch(&name)));
                 self.update(Message::AskMerge)
@@ -10558,6 +10560,7 @@ impl GitApp {
         use crate::actions::ActionId;
         match id {
             ActionId::Fetch => Message::Fetch,
+            ActionId::FetchAll => Message::Refs(crate::ref_admin::RefMessage::FetchAll),
             ActionId::Pull => Message::Pull,
             ActionId::Push => Message::Push,
             ActionId::Publish => Message::Publish(

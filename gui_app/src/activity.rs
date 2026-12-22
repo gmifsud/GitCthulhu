@@ -60,11 +60,25 @@ impl Action {
 }
 
 /// The titles of the actions that wait on a server, and can be cancelled.
-const SERVER_TITLES: [&str; 8] =
-    ["Fetch", "Pull", "Push", "Publish", "Force push", CREATE_AND_PUSH_TAG, DELETE_TAG_EVERYWHERE, PUSH_TAG];
+const SERVER_TITLES: [&str; 11] = [
+    "Fetch",
+    "Pull",
+    "Push",
+    "Publish",
+    "Force push",
+    CREATE_AND_PUSH_TAG,
+    DELETE_TAG_EVERYWHERE,
+    PUSH_TAG,
+    DELETE_REMOTE_BRANCH,
+    ADD_REMOTE,
+    FETCH_ALL,
+];
 pub(crate) const CREATE_AND_PUSH_TAG: &str = "Create and push tag";
 pub(crate) const DELETE_TAG_EVERYWHERE: &str = "Delete tag here and on the remote";
 pub(crate) const PUSH_TAG: &str = "Push tag";
+pub(crate) const DELETE_REMOTE_BRANCH: &str = "Delete branch on the remote";
+pub(crate) const ADD_REMOTE: &str = "Add remote";
+pub(crate) const FETCH_ALL: &str = "Fetch every remote";
 
 #[derive(Debug, Default)]
 pub(crate) struct ActivityLog {

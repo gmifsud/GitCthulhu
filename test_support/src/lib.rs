@@ -44,6 +44,8 @@ pub struct FakeGitRepository {
     pub ref_failures: Vec<&'static str>,
     /// What `delete_remote_tag` answers: whether the remote had the tag.
     pub remote_has_tag: bool,
+    pub remote_branch_deletion: core_domain::RemoteBranchDeletion,
+    pub remote_info: core_domain::RemoteInfo,
     pub checkout_result: Result<(), DomainError>,
     pub create_branch_result: Result<(), DomainError>,
     pub rename_branch_result: Result<(), DomainError>,
@@ -143,6 +145,8 @@ impl FakeGitRepository {
             ref_calls: Mutex::default(),
             ref_failures: Vec::new(),
             remote_has_tag: true,
+            remote_branch_deletion: core_domain::RemoteBranchDeletion::default(),
+            remote_info: core_domain::RemoteInfo::default(),
             checkout_result: Ok(()),
             create_branch_result: Ok(()),
             rename_branch_result: Ok(()),
@@ -314,6 +318,38 @@ impl GitRepository for FakeGitRepository {
 
     fn delete_remote_tag(&self, remote: &str, name: &str) -> Result<bool, DomainError> {
         self.ref_call("delete_remote_tag", &[remote, name]).map(|()| self.remote_has_tag)
+    }
+
+    fn remote_branch_deletion(&self, _name: &str) -> Result<core_domain::RemoteBranchDeletion, DomainError> {
+        Ok(self.remote_branch_deletion.clone())
+    }
+
+    fn delete_remote_branch(&self, remote: &str, branch: &str, expected_tip: &str) -> Result<(), DomainError> {
+        self.ref_call("delete_remote_branch", &[remote, branch, expected_tip])
+    }
+
+    fn remote_info(&self, _name: &str) -> Result<core_domain::RemoteInfo, DomainError> {
+        Ok(self.remote_info.clone())
+    }
+
+    fn add_remote(&self, name: &str, address: &str) -> Result<(), DomainError> {
+        self.ref_call("add_remote", &[name, address])
+    }
+
+    fn edit_remote(&self, name: &str, new_name: &str, address: Option<&str>) -> Result<(), DomainError> {
+        self.ref_call("edit_remote", &[name, new_name, address.unwrap_or("(same address)")])
+    }
+
+    fn remove_remote(&self, name: &str) -> Result<(), DomainError> {
+        self.ref_call("remove_remote", &[name])
+    }
+
+    fn fetch_remote(&self, name: &str, prune: bool) -> Result<(), DomainError> {
+        self.ref_call("fetch_remote", &[name, if prune { "prune" } else { "" }])
+    }
+
+    fn fetch_all(&self, prune: bool) -> Result<(), DomainError> {
+        self.ref_call("fetch_all", &[if prune { "prune" } else { "" }])
     }
 
     fn cherry_pick(&self, _commit_id: &str) -> Result<(), DomainError> {

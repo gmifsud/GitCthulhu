@@ -2,6 +2,7 @@
 //! tags, stashes, worktrees, and working-tree change rows. Pure: `context_actions` decides the
 //! rows and their enabled state; the window maps each kind onto an existing message.
 
+use crate::ref_admin::RefQuestion;
 use core_domain::{Branch, FileDisposition, WorkingSetItem, Worktree, WorktreeBranch};
 
 use crate::new_worktree::Upkeep;
@@ -19,6 +20,10 @@ pub(crate) enum ContextTarget {
     RemoteBranch { name: String, tip: String },
     Tag { name: String, commit_id: String },
     Stash(core_domain::Stash),
+    /// A remote's heading in the Explorer.
+    Remote { name: String },
+    /// The Fetch button.
+    Fetch,
     /// A worktree: a tab, an Explorer row, a sidebar row or the history graph's working-copy row.
     /// `repository` is the folder of the repository it belongs to.
     Worktree { path: String, branch: String, is_main: bool, repository: String, marks: WorktreeMarks },
@@ -148,6 +153,9 @@ pub(crate) enum ContextActionKind {
     /// Ask before deleting this tag.
     DeleteTag { name: String },
     PushTag { remote: String, name: String },
+    /// Open one of the dialogs that git is asked about first.
+    AskRef(crate::ref_admin::RefQuestion),
+    FetchAll,
     MergeIntoCurrent { name: String },
     /// Merge this commit, whatever branch it is on, into the current branch.
     MergeCommit { id: String },
@@ -475,6 +483,7 @@ pub(crate) fn context_actions(
                     idle && active_head != Some(tip.as_str()),
                     ContextActionKind::DetachHead { commit_id: tip.clone() },
                 ),
+                action("Delete on the remote…", idle, ContextActionKind::AskRef(RefQuestion::DeleteRemoteBranch(name.clone()))),
                 action("Copy name", true, ContextActionKind::CopyText { text: name.clone() }),
             ];
             actions.extend(page_action(page));
@@ -499,6 +508,12 @@ pub(crate) fn context_actions(
             ]);
             actions
         }
+        ContextTarget::Remote { name } => vec![
+            action("Edit…", idle, ContextActionKind::AskRef(RefQuestion::EditRemote(name.clone()))),
+            action("Remove…", idle, ContextActionKind::AskRef(RefQuestion::RemoveRemote(name.clone()))),
+            action("Copy name", true, ContextActionKind::CopyText { text: name.clone() }),
+        ],
+        ContextTarget::Fetch => vec![action("Fetch every remote", idle && !remotes.is_empty(), ContextActionKind::FetchAll)],
         ContextTarget::Stash(stash @ core_domain::Stash { index, message, .. }) => vec![
             action("Apply", idle, ContextActionKind::StashApply(stash.clone())),
             action("Pop", idle, ContextActionKind::StashPop(stash.clone())),
@@ -967,6 +982,39 @@ mod tests {
 
         let commit = ContextTarget::Commit { id: "abc".into(), subject: "s".into(), parents: 1 };
         assert!(kinds(&commit, &[]).contains(&(ContextActionKind::NewTag { commit_id: "abc".into() }, true)));
+    }
+
+    #[test]
+    fn a_remote_and_its_branches_are_changed_from_their_menus() {
+        let asks = |target: &ContextTarget, loading: bool| {
+            context_actions(target, &[], &[], None, false, loading, false)
+                .into_iter()
+                .filter_map(|action| match action.kind {
+                    ContextActionKind::AskRef(question) => Some((action.label, question, action.enabled)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let branch = ContextTarget::RemoteBranch { name: "origin/x".into(), tip: "abc".into() };
+        let remote = ContextTarget::Remote { name: "origin".into() };
+        for loading in [false, true] {
+            assert_eq!(
+                asks(&branch, loading),
+                [("Delete on the remote…".to_string(), RefQuestion::DeleteRemoteBranch("origin/x".into()), !loading)]
+            );
+            assert_eq!(
+                asks(&remote, loading),
+                [
+                    ("Edit…".to_string(), RefQuestion::EditRemote("origin".into()), !loading),
+                    ("Remove…".to_string(), RefQuestion::RemoveRemote("origin".into()), !loading),
+                ]
+            );
+        }
+        let fetch = |remotes: &[String]| {
+            super::context_actions(&ContextTarget::Fetch, &[], &[], None, false, false, false, ListFacts::default(), &PageLink::NotAsked, remotes)[0]
+                .enabled
+        };
+        assert!(fetch(&["origin".to_string()]) && !fetch(&[]));
     }
 
     #[test]

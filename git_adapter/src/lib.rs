@@ -9,6 +9,7 @@ mod folder_links;
 mod glance;
 mod operation;
 mod remote;
+mod remote_admin;
 mod stash;
 mod status;
 mod worktree;
@@ -23,7 +24,7 @@ use std::fmt::Display;
 use command::{run_git, run_git_patch, run_git_paths, run_git_stdin, run_git_stdout, BLANK_COMMIT_MESSAGE, LITERAL};
 use core_domain::{
     Branch, CloneRequest, Commit, ConflictSide, DiffSource, DiffTexts, DomainError, FileDisposition, ForceGuard, GitRepository, Hunk, LineCounts, LogCursor, LostStash, MergePreview,
-    Patch, PullMode, RemoteBranch, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
+    Patch, PullMode, RemoteBranch, RemoteBranchDeletion, RemoteInfo, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
     MissingWorktree, NewWorktree, WorktreeChoices, WorktreeFault, WorktreeLosses, WorktreeRemoval,
 };
 use diff::{parse_patches, patch_from_worktree, render_hunk, single_patch, FileChange};
@@ -1038,6 +1039,47 @@ impl GitRepository for GitoxideAdapter {
     fn remote_branch(&self, branch: &str, is_remote: bool) -> Result<Option<RemoteBranch>, DomainError> {
         let repo = gix::open_opts(&self.repo_path, whoever_owns_it()).map_err(open_error)?;
         remote_branch_in(&repo, branch, is_remote)
+    }
+
+    fn remote_branch_deletion(&self, name: &str) -> Result<RemoteBranchDeletion, DomainError> {
+        self.open_repo()?;
+        self.read_remote_branch_deletion(name)
+    }
+
+    fn delete_remote_branch(&self, remote: &str, branch: &str, expected_tip: &str) -> Result<(), DomainError> {
+        self.open_repo()?;
+        self.delete_branch_on(remote, branch, expected_tip)
+    }
+
+    fn remote_info(&self, name: &str) -> Result<RemoteInfo, DomainError> {
+        self.open_repo()?;
+        self.read_remote_info(name)
+    }
+
+    fn add_remote(&self, name: &str, address: &str) -> Result<(), DomainError> {
+        self.open_repo()?;
+        self.add_remote_at(name, address)
+    }
+
+    fn edit_remote(&self, name: &str, new_name: &str, address: Option<&str>) -> Result<(), DomainError> {
+        self.open_repo()?;
+        self.change_remote(name, new_name, address)
+    }
+
+    fn remove_remote(&self, name: &str) -> Result<(), DomainError> {
+        self.open_repo()?;
+        require_remote_name(name)?;
+        run_git(&self.repo_path, &["remote", "remove", "--", name])
+    }
+
+    fn fetch_remote(&self, name: &str, prune: bool) -> Result<(), DomainError> {
+        self.open_repo()?;
+        self.fetch_from(name, prune)
+    }
+
+    fn fetch_all(&self, prune: bool) -> Result<(), DomainError> {
+        self.open_repo()?;
+        self.fetch_every_remote(prune)
     }
 
     /// `git push --set-upstream -- <remote> HEAD`. The `--` keeps the remote a remote.

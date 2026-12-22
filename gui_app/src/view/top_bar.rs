@@ -189,7 +189,8 @@ fn sync_group<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> El
     let [fetch, pull, push] = crate::tracking::sync_buttons(status, &session.state.remotes, running, on_branch(app));
     let stash = crate::tracking::stash_button(status, running);
     row![
-        sync_button(crate::icons::Icon::Fetch, fetch, tokens, reading),
+        iced::widget::mouse_area(sync_button(crate::icons::Icon::Fetch, fetch, tokens, reading))
+            .on_right_press(Message::OpenContextMenu { target: crate::context_menu::ContextTarget::Fetch }),
         sync_button(crate::icons::Icon::Pull, pull, tokens, reading),
         sync_button(crate::icons::Icon::Push, push, tokens, reading),
         sync_button(crate::icons::Icon::Stash, stash, tokens, reading),

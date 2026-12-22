@@ -52,7 +52,7 @@ pub(crate) const LOADING_REASON: &str = "Waiting for the repository to load";
 pub(crate) const NO_UPSTREAM_REASON: &str =
     "No upstream: this branch does not track a remote branch";
 pub(crate) const NO_COMMITS_REASON: &str = "No commits yet";
-pub(crate) const NO_REMOTE_REASON: &str = "No remote: add one with git remote add";
+pub(crate) const NO_REMOTE_REASON: &str = "No remote: add one with the + beside Remote in the Explorer";
 pub(crate) const SEVERAL_REMOTES_REASON: &str =
     "Several remotes and none is origin: publish from the terminal";
 /// Plain push on a diverged branch: git would refuse it.
@@ -348,7 +348,7 @@ mod tests {
                 action: SyncAction::Push,
                 reason: Some("Several remotes and none is origin: publish from the terminal"),
             },
-            Case { tracking: None, remotes: &[], label: "Push", action: SyncAction::Push, reason: Some("No remote: add one with git remote add") },
+            Case { tracking: None, remotes: &[], label: "Push", action: SyncAction::Push, reason: Some("No remote: add one with the + beside Remote in the Explorer") },
             Case { tracking: Some(rewritten(1, 2)), remotes: &["origin"], label: "Force push ↑1", action: SyncAction::ForcePush, reason: None },
             // A colleague pushed, you fetched and committed: the lease would pass and drop theirs.
             Case {

@@ -94,9 +94,21 @@ pub(super) fn explorer_pane<'a>(app: &'a GitApp, tokens: DesignTokens, reading: 
     }
 
     // Remote: one folder per remote, then the branch's own folders (closed by default).
-    tree = tree.push(group_header("Remote", remotes.len(), ExplorerSection::Remote, collapsed.remote, None, tokens, reading));
+    let add_remote = icon_button(
+        Icon::Add,
+        "Add remote…",
+        "remote-new",
+        app.tip_ready("remote-new"),
+        Message::Refs(RefMessage::AskAddRemote),
+        !session.state.loading,
+        false,
+        tokens,
+        reading,
+    );
+    tree = tree.push(group_header("Remote", remotes.len(), ExplorerSection::Remote, collapsed.remote, Some(add_remote), tokens, reading));
     if !collapsed.remote {
-        let rows = ref_rows("remote", remotes.iter().map(|branch| branch.name.as_str()), filter, |key| session.ref_folder_open(key));
+        let mut rows = ref_rows(REMOTE_SCOPE, remotes.iter().map(|branch| branch.name.as_str()), filter, |key| session.ref_folder_open(key));
+        rows.extend(remotes_without_branches(&session.state.remotes, &remotes, filter));
         for row_data in rows {
             tree = tree.push(branch_tree_row(app, &row_data, true, &by_name, inks, selected, tokens, reading));
         }
@@ -252,6 +264,27 @@ pub(super) fn explorer_pane<'a>(app: &'a GitApp, tokens: DesignTokens, reading: 
     .into()
 }
 
+/// What the keys of the Remote section's folders start with.
+const REMOTE_SCOPE: &str = "remote";
+
+/// The remote whose heading the folder `key` is. A remote's name may hold a slash.
+fn remote_of_folder<'r>(key: &str, remotes: &'r [String]) -> Option<&'r str> {
+    let name = key.strip_prefix(REMOTE_SCOPE)?.strip_prefix('/')?;
+    remotes.iter().map(String::as_str).find(|remote| *remote == name)
+}
+
+/// A heading for each remote that no branch puts one there for, so that it can be changed too.
+fn remotes_without_branches(remotes: &[String], branches: &[&Branch], filter: &str) -> Vec<RefRow> {
+    let has_branch = |remote: &str| {
+        branches.iter().any(|branch| branch.name.strip_prefix(remote).is_some_and(|rest| rest.starts_with('/')))
+    };
+    remotes
+        .iter()
+        .filter(|remote| !has_branch(remote) && matches_filter(filter, &[remote]))
+        .map(|remote| RefRow::Folder { key: format!("{REMOTE_SCOPE}/{remote}"), label: remote.clone(), depth: 0, open: false, leaves: 0 })
+        .collect()
+}
+
 /// Where the chevrons of `level` are centred, and so where the guide line of what they fold is. A
 /// section's header is level 0.
 fn level_x(level: usize, reading: Reading) -> f32 {
@@ -324,6 +357,7 @@ fn branch_tree_row<'a>(
     let session = app.session();
     match data {
         RefRow::Folder { key, label, depth, open, leaves } => {
+            let target = remote_of_folder(key, &session.state.remotes).map(|name| ContextTarget::Remote { name: name.to_string() });
             tree_row(
                 depth + 1,
                 Some(glyph(Icon::fold(*open), reading.size, tokens.text_muted, &reading)),
@@ -336,7 +370,7 @@ fn branch_tree_row<'a>(
                 .into(),
                 false,
                 Message::ToggleRefFolder(key.clone()),
-                None,
+                target,
                 tokens,
                 reading,
             )
@@ -693,6 +727,30 @@ pub(super) fn tracking_badges<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_remote_has_one_heading_and_only_that_heading_is_the_remote() {
+        let remotes = ["origin".to_string(), "team/fork".to_string(), "empty".to_string()];
+        assert_eq!(remote_of_folder("remote/origin", &remotes), Some("origin"));
+        assert_eq!(remote_of_folder("remote/team/fork", &remotes), Some("team/fork"));
+        for other in ["remote/team", "remote/origin/feature", "local/origin", "remote"] {
+            assert_eq!(remote_of_folder(other, &remotes), None, "{other}");
+        }
+
+        let branch = |name: &str| Branch { name: name.into(), is_remote: true, is_head: false, tip: String::new(), ahead: Default::default(), behind: Default::default() };
+        let (one, two, near) = (branch("origin/main"), branch("team/fork/main"), branch("empty-not/main"));
+        let shown = |filter: &str| {
+            remotes_without_branches(&remotes, &[&one, &two, &near], filter)
+                .into_iter()
+                .map(|row| match row {
+                    RefRow::Folder { key, .. } => key,
+                    RefRow::Leaf { name, .. } => name,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shown(""), ["remote/empty"]);
+        assert_eq!(shown("orig"), Vec::<String>::new());
+    }
 
     #[test]
     fn each_level_hangs_from_the_chevron_above_it() {
