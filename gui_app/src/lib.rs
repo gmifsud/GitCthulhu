@@ -46,6 +46,7 @@ mod worktree_ink;
 mod worktree_removal;
 
 pub use opening::redact as redact_credentials;
+pub use opening::{built_on, version};
 pub use suggestion::{SuggestionFile, SuggestionRequest};
 pub use terminal::{CommitSuggestion, ModelList, ProviderExchange};
 

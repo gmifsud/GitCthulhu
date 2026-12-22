@@ -3,12 +3,33 @@
 //! The open runs off-thread in stages. The current workspace is replaced only after every stage
 //! has succeeded, so a folder that cannot be opened never costs the user their open tabs.
 
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use core_domain::{DomainError, ViewEvent};
 
-/// The running build, for diagnostics.
-pub(crate) const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The program's version, without its commit.
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// [`version`], once the program has said which commit it was built on.
+static VERSION: OnceLock<String> = OnceLock::new();
+
+/// Tells the window which commit the program was built on; `app` knows it, from its build script.
+/// Call it once, before anything asks for [`version`].
+pub fn built_on(commit: Option<&str>) {
+    let _ = VERSION.set(version_of(commit));
+}
+
+/// The running build, as Settings, crash reports and diagnostics name it: `0.1.0 (3e9f84b)`.
+pub fn version() -> &'static str {
+    VERSION.get().map_or(APP_VERSION, String::as_str)
+}
+
+fn version_of(commit: Option<&str>) -> String {
+    match commit {
+        Some(commit) => format!("{APP_VERSION} ({commit})"),
+        None => APP_VERSION.to_string(),
+    }
+}
 
 /// How far an open got. A failure names the stage it stopped in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,7 +103,7 @@ impl OpenFailure {
     /// are removed and no setting or token is included.
     pub(crate) fn diagnostics(&self) -> String {
         let mut text = String::new();
-        text.push_str(&format!("GitCthulhu {APP_VERSION} ({})\n", std::env::consts::OS));
+        text.push_str(&format!("GitCthulhu {} ({})\n", version(), std::env::consts::OS));
         text.push_str("Operation: open repository\n");
         text.push_str(&format!("Stage: {}\n", self.stage.label()));
         text.push_str(&format!("Repository: {}\n", redact(&self.path)));
@@ -165,6 +186,12 @@ pub fn redact(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_version_names_its_commit_when_the_build_knew_it() {
+        assert_eq!(version_of(Some("3e9f84b")), format!("{APP_VERSION} (3e9f84b)"));
+        assert_eq!(version_of(None), APP_VERSION);
+    }
     use std::sync::Arc;
     use test_support::FakeGitRepository;
 
@@ -192,7 +219,7 @@ mod tests {
     #[test]
     fn diagnostics_name_version_stage_path_duration_and_last_operation() {
         let text = failure("fatal: bad object HEAD\nsecond line").diagnostics();
-        assert!(text.starts_with(&format!("GitCthulhu {APP_VERSION}")));
+        assert!(text.starts_with(&format!("GitCthulhu {} (", version())));
         assert!(text.contains("Stage: reading the repository"));
         assert!(text.contains(r"Repository: D:\répo"));
         assert!(text.contains("Duration: 42 ms"));

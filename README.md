@@ -23,6 +23,8 @@ One semver number, in the root `Cargo.toml` under `[workspace.package]`. Every c
 
 Commit the change, then tag that commit `v0.2.0`.
 
+Settings → About and crash reports also name the commit the program was built on, such as `0.2.0 (3e9f84b)`. A build with uncommitted changes names the commit under them.
+
 ## Test
 
 ```

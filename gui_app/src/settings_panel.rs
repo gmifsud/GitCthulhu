@@ -369,7 +369,8 @@ pub(crate) const SETTINGS: &[Setting] = &[
         SettingsSection::About,
         Some("GitCthulhu"),
         "Version",
-        "The version of the program that is running.",
+        "The version that is running, and the commit it was built on. Changes that were not \
+         committed then are not shown.",
     ),
 ];
 

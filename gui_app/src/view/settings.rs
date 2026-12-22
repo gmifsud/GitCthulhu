@@ -15,7 +15,7 @@ use super::gate::gate;
 use crate::app::{GitApp, Message};
 use crate::appearance::{self, FontRole};
 use crate::icons::Icon;
-use crate::opening::APP_VERSION;
+use crate::opening::version;
 use crate::settings_panel::{found, Setting, SettingId, SettingsSection, PAGE_ID, PANEL_ID};
 use crate::theme::DesignTokens;
 
@@ -455,7 +455,7 @@ fn control<'a>(app: &'a GitApp, id: SettingId, tokens: DesignTokens, reading: Re
             let error = app.agent_models_error.as_ref().map(|error| words(error.as_str(), tokens.accent_primary, reading));
             Control::Below(column![models].push_maybe(error).spacing(6).into())
         }
-        SettingId::Version => Control::Below(words(APP_VERSION, tokens.text_primary, Reading { font: reading.mono, ..reading })),
+        SettingId::Version => Control::Below(words(version(), tokens.text_primary, Reading { font: reading.mono, ..reading })),
     }
 }
 

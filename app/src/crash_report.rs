@@ -17,7 +17,7 @@ fn crash_folder(app_name: &str) -> PathBuf {
 pub(crate) fn format_report(unix_seconds: u64, thread: &str, message: &str, location: &str, backtrace: &str) -> String {
     format!(
         "GitCthulhu {} ({})\nTime (unix): {unix_seconds}\nThread: {thread}\nLocation: {location}\nMessage: {}\n\nBacktrace:\n{backtrace}\n",
-        env!("CARGO_PKG_VERSION"),
+        gui_app::version(),
         std::env::consts::OS,
         gui_app::redact_credentials(message),
     )

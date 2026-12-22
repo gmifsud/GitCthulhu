@@ -7,6 +7,9 @@ mod editor;
 mod kilo;
 mod startup;
 
+/// The commit this was built on, from `build.rs`; none when it was built outside a git checkout.
+const BUILD_COMMIT: Option<&str> = option_env!("GITCTHULHU_COMMIT");
+
 use std::sync::{Arc, Mutex};
 
 use config_adapter::{ConfyConfigStore, JsonlActivityStore};
@@ -61,6 +64,7 @@ fn save_appearance(store: Arc<ConfyConfigStore>, lock: SettingsLock) -> gui_app:
 }
 
 fn main() -> iced::Result {
+    gui_app::built_on(BUILD_COMMIT);
     crash_report::install(APP_NAME);
     let store = Arc::new(ConfyConfigStore::new(APP_NAME));
     let settings_lock: SettingsLock = Arc::new(Mutex::new(()));
@@ -125,5 +129,18 @@ fn activity_keeper() -> gui_app::ActivityKeeper {
         Err(_) => Arc::new(JsonlActivityStore::in_folder(
             std::env::temp_dir().join("gitcthulhu-activity"),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fails when a build keeps the commit of an earlier one.
+    #[test]
+    fn the_build_names_the_commit_checked_out() {
+        let head = std::process::Command::new("git").args(["rev-parse", "--short", "HEAD"]).output().expect("git runs");
+        assert!(head.status.success(), "{}", String::from_utf8_lossy(&head.stderr));
+        assert_eq!(BUILD_COMMIT, Some(String::from_utf8_lossy(&head.stdout).trim()));
     }
 }
