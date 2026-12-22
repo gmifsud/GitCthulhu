@@ -9,6 +9,7 @@ use crate::app::{GitApp, Message};
 use crate::context_menu::ContextTarget;
 use crate::ref_tree::{ref_rows, RefRow};
 use crate::selection::Selection;
+use crate::ref_admin::RefMessage;
 use crate::session::{same_path, ExplorerSection};
 use crate::sidebar::{landing_side, Landing, ListClick, ListDrag, ListId, WorktreeRow};
 use crate::theme::DesignTokens;
@@ -189,7 +190,20 @@ pub(super) fn explorer_pane<'a>(app: &'a GitApp, tokens: DesignTokens, reading: 
 
     // Tags
     let tags = &session.state.tags;
-    tree = tree.push(group_header("Tags", tags.len(), ExplorerSection::Tags, collapsed.tags, None, tokens, reading));
+    let head_commit = session.state.current_status.as_ref().and_then(|status| status.head_commit_id.clone());
+    let can_tag = head_commit.is_some() && !session.state.loading;
+    let new_tag = icon_button(
+        Icon::Add,
+        "New tag on HEAD…",
+        "tag-new",
+        app.tip_ready("tag-new"),
+        Message::Refs(RefMessage::AskNewTag { commit_id: head_commit.unwrap_or_default() }),
+        can_tag,
+        false,
+        tokens,
+        reading,
+    );
+    tree = tree.push(group_header("Tags", tags.len(), ExplorerSection::Tags, collapsed.tags, Some(new_tag), tokens, reading));
     if !collapsed.tags {
         for tag in tags.iter().filter(|tag| matches_filter(filter, &[&tag.name])) {
             let is_selected = matches!(selected, Some(Selection::Tag { name, .. }) if *name == tag.name);

@@ -7,6 +7,7 @@ mod hunks;
 pub(crate) mod links;
 mod every_operation;
 mod operations;
+mod refs;
 #[cfg(windows)]
 mod packs;
 

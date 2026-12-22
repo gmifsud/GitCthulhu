@@ -143,6 +143,11 @@ pub(crate) enum ContextActionKind {
     CheckoutRemote { remote: String, local: String },
     /// Open the New Branch dialog starting from any ref or commit.
     NewBranchFrom { start: String },
+    /// Ask for the name of a tag on this commit.
+    NewTag { commit_id: String },
+    /// Ask before deleting this tag.
+    DeleteTag { name: String },
+    PushTag { remote: String, name: String },
     MergeIntoCurrent { name: String },
     /// Merge this commit, whatever branch it is on, into the current branch.
     MergeCommit { id: String },
@@ -311,6 +316,7 @@ pub(crate) fn context_actions(
     current_lacks_upstream: bool,
     lists: ListFacts,
     page: &PageLink,
+    remotes: &[String],
 ) -> Vec<ContextAction> {
     let idle = !loading;
     match target {
@@ -343,6 +349,7 @@ pub(crate) fn context_actions(
                         start: Some(id.clone()),
                     }),
                 ),
+                action("New tag here…", idle, ContextActionKind::NewTag { commit_id: id.clone() }),
                 action("Detach HEAD here", idle && !on_head, ContextActionKind::DetachHead { commit_id: id.clone() }),
                 action("Merge into current…", idle && !on_head, ContextActionKind::MergeCommit { id: id.clone() }),
                 action("Cherry-pick onto current…", idle && !on_head, ContextActionKind::CherryPick { id: id.clone() }),
@@ -473,15 +480,25 @@ pub(crate) fn context_actions(
             actions.extend(page_action(page));
             actions
         }
-        ContextTarget::Tag { name, commit_id } => vec![
-            action(format!("New branch from '{name}'…"), idle, ContextActionKind::NewBranchFrom { start: name.clone() }),
-            action(
-                "Detach HEAD here",
-                idle && active_head != Some(commit_id.as_str()),
-                ContextActionKind::DetachHead { commit_id: commit_id.clone() },
-            ),
-            action("Copy name", true, ContextActionKind::CopyText { text: name.clone() }),
-        ],
+        ContextTarget::Tag { name, commit_id } => {
+            let mut actions = vec![
+                action(format!("New branch from '{name}'…"), idle, ContextActionKind::NewBranchFrom { start: name.clone() }),
+                action(
+                    "Detach HEAD here",
+                    idle && active_head != Some(commit_id.as_str()),
+                    ContextActionKind::DetachHead { commit_id: commit_id.clone() },
+                ),
+            ];
+            actions.extend(remotes.iter().map(|remote| {
+                let push = ContextActionKind::PushTag { remote: remote.clone(), name: name.clone() };
+                action(format!("Push '{name}' to {remote}"), idle, push)
+            }));
+            actions.extend([
+                action("Delete tag…", idle, ContextActionKind::DeleteTag { name: name.clone() }),
+                action("Copy name", true, ContextActionKind::CopyText { text: name.clone() }),
+            ]);
+            actions
+        }
         ContextTarget::Stash(stash @ core_domain::Stash { index, message, .. }) => vec![
             action("Apply", idle, ContextActionKind::StashApply(stash.clone())),
             action("Pop", idle, ContextActionKind::StashPop(stash.clone())),
@@ -610,7 +627,7 @@ pub(crate) fn context_actions(
             actions
         }
         ContextTarget::StripTab { tab, set, set_name, row } => {
-            let mut actions = context_actions(tab, catalogue, branches, active_head, head_is_merge, loading, current_lacks_upstream, lists, page);
+            let mut actions = context_actions(tab, catalogue, branches, active_head, head_is_merge, loading, current_lacks_upstream, lists, page, remotes);
             if let ContextTarget::Worktree { path, repository, .. } = &**tab {
                 actions.push(if *row {
                     action(
@@ -907,15 +924,15 @@ mod tests {
         loading: bool,
         current_lacks_upstream: bool,
     ) -> Vec<ContextAction> {
-        super::context_actions(target, catalogue, branches, active_head, head_is_merge, loading, current_lacks_upstream, ListFacts::default(), &PageLink::NotAsked)
+        super::context_actions(target, catalogue, branches, active_head, head_is_merge, loading, current_lacks_upstream, ListFacts::default(), &PageLink::NotAsked, &[])
     }
 
     fn with_lists(target: &ContextTarget, lists: ListFacts) -> Vec<ContextAction> {
-        super::context_actions(target, &[], &[], None, false, false, false, lists, &PageLink::NotAsked)
+        super::context_actions(target, &[], &[], None, false, false, false, lists, &PageLink::NotAsked, &[])
     }
 
     fn with_page(target: &ContextTarget, page: &PageLink) -> Vec<ContextAction> {
-        super::context_actions(target, &[], &[], None, false, false, false, manual(), page)
+        super::context_actions(target, &[], &[], None, false, false, false, manual(), page, &[])
     }
 
     /// Every menu that is for a branch, by what it was opened on.
@@ -930,6 +947,26 @@ mod tests {
             ContextTarget::SetRow { set: 3, set_name: "CIM Wolt".into(), item: WorkingSetItem::new("/r", "/r/wt") },
             ContextTarget::Repository { path: "/r".into(), current: true },
         ]
+    }
+
+    #[test]
+    fn a_tag_can_be_pushed_to_each_remote_and_deleted_and_a_commit_tagged() {
+        let kinds = |target: &ContextTarget, remotes: &[&str]| -> Vec<(ContextActionKind, bool)> {
+            let remotes: Vec<String> = remotes.iter().map(|name| (*name).to_string()).collect();
+            super::context_actions(target, &[], &[], None, false, false, false, manual(), &PageLink::NotAsked, &remotes)
+                .into_iter()
+                .map(|action| (action.kind, action.enabled))
+                .collect()
+        };
+        let tag = ContextTarget::Tag { name: "v1".into(), commit_id: "abc".into() };
+        let push = |remote: &str| (ContextActionKind::PushTag { remote: remote.into(), name: "v1".into() }, true);
+        let both = kinds(&tag, &["origin", "fork"]);
+        assert!(both.contains(&push("origin")) && both.contains(&push("fork")));
+        assert!(both.contains(&(ContextActionKind::DeleteTag { name: "v1".into() }, true)));
+        assert!(!kinds(&tag, &[]).iter().any(|(kind, _)| matches!(kind, ContextActionKind::PushTag { .. })));
+
+        let commit = ContextTarget::Commit { id: "abc".into(), subject: "s".into(), parents: 1 };
+        assert!(kinds(&commit, &[]).contains(&(ContextActionKind::NewTag { commit_id: "abc".into() }, true)));
     }
 
     #[test]

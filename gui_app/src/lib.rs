@@ -29,6 +29,7 @@ mod perf;
 mod pointer;
 mod reachability;
 mod ref_tree;
+mod ref_admin;
 mod ref_pills;
 mod selection;
 mod session;

@@ -153,7 +153,7 @@ fn read_remotes(repo: &dyn GitRepository, at: &str) -> ViewEvent {
 
 /// Run blocking Git work on a dedicated thread so it never stalls the UI or iced's
 /// executor. If the thread dies before finishing, `interrupted` supplies the result.
-fn in_background<T: Send + 'static>(
+pub(crate) fn in_background<T: Send + 'static>(
     job: impl FnOnce() -> T + Send + 'static,
     interrupted: impl FnOnce() -> T,
 ) -> impl Future<Output = T> {

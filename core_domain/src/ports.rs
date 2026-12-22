@@ -122,6 +122,26 @@ pub trait GitRepository {
     fn rename_branch(&self, from: &str, to: &str) -> Result<(), DomainError>;
     /// `git branch -d -- <name>`. Refuses the current branch and a branch that is not merged.
     fn delete_branch(&self, name: &str) -> Result<(), DomainError>;
+    /// `git tag <name> <commit>`; annotated when `message` is not blank. Refuses a name that is
+    /// taken: a tag is never moved. `commit_id` is a hex object id.
+    fn create_tag(&self, name: &str, commit_id: &str, message: &str) -> Result<(), DomainError> {
+        let _ = (name, commit_id, message);
+        Err(DomainError::Unknown("this repository cannot make a tag".to_string()))
+    }
+    /// `git tag -d <name>`, here only.
+    fn delete_tag(&self, _name: &str) -> Result<(), DomainError> {
+        Err(DomainError::Unknown("this repository cannot delete a tag".to_string()))
+    }
+    /// Send one tag to `remote`. Refused when the remote has another tag of that name.
+    fn push_tag(&self, remote: &str, name: &str) -> Result<(), DomainError> {
+        let _ = (remote, name);
+        Err(DomainError::Unknown("this repository cannot push a tag".to_string()))
+    }
+    /// Delete a tag on `remote`, leaving the one here. `Ok(false)` when the remote has none.
+    fn delete_remote_tag(&self, remote: &str, name: &str) -> Result<bool, DomainError> {
+        let _ = (remote, name);
+        Err(DomainError::Unknown("this repository cannot delete a tag on a remote".to_string()))
+    }
     /// `git cherry-pick -- <commit>`. `commit` is a hex object id.
     fn cherry_pick(&self, commit_id: &str) -> Result<(), DomainError>;
     /// `git revert --no-edit -- <commit>`: a new commit undoes `commit` on the current branch.

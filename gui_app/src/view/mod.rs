@@ -23,6 +23,7 @@ mod lost_stashes;
 mod operation;
 mod palette;
 mod patch;
+mod ref_prompt;
 mod refs;
 mod settings;
 mod shortcuts;
@@ -220,6 +221,9 @@ impl GitApp {
         if let Some(prompt) = &self.branch_prompt {
             let current = refs::current_branch_name(&self.session().state.branches);
             return Some(branch_prompt(prompt, tokens, reading, &current, self.publish_box_remote(), self.new_branch_note()));
+        }
+        if let Some(prompt) = &self.ref_prompt {
+            return Some(ref_prompt::ref_prompt(self, prompt, tokens, reading));
         }
         if let Some(prompt) = &self.history_prompt {
             let branches = &self.session().state.branches;

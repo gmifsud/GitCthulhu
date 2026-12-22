@@ -38,6 +38,12 @@ pub struct FakeGitRepository {
     pub worktree_removals: Mutex<Vec<bool>>,
     /// Every branch `create_branch` was asked for, with its start point.
     pub branches_created: Mutex<Vec<(String, String)>>,
+    /// Every command on a tag or a remote, in words, oldest first.
+    pub ref_calls: Mutex<Vec<String>>,
+    /// The commands on a tag or a remote that fail, by method name.
+    pub ref_failures: Vec<&'static str>,
+    /// What `delete_remote_tag` answers: whether the remote had the tag.
+    pub remote_has_tag: bool,
     pub checkout_result: Result<(), DomainError>,
     pub create_branch_result: Result<(), DomainError>,
     pub rename_branch_result: Result<(), DomainError>,
@@ -134,6 +140,9 @@ impl FakeGitRepository {
             remove_worktree_result: Ok(WorktreeRemoval::Done),
             worktree_removals: Mutex::default(),
             branches_created: Mutex::default(),
+            ref_calls: Mutex::default(),
+            ref_failures: Vec::new(),
+            remote_has_tag: true,
             checkout_result: Ok(()),
             create_branch_result: Ok(()),
             rename_branch_result: Ok(()),
@@ -197,6 +206,17 @@ impl FakeGitRepository {
             lost_stashes_result: Ok(vec![]),
             apply_stash_commit_result: Ok(()),
         }
+    }
+}
+
+impl FakeGitRepository {
+    fn ref_call(&self, method: &'static str, given: &[&str]) -> Result<(), DomainError> {
+        let words: Vec<&str> = std::iter::once(method).chain(given.iter().copied()).collect();
+        self.ref_calls.lock().expect("calls").push(words.join(" ").trim_end().to_string());
+        if self.ref_failures.contains(&method) {
+            return Err(DomainError::Unknown(format!("{method} refused")));
+        }
+        Ok(())
     }
 }
 
@@ -278,6 +298,22 @@ impl GitRepository for FakeGitRepository {
 
     fn delete_branch(&self, _name: &str) -> Result<(), DomainError> {
         self.delete_branch_result.clone()
+    }
+
+    fn create_tag(&self, name: &str, commit_id: &str, message: &str) -> Result<(), DomainError> {
+        self.ref_call("create_tag", &[name, commit_id, message])
+    }
+
+    fn delete_tag(&self, name: &str) -> Result<(), DomainError> {
+        self.ref_call("delete_tag", &[name])
+    }
+
+    fn push_tag(&self, remote: &str, name: &str) -> Result<(), DomainError> {
+        self.ref_call("push_tag", &[remote, name])
+    }
+
+    fn delete_remote_tag(&self, remote: &str, name: &str) -> Result<bool, DomainError> {
+        self.ref_call("delete_remote_tag", &[remote, name]).map(|()| self.remote_has_tag)
     }
 
     fn cherry_pick(&self, _commit_id: &str) -> Result<(), DomainError> {

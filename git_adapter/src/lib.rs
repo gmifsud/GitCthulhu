@@ -781,6 +781,54 @@ impl GitRepository for GitoxideAdapter {
         run_git(&self.repo_path, &["branch", "-d", "--", name])
     }
 
+    fn create_tag(&self, name: &str, commit_id: &str, message: &str) -> Result<(), DomainError> {
+        self.open_repo()?;
+        require_ref_name(name)?;
+        require_hex_commit(commit_id)?;
+        let message = message.trim();
+        if message.is_empty() {
+            // `tag.gpgSign` would make it an annotated one, and open an editor for its message.
+            return run_git(&self.repo_path, &["tag", "--no-sign", "--", name, commit_id]);
+        }
+        // Without the cleanup git drops a line that starts with `#`.
+        run_git(
+            &self.repo_path,
+            &["tag", "--annotate", "--cleanup=whitespace", &format!("--message={message}"), "--", name, commit_id],
+        )
+    }
+
+    fn delete_tag(&self, name: &str) -> Result<(), DomainError> {
+        self.open_repo()?;
+        require_ref_name(name)?;
+        run_git(&self.repo_path, &["tag", "--delete", "--", name])
+    }
+
+    fn push_tag(&self, remote: &str, name: &str) -> Result<(), DomainError> {
+        self.open_repo()?;
+        require_remote_name(remote)?;
+        require_ref_name(name)?;
+        self.stopper.push(&self.repo_path, &["push", "--", remote, &format!("refs/tags/{name}:refs/tags/{name}")])
+    }
+
+    fn delete_remote_tag(&self, remote: &str, name: &str) -> Result<bool, DomainError> {
+        self.open_repo()?;
+        require_remote_name(remote)?;
+        require_ref_name(name)?;
+        let full = format!("refs/tags/{name}");
+        let listed = self
+            .stopper
+            .output(&self.repo_path, &["ls-remote", "--exit-code", "--refs", "--", remote, &full], None)?
+            .map_err(|_| unknown("Cancelled. Nothing was deleted."))?;
+        if listed.status.code() == Some(LS_REMOTE_NO_MATCH) {
+            return Ok(false);
+        }
+        if !listed.status.success() {
+            return Err(DomainError::Unknown(command::git_failure_text(&listed)));
+        }
+        self.stopper.push(&self.repo_path, &["push", "--", remote, &format!(":{full}")])?;
+        Ok(true)
+    }
+
     fn cherry_pick(&self, commit_id: &str) -> Result<(), DomainError> {
         self.open_repo()?;
         require_hex_commit(commit_id)?;
@@ -2051,6 +2099,9 @@ fn is_hex_revision(commit_id: &str) -> bool {
     // Up to a whole SHA-256 id.
     (4..=64).contains(&length) && commit_id.chars().all(|c| c.is_ascii_hexdigit())
 }
+
+/// How `git ls-remote --exit-code` says that the remote has no such ref.
+const LS_REMOTE_NO_MATCH: i32 = 2;
 
 fn require_hex_commit(commit_id: &str) -> Result<(), DomainError> {
     if is_hex_revision(commit_id) {

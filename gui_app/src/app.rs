@@ -389,6 +389,7 @@ pub(crate) struct GitApp {
     /// that would go with it. Not carried across a repository switch.
     pub(crate) confirm_forget: Option<String>,
     pub(crate) branch_prompt: Option<BranchPrompt>,
+    pub(crate) ref_prompt: Option<crate::ref_admin::RefPrompt>,
     pub(crate) history_prompt: Option<HistoryPrompt>,
     /// What the merge being asked about would do: the name it was worked out for, and the
     /// answer. Read off-thread while the Merge dialog is open; nothing in the repository moves.
@@ -997,6 +998,8 @@ pub(crate) enum Message {
     /// The switch prompt: stash the changes, check out, then pop them on the new branch.
     SwitchStashingChanges,
     BranchFinished(SessionKey, Result<(), DomainError>),
+    /// Everything about tags.
+    Refs(crate::ref_admin::RefMessage),
     AskCherryPick,
     AskRevert,
     AskReset,
@@ -1431,6 +1434,13 @@ fn finished_outcome(message: &Message) -> Option<(crate::activity::Lane, core_do
         };
         return Some((Lane::Worktree(path.path.clone()), outcome));
     }
+    if let Message::Refs(crate::ref_admin::RefMessage::Finished(path, result)) = message {
+        let outcome = match result {
+            Ok(_) => core_domain::ActivityOutcome::Succeeded,
+            Err(error) => core_domain::ActivityOutcome::Failed(error_message(error)),
+        };
+        return Some((Lane::Worktree(path.path.clone()), outcome));
+    }
     if let Message::ForcePushFinished(path, result) = message {
         let outcome = match result {
             Ok(_) => core_domain::ActivityOutcome::Succeeded,
@@ -1778,6 +1788,7 @@ impl GitApp {
             confirm_drop: None,
             confirm_forget: None,
             branch_prompt: None,
+            ref_prompt: None,
             history_prompt: None,
             merge_preview: None,
             stash_prompt: None,
@@ -1807,7 +1818,7 @@ impl GitApp {
         &mut self.sessions[self.active]
     }
 
-    fn active_session(&self) -> Option<&WorktreeSession> {
+    pub(crate) fn active_session(&self) -> Option<&WorktreeSession> {
         self.sessions.get(self.active)
     }
 
@@ -1817,7 +1828,7 @@ impl GitApp {
 
     /// The session that started a background job. Matched by identity, so a result for a
     /// closed tab, or for an earlier opening of the same folder, resolves to `None` and is dropped.
-    fn session_mut_for(&mut self, key: &SessionKey) -> Option<&mut WorktreeSession> {
+    pub(crate) fn session_mut_for(&mut self, key: &SessionKey) -> Option<&mut WorktreeSession> {
         self.sessions.iter_mut().find(|session| session.id == key.id)
     }
 
@@ -1844,7 +1855,7 @@ impl GitApp {
     /// the action would have started next (a checkout, a publish), and reads again, quietly,
     /// when it is shown. Nothing is read now; a failure names the repository on the error line,
     /// the one thing it may change on screen. `None` when no parked tab started the action.
-    fn land_parked(&mut self, key: &SessionKey, failure: Option<String>) -> Option<Task<Message>> {
+    pub(crate) fn land_parked(&mut self, key: &SessionKey, failure: Option<String>) -> Option<Task<Message>> {
         let (_, session) = self.parked_session_mut_for(key)?;
         session.state.loading = false;
         session.quiet_load = false;
@@ -5530,6 +5541,7 @@ impl GitApp {
                 Task::none()
             }
             Message::ConfirmBranch => self.confirm_branch(),
+            Message::Refs(message) => self.on_ref_message(message),
             Message::BranchFinished(path, result) => {
                 // An unknown path (closed or foreign tab) is dropped whole: no checkout,
                 // no error, no refresh.
@@ -6082,7 +6094,8 @@ impl GitApp {
     }
 
     /// Close every modal that belongs to the window rather than a tab.
-    fn close_prompts(&mut self) {
+    pub(crate) fn close_prompts(&mut self) {
+        self.ref_prompt = None;
         self.context_menu = None;
         self.confirm_detach = None;
         self.confirm_discard = None;
@@ -7563,7 +7576,7 @@ impl GitApp {
     /// The load reads in parts (`LoadPart`). The graph part ends `loading` and so lifts the
     /// loading cover; the changes part runs beside it in the other read slot; the extras part
     /// starts once the graph lands. A part of an older load landing late is dropped.
-    fn begin_refresh_for(&mut self, key: &SessionKey, clear_error: bool) -> Task<Message> {
+    pub(crate) fn begin_refresh_for(&mut self, key: &SessionKey, clear_error: bool) -> Task<Message> {
         let Some(session) = self.session_mut_for(key) else {
             return Task::none();
         };
@@ -7918,7 +7931,7 @@ impl GitApp {
     }
 
     /// Record that `action` started in the worktree at `worktree`.
-    fn begin_activity(&mut self, worktree: &str, action: crate::activity::Action) {
+    pub(crate) fn begin_activity(&mut self, worktree: &str, action: crate::activity::Action) {
         self.begin_activity_in(worktree, crate::activity::Lane::Worktree(worktree.to_string()), action);
     }
 
@@ -8322,6 +8335,7 @@ impl GitApp {
             || self.confirm_drop.is_some()
             || self.confirm_forget.is_some()
             || self.branch_prompt.is_some()
+            || self.ref_prompt.is_some()
             || self.history_prompt.is_some()
             || self.stash_prompt.is_some()
             || self.confirm_detach.is_some()
@@ -9628,6 +9642,7 @@ impl GitApp {
 
     fn run_object_action(&mut self, kind: crate::context_menu::ContextActionKind) -> Task<Message> {
         use crate::context_menu::ContextActionKind as Kind;
+        use crate::ref_admin::RefMessage;
         let select = |this: &mut Self, selection: Selection| {
             if let Some(session) = this.active_session_mut() {
                 session.selection = Some(selection);
@@ -9658,6 +9673,9 @@ impl GitApp {
                 }
             }
             Kind::NewBranchFrom { start } => self.update(Message::AskCreateBranchFrom(start)),
+            Kind::NewTag { commit_id } => self.on_ref_message(RefMessage::AskNewTag { commit_id }),
+            Kind::DeleteTag { name } => self.on_ref_message(RefMessage::AskDeleteTag { name }),
+            Kind::PushTag { remote, name } => self.on_ref_message(RefMessage::PushTag { remote, name }),
             Kind::MergeIntoCurrent { name } => {
                 select(self, branch_or_remote(&name, self.has_local_branch(&name)));
                 self.update(Message::AskMerge)
@@ -10078,6 +10096,9 @@ impl GitApp {
         if self.confirm_forget.is_some() {
             return Some(self.update(Message::CancelForgetRepository));
         }
+        if self.ref_prompt.is_some() {
+            return Some(self.update(Message::Refs(crate::ref_admin::RefMessage::Cancel)));
+        }
         if self.branch_prompt.is_some() {
             return Some(self.update(Message::CancelBranch));
         }
@@ -10351,7 +10372,7 @@ fn close_on_unclaimed_right_press(event: iced::Event, status: iced::event::Statu
 }
 
 /// Said when a history action is asked for while another git action runs in the tab.
-const WAIT_FOR_GIT: &str = "Wait for the current git action to finish.";
+pub(crate) const WAIT_FOR_GIT: &str = "Wait for the current git action to finish.";
 
 /// A commit id as the graph lists it: hex digits only, never a branch-like name or an option.
 fn is_hex_commit_id(name: &str) -> bool {
