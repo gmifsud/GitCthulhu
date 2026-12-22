@@ -11,6 +11,7 @@ pub(super) fn branch_prompt<'a>(
     reading: Reading,
     current: &str,
     publish_remote: Option<&str>,
+    note: Option<String>,
 ) -> Element<'a, Message> {
     let (title, body, confirm_label, confirm_enabled, detail, field) = match prompt {
         BranchPrompt::Create { start, name, .. } => (
@@ -81,6 +82,9 @@ pub(super) fn branch_prompt<'a>(
                 .style(field_style(tokens)),
         );
     }
+    card = card.push_maybe(note.map(|note| {
+        text(note).font(reading.font).size(reading.size).style(move |_| text::Style { color: Some(tokens.text_secondary) })
+    }));
     if let BranchPrompt::Create { checkout, publish, .. } = prompt {
         card = card.push(
             tick_box("Checkout branch", *checkout, tokens, reading).on_toggle(Message::BranchCheckoutToggled),

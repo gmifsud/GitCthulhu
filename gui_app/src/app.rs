@@ -5495,12 +5495,7 @@ impl GitApp {
                 if self.active_session().is_none_or(|session| session.state.loading) {
                     return Task::none();
                 }
-                self.branch_prompt = Some(BranchPrompt::Create {
-                    start,
-                    name: String::new(),
-                    checkout: true,
-                    publish: false,
-                });
+                self.branch_prompt = Some(self.new_branch_prompt(start));
                 Task::none()
             }
             Message::BranchCheckoutToggled(on) => {
@@ -7768,12 +7763,7 @@ impl GitApp {
                     Selection::Branch { .. } => "HEAD".to_string(),
                     _ => return Task::none(),
                 };
-                BranchPrompt::Create {
-                    start,
-                    name: String::new(),
-                    checkout: true,
-                    publish: false,
-                }
+                self.new_branch_prompt(start)
             }
             BranchAsk::Rename => {
                 let Selection::Branch { name, .. } = visible else {
@@ -8841,7 +8831,8 @@ impl GitApp {
                 }
                 let remote = self.publish_box_remote().map(str::to_string);
                 let branch = name.clone();
-                let task = self.run_branch_then(BranchAction::Create { name, start }, checkout);
+                let follow = self.name_from_remote(&start) == Some(name.as_str());
+                let task = self.run_branch_then(BranchAction::Create { name, start, follow }, checkout);
                 if let (true, true, Some(remote)) = (checkout, publish, remote) {
                     if let Some(session) = self.active_session_mut().filter(|session| session.pending_checkout.is_some()) {
                         session.pending_publish = Some(crate::session::PendingPublish { remote, branch });
@@ -8961,6 +8952,34 @@ impl GitApp {
         );
         Task::perform(publish_in_background(repo, remote), move |result| {
             Message::PushFinished(key.clone(), result)
+        })
+    }
+
+    /// The name a new branch from `start` takes, and follows it under: a remote branch's own,
+    /// while Settings has it so.
+    fn name_from_remote<'a>(&self, start: &'a str) -> Option<&'a str> {
+        let session = self.active_session().filter(|_| self.settings.git.branch_from_remote_follows)?;
+        session.remote_branch(start).map(|_| crate::context_menu::local_name_for_remote(start))
+    }
+
+    fn new_branch_prompt(&self, start: String) -> BranchPrompt {
+        let name = self.name_from_remote(&start).filter(|name| !self.has_local_branch(name)).unwrap_or_default().to_string();
+        BranchPrompt::Create { start, name, checkout: true, publish: false }
+    }
+
+    /// What the Create dialog says of a remote start's name and upstream.
+    pub(crate) fn new_branch_note(&self) -> Option<String> {
+        let Some(BranchPrompt::Create { start, name, .. }) = &self.branch_prompt else {
+            return None;
+        };
+        let own = self.name_from_remote(start)?;
+        let name = name.trim();
+        Some(if self.has_local_branch(own) && (name.is_empty() || name == own) {
+            format!("You already have a branch named {own}, so give this one another name.")
+        } else if name == own {
+            format!("Follows {start}: Pull and Push use it.")
+        } else {
+            format!("Under another name it does not follow {start}. Push publishes it under its own.")
         })
     }
 
@@ -9635,7 +9654,7 @@ impl GitApp {
                     self.update(Message::CheckoutBranch(local))
                 } else {
                     // `git branch <local> <remote>` sets the upstream (branch.autoSetupMerge).
-                    self.run_branch_then(BranchAction::Create { name: local, start: remote }, true)
+                    self.run_branch_then(BranchAction::Create { name: local, start: remote, follow: true }, true)
                 }
             }
             Kind::NewBranchFrom { start } => self.update(Message::AskCreateBranchFrom(start)),
@@ -18576,6 +18595,71 @@ pub(crate) mod tests {
         assert!(app.error.is_none(), "{:?}", app.error);
         assert!(app.session().state.loading, "the create started");
         assert!(app.session().pending_checkout.is_none(), "checkout was unticked");
+    }
+
+    /// On `main`, with `origin/main` and `origin/feature/login` on the remote.
+    fn with_remote_branches() -> GitApp {
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        let remote = |name: &str| Branch { is_remote: true, ..branch(name, false) };
+        app.session_mut().state.branches = vec![branch("main", true), remote("origin/main"), remote("origin/feature/login")];
+        app
+    }
+
+    fn offered_name(app: &GitApp) -> &str {
+        match &app.branch_prompt {
+            Some(BranchPrompt::Create { name, .. }) => name,
+            other => panic!("not asking for a name: {other:?}"),
+        }
+    }
+
+    fn command_of_create(app: &mut GitApp) -> String {
+        let _ = app.update(Message::ConfirmBranch);
+        app.activity.running().expect("the create started").record.command.clone()
+    }
+
+    #[test]
+    fn a_branch_from_a_remote_one_takes_its_name_and_follows_it() {
+        let start = "origin/feature/login".to_string();
+        let mut app = with_remote_branches();
+        let _ = app.update(Message::AskCreateBranchFrom(start.clone()));
+        assert_eq!(offered_name(&app), "feature/login");
+        assert_eq!(app.new_branch_note().as_deref(), Some("Follows origin/feature/login: Pull and Push use it."));
+        assert_eq!(command_of_create(&mut app), "git branch --track feature/login origin/feature/login");
+
+        let mut toolbar = with_remote_branches();
+        toolbar.session_mut().selection = Some(Selection::Remote { name: start.clone() });
+        let _ = toolbar.update(Message::AskCreateBranch);
+        assert_eq!(offered_name(&toolbar), "feature/login", "the toolbar's Create too");
+
+        let mut renamed = with_remote_branches();
+        let _ = renamed.update(Message::AskCreateBranchFrom(start));
+        let _ = renamed.update(Message::BranchNameChanged("fix".to_string()));
+        assert_eq!(
+            renamed.new_branch_note().as_deref(),
+            Some("Under another name it does not follow origin/feature/login. Push publishes it under its own.")
+        );
+        assert_eq!(command_of_create(&mut renamed), "git branch fix origin/feature/login");
+    }
+
+    #[test]
+    fn a_name_that_is_taken_here_is_not_offered() {
+        let mut app = with_remote_branches();
+        let _ = app.update(Message::AskCreateBranchFrom("origin/main".to_string()));
+        assert_eq!(offered_name(&app), "");
+        assert_eq!(app.new_branch_note().as_deref(), Some("You already have a branch named main, so give this one another name."));
+
+        let _ = app.update(Message::AskCreateBranchFrom("main".to_string()));
+        assert_eq!((offered_name(&app), app.new_branch_note()), ("", None), "a local start has no upstream to take");
+    }
+
+    #[test]
+    fn with_the_setting_off_a_branch_from_a_remote_one_starts_blank_and_follows_nothing() {
+        let mut app = with_remote_branches();
+        app.settings.git.branch_from_remote_follows = false;
+        let _ = app.update(Message::AskCreateBranchFrom("origin/feature/login".to_string()));
+        assert_eq!((offered_name(&app), app.new_branch_note()), ("", None));
+        let _ = app.update(Message::BranchNameChanged("feature/login".to_string()));
+        assert_eq!(command_of_create(&mut app), "git branch feature/login origin/feature/login");
     }
 
     /// A worktree on a detached HEAD: no local branch, `origin/main` only, and `remotes`.

@@ -1293,7 +1293,8 @@ pub(crate) enum StashAction {
 /// Create, rename, or delete one local branch, or set the upstream it tracks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum BranchAction {
-    Create { name: String, start: String },
+    /// `follow` makes a remote `start` its upstream, when `name` is that branch's own.
+    Create { name: String, start: String, follow: bool },
     Rename { from: String, to: String },
     Delete { name: String },
     /// `git branch --set-upstream-to=<upstream> -- <branch>`.
@@ -1402,7 +1403,7 @@ pub(crate) fn branch_in_background(
 ) -> impl Future<Output = Result<(), DomainError>> {
     in_background(
         move || match action {
-            BranchAction::Create { name, start } => repo.create_branch(&name, &start),
+            BranchAction::Create { name, start, follow } => repo.create_branch(&name, &start, follow),
             BranchAction::Rename { from, to } => repo.rename_branch(&from, &to),
             BranchAction::Delete { name } => repo.delete_branch(&name),
             BranchAction::SetUpstream { branch, upstream } => repo.set_upstream(&branch, &upstream),
@@ -1664,7 +1665,7 @@ mod tests {
         fn checkout_detached(&self, _commit_id: &str) -> Result<(), DomainError> {
             unreachable!("not used by load_repository")
         }
-        fn create_branch(&self, _name: &str, _start_point: &str) -> Result<(), DomainError> {
+        fn create_branch(&self, _name: &str, _start_point: &str, _follow: bool) -> Result<(), DomainError> {
             unreachable!("not used by load_repository")
         }
         fn rename_branch(&self, _from: &str, _to: &str) -> Result<(), DomainError> {

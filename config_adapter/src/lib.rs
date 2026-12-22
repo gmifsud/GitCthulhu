@@ -665,6 +665,7 @@ mod tests {
                 fetch_prune: true,
                 auto_fetch_minutes: 10,
                 push_rewritten_without_asking: true,
+                branch_from_remote_follows: false,
             };
             // Written as a table beside the others: none may swallow another.
             settings.history_columns.refs = Some(200);
@@ -687,7 +688,11 @@ mod tests {
             let settings = store.load_settings().expect("load");
             assert_eq!(
                 settings.git,
-                GitBehaviour { pull_mode: core_domain::PullMode::Merge, ..GitBehaviour::default() }
+                GitBehaviour {
+                    pull_mode: core_domain::PullMode::Merge,
+                    branch_from_remote_follows: true,
+                    ..GitBehaviour::default()
+                }
             );
         });
     }

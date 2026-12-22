@@ -90,7 +90,7 @@ const ROWS: &[Row] = &[
     Row("remove_worktree_folder", Write, |a, given| a.remove_worktree_folder(&given.folder)),
     Row("checkout_branch", Write, |a, _| a.checkout_branch("other")),
     Row("checkout_detached", Write, |a, given| a.checkout_detached(&given.other)),
-    Row("create_branch", Write, |a, _| a.create_branch("made", "HEAD")),
+    Row("create_branch", Write, |a, _| a.create_branch("made", "HEAD", true)),
     Row("rename_branch", Write, |a, _| a.rename_branch("other", "renamed")),
     Row("delete_branch", Write, |a, _| a.delete_branch("other")),
     Row("cherry_pick", MayStop, |a, given| a.cherry_pick(&given.other)),

@@ -115,7 +115,7 @@ pub(crate) fn run(repo: &dyn GitRepository, path: &str, request: RemovalRequest)
                 return Ok(RemovalOutcome::Changed(now));
             }
             if let (Some(name), Some(newest)) = (keep_on, now.commits.first()) {
-                repo.create_branch(&name, &newest.id)?;
+                repo.create_branch(&name, &newest.id, false)?;
             }
             // Git asks for force over changed files and submodules, not over what it ignores.
             !now.uncommitted.is_empty() || !now.submodules.is_empty()

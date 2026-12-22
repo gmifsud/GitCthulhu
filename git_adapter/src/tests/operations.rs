@@ -440,7 +440,7 @@ fn commits_on_no_branch_are_lost_newest_first_until_a_branch_holds_them() {
     let subjects: Vec<_> = commits.iter().map(|commit| commit.subject.as_str()).collect();
     assert_eq!(subjects, ["second loose", "first loose"]);
 
-    adapter.create_branch("kept", &commits[0].id).expect("branch");
+    adapter.create_branch("kept", &commits[0].id, false).expect("branch");
     assert_eq!(adapter.worktree_losses(&path).expect("losses").commits, []);
 }
 
@@ -993,9 +993,19 @@ fn a_new_branch_tracks_a_remote_branch_only_of_its_own_name() {
     git_in(dest.path(), &["fetch", "-q"]);
     let base = format!("origin/{}", origin.head_branch());
     let adapter = GitoxideAdapter::new(dest.path().to_str().expect("utf-8"));
-    adapter.create_branch("fix", &base).expect("from another name");
-    adapter.create_branch("release", "origin/release").expect("same name");
+    adapter.create_branch("fix", &base, true).expect("from another name");
+    adapter.create_branch("release", "origin/release", true).expect("same name");
     assert_eq!(config(dest.path(), "branch.fix.merge"), None);
+    assert_eq!(config(dest.path(), "branch.release.merge").as_deref(), Some("refs/heads/release"));
+
+    git_in(dest.path(), &["branch", "-q", "-D", "release"]);
+    adapter.create_branch("release", "origin/release", false).expect("asked not to follow");
+    assert_eq!(config(dest.path(), "branch.release.merge"), None);
+
+    // Asked to follow, it does, whatever git is set to do by itself.
+    git_in(dest.path(), &["branch", "-q", "-D", "release"]);
+    git_in(dest.path(), &["config", "branch.autoSetupMerge", "false"]);
+    adapter.create_branch("release", "origin/release", true).expect("asked to follow");
     assert_eq!(config(dest.path(), "branch.release.merge").as_deref(), Some("refs/heads/release"));
 }
 

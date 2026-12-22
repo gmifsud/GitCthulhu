@@ -358,8 +358,9 @@ pub(crate) fn stash_action(action: &crate::jobs::StashAction) -> Action {
 pub(crate) fn branch_action(action: &crate::jobs::BranchAction) -> Action {
     use crate::jobs::BranchAction;
     match action {
-        BranchAction::Create { name, start } => {
-            Action::new("Create branch", format!("{name} from {start}"), format!("git branch {name} {start}"))
+        BranchAction::Create { name, start, follow } => {
+            let track = if *follow { "--track " } else { "" };
+            Action::new("Create branch", format!("{name} from {start}"), format!("git branch {track}{name} {start}"))
         }
         BranchAction::Rename { from, to } => {
             Action::new("Rename branch", format!("{from} → {to}"), format!("git branch -m {from} {to}"))

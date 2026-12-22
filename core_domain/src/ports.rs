@@ -115,8 +115,9 @@ pub trait GitRepository {
     fn checkout_branch(&self, branch_name: &str) -> Result<(), DomainError>;
     /// `git checkout --detach <commit_id>`. Refuses empty or option-like ids.
     fn checkout_detached(&self, commit_id: &str) -> Result<(), DomainError>;
-    /// `git branch -- <name> <start_point>`. Does not check the new branch out.
-    fn create_branch(&self, name: &str, start_point: &str) -> Result<(), DomainError>;
+    /// `git branch -- <name> <start_point>`. Does not check the new branch out. It follows a
+    /// remote `start_point` when `follow` is set and `name` is that branch's own.
+    fn create_branch(&self, name: &str, start_point: &str, follow: bool) -> Result<(), DomainError>;
     /// `git branch -m -- <from> <to>`. Renaming the current branch moves HEAD with it.
     fn rename_branch(&self, from: &str, to: &str) -> Result<(), DomainError>;
     /// `git branch -d -- <name>`. Refuses the current branch and a branch that is not merged.

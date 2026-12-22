@@ -749,7 +749,7 @@ impl GitRepository for GitoxideAdapter {
         run_git(&self.repo_path, &["checkout", "--detach", commit_id])
     }
 
-    fn create_branch(&self, name: &str, start_point: &str) -> Result<(), DomainError> {
+    fn create_branch(&self, name: &str, start_point: &str, follow: bool) -> Result<(), DomainError> {
         self.open_repo()?;
         require_branch_name(name)?;
         require_branch_name(start_point)?;
@@ -760,8 +760,10 @@ impl GitRepository for GitoxideAdapter {
             &["show-ref", "--verify", "--quiet", &format!("refs/remotes/{start_point}")],
         )
         .is_ok();
-        if is_remote && !of_its_own_name {
-            return run_git(&self.repo_path, &["branch", "--no-track", "--", name, start_point]);
+        if is_remote {
+            // Said outright: `branch.autoSetupMerge` decides when it is not.
+            let track = if follow && of_its_own_name { "--track" } else { "--no-track" };
+            return run_git(&self.repo_path, &["branch", track, "--", name, start_point]);
         }
         run_git(&self.repo_path, &["branch", "--", name, start_point])
     }

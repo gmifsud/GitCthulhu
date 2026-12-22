@@ -209,6 +209,7 @@ pub(crate) enum SettingId {
     FetchPrune,
     AutoFetch,
     ForcePush,
+    BranchFromRemote,
     EditorCommand,
     ShowUnversioned,
     KeepTab,
@@ -323,6 +324,15 @@ pub(crate) const SETTINGS: &[Setting] = &[
          branch diverged because you rewrote it here. The lease still refuses if the remote moved \
          since your last fetch. A branch that is behind someone else's commits still has to pull \
          first.",
+    ),
+    setting(
+        SettingId::BranchFromRemote,
+        SettingsSection::Git,
+        Some("New branch"),
+        "Take the remote branch's name and follow it",
+        "A new branch from origin/feature starts out named feature, with origin/feature as its \
+         upstream. Under another name it has no upstream until you publish it. When off, the name \
+         starts empty and no upstream is set.",
     ),
     setting(
         SettingId::EditorCommand,

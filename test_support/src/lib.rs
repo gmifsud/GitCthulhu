@@ -267,7 +267,7 @@ impl GitRepository for FakeGitRepository {
         self.checkout_result.clone()
     }
 
-    fn create_branch(&self, name: &str, start_point: &str) -> Result<(), DomainError> {
+    fn create_branch(&self, name: &str, start_point: &str, _follow: bool) -> Result<(), DomainError> {
         self.branches_created.lock().expect("branches").push((name.to_string(), start_point.to_string()));
         self.create_branch_result.clone()
     }

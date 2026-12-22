@@ -495,9 +495,9 @@ impl PullMode {
     pub const ALL: [PullMode; 3] = [PullMode::FastForwardOnly, PullMode::Merge, PullMode::Rebase];
 }
 
-/// How the app runs git's network and merge commands. Every default is what the app did before
-/// these could be chosen, so an old settings file behaves as it always has.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// How the app runs git's branch, network and merge commands. A choice missing from the settings
+/// file has its default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GitBehaviour {
     pub pull_mode: PullMode,
@@ -511,6 +511,21 @@ pub struct GitBehaviour {
     /// already offers it: the branch diverged because it was rewritten here (amend, rebase).
     /// Never a plain force push, and never over commits the branch did not hold.
     pub push_rewritten_without_asking: bool,
+    /// A new branch from a remote one is offered that one's name, and follows it under that name.
+    pub branch_from_remote_follows: bool,
+}
+
+impl Default for GitBehaviour {
+    fn default() -> Self {
+        Self {
+            pull_mode: PullMode::default(),
+            merge_no_ff: false,
+            fetch_prune: false,
+            auto_fetch_minutes: 0,
+            push_rewritten_without_asking: false,
+            branch_from_remote_follows: true,
+        }
+    }
 }
 
 impl GitBehaviour {

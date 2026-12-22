@@ -1695,7 +1695,7 @@ fn create_rename_and_delete_a_local_branch() {
     let adapter = fixture.adapter();
 
     adapter
-        .create_branch("from-feature", "feature")
+        .create_branch("from-feature", "feature", true)
         .expect("create at the selected tip");
     assert_eq!(fixture.current_branch(), head);
     adapter
@@ -1708,7 +1708,7 @@ fn create_rename_and_delete_a_local_branch() {
     adapter.checkout_branch(&head).expect("return");
 
     adapter
-        .create_branch("topic", &head)
+        .create_branch("topic", &head, true)
         .expect("create at head");
     adapter.rename_branch("topic", "topic-2").expect("rename");
     let local = local_names(&adapter);
@@ -1732,7 +1732,7 @@ fn create_rename_and_delete_a_local_branch() {
 
     for name in ["", "-d", "foo/../bar", "a@{1}", "has space"] {
         assert!(
-            adapter.create_branch(name, "renamed").is_err(),
+            adapter.create_branch(name, "renamed", true).is_err(),
             "{name:?} should be rejected"
         );
     }

@@ -411,6 +411,9 @@ fn control<'a>(app: &'a GitApp, id: SettingId, tokens: DesignTokens, reading: Re
         SettingId::ForcePush => git_tick(git.push_rewritten_without_asking, |git| {
             git.push_rewritten_without_asking = !git.push_rewritten_without_asking;
         }),
+        SettingId::BranchFromRemote => git_tick(git.branch_from_remote_follows, |git| {
+            git.branch_from_remote_follows = !git.branch_from_remote_follows;
+        }),
         SettingId::EditorCommand => {
             let ready_made = pick
                 .unplaced(
