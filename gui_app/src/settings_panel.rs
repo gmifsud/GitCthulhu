@@ -200,6 +200,8 @@ impl SettingsSection {
 pub(crate) enum SettingId {
     UiFont,
     TextFont,
+    CodeFont,
+    GraphFont,
     TerminalFont,
     TextSize,
     HeaderMark,
@@ -253,8 +255,23 @@ pub(crate) const SETTINGS: &[Setting] = &[
         SettingsSection::Appearance,
         None,
         "Text font",
-        "Diffs, the Diff window, hashes, paths and branch names. Any installed font; only a \
-         monospaced one keeps columns in line.",
+        "Hashes, paths and branch names. Any installed font.",
+    ),
+    setting(
+        SettingId::CodeFont,
+        SettingsSection::Appearance,
+        None,
+        "Code font",
+        "Diffs, in this window and in the Diff window. Any installed font; only a monospaced one \
+         keeps columns in line.",
+    ),
+    setting(
+        SettingId::GraphFont,
+        SettingsSection::Appearance,
+        None,
+        "Graph font",
+        "The commit graph's table: branch labels, descriptions, dates, authors and hashes. Any \
+         installed font.",
     ),
     setting(
         SettingId::TerminalFont,
@@ -466,6 +483,8 @@ mod tests {
         assert_eq!(ids("editor"), [SettingId::EditorCommand]);
         assert_eq!(ids("gitcthulhu version"), [SettingId::Version]);
         assert_eq!(ids("font prune"), []);
+        assert_eq!(ids("code font"), [SettingId::CodeFont]);
+        assert_eq!(ids("graph font"), [SettingId::GraphFont]);
     }
 
     #[test]

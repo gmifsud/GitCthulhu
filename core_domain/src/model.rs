@@ -651,9 +651,13 @@ pub struct AppSettings {
     /// The installed font for menus, lists and messages, by its family name. One that is not
     /// installed is kept and drawn as [`Self::DEFAULT_UI_FONT`].
     pub ui_font: String,
-    /// The installed font for diffs, hashes, paths and branch names. Empty is the system's
-    /// monospace.
+    /// The installed font for hashes, paths and branch names. Empty is the system's monospace.
     pub text_font: String,
+    /// The installed font for diffs. Empty is the text font.
+    pub code_font: String,
+    /// The installed font for everything in the commit graph's table. Empty leaves its words in
+    /// the UI font and its hashes and branch names in the text font.
+    pub graph_font: String,
     /// The installed font for the terminal. Empty is the text font.
     pub terminal_font: String,
     /// Point size chosen under Appearance, clamped to [`Self::MIN_UI_SIZE`]..=[`Self::MAX_UI_SIZE`].
@@ -890,6 +894,8 @@ impl Default for AppSettings {
             last_repo_path: None,
             ui_font: Self::DEFAULT_UI_FONT.to_string(),
             text_font: String::new(),
+            code_font: String::new(),
+            graph_font: String::new(),
             terminal_font: String::new(),
             ui_size: Self::DEFAULT_UI_SIZE,
             agent_token: String::new(),

@@ -59,6 +59,44 @@ pub(super) fn full_text<'a>(value: String, font: Font, size: f32, colour: Color)
         .into()
 }
 
+impl Reading {
+    /// For the text of a diff.
+    pub(super) fn for_code(self, settings: &AppSettings) -> Self {
+        Self { mono: font(settings, FontRole::Code), ..self }
+    }
+
+    /// For the commit graph's table, which keeps the window's two fonts until it is given its own.
+    pub(super) fn for_graph(self, settings: &AppSettings) -> Self {
+        match crate::appearance::installed().find(&settings.graph_font) {
+            Some(own) => Self { font: own.regular(), mono: own.regular(), ..self },
+            None => self,
+        }
+    }
+}
+
+#[cfg(test)]
+mod reading_tests {
+    use super::*;
+
+    #[test]
+    fn diffs_and_the_graph_take_their_own_fonts_only_when_they_are_installed() {
+        let fonts = crate::appearance::installed().fonts();
+        let (code, graph) = (fonts[0].regular(), fonts[1].regular());
+        let faces = |reading: Reading| (reading.font, reading.mono);
+        for (code_font, graph_font) in [("", ""), ("Not installed here", "Not installed here")] {
+            let unset = AppSettings { code_font: code_font.into(), graph_font: graph_font.into(), ..AppSettings::default() };
+            let window = reading(&unset);
+            assert_eq!(faces(window.for_code(&unset)), faces(window));
+            assert_eq!(faces(window.for_graph(&unset)), faces(window));
+        }
+        let own = AppSettings { code_font: fonts[0].name.into(), graph_font: fonts[1].name.into(), ..AppSettings::default() };
+        let window = reading(&own);
+        assert_eq!(faces(window.for_code(&own)), (window.font, code), "its notes and buttons stay in the UI font");
+        assert_eq!(faces(window.for_graph(&own)), (graph, graph));
+        assert_eq!(window.mono, reading(&AppSettings::default()).mono, "hashes elsewhere stay as they were");
+    }
+}
+
 pub(super) fn reading(settings: &AppSettings) -> Reading {
     Reading {
         font: font(settings, FontRole::Ui),

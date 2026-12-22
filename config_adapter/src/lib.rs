@@ -20,6 +20,10 @@ struct AppSettingsDto {
     #[serde(default)]
     pub text_font: String,
     #[serde(default)]
+    pub code_font: String,
+    #[serde(default)]
+    pub graph_font: String,
+    #[serde(default)]
     pub terminal_font: String,
     #[serde(default = "default_ui_size")]
     pub ui_size: u8,
@@ -109,6 +113,8 @@ impl Default for AppSettingsDto {
             last_repo_path: None,
             ui_font: default_ui_font(),
             text_font: String::new(),
+            code_font: String::new(),
+            graph_font: String::new(),
             terminal_font: String::new(),
             ui_size: default_ui_size(),
             agent_token: String::new(),
@@ -139,6 +145,8 @@ impl From<AppSettingsDto> for AppSettings {
             last_repo_path: dto.last_repo_path,
             ui_font: dto.ui_font,
             text_font: dto.text_font,
+            code_font: dto.code_font,
+            graph_font: dto.graph_font,
             terminal_font: dto.terminal_font,
             ui_size: dto.ui_size,
             agent_token: dto.agent_token,
@@ -169,6 +177,8 @@ impl From<&AppSettings> for AppSettingsDto {
             last_repo_path: domain.last_repo_path.clone(),
             ui_font: domain.ui_font.clone(),
             text_font: domain.text_font.clone(),
+            code_font: domain.code_font.clone(),
+            graph_font: domain.graph_font.clone(),
             terminal_font: domain.terminal_font.clone(),
             ui_size: domain.ui_size,
             agent_token: domain.agent_token.clone(),
@@ -714,6 +724,9 @@ mod tests {
         with_store("fonts", |store| {
             let mut settings = store.load_settings().expect("default");
             assert_eq!((settings.text_font.as_str(), settings.terminal_font.as_str()), ("", ""));
+            assert_eq!((settings.code_font.as_str(), settings.graph_font.as_str()), ("", ""));
+            settings.code_font = "Fira Code".into();
+            settings.graph_font = "Arial".into();
             settings.ui_font = "Not installed here".into();
             settings.text_font = "Zed Mono".into();
             settings.terminal_font = "Cascadia Code".into();

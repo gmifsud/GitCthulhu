@@ -175,7 +175,9 @@ impl PalettePurpose {
             Self::CompareFile => "Compare which changed file?",
             Self::Upstream => "Track which remote branch?",
             Self::Font(FontRole::Ui) => "Find an installed font for menus, lists and messages",
-            Self::Font(FontRole::Text) => "Find an installed font for diffs, hashes, paths and branch names",
+            Self::Font(FontRole::Text) => "Find an installed font for hashes, paths and branch names",
+            Self::Font(FontRole::Code) => "Find an installed font for diffs",
+            Self::Font(FontRole::Graph) => "Find an installed font for the commit graph",
             Self::Font(FontRole::Terminal) => "Find an installed font for the terminal",
             Self::AddToSet(_) => "Add a repository or a worktree",
             Self::FileInSet => "Add to which workspace?",
@@ -194,7 +196,7 @@ impl PalettePurpose {
             Self::CompareSide { .. } => "b: branches · t: tags · c: commits",
             Self::CompareFile => "type any part of a path",
             Self::Upstream => "",
-            Self::Font(FontRole::Ui) => "",
+            Self::Font(FontRole::Ui | FontRole::Graph) => "",
             Self::Font(_) => "mono: columns line up",
             Self::AddToSet(_) => "r: repositories \u{b7} w: worktrees",
             Self::Organisation => "type a new name to add it",
@@ -522,7 +524,7 @@ pub(crate) fn font_items(catalogue: &Catalogue, role: FontRole, chosen: &str) ->
     };
     let default = item(PaletteKind::DefaultFont, role.default_label(), role.default_name());
     let installed = catalogue.fonts().iter().map(|font| {
-        let first = font.monospaced && role != FontRole::Ui;
+        let first = font.monospaced && !matches!(role, FontRole::Ui | FontRole::Graph);
         item(if first { PaletteKind::MonoFont } else { PaletteKind::Font }, font.name, font.name)
     });
     std::iter::once(default).chain(installed).collect()

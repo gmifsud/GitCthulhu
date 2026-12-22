@@ -82,6 +82,7 @@ pub(super) fn history_table<'a>(
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
+    let reading = reading.for_graph(&app.settings);
     let session = app.session();
     // The history's own scrollbar stands beside the list, so the rows are that much narrower.
     let width = (width - BAR_WIDTH).max(0.0);

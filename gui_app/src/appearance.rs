@@ -12,8 +12,12 @@ use iced::Font;
 pub(crate) enum FontRole {
     /// Menus, lists, buttons and messages.
     Ui,
-    /// Code and what is read like it: diffs, the Diff window, hashes, paths and branch names.
+    /// Hashes, paths and branch names.
     Text,
+    /// Diffs, the Diff window's too.
+    Code,
+    /// Everything in the commit graph's table.
+    Graph,
     Terminal,
 }
 
@@ -23,6 +27,8 @@ impl FontRole {
         match self {
             FontRole::Ui => &settings.ui_font,
             FontRole::Text => &settings.text_font,
+            FontRole::Code => &settings.code_font,
+            FontRole::Graph => &settings.graph_font,
             FontRole::Terminal => &settings.terminal_font,
         }
     }
@@ -32,6 +38,8 @@ impl FontRole {
         let setting = match self {
             FontRole::Ui => &mut settings.ui_font,
             FontRole::Text => &mut settings.text_font,
+            FontRole::Code => &mut settings.code_font,
+            FontRole::Graph => &mut settings.graph_font,
             FontRole::Terminal => &mut settings.terminal_font,
         };
         *setting = name.to_string();
@@ -42,7 +50,8 @@ impl FontRole {
         match self {
             FontRole::Ui => AppSettings::DEFAULT_UI_FONT,
             FontRole::Text => "System monospace",
-            FontRole::Terminal => "Same as the text font",
+            FontRole::Code | FontRole::Terminal => "Same as the text font",
+            FontRole::Graph => "Same as the UI and text fonts",
         }
     }
 
@@ -50,7 +59,7 @@ impl FontRole {
     pub(crate) fn default_name(self) -> &'static str {
         match self {
             FontRole::Ui => AppSettings::DEFAULT_UI_FONT,
-            FontRole::Text | FontRole::Terminal => "",
+            FontRole::Text | FontRole::Code | FontRole::Graph | FontRole::Terminal => "",
         }
     }
 }
@@ -184,7 +193,8 @@ impl Catalogue {
         named(role.chosen(settings)).unwrap_or_else(|| match role {
             FontRole::Ui => named(AppSettings::DEFAULT_UI_FONT).unwrap_or(Font::DEFAULT),
             FontRole::Text => Font::MONOSPACE,
-            FontRole::Terminal => self.font(settings, FontRole::Text),
+            FontRole::Code | FontRole::Terminal => self.font(settings, FontRole::Text),
+            FontRole::Graph => self.font(settings, FontRole::Ui),
         })
     }
 
@@ -399,6 +409,16 @@ mod tests {
     #[test]
     fn the_terminal_follows_the_text_font_until_it_has_its_own() {
         assert_eq!(machine().font(&settings("Segoe UI", "Zed Mono", ""), FontRole::Terminal), named("Zed Mono"));
+    }
+
+    #[test]
+    fn code_follows_the_text_font_until_it_has_its_own() {
+        let text = settings("Segoe UI", "Zed Mono", "");
+        assert_eq!(machine().font(&text, FontRole::Code), named("Zed Mono"));
+        let own = AppSettings { code_font: "Arial".into(), ..text };
+        assert_eq!(machine().font(&own, FontRole::Code), named("Arial"));
+        assert_eq!(machine().font(&own, FontRole::Text), named("Zed Mono"));
+        assert_eq!(machine().font(&own, FontRole::Terminal), named("Zed Mono"));
     }
 
     #[test]

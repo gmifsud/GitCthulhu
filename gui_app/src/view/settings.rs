@@ -372,6 +372,8 @@ fn control<'a>(app: &'a GitApp, id: SettingId, tokens: DesignTokens, reading: Re
     match id {
         SettingId::UiFont => Control::Below(font_control(app, FontRole::Ui, tokens, reading)),
         SettingId::TextFont => Control::Below(font_control(app, FontRole::Text, tokens, reading)),
+        SettingId::CodeFont => Control::Below(font_control(app, FontRole::Code, tokens, reading)),
+        SettingId::GraphFont => Control::Below(font_control(app, FontRole::Graph, tokens, reading)),
         SettingId::TerminalFont => Control::Below(font_control(app, FontRole::Terminal, tokens, reading)),
         SettingId::TextSize => Control::Below(size_control(
             app,

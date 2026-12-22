@@ -316,6 +316,7 @@ fn column_titles<'a>(state: &CompareState, rebase: Option<&core_domain::RebaseSi
 }
 
 fn body<'a>(app: &'a GitApp, state: &'a CompareState, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let reading = reading.for_code(&app.settings);
     let note = |value: String| -> Element<'a, Message> {
         container(
             text(value)

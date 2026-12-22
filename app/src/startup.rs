@@ -67,6 +67,8 @@ pub fn save_window_settings(store: &impl ConfigStore, lock: &Mutex<()>, incoming
 pub fn merge_window_settings(stored: &mut AppSettings, incoming: AppSettings) {
     stored.ui_font = incoming.ui_font;
     stored.text_font = incoming.text_font;
+    stored.code_font = incoming.code_font;
+    stored.graph_font = incoming.graph_font;
     stored.terminal_font = incoming.terminal_font;
     stored.ui_size = incoming.ui_size;
     stored.agent_token = incoming.agent_token;
@@ -159,6 +161,8 @@ mod tests {
             last_repo_path: path.map(str::to_string),
             ui_font: AppSettings::DEFAULT_UI_FONT.to_string(),
             text_font: String::new(),
+            code_font: String::new(),
+            graph_font: String::new(),
             terminal_font: String::new(),
             ui_size: AppSettings::DEFAULT_UI_SIZE,
             agent_token: String::new(),
@@ -203,6 +207,8 @@ mod tests {
         incoming.diff_window_font_size = 20;
         incoming.ui_font = "Arial".to_string();
         incoming.text_font = "Zed Mono".to_string();
+        incoming.code_font = "Fira Code".to_string();
+        incoming.graph_font = "Verdana".to_string();
         incoming.terminal_font = "Cascadia Code".to_string();
         incoming.editor_command = "zed {file}:{line}".to_string();
 
@@ -213,6 +219,7 @@ mod tests {
         assert_eq!(stored.ui_size, AppSettings::MAX_UI_SIZE);
         let fonts = (stored.ui_font.as_str(), stored.text_font.as_str(), stored.terminal_font.as_str());
         assert_eq!(fonts, ("Arial", "Zed Mono", "Cascadia Code"), "each font survives a restart");
+        assert_eq!((stored.code_font.as_str(), stored.graph_font.as_str()), ("Fira Code", "Verdana"), "these too");
         assert_eq!(stored.header_mark, core_domain::HeaderMark::Prompt);
         assert!(!stored.repositories_pinned);
         assert_eq!(stored.history_columns.date, Some(90));

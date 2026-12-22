@@ -2810,7 +2810,9 @@ impl GitApp {
 
     /// Tell the Diff window its text size and font, if it is on.
     fn tell_diff_window_settings(&self) {
-        let font = crate::appearance::installed().find(&self.settings.text_font).map_or("", |font| font.name);
+        let installed = crate::appearance::installed();
+        let chosen = installed.find(&self.settings.code_font).or_else(|| installed.find(&self.settings.text_font));
+        let font = chosen.map_or("", |font| font.name);
         self.diff_window.send_settings(self.settings.diff_window_font_size, font);
     }
 
@@ -5217,7 +5219,7 @@ impl GitApp {
             Message::SettingsSaved | Message::RepositoryRemembered => Task::none(),
             Message::FontChosen { role, name } => {
                 role.choose(&mut self.settings, &name);
-                if role == crate::appearance::FontRole::Text {
+                if matches!(role, crate::appearance::FontRole::Text | crate::appearance::FontRole::Code) {
                     self.tell_diff_window_settings();
                 }
                 self.appearance_changed()
@@ -12047,19 +12049,23 @@ pub(crate) mod tests {
 
     #[test]
     fn each_role_keeps_its_own_font_and_can_go_back_to_its_default() {
-        use crate::appearance::FontRole::{Terminal, Text, Ui};
+        use crate::appearance::FontRole::{Code, Graph, Terminal, Text, Ui};
         let mut app = app_with_settings();
-        for role in [Ui, Text, Terminal] {
+        for role in [Ui, Text, Code, Graph, Terminal] {
             let _ = app.update(Message::FontChosen { role, name: format!("{role:?} choice") });
         }
-        let fonts = |app: &GitApp| [&app.settings.ui_font, &app.settings.text_font, &app.settings.terminal_font].map(String::clone);
-        assert_eq!(fonts(&app), ["Ui choice", "Text choice", "Terminal choice"], "kept though not installed here");
-        for role in [Ui, Text, Terminal] {
+        let fonts = |app: &GitApp| {
+            let settings = &app.settings;
+            [&settings.ui_font, &settings.text_font, &settings.code_font, &settings.graph_font, &settings.terminal_font].map(String::clone)
+        };
+        let kept = ["Ui choice", "Text choice", "Code choice", "Graph choice", "Terminal choice"];
+        assert_eq!(fonts(&app), kept, "kept though not installed here");
+        for role in [Ui, Text, Code, Graph, Terminal] {
             let _ = app.update(Message::OpenFontPicker(role));
             let _ = app.update(Message::PaletteQueryChanged(String::new()));
             let _ = app.update(Message::PaletteActivate(0));
         }
-        assert_eq!(fonts(&app), [AppSettings::DEFAULT_UI_FONT, "", ""], "the first row is the default");
+        assert_eq!(fonts(&app), [AppSettings::DEFAULT_UI_FONT, "", "", "", ""], "the first row is the default");
     }
 
     #[test]
@@ -19476,6 +19482,23 @@ mod diff_window_tests {
         assert_eq!(sent.last(), Some(&ToWindow::Settings { font_size: 16, font_family: String::new() }));
         assert_eq!(sent.first(), Some(&ToWindow::Settings { font_size: 10, font_family: String::new() }), "the saved size went at launch");
         assert!(matches!(app.diff_window, DiffWindowState::On { seq: 1, .. }), "settings take no number");
+    }
+
+    #[test]
+    fn the_diff_window_is_drawn_in_the_code_font_once_there_is_one() {
+        use crate::appearance::{installed, FontRole};
+        let fonts = installed().fonts();
+        let (text, code) = (fonts.first().expect("a font").name, fonts.last().expect("a font").name);
+        let window = Arc::new(FakeDiffWindow::new(true));
+        let mut app = app_with(&window);
+        let _ = app.update(Message::ToggleDiffWindow);
+        finish_launch(&mut app);
+        let told = |font_family: &str| ToWindow::Settings { font_size: 12, font_family: font_family.to_string() };
+        let _ = app.update(Message::FontChosen { role: FontRole::Text, name: text.to_string() });
+        let _ = app.update(Message::FontChosen { role: FontRole::Code, name: code.to_string() });
+        let mut sent = sent_once(&window, &told(code));
+        sent.retain(|line| matches!(line, ToWindow::Settings { .. }));
+        assert_eq!(sent, [told(""), told(text), told(code)]);
     }
 
     #[test]

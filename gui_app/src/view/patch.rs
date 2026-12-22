@@ -31,6 +31,7 @@ pub(super) fn patch_pane<'a>(
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
+    let reading = reading.for_code(&app.settings);
     let session = app.session();
     if session.patch_pending {
         return note_pane("Loading…", tokens, reading);
