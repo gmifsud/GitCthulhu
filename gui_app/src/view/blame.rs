@@ -2,7 +2,7 @@
 //! author, day and commit that last changed them.
 
 use crate::app::{GitApp, Message};
-use crate::blame::{blame_target, BlameMessage, BlameView, BlamedFile, BLAME_SCROLL_ID, END_ROOM};
+use crate::blame::{blame_target, BlameMessage, BlameView, BlamedFile, BLAME_SCROLL_ID};
 use crate::context_menu::ContextTarget;
 use crate::dates::{calendar, full_date};
 use crate::diff_view::ROW_HEIGHT;
@@ -27,6 +27,8 @@ const BACK_LABEL: &str = "Back";
 const NOT_COMMITTED: &str = "Not committed";
 const AUTHOR_WIDTH: f32 = 120.0;
 const GUTTER_GAP: f32 = 8.0;
+/// Room after the end of the longest line.
+const END_ROOM: f32 = 24.0;
 /// As wide as a day gets.
 const WIDEST_DAY: &str = "00 Mmm 0000";
 /// As wide as a short id gets.
@@ -162,11 +164,13 @@ fn lines<'a>(
         let named = view.names_block(at, size.height);
         rows = rows.push(line(file, at, named, tips, gutter, tokens, reading));
     }
-    rows = rows.push(Space::with_height(Length::Fixed((count - last) as f32 * ROW_HEIGHT + END_ROOM)));
-    // Its own upright bar, as a long file's built-in one is too small to grab.
+    rows = rows.push(Space::with_height(Length::Fixed((count - last) as f32 * ROW_HEIGHT)));
+    // Its own upright bar, as a long file's built-in one is too small to grab. None along the
+    // bottom: Shift with the wheel, or a touchpad, moves long lines sideways.
+    let unseen = || Scrollbar::new().width(0).scroller_width(0);
     let list = scrollable::Scrollable::with_direction(
         rows,
-        Direction::Both { vertical: Scrollbar::new().width(0).scroller_width(0), horizontal: Scrollbar::new() },
+        Direction::Both { vertical: unseen(), horizontal: unseen() },
     )
     .id(scrollable::Id::new(BLAME_SCROLL_ID))
     .width(Length::Fill)

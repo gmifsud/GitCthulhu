@@ -15,8 +15,6 @@ use crate::selection::{short_hash, Selection};
 use crate::session::{SessionKey, WorktreeSession};
 
 pub(crate) const BLAME_SCROLL_ID: &str = "blame-scroll";
-/// Room under the last line, which the bar at the bottom covers.
-pub(crate) const END_ROOM: f32 = 24.0;
 
 const NO_FILE: &str = "Choose a file to blame.";
 const SEVERAL_FILES: &str = "Choose one file of the commit to blame.";
@@ -155,7 +153,7 @@ impl BlameView {
 
     /// The height of everything in the pane.
     pub(crate) fn content(&self) -> f32 {
-        self.count() as f32 * ROW_HEIGHT + END_ROOM
+        self.count() as f32 * ROW_HEIGHT
     }
 
     /// Where a view `height` tall is scrolled to. An offset left from a longer version of the file
@@ -744,7 +742,7 @@ mod tests {
         send(&mut app, BlameMessage::Scrolled { x: 0.0, offset: ROW_HEIGHT });
         assert_eq!(view(&app).window(0.0, ROW_HEIGHT * 2.0), (1, 3));
         send(&mut app, BlameMessage::Scrolled { x: 0.0, offset: 90_000.0 });
-        assert_eq!(view(&app).window(0.0, ROW_HEIGHT * 2.0), (4, 5), "never past the end");
+        assert_eq!(view(&app).window(0.0, ROW_HEIGHT * 2.0), (3, 5), "never past the end");
     }
 
     #[test]
@@ -761,6 +759,6 @@ mod tests {
         app.session_mut().blame.as_mut().expect("on").file = Some(Arc::new(file));
         send(&mut app, BlameMessage::Scrolled { x: 0.0, offset: 90_000.0 });
         let named: Vec<_> = (0..10).filter(|at| view(&app).names_block(*at, ROW_HEIGHT * 5.0)).collect();
-        assert_eq!(named, [0, 7]);
+        assert_eq!(named, [0, 5]);
     }
 }
