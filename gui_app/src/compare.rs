@@ -88,6 +88,8 @@ pub(crate) struct CompareState {
     pub viewport: f32,
     /// How far its text is scrolled sideways, and how many characters fit.
     pub columns: crate::diff_select::Columns,
+    /// The unchanged lines opened in its diff.
+    pub folds: crate::diff_folds::DiffFolds,
 }
 
 /// Most diff lines the Compare window draws.
@@ -119,6 +121,15 @@ impl CompareState {
             offset: 0.0,
             viewport: 0.0,
             columns: Default::default(),
+            folds: Default::default(),
+        }
+    }
+
+    /// The compared file's changes, as the list of one the diff is laid out from.
+    pub(crate) fn patches(&self) -> &[Patch] {
+        match &self.result {
+            Some(Ok(patch)) => std::slice::from_ref(patch),
+            _ => &[],
         }
     }
 

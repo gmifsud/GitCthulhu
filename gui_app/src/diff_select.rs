@@ -305,16 +305,11 @@ pub(crate) fn chosen_lines<'a>(layout: &'a Layout, held: &DiffSelection) -> Vec<
     // Stopping before a line's first character does not touch it, unless it has none.
     let stops_short = end.line > start.line && end.col == 0 && length(layout, held.pane, end.line) > 0;
     let last = if stops_short { end.line - 1 } else { end.line.min(layout.lines.len() - 1) };
-    let hunk_of = |line: &'a Line| match line {
-        Line::Hunk { path, index, .. } => Some((path.as_str(), *index)),
-        _ => None,
-    };
-    let mut hunk = layout.lines[..start.line].iter().rev().find_map(hunk_of);
-    for line in &layout.lines[start.line..=last] {
-        hunk = hunk_of(line).or(hunk);
-        let (Some(hunk), true) = (hunk, line.is_change()) else {
+    for (at, line) in layout.lines.iter().enumerate().take(last + 1).skip(start.line) {
+        let (Some(rows), true) = (layout.hunk_at(at), line.is_change()) else {
             continue;
         };
+        let hunk = (rows.path.as_str(), rows.index);
         let (old, new) = match line {
             Line::Split { left, right } => (left.number, right.number),
             Line::Unified { old, new, .. } => (*old, *new),
@@ -384,7 +379,7 @@ pub(crate) fn tops(layout: &Layout) -> Vec<f32> {
     let mut top = 0.0;
     tops.push(top);
     for line in &layout.lines {
-        top += line.height();
+        top += layout.height_of(line);
         tops.push(top);
     }
     tops
@@ -412,19 +407,21 @@ mod tests {
         Side { number: None, cell: Cell::Empty, pieces: vec![] }
     }
 
-    /// 0 file · 1 hunk · 2 context · 3 changed pair · 4 added (right only) · 5 hunk · 6 context
+    /// 0 file · 1 fold · 2 context · 3 changed pair · 4 added (right only) · 5 fold · 6 context
     fn split() -> Layout {
         Layout {
             lines: vec![
                 Line::File { path: "a.rs".into() },
-                Line::Hunk { path: "a.rs".into(), index: 0, header: "@@".into() },
+                Line::Fold { path: "a.rs".into(), first: 1, count: 4 },
                 Line::Split { left: side(Cell::Context, "fn main() {"), right: side(Cell::Context, "fn main() {") },
                 Line::Split { left: side(Cell::Changed, "    old_call();"), right: side(Cell::Changed, "    new_call(1);") },
                 Line::Split { left: empty(), right: side(Cell::Added, "    extra();") },
-                Line::Hunk { path: "a.rs".into(), index: 1, header: "@@".into() },
+                Line::Fold { path: "a.rs".into(), first: 9, count: 4 },
                 Line::Split { left: side(Cell::Context, "}"), right: side(Cell::Context, "}") },
             ],
+            hunks: vec![],
             hidden: 0,
+            row: 20.0,
         }
     }
 
@@ -440,7 +437,7 @@ mod tests {
         LineChoice { old: old.iter().copied().collect(), new: new.iter().copied().collect() }
     }
 
-    /// Two hunks, laid out as the pane does: 0 file, 1 hunk, then the first's rows.
+    /// Two hunks, laid out as the pane does: 0 fold, then the first's rows.
     fn two_hunks(split: bool) -> Layout {
         use core_domain::{ChangeKind, DiffLine, Hunk, Patch};
         let hunk = |header: &str, lines: &[(DiffLineKind, &str)]| Hunk {
@@ -458,23 +455,25 @@ mod tests {
             kind: ChangeKind::Modified,
             old_path: None,
         };
-        crate::diff_view::layout(&[patch], None, 100, split)
+        let folds = crate::diff_folds::DiffFolds::default();
+        let shape = crate::diff_view::Shape { focus: None, budget: 100, split, row: 20.0, folds: &folds, all: false };
+        crate::diff_view::layout(&[patch], &shape)
     }
 
     #[test]
     fn a_row_side_by_side_is_chosen_with_both_its_sides() {
-        // 2 top · 3 a/A · 4 b/B · 5 C · 6 hunk · 7 mid · 8 z
+        // 1 top · 2 a/A · 3 b/B · 4 C · 5 fold · 6 mid · 7 z
         let layout = two_hunks(true);
         let chosen = |pane, from, to| chosen_lines(&layout, &held(pane, from, to));
-        assert_eq!(chosen(Pane::Right, at(3, 0), at(3, 1)), vec![(("a.rs", 0), choice(&[6], &[6]))]);
-        assert_eq!(chosen(Pane::Left, at(4, 1), at(3, 0)), vec![(("a.rs", 0), choice(&[6, 7], &[6, 7]))], "dragged upwards");
+        assert_eq!(chosen(Pane::Right, at(2, 0), at(2, 1)), vec![(("a.rs", 0), choice(&[6], &[6]))]);
+        assert_eq!(chosen(Pane::Left, at(3, 1), at(2, 0)), vec![(("a.rs", 0), choice(&[6, 7], &[6, 7]))], "dragged upwards");
         assert_eq!(
-            chosen(Pane::Left, at(4, 0), at(8, 1)),
+            chosen(Pane::Left, at(3, 0), at(7, 1)),
             vec![(("a.rs", 0), choice(&[7], &[7, 8])), (("a.rs", 1), choice(&[21], &[]))],
             "each hunk its own"
         );
-        assert_eq!(chosen(Pane::Left, at(2, 0), at(2, 3)), vec![], "a line that did not change");
-        assert_eq!(chosen(Pane::Left, at(3, 1), at(3, 1)), vec![], "a caret");
+        assert_eq!(chosen(Pane::Left, at(1, 0), at(1, 3)), vec![], "a line that did not change");
+        assert_eq!(chosen(Pane::Left, at(2, 1), at(2, 1)), vec![], "a caret");
     }
 
     #[test]
@@ -482,15 +481,15 @@ mod tests {
         // 2 top · 3 -a · 4 -b · 5 +A · 6 +B · 7 +C
         let layout = two_hunks(false);
         let chosen = |from, to| chosen_lines(&layout, &held(Pane::Unified, from, to));
-        assert_eq!(chosen(at(3, 0), at(3, 1)), vec![(("a.rs", 0), choice(&[6], &[]))]);
-        assert_eq!(chosen(at(4, 0), at(5, 1)), vec![(("a.rs", 0), choice(&[7], &[6]))]);
+        assert_eq!(chosen(at(2, 0), at(2, 1)), vec![(("a.rs", 0), choice(&[6], &[]))]);
+        assert_eq!(chosen(at(3, 0), at(4, 1)), vec![(("a.rs", 0), choice(&[7], &[6]))]);
     }
 
     #[test]
     fn a_selection_that_stops_before_a_lines_first_character_does_not_touch_it() {
         let layout = two_hunks(false);
         let chosen = |from, to| chosen_lines(&layout, &held(Pane::Unified, from, to));
-        assert_eq!(chosen(at(3, 0), at(4, 0)), vec![(("a.rs", 0), choice(&[6], &[]))]);
+        assert_eq!(chosen(at(2, 0), at(3, 0)), vec![(("a.rs", 0), choice(&[6], &[]))]);
     }
 
     #[test]
@@ -499,7 +498,7 @@ mod tests {
         let caret = pressed(&layout, None, Pane::Right, at(3, 99), Grain::Caret, false).expect("on text");
         assert_eq!(caret, held(Pane::Right, at(3, 16), at(3, 16)), "past the end of the line is its end");
         assert!(caret.is_caret());
-        assert_eq!(pressed(&layout, None, Pane::Left, at(1, 0), Grain::Caret, false), None, "a hunk header");
+        assert_eq!(pressed(&layout, None, Pane::Left, at(1, 0), Grain::Caret, false), None, "a fold");
         assert_eq!(pressed(&layout, None, Pane::Left, at(4, 0), Grain::Caret, false), None, "a filler");
         assert_eq!(pressed(&layout, None, Pane::Unified, at(2, 0), Grain::Caret, false), None, "the other mode");
     }
@@ -546,10 +545,10 @@ mod tests {
     }
 
     #[test]
-    fn the_caret_moves_over_text_lines_and_skips_headers_and_fillers() {
+    fn the_caret_moves_over_text_lines_and_skips_folds_and_fillers() {
         let layout = split();
         let caret = |line, col| held(Pane::Left, at(line, col), at(line, col));
-        assert_eq!(moved(&layout, caret(3, 14), Motion::Down, false).caret, at(6, 1), "past the filler and the header");
+        assert_eq!(moved(&layout, caret(3, 14), Motion::Down, false).caret, at(6, 1), "past the filler and the fold");
         assert_eq!(moved(&layout, caret(6, 0), Motion::Up, false).caret, at(3, 0));
         assert_eq!(moved(&layout, caret(3, 0), Motion::Left, false).caret, at(2, 11), "wraps to the end of the line above");
         assert_eq!(moved(&layout, caret(2, 11), Motion::Right, false).caret, at(3, 0));
@@ -587,7 +586,9 @@ mod tests {
                 Line::Unified { old: Some(1), new: None, kind: DiffLineKind::Removed, text: "old".into() },
                 Line::Unified { old: None, new: Some(1), kind: DiffLineKind::Added, text: "new".into() },
             ],
+            hunks: vec![],
             hidden: 0,
+            row: 20.0,
         };
         let all = select_all(&layout, Pane::Unified).expect("text");
         assert_eq!(selected_text(&layout, &all), "old\nnew");

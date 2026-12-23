@@ -9,7 +9,7 @@ use iced::Task;
 
 use crate::app::{GitApp, Message};
 use crate::diff_select::Surface;
-use crate::diff_view::{display_text, Layout, Line, ROW_HEIGHT};
+use crate::diff_view::{display_text, Layout, Line};
 use crate::jobs::{error_message, in_background, SharedRepository};
 use crate::selection::{short_hash, Selection};
 use crate::session::{SessionKey, WorktreeSession};
@@ -21,6 +21,9 @@ const SEVERAL_FILES: &str = "Choose one file of the commit to blame.";
 const BINARY: &str = "A binary file has no lines to blame.";
 const DELETED: &str = "The file is deleted here, so it has no lines to blame.";
 const CONFLICTED: &str = "Resolve the file's conflict before blaming it.";
+
+/// Height of one line of a blamed file.
+pub(crate) const ROW_HEIGHT: f32 = 20.0;
 
 #[derive(Debug, Clone)]
 pub(crate) enum BlameMessage {
@@ -172,10 +175,10 @@ impl BlameView {
 }
 
 /// The number of the first line of the new file that `layout` draws at `offset` or below it.
-fn line_shown_at(layout: &Layout, offset: f32) -> Option<u32> {
+pub(crate) fn line_shown_at(layout: &Layout, offset: f32) -> Option<u32> {
     let mut top = 0.0;
     for line in &layout.lines {
-        top += line.height();
+        top += layout.height_of(line);
         if top <= offset {
             continue;
         }
@@ -466,7 +469,6 @@ impl WorktreeSession {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diff_view::ROW_HEIGHT;
     use crate::selection::Selection;
     use core_domain::{BlameLine, ChangeKind, Commit, DiffLine, DiffLineKind, FileDisposition, Hunk, Patch};
     use test_support::FakeGitRepository;

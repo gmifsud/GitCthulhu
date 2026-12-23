@@ -5,21 +5,24 @@
 //! or *added* (new side only) against an empty filler. Inside a modified pair the changed
 //! words are marked by a token-level longest common subsequence.
 //!
-//! Every line kind has a fixed height, so the scroll offset of each difference is a plain
+//! The lines between two changes are one row that counts them, until it is opened.
+//!
+//! Every line kind has a known height, so the scroll offset of each difference is a plain
 //! sum. The view draws with those heights and the reducer scrolls with the same numbers.
 
 use core_domain::{DiffLineKind, Hunk, Patch};
 
-/// Height of one diff text row.
-pub(crate) const ROW_HEIGHT: f32 = 20.0;
+use crate::diff_folds::DiffFolds;
+
 /// Height of a file's title row.
 pub(crate) const FILE_HEIGHT: f32 = 26.0;
-/// Height of a hunk's `@@` row (it also carries Stage and Discard).
-pub(crate) const HUNK_HEIGHT: f32 = 24.0;
 /// Height of a note such as "Binary file".
 pub(crate) const NOTE_HEIGHT: f32 = 22.0;
 /// Rows kept above a difference when jumping to it.
 const JUMP_MARGIN_ROWS: f32 = 3.0;
+/// Most lines drawn from opened folds. Past it the folds left stay shut, however they were asked
+/// for: every line is laid out again on each frame.
+const OPENED_MAX: usize = 20_000;
 /// Above this many token pairs, inline marking falls back to prefix and suffix.
 const MAX_TOKEN_PAIRS: usize = 40_000;
 
@@ -55,7 +58,8 @@ pub(crate) struct Side {
 pub(crate) enum Line {
     File { path: String },
     Note { text: String },
-    Hunk { path: String, index: usize, header: String },
+    /// `count` unchanged lines not shown, from line `first` of the new version.
+    Fold { path: String, first: u32, count: u32 },
     /// Side by side.
     Split { left: Side, right: Side },
     /// One column with both line numbers.
@@ -63,13 +67,9 @@ pub(crate) enum Line {
 }
 
 impl Line {
-    pub(crate) fn height(&self) -> f32 {
-        match self {
-            Line::File { .. } => FILE_HEIGHT,
-            Line::Note { .. } => NOTE_HEIGHT,
-            Line::Hunk { .. } => HUNK_HEIGHT,
-            Line::Split { .. } | Line::Unified { .. } => ROW_HEIGHT,
-        }
+    /// A row of the file's text, which a selection may cover.
+    pub(crate) fn is_text(&self) -> bool {
+        matches!(self, Line::Split { .. } | Line::Unified { .. })
     }
 
     pub(crate) fn is_change(&self) -> bool {
@@ -81,13 +81,63 @@ impl Line {
     }
 }
 
+/// Height of one row of text at a font size: the letters, the space their descenders need, and a
+/// pixel above and below.
+pub(crate) fn row_height(size: f32) -> f32 {
+    (size * 1.2).ceil() + 2.0
+}
+
+/// Where one hunk of a patch is among the lines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HunkRows {
+    pub path: String,
+    /// Its place in the patch.
+    pub index: usize,
+    pub lines: std::ops::Range<usize>,
+    /// Where each run of changed lines in it starts: the run's buttons go there.
+    pub changes: Vec<usize>,
+}
+
 /// The pane's lines, and how many text rows the budget left out.
 pub(crate) struct Layout {
     pub lines: Vec<Line>,
+    /// In the order of the lines.
+    pub hunks: Vec<HunkRows>,
     pub hidden: usize,
+    /// Height of a row of text.
+    pub row: f32,
+}
+
+/// How to lay a diff out.
+#[derive(Clone, Copy)]
+pub(crate) struct Shape<'a> {
+    /// Show this file only.
+    pub focus: Option<&'a str>,
+    /// Most rows of the hunks to show.
+    pub budget: usize,
+    pub split: bool,
+    /// Height of a row of text.
+    pub row: f32,
+    pub folds: &'a DiffFolds,
+    /// Every fold is open, where its file has been read.
+    pub all: bool,
 }
 
 impl Layout {
+    pub(crate) fn height_of(&self, line: &Line) -> f32 {
+        match line {
+            Line::File { .. } => FILE_HEIGHT,
+            Line::Note { .. } => NOTE_HEIGHT,
+            Line::Fold { .. } | Line::Split { .. } | Line::Unified { .. } => self.row,
+        }
+    }
+
+    /// The hunk that line `at` is part of.
+    pub(crate) fn hunk_at(&self, at: usize) -> Option<&HunkRows> {
+        let next = self.hunks.partition_point(|hunk| hunk.lines.start <= at);
+        self.hunks[..next].last().filter(|hunk| hunk.lines.contains(&at))
+    }
+
     /// Index of the first line of each difference (a run of changed rows).
     pub(crate) fn changes(&self) -> Vec<usize> {
         let mut starts = Vec::new();
@@ -97,7 +147,7 @@ impl Layout {
             if change && !inside {
                 starts.push(index);
             }
-            // File and hunk rows are never changes, so they end a run.
+            // File and fold rows are never changes, so they end a run.
             inside = change;
         }
         starts
@@ -105,8 +155,8 @@ impl Layout {
 
     /// Scroll offset that shows line `index` a few rows below the top.
     pub(crate) fn offset_of(&self, index: usize) -> f32 {
-        let top: f32 = self.lines.iter().take(index).map(Line::height).sum();
-        (top - JUMP_MARGIN_ROWS * ROW_HEIGHT).max(0.0)
+        let top: f32 = self.lines.iter().take(index).map(|line| self.height_of(line)).sum();
+        (top - JUMP_MARGIN_ROWS * self.row).max(0.0)
     }
 }
 
@@ -122,32 +172,88 @@ pub(crate) fn step(current: Option<usize>, count: usize, forward: bool) -> Optio
     next.filter(|at| *at < count)
 }
 
-/// Lay out `patches` (only `focus` when set), at most `budget` text rows.
-pub(crate) fn layout(patches: &[Patch], focus: Option<&str>, budget: usize, split: bool) -> Layout {
+/// Lay out `patches` as `shape` says.
+pub(crate) fn layout(patches: &[Patch], shape: &Shape<'_>) -> Layout {
+    let shown = || patches.iter().filter(|patch| shape.focus.is_none_or(|path| patch.path == path));
+    // One file is named above the diff.
+    let named = shown().nth(1).is_some();
     let mut lines = Vec::new();
-    let mut left = budget;
+    let mut hunks = Vec::new();
+    let mut left = shape.budget;
     let mut hidden = 0;
-    for patch in patches.iter().filter(|patch| focus.is_none_or(|path| patch.path == path)) {
-        lines.push(Line::File { path: patch.path.clone() });
+    let mut opened = 0;
+    for patch in shown() {
+        if named {
+            lines.push(Line::File { path: patch.path.clone() });
+        }
         if patch.binary {
             lines.push(Line::Note { text: "Binary file".to_string() });
             continue;
         }
+        // The first line after what has been drawn, on the old side and on the new.
+        let mut next = (1, 1);
         for (index, hunk) in patch.hunks.iter().enumerate() {
+            let ranges = hunk.ranges();
             let hunk = displayable(hunk);
-            let rows = if split { split_rows(&hunk) } else { unified_rows(&hunk) };
+            let rows = if shape.split { split_rows(&hunk) } else { unified_rows(&hunk) };
             if left == 0 {
                 hidden += rows.len();
                 continue;
             }
-            lines.push(Line::Hunk { path: patch.path.clone(), index, header: hunk.header.clone() });
+            match ranges {
+                Some(ranges) => {
+                    let count = ranges.first_new().saturating_sub(next.1);
+                    unchanged(&mut lines, &patch.path, next, count, shape, &mut opened);
+                    next = (ranges.first_old() + ranges.old_lines, ranges.first_new() + ranges.new_lines);
+                }
+                // Not a header that says where it is, so what is before it cannot be counted.
+                None => lines.push(Line::Note { text: hunk.header.clone() }),
+            }
             let shown = rows.len().min(left);
             hidden += rows.len() - shown;
             left -= shown;
+            let from = lines.len();
             lines.extend(rows.into_iter().take(shown));
+            let changes = (from..lines.len()).filter(|&at| lines[at].is_change() && (at == from || !lines[at - 1].is_change())).collect();
+            hunks.push(HunkRows { path: patch.path.clone(), index, lines: from..lines.len(), changes });
+        }
+        // How many lines follow the last change is known once the file has been read.
+        if let Some(text) = shape.folds.lines(&patch.path).filter(|_| hidden == 0) {
+            let count = (text.len() as u32 + 1).saturating_sub(next.1);
+            unchanged(&mut lines, &patch.path, next, count, shape, &mut opened);
         }
     }
-    Layout { lines, hidden }
+    Layout { lines, hunks, hidden, row: shape.row }
+}
+
+/// The `count` unchanged lines from `next` (old and new line) on: themselves where they are open
+/// and have been read, else one row that stands for them.
+fn unchanged(lines: &mut Vec<Line>, path: &str, next: (u32, u32), count: u32, shape: &Shape<'_>, opened: &mut usize) {
+    if count == 0 {
+        return;
+    }
+    let (old, new) = next;
+    let from = new as usize - 1;
+    let text = shape
+        .folds
+        .lines(path)
+        .filter(|_| shape.all || shape.folds.is_open(path, new, new + count - 1))
+        .filter(|_| *opened + count as usize <= OPENED_MAX)
+        .and_then(|text| text.get(from..from + count as usize));
+    let Some(text) = text else {
+        lines.push(Line::Fold { path: path.to_string(), first: new, count });
+        return;
+    };
+    *opened += text.len();
+    lines.extend((0..count).zip(text).map(|(at, text)| {
+        let (old, new) = (Some(old + at), Some(new + at));
+        if shape.split {
+            let side = |number| Side { number, cell: Cell::Context, pieces: whole(text, false) };
+            Line::Split { left: side(old), right: side(new) }
+        } else {
+            Line::Unified { old, new, kind: DiffLineKind::Context, text: text.clone() }
+        }
+    }));
 }
 
 /// Old and new start lines from `@@ -a,b +c,d @@`. Missing or bad headers start at 1.
@@ -407,7 +513,7 @@ mod tests {
             old_path: None,
         };
         for split in [true, false] {
-            let laid = layout(std::slice::from_ref(&patch), None, 100, split);
+            let laid = layout(std::slice::from_ref(&patch), &shape(100, split));
             for line in &laid.lines {
                 let texts: Vec<String> = match line {
                     Line::Split { left, right } => left.pieces.iter().chain(&right.pieces).map(|p| p.text.clone()).collect(),
@@ -499,12 +605,11 @@ mod tests {
                 hunk("@@ -20,1 +20,1 @@", &[(R, "x"), (A, "y")]),
             ],
         )];
-        let layout = layout(&patches, None, 1_000, true);
-        // File, hunk, a, b|B, c, |d, e, hunk, x|y
-        assert_eq!(layout.changes(), [3, 5, 8]);
+        let layout = layout(&patches, &shape(1_000, true));
+        // a, b|B, c, |d, e, fold, x|y
+        assert_eq!(layout.changes(), [1, 3, 6]);
         assert_eq!(layout.offset_of(0), 0.0);
-        let top_of_d = FILE_HEIGHT + HUNK_HEIGHT + 3.0 * ROW_HEIGHT;
-        assert_eq!(layout.offset_of(5), top_of_d - 3.0 * ROW_HEIGHT);
+        assert_eq!(layout.offset_of(6), 3.0 * ROW, "three rows are kept above it");
     }
 
     #[test]
@@ -527,9 +632,155 @@ mod tests {
     #[test]
     fn the_budget_counts_text_rows_and_reports_the_rest() {
         let patches = [patch("a.rs", vec![hunk("@@ -1,3 +1,3 @@", &[(C, "a"), (C, "b"), (C, "c")])])];
-        let layout = layout(&patches, None, 2, false);
+        let layout = layout(&patches, &shape(2, false));
         assert_eq!(layout.hidden, 1);
-        assert_eq!(layout.lines.len(), 4);
+        assert_eq!(layout.lines.len(), 2);
+    }
+
+    const ROW: f32 = 18.0;
+
+    fn shape(budget: usize, split: bool) -> Shape<'static> {
+        static NONE: std::sync::LazyLock<DiffFolds> = std::sync::LazyLock::new(DiffFolds::default);
+        Shape { focus: None, budget, split, row: ROW, folds: &NONE, all: false }
+    }
+
+    /// Lines 1 to 30 of a file whose lines 5 and 20 changed, with one line of context round each.
+    fn two_changes() -> (Patch, String) {
+        let file = (1..=30).map(|n| format!("line {n}\n")).collect();
+        let hunks = vec![
+            hunk("@@ -4,3 +4,3 @@", &[(C, "line 4"), (R, "old 5"), (A, "line 5"), (C, "line 6")]),
+            hunk("@@ -19,3 +19,3 @@ fn main", &[(C, "line 19"), (R, "old 20"), (A, "line 20"), (C, "line 21")]),
+        ];
+        (patch("a.rs", hunks), file)
+    }
+
+    /// The layout as short words: a fold as its first line and count, a row as its new number.
+    fn outline(layout: &Layout) -> Vec<String> {
+        layout
+            .lines
+            .iter()
+            .map(|line| match line {
+                Line::Fold { first, count, .. } => format!("{first}+{count}"),
+                Line::Split { right, .. } => right.number.map_or("-".into(), |n| n.to_string()),
+                Line::Unified { new, .. } => new.map_or("-".into(), |n| n.to_string()),
+                Line::File { path } => path.clone(),
+                Line::Note { text } => text.clone(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn unchanged_lines_between_changes_are_one_fold_that_counts_them() {
+        let (patch, file) = two_changes();
+        let mut folds = DiffFolds::default();
+        let patches = [patch];
+        let laid = layout(&patches, &shape(100, true));
+        assert_eq!(outline(&laid), ["1+3", "4", "5", "6", "7+12", "19", "20", "21"], "the end is not known without the file");
+
+        assert!(folds.read(&patches[0], &file));
+        let laid = layout(&patches, &Shape { folds: &folds, ..shape(100, true) });
+        assert_eq!(outline(&laid), ["1+3", "4", "5", "6", "7+12", "19", "20", "21", "22+9"]);
+    }
+
+    #[test]
+    fn an_opened_fold_shows_its_lines_with_both_numbers() {
+        let hunks = vec![hunk("@@ -2 +2,2 @@", &[(C, "b"), (A, "new")]), hunk("@@ -5 +6 @@", &[(R, "e"), (A, "E")])];
+        let patches = [patch("a.rs", hunks)];
+        let mut folds = DiffFolds::default();
+        assert!(folds.read(&patches[0], "a\nb\nnew\n\tc\nd\nE\n"));
+        folds.open("a.rs", 4);
+        for split in [true, false] {
+            let laid = layout(&patches, &Shape { folds: &folds, ..shape(100, split) });
+            assert_eq!(laid.lines.iter().filter(|line| matches!(line, Line::Fold { .. })).count(), 1, "the first stays shut");
+            let opened = laid.lines.iter().filter(|line| !line.is_change()).nth(2).expect("line c");
+            match opened {
+                Line::Split { left, right } => {
+                    assert_eq!((left.number, right.number), (Some(3), Some(4)));
+                    assert_eq!(left.pieces[0].text, "    c", "its tab is drawn as spaces");
+                }
+                Line::Unified { old, new, .. } => assert_eq!((*old, *new), (Some(3), Some(4))),
+                other => panic!("{other:?}"),
+            }
+        }
+        let all = layout(&patches, &Shape { folds: &folds, all: true, ..shape(100, true) });
+        assert!(!all.lines.iter().any(|line| matches!(line, Line::Fold { .. })), "everything shown");
+    }
+
+    #[test]
+    fn opened_lines_do_not_use_up_the_rows_of_the_changes() {
+        let (patch, file) = two_changes();
+        let patches = [patch];
+        let mut folds = DiffFolds::default();
+        folds.read(&patches[0], &file);
+        let laid = layout(&patches, &Shape { folds: &folds, all: true, ..shape(6, true) });
+        assert_eq!((laid.lines.len(), laid.hidden), (30, 0), "both changes are there to jump to");
+    }
+
+    #[test]
+    fn text_that_is_not_the_diffs_is_not_shown_in_it() {
+        let (patch, file) = two_changes();
+        let mut folds = DiffFolds::default();
+        assert!(!folds.read(&patch, &file.replace("line 20", "edited since")), "the file changed between the two reads");
+        folds.open("a.rs", 7);
+        let laid = layout(std::slice::from_ref(&patch), &Shape { folds: &folds, ..shape(100, true) });
+        assert_eq!(outline(&laid), ["1+3", "4", "5", "6", "7+12", "19", "20", "21"]);
+    }
+
+    #[test]
+    fn a_fold_stays_open_when_staging_a_change_joins_it_to_the_next() {
+        let (whole, file) = two_changes();
+        let mut folds = DiffFolds::default();
+        folds.read(&whole, &file);
+        folds.open("a.rs", 7);
+        let rest = patch("a.rs", vec![whole.hunks[0].clone()]);
+        folds.keep_for(std::slice::from_ref(&rest));
+        let laid = layout(std::slice::from_ref(&rest), &Shape { folds: &folds, ..shape(100, true) });
+        assert_eq!(laid.lines.len(), 1 + 3 + 24);
+        folds.keep_for(&[]);
+        assert_eq!(folds, DiffFolds::default(), "a file no longer in the diff is forgotten");
+    }
+
+    #[test]
+    fn a_removed_or_new_first_line_leaves_no_fold_before_it() {
+        for header in ["@@ -0,0 +1 @@", "@@ -1 +0,0 @@"] {
+            let kind = if header.starts_with("@@ -0") { A } else { R };
+            let laid = layout(&[patch("a.rs", vec![hunk(header, &[(kind, "x")])])], &shape(100, true));
+            assert_eq!(laid.lines.len(), 1, "{header}");
+        }
+        let removed = [patch("a.rs", vec![hunk("@@ -3 +2,0 @@", &[(R, "x")])])];
+        assert_eq!(outline(&layout(&removed, &shape(100, true))), ["1+2", "-"], "the two lines above the one that went");
+    }
+
+    #[test]
+    fn a_file_is_named_only_where_several_are_shown() {
+        let one = || patch("a.rs", vec![hunk("@@ -1 +1 @@", &[(R, "x"), (A, "y")])]);
+        let two = [one(), Patch { path: "b.rs".into(), ..one() }];
+        assert_eq!(outline(&layout(&two, &shape(100, true))), ["a.rs", "1", "b.rs", "1"]);
+        assert_eq!(outline(&layout(&two, &Shape { focus: Some("b.rs"), ..shape(100, true) })), ["1"]);
+        assert_eq!(outline(&layout(&two[..1], &shape(100, true))), ["1"]);
+    }
+
+    #[test]
+    fn each_row_knows_its_hunk_and_a_hunk_its_changes() {
+        let (patch, _) = two_changes();
+        let laid = layout(&[patch], &shape(100, false));
+        // fold, 4, -5, +5, 6, fold, 19, -20, +20, 21
+        let of = |line| laid.hunk_at(line).map(|hunk| (hunk.path.as_str(), hunk.index));
+        assert_eq!([of(0), of(1), of(4), of(5), of(6), of(9), of(10)], [None, Some(("a.rs", 0)), Some(("a.rs", 0)), None, Some(("a.rs", 1)), Some(("a.rs", 1)), None]);
+        assert_eq!(laid.hunks.iter().map(|hunk| hunk.changes.clone()).collect::<Vec<_>>(), [[2], [7]]);
+
+        // Two changes near enough for git to make one hunk of them.
+        let near = self::patch("a.rs", vec![hunk("@@ -1,3 +1,3 @@", &[(R, "a"), (A, "A"), (C, "b"), (R, "c"), (A, "C")])]);
+        for split in [true, false] {
+            let laid = layout(std::slice::from_ref(&near), &shape(100, split));
+            assert_eq!(laid.hunks[0].changes, laid.changes(), "split: {split}");
+            assert_eq!(laid.hunks[0].changes.len(), near.hunks[0].changes().len());
+        }
+    }
+
+    #[test]
+    fn a_row_is_as_tall_as_its_text_needs() {
+        assert_eq!([6.0, 9.0, 13.0, 18.0].map(row_height), [10.0, 13.0, 18.0, 24.0]);
     }
 
     #[test]

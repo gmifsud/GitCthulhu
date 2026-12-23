@@ -26,6 +26,7 @@ const FILES_RAIL_WIDTH: f32 = 36.0;
 const FILES_TITLE: &str = "Explorer";
 const DIFF_TITLE: &str = "Diff";
 const DIFF_MODE_TIP: &str = "diff-mode";
+const DIFF_FOLDS_TIP: &str = "diff-folds";
 /// Widest the Inspector head's selection name grows before it clips.
 const CONTEXT_LABEL_MAX_WIDTH: f32 = 260.0;
 
@@ -162,12 +163,7 @@ fn diff<'a>(
         return diff_frame(head.into(), blame_pane(app, view, tokens, reading), tokens);
     }
     // Laid out once per frame: the head counts differences, the pane draws the same lines.
-    let layout = crate::diff_view::layout(
-        &session.patches,
-        session.focused_diff_path.as_deref(),
-        session.diff_lines_limit,
-        app.diff_split,
-    );
+    let layout = app.diff_layout(crate::diff_select::Surface::Pane);
     let changes = layout.changes().len();
     let mut head = row![pane_title(&title, tokens, reading), iced::widget::horizontal_space()]
         .spacing(COMMAND_SPACING)
@@ -207,6 +203,21 @@ fn diff<'a>(
     }
     if !session.patches.is_empty() {
         head = head.push(blame_switch(app, tokens, reading));
+        // Several files at once are read one by one as their folds are opened, not all together.
+        if session.focused_diff_path.is_some() || session.patches.len() == 1 {
+            let folded = !app.diff_show_all && !session.diff_folds.any_open();
+            head = head.push(icon_button(
+                if folded { Icon::UnfoldLines } else { Icon::FoldLines },
+                if folded { "Show all unchanged lines" } else { "Fold unchanged lines" },
+                DIFF_FOLDS_TIP,
+                app.tip_ready(DIFF_FOLDS_TIP),
+                Message::ToggleDiffUnchanged,
+                true,
+                folded,
+                tokens,
+                reading,
+            ));
+        }
         head = head.push(icon_button(
             Icon::SplitView,
             if app.diff_split { "Show unified" } else { "Show side by side" },

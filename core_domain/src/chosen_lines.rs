@@ -68,6 +68,32 @@ impl Hunk {
         Some(ChosenHunk { hunk, lines, rows: changed_rows })
     }
 
+    /// Each run of changed lines on its own, in order.
+    pub fn changes(&self) -> Vec<LineChoice> {
+        let Some(ranges) = self.ranges() else {
+            return Vec::new();
+        };
+        let (mut old, mut new) = (ranges.first_old(), ranges.first_new());
+        let mut changes: Vec<LineChoice> = Vec::new();
+        let mut inside = false;
+        for line in &self.lines {
+            let change = line.kind != DiffLineKind::Context;
+            if change && !inside {
+                changes.push(LineChoice::default());
+            }
+            inside = change;
+            if let Some(run) = changes.last_mut().filter(|_| change) {
+                match line.kind {
+                    DiffLineKind::Removed => run.old.insert(old),
+                    _ => run.new.insert(new),
+                };
+            }
+            old += u32::from(line.kind != DiffLineKind::Added);
+            new += u32::from(line.kind != DiffLineKind::Removed);
+        }
+        changes
+    }
+
     /// The lines by row as they stand side by side: in each run of changes the first removed line
     /// with the first added one, and so on. Taken row by row, a chosen new line lands where its
     /// old one was; taken as git prints them, it would land after every old line of the run.
@@ -189,6 +215,17 @@ mod tests {
     /// Three changed lines between two that did not change, at line 10.
     fn three() -> Hunk {
         hunk("@@ -10,5 +20,5 @@ fn", &[" top", "-a", "-b", "-c", "+A", "+B", "+C", " end"])
+    }
+
+    #[test]
+    fn each_run_of_changes_can_be_taken_alone() {
+        let near = hunk("@@ -14,4 +14,5 @@", &["-a", "+A", " b", "+new", "+er", " c", "-d"]);
+        assert_eq!(near.changes(), [choice(&[14], &[14]), choice(&[], &[16, 17]), choice(&[17], &[])]);
+        let first = near.only(&near.changes()[0], HunkBase::New).expect("chosen");
+        assert_eq!(first.hunk, hunk("@@ -14,5 +14,5 @@", &["-a", "+A", " b", " new", " er", " c"]), "discarding it leaves the others");
+        // A new file starts at line 1, though its header says the old one is at 0.
+        assert_eq!(hunk("@@ -0,0 +1,2 @@", &["+a", "+b"]).changes(), [choice(&[], &[1, 2])]);
+        assert_eq!(hunk("no numbers", &["+a"]).changes(), []);
     }
 
     #[test]

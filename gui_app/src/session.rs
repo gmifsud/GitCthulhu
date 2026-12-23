@@ -262,6 +262,10 @@ pub(crate) struct WorktreeSession {
     pub(crate) diff_selection: Option<crate::diff_select::DiffSelection>,
     /// How far the Diff pane's text is scrolled sideways, in characters, and how many fit.
     pub(crate) diff_columns: crate::diff_select::Columns,
+    /// The unchanged lines opened in the Diff pane.
+    pub(crate) diff_folds: crate::diff_folds::DiffFolds,
+    /// What `patches` was read for, or is being: asked for again, it keeps its folds and its place.
+    pub(crate) patch_shown: Option<PatchQuery>,
     /// Put the Diff pane back at `diff_offset` once the diff loads (after a return to this tab).
     pub(crate) diff_restore_pending: bool,
     /// Numbers this tab's loads. The parts read behind the graph carry it, and a part from an
@@ -344,6 +348,8 @@ impl WorktreeSession {
             diff_offset: 0.0,
             diff_selection: None,
             diff_columns: Default::default(),
+            diff_folds: Default::default(),
+            patch_shown: None,
             diff_restore_pending: false,
             load_generation: 0,
             extras_after_graph: false,

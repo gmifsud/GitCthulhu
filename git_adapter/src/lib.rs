@@ -1604,6 +1604,16 @@ impl GitRepository for GitoxideAdapter {
         Ok(patch)
     }
 
+    fn compared_text(&self, path: &str, right: Option<&str>) -> Result<String, DomainError> {
+        self.open_repo()?;
+        require_safe_path(path)?;
+        let bytes = self.version_bytes(path, right)?;
+        if bytes.len() > MAX_DIFF_SIDE {
+            return Err(DomainError::Unknown(format!("{path} is too large to show whole")));
+        }
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
     fn append_gitignore(&self, patterns: &[String]) -> Result<(), DomainError> {
         self.open_repo()?;
         if patterns.is_empty() {

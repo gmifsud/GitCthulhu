@@ -583,6 +583,13 @@ impl GitRepository for FakeGitRepository {
             patch
         })
     }
+
+    fn compared_text(&self, _path: &str, _right: Option<&str>) -> Result<String, DomainError> {
+        match self.diff_texts_result.clone()? {
+            DiffTexts::Text { right, .. } => Ok(right.unwrap_or_default()),
+            other => Err(DomainError::Unknown(format!("no text: {other:?}"))),
+        }
+    }
 }
 
 /// What the fake window will say next: a message, an error, or `None` for the window closing.

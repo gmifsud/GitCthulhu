@@ -14,7 +14,6 @@ use iced::{Color, Point, Rectangle, Renderer, Size, Theme};
 
 use crate::app::Message;
 use crate::diff_select::{line_at, DiffKey, DiffSelection, Grain, Motion, Pane, Pos, Surface};
-use crate::diff_view::ROW_HEIGHT;
 use crate::theme::DesignTokens;
 
 /// Presses this close together, on the same spot, count as a double or triple click.
@@ -27,8 +26,13 @@ pub(crate) struct Columns {
     pub split: bool,
     /// Width of everything left of a column's text: its line numbers (and the +/- mark).
     pub gutter: f32,
-    /// Width of the rule between the two sides.
+    /// Width of what is between the two sides.
     pub divider: f32,
+    /// Width of the buttons beside each change: between the two sides, or in one column left of
+    /// the +/- mark. 0 in a diff that is only read.
+    pub buttons: f32,
+    /// Width of the +/- mark.
+    pub mark: f32,
 }
 
 impl Columns {
@@ -40,6 +44,12 @@ impl Columns {
             Pane::Left => (self.gutter, side),
             Pane::Right => (side + self.divider + self.gutter, width),
         }
+    }
+
+    /// Whether `x` is where the buttons are. A press there is theirs.
+    fn on_buttons(&self, x: f32, width: f32) -> bool {
+        let from = if self.split { (width - self.divider) / 2.0 } else { self.gutter - self.mark - self.buttons };
+        (from..from + self.buttons).contains(&x)
     }
 
     /// The column under `x`. A point in a gutter belongs to the text beside it.
@@ -84,6 +94,8 @@ pub(crate) struct DiffOverlay {
     pub page: usize,
     /// The first character drawn: the text is scrolled sideways by this many.
     pub first_col: usize,
+    /// Height of a row of text.
+    pub row: f32,
     pub tokens: DesignTokens,
 }
 
@@ -146,7 +158,7 @@ impl DiffOverlay {
     /// The text position under a point of the overlay, when that point is on a text row.
     fn hit(&self, at: Point, width: f32) -> Option<(Pane, Pos)> {
         let line = line_at(&self.tops, at.y)?;
-        if !self.text_rows.get(line).copied().unwrap_or(false) {
+        if !self.text_rows.get(line).copied().unwrap_or(false) || self.columns.on_buttons(at.x, width) {
             return None;
         }
         let pane = self.columns.pane_at(at.x, width);
@@ -276,7 +288,7 @@ impl canvas::Program<Message> for DiffOverlay {
                     let left = if line == start.line { x_of(start) } else { from };
                     let right = if line == end.line { x_of(end) } else { to };
                     if right > left {
-                        frame.fill_rectangle(Point::new(left, *top), Size::new(right - left, ROW_HEIGHT), wash);
+                        frame.fill_rectangle(Point::new(left, *top), Size::new(right - left, self.row), wash);
                     }
                 }
             }
@@ -285,7 +297,7 @@ impl canvas::Program<Message> for DiffOverlay {
                 if let Some(top) = self.tops.get(held.caret.line) {
                     frame.fill_rectangle(
                         Point::new(x_of(held.caret), *top + 2.0),
-                        Size::new(CARET_WIDTH, ROW_HEIGHT - 4.0),
+                        Size::new(CARET_WIDTH, self.row - 4.0),
                         self.tokens.text_primary,
                     );
                 }
@@ -309,8 +321,8 @@ impl canvas::Program<Message> for DiffOverlay {
 mod tests {
     use super::*;
 
-    const SPLIT: Columns = Columns { split: true, gutter: 44.0, divider: 1.0 };
-    const UNIFIED: Columns = Columns { split: false, gutter: 102.0, divider: 1.0 };
+    const SPLIT: Columns = Columns { split: true, gutter: 44.0, divider: 1.0, buttons: 0.0, mark: 0.0 };
+    const UNIFIED: Columns = Columns { split: false, gutter: 102.0, divider: 1.0, buttons: 0.0, mark: 14.0 };
 
     #[test]
     fn each_side_of_a_split_diff_has_its_own_text_span() {
@@ -350,6 +362,7 @@ mod tests {
             focused: true,
             page: 20,
             first_col: 0,
+            row: 20.0,
             tokens: DesignTokens::deep_focus(),
         }
     }
@@ -381,8 +394,27 @@ mod tests {
     fn a_press_lands_on_text_rows_only() {
         let overlay = overlay();
         assert_eq!(overlay.hit(Point::new(60.0, 55.0), 801.0), Some((Pane::Left, Pos { line: 2, col: 2 })));
-        assert_eq!(overlay.hit(Point::new(60.0, 30.0), 801.0), None, "a hunk row keeps its buttons");
+        assert_eq!(overlay.hit(Point::new(60.0, 30.0), 801.0), None, "a fold takes its own click");
         assert_eq!(overlay.hit(Point::new(60.0, 500.0), 801.0), None, "below the last line");
+    }
+
+    #[test]
+    fn a_press_on_the_buttons_beside_a_change_leaves_the_selection_alone() {
+        use canvas::Program;
+        let press = |columns: Columns, x: f32| {
+            let overlay = DiffOverlay { columns, ..overlay() };
+            let bounds = Rectangle { x: 0.0, y: 0.0, width: 801.0, height: 90.0 };
+            let event = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+            overlay.update(&mut Pointer::default(), event, bounds, mouse::Cursor::Available(Point::new(x, 55.0))).1
+        };
+        // Side by side they are between the two texts; in one column, after the line numbers.
+        let split = Columns { divider: 41.0, buttons: 41.0, ..SPLIT };
+        let unified = Columns { buttons: 40.0, ..UNIFIED };
+        for (columns, on, beside) in [(split, 400.0, 430.0), (unified, 60.0, 110.0)] {
+            // The lines chosen are what the button acts on: moving the caret would change them.
+            assert!(matches!(press(columns, on), Some(Message::DiffBlur(_))), "{columns:?}");
+            assert!(matches!(press(columns, beside), Some(Message::DiffPress { .. })), "{columns:?}");
+        }
     }
 
     #[test]

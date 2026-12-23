@@ -1,6 +1,6 @@
 # Icons
 
-All 53 icons come from Codicons 0.0.45 (`fonts/codicon.ttf`, © Microsoft, CC BY 4.0), compiled into the binary. Set them as text in the `icon` family at a `glyph` style; colour them with the text token of the row they sit in. A test checks that every codepoint below is in the font's cmap, so an icon never draws as a box.
+All 55 icons come from Codicons 0.0.45 (`fonts/codicon.ttf`, © Microsoft, CC BY 4.0), compiled into the binary. Set them as text in the `icon` family at a `glyph` style; colour them with the text token of the row they sit in. A test checks that every codepoint below is in the font's cmap, so an icon never draws as a box.
 
 | Icon | Codepoint | Where |
 |---|---|---|
@@ -29,6 +29,8 @@ All 53 icons come from Codicons 0.0.45 (`fonts/codicon.ttf`, © Microsoft, CC BY
 | folder | U+EA83 | A closed folder row |
 | folder-opened | U+EAF7 | An open folder row |
 | gripper | U+EB04 | The grip a row is dragged by |
+| fold-lines | U+EAF5 | Fold the unchanged lines of a diff |
+| unfold-lines | U+EB73 | Show the unchanged lines of a diff; a fold's own row |
 | list-flat | U+EB84 | Flat file list |
 | list-tree | U+EB86 | Tree file list |
 | merge | U+EAFE | Merge |

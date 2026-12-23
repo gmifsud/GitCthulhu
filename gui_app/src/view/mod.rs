@@ -13,6 +13,7 @@ mod clone;
 mod commands;
 mod confirm;
 mod context_overlay;
+mod diff_marks;
 mod diff_overlay;
 mod explorer;
 mod filter_bar;

@@ -1363,6 +1363,9 @@ fn compare_file_diffs_the_disk_against_a_revision_and_two_revisions() {
         .compare_file("a.txt", &first.to_string(), Some(&second.to_string()))
         .expect("first vs second");
     assert_eq!(added(&revisions), vec!["two"]);
+    assert_eq!(adapter.compared_text("a.txt", None).as_deref(), Ok("one\ntwo\nthree\n"));
+    assert_eq!(adapter.compared_text("a.txt", Some(&second.to_string())).as_deref(), Ok("one\ntwo\n"));
+    assert!(adapter.compared_text("a.txt", Some("--output=x")).is_err());
 
     let same = adapter
         .compare_file("a.txt", &second.to_string(), Some(&second.to_string()))

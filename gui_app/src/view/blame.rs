@@ -5,7 +5,7 @@ use crate::app::{GitApp, Message};
 use crate::blame::{blame_target, BlameMessage, BlameView, BlamedFile, BLAME_SCROLL_ID};
 use crate::context_menu::ContextTarget;
 use crate::dates::{calendar, full_date};
-use crate::diff_view::ROW_HEIGHT;
+use crate::blame::ROW_HEIGHT;
 use crate::icons::Icon;
 use crate::selection::short_hash;
 use crate::theme::DesignTokens;

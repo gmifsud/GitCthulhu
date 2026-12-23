@@ -401,6 +401,24 @@ pub(crate) fn open_file(editor: &dyn EditorLauncher, command: &str, root: &str, 
         .map_err(|error| format!("Could not start the editor: {}", crate::jobs::error_message(&error)))
 }
 
+/// What the two versions of `source` are called.
+pub(crate) fn revisions(source: &DiffSource) -> (String, String) {
+    match source {
+        DiffSource::File { place, .. } => {
+            let (left, right) = match place {
+                FileDisposition::Staged => (REVISION_HEAD, REVISION_INDEX),
+                FileDisposition::Unstaged => (REVISION_INDEX, REVISION_WORKING_TREE),
+                FileDisposition::Untracked => (REVISION_NONE, REVISION_WORKING_TREE),
+            };
+            (left.to_string(), right.to_string())
+        }
+        DiffSource::Commit { id, .. } => {
+            let short = short_id(id);
+            (format!("{short}^"), short)
+        }
+    }
+}
+
 /// The message for `session`'s selection, read as `read`, and the status line that goes with
 /// it. A binary or too-large file is a placeholder saying so; inside a commit of several files
 /// it is a `Show` with no text instead, so the window keeps the list, and the status says it.
@@ -415,19 +433,10 @@ pub(crate) fn show_for(
     };
     let DiffRead { texts, can_open } = read;
     let branch = branch_for(session, &source);
-    let (path, place, left_revision, right_revision) = match &source {
-        DiffSource::File { path, place } => {
-            let (left, right) = match place {
-                FileDisposition::Staged => (REVISION_HEAD, REVISION_INDEX),
-                FileDisposition::Unstaged => (REVISION_INDEX, REVISION_WORKING_TREE),
-                FileDisposition::Untracked => (REVISION_NONE, REVISION_WORKING_TREE),
-            };
-            (path.clone(), Some(*place), left.to_string(), right.to_string())
-        }
-        DiffSource::Commit { id, path } => {
-            let short = short_id(id);
-            (path.clone(), None, format!("{short}^"), short)
-        }
+    let (left_revision, right_revision) = revisions(&source);
+    let (path, place) = match &source {
+        DiffSource::File { path, place } => (path.clone(), Some(*place)),
+        DiffSource::Commit { path, .. } => (path.clone(), None),
     };
     let mut files: Vec<WindowFile> =
         session.patches.iter().map(|patch| window_file(session, place, &patch.path, Some(patch))).collect();

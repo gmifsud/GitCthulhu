@@ -19,6 +19,7 @@ mod icons;
 mod dates;
 #[cfg(feature = "design-export")]
 pub mod design_export;
+mod diff_folds;
 mod diff_select;
 mod diff_window;
 mod diff_view;

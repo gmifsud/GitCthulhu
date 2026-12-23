@@ -1,16 +1,19 @@
-//! The Diff pane. Side by side by default, after the JetBrains diff viewer: line numbers in
-//! each gutter, modified pairs on a blue wash with the changed words marked, added lines on
-//! green, removed on red, and an empty filler opposite an unpaired line. Unified is one
-//! column with both line numbers. The rows come from [`crate::diff_view::layout`].
+//! The Diff pane, drawn as the Diff window is. Side by side by default: line numbers in a gutter
+//! that brighten beside a change, modified pairs on a blue wash with the changed words marked,
+//! added lines on green, removed on grey, and a filler opposite an unpaired line. Unified is one
+//! column with both line numbers. Unchanged lines between changes are folded into one row, and a
+//! working-tree hunk has its buttons beside its first change. The rows come from
+//! [`crate::diff_view::layout`], and only those near the view are drawn.
 
-use crate::app::{GitApp, Message, DIFF_SCROLL_ID};
-use crate::diff_view::{self, Cell, Line, Side, FILE_HEIGHT, HUNK_HEIGHT, NOTE_HEIGHT, ROW_HEIGHT};
+use crate::app::{GitApp, Message, COMPARE_DIFF_SCROLL_ID, DIFF_SCROLL_ID};
+use crate::diff_view::{self, Cell, Line, Side, FILE_HEIGHT, NOTE_HEIGHT};
 use crate::icons::Icon;
 use crate::theme::DesignTokens;
 use core_domain::{DiffLineKind, FileDisposition, HunkBase, LineChoice, Patch};
 use std::collections::HashMap;
-use iced::widget::{canvas, column, container, horizontal_space, row, scrollable, stack, text, text_input, Space};
+use iced::widget::{button, canvas, column, container, horizontal_space, row, scrollable, stack, text, text_input, Space};
 
+use super::diff_marks::{marks, DiffMarks, MARKS_WIDTH};
 use super::diff_overlay::{Columns, DiffOverlay};
 use crate::diff_select::{Pane, Surface};
 
@@ -18,13 +21,78 @@ use crate::diff_select::{Pane, Surface};
 const CHAR_SAMPLE: &str = "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM";
 use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Theme};
 
-use super::chrome::{command_button, glyph, Reading};
+use super::chrome::{bordered_button, command_button, glyph, with_tip, Reading};
 
 const SHOW_MORE_LABEL: &str = "Show more lines";
-const LINE_NO_WIDTH: f32 = 44.0;
 const MARK_WIDTH: f32 = 14.0;
-const DIVIDER_WIDTH: f32 = 1.0;
+/// Between the two sides of a diff with no buttons there.
+const DIVIDER_WIDTH: f32 = 6.0;
 const TEXT_PAD_X: f32 = 6.0;
+/// Between a gutter and the text beside it.
+const TEXT_GAP: f32 = 4.0;
+/// Either side of a line number.
+const NUMBER_PAD: f32 = 6.0;
+/// Fewest digits a gutter has room for, so it does not change width from one short file to the next.
+const NUMBER_DIGITS: usize = 3;
+/// Between the buttons beside a change, and either side of them.
+const BUTTON_GAP: f32 = 2.0;
+/// Height of the head that says what each side is.
+const SIDES_HEIGHT: f32 = 24.0;
+/// Rows this far above and below the view are drawn too. More than a tall view, as the pane's
+/// height is not known until it is first scrolled.
+const OVERSCAN_PX: f32 = 2_000.0;
+
+/// The widths and heights a diff is drawn with.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Measures {
+    split: bool,
+    /// Height of a row of text.
+    row: f32,
+    /// Width of one column of line numbers.
+    number: f32,
+    /// Width of the buttons beside a change, 0 with none.
+    buttons: f32,
+}
+
+impl Measures {
+    /// For a `layout` whose hunks have `buttons` buttons each.
+    fn of(layout: &diff_view::Layout, split: bool, buttons: usize, reading: Reading) -> Self {
+        let numbers = layout.lines.iter().filter_map(|line| match line {
+            Line::Split { left, right } => left.number.max(right.number),
+            Line::Unified { old, new, .. } => (*old).max(*new),
+            _ => None,
+        });
+        let highest = numbers.max();
+        let digits = highest.unwrap_or(0).to_string().len().max(NUMBER_DIGITS);
+        let sample = "0".repeat(digits);
+        let count = buttons as f32;
+        Self {
+            split,
+            row: layout.row,
+            number: crate::text_measure::width(&sample, reading.mono, number_size(reading)).ceil() + NUMBER_PAD * 2.0,
+            buttons: if buttons == 0 { 0.0 } else { count * layout.row + (count + 1.0) * BUTTON_GAP },
+        }
+    }
+
+    /// Width of what is between the two sides.
+    fn divider(self) -> f32 {
+        self.buttons.max(DIVIDER_WIDTH)
+    }
+
+    fn columns(self) -> Columns {
+        Columns {
+            split: self.split,
+            gutter: if self.split { self.number + TEXT_GAP } else { self.number * 2.0 + self.buttons + MARK_WIDTH },
+            divider: self.divider(),
+            buttons: self.buttons,
+            mark: MARK_WIDTH,
+        }
+    }
+}
+
+fn number_size(reading: Reading) -> f32 {
+    crate::appearance::step_down(reading.mono_size, 1.0, 11.0)
+}
 
 pub(super) fn patch_pane<'a>(
     app: &'a GitApp,
@@ -43,49 +111,162 @@ pub(super) fn patch_pane<'a>(
     if session.patches.is_empty() {
         return note_pane("Select a commit or a changed file to see its diff.", tokens, reading);
     }
-    let busy = session.state.loading;
     // Stage and discard act on the working tree, so they belong to working-tree files only.
     let hunk_place = match session.selection.as_ref() {
         Some(crate::selection::Selection::File { place, .. }) => Some(*place),
         _ => None,
     };
-    let chosen = hunk_place.map(|_| chosen_by_hunk(session, layout, app.diff_split)).unwrap_or_default();
-    let mut body = diff_rows(layout, hunk_place, chosen, busy, session.diff_columns.first, tokens, reading);
-    if layout.hidden > 0 {
-        body = body.push(
-            container(
-                row![
-                    command_button(SHOW_MORE_LABEL, Message::ShowMoreDiff, true, tokens, reading),
-                    text(format!("{} more lines", layout.hidden))
-                        .font(reading.font)
-                        .size(reading.size)
-                        .style(move |_| text::Style { color: Some(tokens.text_muted) }),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            )
-            .padding([6, 8]),
-        );
+    let hunks = hunk_place.map(|place| Hunks {
+        place,
+        chosen: chosen_by_hunk(session, layout, app.diff_split),
+        busy: session.state.loading,
+    });
+    let measures = Measures::of(layout, app.diff_split, hunk_place.map_or(0, button_count), reading);
+    let more = (layout.hidden > 0).then(|| {
+        container(
+            row![
+                command_button(SHOW_MORE_LABEL, Message::ShowMoreDiff, true, tokens, reading),
+                text(format!("{} more lines", layout.hidden))
+                    .font(reading.font)
+                    .size(reading.size)
+                    .style(move |_| text::Style { color: Some(tokens.text_muted) }),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .padding([6, 8])
+        .into()
+    });
+    column![
+        sides_head(session, layout, measures, tokens, reading),
+        diff_list(app, Surface::Pane, layout, measures, hunks, more, tokens, reading),
+    ]
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
+}
+
+/// A diff to read only, in the Compare window.
+pub(super) fn compared<'a>(app: &'a GitApp, layout: &diff_view::Layout, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let reading = reading.for_code(&app.settings);
+    let measures = Measures::of(layout, app.diff_split, 0, reading);
+    diff_list(app, Surface::Compare, layout, measures, None, None, tokens, reading)
+}
+
+/// What each side of the diff is: its branch, its version and, where one file is shown, its path.
+fn sides_head<'a>(
+    session: &crate::session::WorktreeSession,
+    layout: &diff_view::Layout,
+    measures: Measures,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
+    let Some(source) = crate::diff_window::diff_source(session) else {
+        return Space::new(Length::Fill, Length::Fixed(0.0)).into();
+    };
+    let (core_domain::DiffSource::File { path, .. } | core_domain::DiffSource::Commit { path, .. }) = &source;
+    let several = layout.lines.iter().any(|line| matches!(line, Line::File { .. }));
+    let old_path = session.patches.iter().find(|patch| patch.path == *path).and_then(|patch| patch.old_path.as_deref());
+    let branch = crate::diff_window::branch_for(session, &source);
+    let (left, right) = crate::diff_window::revisions(&source);
+    let part = |value: String, ink: Color| {
+        text(value)
+            .font(reading.font)
+            .size(reading.size)
+            .wrapping(text::Wrapping::None)
+            .style(move |_| text::Style { color: Some(ink) })
+    };
+    let side = |version: String, path: &str| {
+        let mut said = row![].spacing(8).align_y(Alignment::Center);
+        if let Some(branch) = &branch {
+            said = said.push(part(branch.clone(), tokens.diff_quiet));
+        }
+        said = said.push(part(version, tokens.text_primary));
+        if !several {
+            said = said.push(part(path.to_string(), tokens.diff_quiet));
+        }
+        container(said).width(Length::FillPortion(1)).padding([0.0, TEXT_PAD_X + 2.0]).clip(true)
+    };
+    let sides = if measures.split {
+        row![
+            side(left, old_path.unwrap_or(path)),
+            Space::with_width(Length::Fixed(measures.divider())),
+            side(right, path),
+            Space::with_width(Length::Fixed(MARKS_WIDTH)),
+        ]
+    } else {
+        row![side(format!("{left} → {right}"), path)]
+    };
+    container(sides.align_y(Alignment::Center))
+        .width(Length::Fill)
+        .height(Length::Fixed(SIDES_HEIGHT.max(reading.size * 1.3 + 6.0)))
+        .align_y(Alignment::Center)
+        .clip(true)
+        .style(wash(tokens.diff_gutter))
+        .into()
+}
+
+/// A diff's rows with the find bar over them and the marks of its changes beside them. `more`
+/// goes below the last row.
+#[allow(clippy::too_many_arguments)]
+fn diff_list<'a>(
+    app: &'a GitApp,
+    surface: Surface,
+    layout: &diff_view::Layout,
+    measures: Measures,
+    hunks: Option<Hunks>,
+    more: Option<Element<'a, Message>>,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
+    let (selection, offset, viewport) = match (surface, &app.compare) {
+        (Surface::Compare, Some(compare)) => (compare.selection, compare.offset, compare.viewport),
+        _ => (app.session().diff_selection, app.session().diff_offset, app.diff_viewport),
+    };
+    let tops = crate::diff_select::tops(layout);
+    let near = near_view(&tops, offset, viewport);
+    let mut body = diff_rows(app, surface, layout, &tops, near, measures, hunks, tokens, reading);
+    if let Some(more) = more {
+        body = body.push(more);
     }
-    let body = selectable(body, layout, Surface::Pane, session.diff_selection, app, tokens, reading);
+    let marked = marks(layout, &tops);
+    let body = selectable(body, layout, tops, surface, selection, measures, app, tokens, reading);
     // Vertical only: iced panics if content fills the horizontal axis of a horizontally
     // scrolling scrollable. Long lines clip at the edge of their column.
+    let id = match surface {
+        Surface::Pane => DIFF_SCROLL_ID,
+        Surface::Compare => COMPARE_DIFF_SCROLL_ID,
+    };
     let list = scrollable(body)
-        .id(scrollable::Id::new(DIFF_SCROLL_ID))
-        .on_scroll(|viewport| Message::DiffViewport {
-            offset: viewport.absolute_offset().y,
-            height: viewport.bounds().height,
+        .id(scrollable::Id::new(id))
+        .on_scroll(move |viewport| {
+            let (offset, height) = (viewport.absolute_offset().y, viewport.bounds().height);
+            match surface {
+                Surface::Pane => Message::DiffViewport { offset, height },
+                Surface::Compare => Message::CompareDiffScrolled { offset, height },
+            }
         })
         .width(Length::Fill)
         .height(Length::Fill);
+    let marks = canvas(DiffMarks { surface, marks: marked, tokens }).width(Length::Fixed(MARKS_WIDTH)).height(Length::Fill);
     // Always a column of two, so the list keeps its scroll position when the bar opens.
     let bar: Element<'a, Message> =
-        find_bar(app, Surface::Pane, tokens, reading).unwrap_or_else(|| Space::new(Length::Fill, Length::Fixed(0.0)).into());
-    column![bar, list].width(Length::Fill).height(Length::Fill).into()
+        find_bar(app, surface, tokens, reading).unwrap_or_else(|| Space::new(Length::Fill, Length::Fixed(0.0)).into());
+    container(column![bar, row![list, marks]].width(Length::Fill).height(Length::Fill)).style(wash(tokens.diff_bg)).into()
+}
+
+/// The lines to draw: those in view and [`OVERSCAN_PX`] around it. An offset left from a longer
+/// diff is held to the end of this one, as the list holds it.
+fn near_view(tops: &[f32], offset: f32, viewport: f32) -> std::ops::Range<usize> {
+    let count = tops.len() - 1;
+    let offset = offset.min(tops[count] - viewport).max(0.0);
+    let first = tops.partition_point(|top| *top <= offset - OVERSCAN_PX).saturating_sub(1);
+    let last = tops.partition_point(|top| *top < offset + viewport + OVERSCAN_PX).min(count);
+    first.min(last)..last
 }
 
 /// The find bar over a diff: the text, "3 of 12", previous, next and close.
-pub(super) fn find_bar<'a>(app: &'a GitApp, surface: Surface, tokens: DesignTokens, reading: Reading) -> Option<Element<'a, Message>> {
+fn find_bar<'a>(app: &'a GitApp, surface: Surface, tokens: DesignTokens, reading: Reading) -> Option<Element<'a, Message>> {
     let find = app.diff_find.as_ref().filter(|find| find.surface == surface)?;
     let count = match (find.at, find.count) {
         (_, 0) if find.query.is_empty() => String::new(),
@@ -137,26 +318,24 @@ const FIND_WIDTH: f32 = 260.0;
 
 /// `rows` with the layer over them that makes a diff read like a read-only editor: selection,
 /// caret and copy. `surface` says which diff it is, so each keeps its own selection.
-pub(super) fn selectable<'a>(
+#[allow(clippy::too_many_arguments)]
+fn selectable<'a>(
     rows: iced::widget::Column<'a, Message>,
     layout: &diff_view::Layout,
+    tops: Vec<f32>,
     surface: Surface,
     selection: Option<crate::diff_select::DiffSelection>,
+    measures: Measures,
     app: &GitApp,
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
-    let columns = Columns {
-        split: app.diff_split,
-        gutter: if app.diff_split { LINE_NO_WIDTH } else { LINE_NO_WIDTH * 2.0 + MARK_WIDTH },
-        divider: DIVIDER_WIDTH,
-    };
     let mode = |pane: Pane| (pane == Pane::Unified) != app.diff_split;
     let overlay = DiffOverlay {
         surface,
-        tops: crate::diff_select::tops(layout),
-        text_rows: layout.lines.iter().map(|line| matches!(line, Line::Split { .. } | Line::Unified { .. })).collect(),
-        columns,
+        tops,
+        text_rows: layout.lines.iter().map(Line::is_text).collect(),
+        columns: measures.columns(),
         char_width: crate::text_measure::width(CHAR_SAMPLE, reading.mono, reading.mono_size) / CHAR_SAMPLE.len() as f32,
         widths: (!crate::appearance::is_monospaced(reading.mono)).then(|| line_widths(layout, reading)),
         // A selection made in the other mode names columns this one does not have.
@@ -164,6 +343,7 @@ pub(super) fn selectable<'a>(
         focused: app.diff_focus == Some(surface),
         page: app.diff_page(surface),
         first_col: app.diff_columns(surface).first,
+        row: measures.row,
         tokens,
     };
     stack![rows, canvas(overlay).width(Length::Fill).height(Length::Fill)].into()
@@ -193,41 +373,62 @@ fn line_widths(layout: &diff_view::Layout, reading: Reading) -> Vec<[Vec<f32>; 2
         .collect()
 }
 
-/// The rows of a laid-out diff. `hunk_place` adds Stage / Discard (or Unstage) hunk buttons for a
-/// working-tree file, which act on the lines `chosen` in their hunk; `None` draws a read-only diff.
-fn diff_rows<'a>(
-    layout: &diff_view::Layout,
-    hunk_place: Option<FileDisposition>,
-    mut chosen: HashMap<(String, usize), ChosenLines>,
+/// What the hunks of a working-tree file can have done to them.
+struct Hunks {
+    place: FileDisposition,
+    /// The lines the selection chose, by hunk.
+    chosen: HashMap<(String, usize), ChosenLines>,
     busy: bool,
-    first_col: usize,
-    tokens: DesignTokens,
-    reading: Reading,
-) -> iced::widget::Column<'a, Message> {
-    let mut body = column![].width(Length::Fill);
-    for line in &layout.lines {
-        body = body.push(match line {
-            Line::File { path } => file_row(path, tokens, reading),
-            Line::Note { text } => note_row(text, NOTE_HEIGHT, tokens, reading),
-            Line::Hunk { path, index, header } => {
-                let buttons = hunk_place.map(|place| (place, chosen.remove(&(path.clone(), *index))));
-                hunk_row(path, *index, header, buttons, busy, tokens, reading)
-            }
-            Line::Split { left, right } => split_row(left, right, first_col, tokens, reading),
-            Line::Unified { old, new, kind, text } => unified_row(*old, *new, *kind, text, first_col, tokens, reading),
-        });
-    }
-    body
 }
 
-/// A diff to read only: a commit's, or the Compare window's.
-pub(super) fn read_only_rows<'a>(
+/// The rows of a laid-out diff that are `near` the view, with the room the others take. `hunks`
+/// adds the buttons that stage and discard; `None` draws a read-only diff.
+#[allow(clippy::too_many_arguments)]
+fn diff_rows<'a>(
+    app: &GitApp,
+    surface: Surface,
     layout: &diff_view::Layout,
-    first_col: usize,
+    tops: &[f32],
+    near: std::ops::Range<usize>,
+    measures: Measures,
+    hunks: Option<Hunks>,
     tokens: DesignTokens,
     reading: Reading,
 ) -> iced::widget::Column<'a, Message> {
-    diff_rows(layout, None, HashMap::new(), false, first_col, tokens, reading)
+    let first_col = app.diff_columns(surface).first;
+    let mut beside: HashMap<usize, Element<'a, Message>> = HashMap::new();
+    if let Some(Hunks { place, mut chosen, busy }) = hunks {
+        for hunk in &layout.hunks {
+            let chosen = chosen.remove(&(hunk.path.clone(), hunk.index));
+            if hunk.lines.end <= near.start || hunk.lines.start >= near.end {
+                continue;
+            }
+            let changes = app.session().hunk_at(&hunk.path, hunk.index).map(|hunk| hunk.changes()).unwrap_or_default();
+            for (at, target) in targets(&hunk.changes, changes, chosen) {
+                if near.contains(&at) {
+                    let buttons = hunk_buttons(&hunk.path, hunk.index, place, &target);
+                    let accent = matches!(target, Target::Chosen(_));
+                    let key = format!("diff-hunk-{}-{at}", hunk.path);
+                    beside.insert(at, buttons_beside(app, buttons, &key, accent, busy, measures, tokens, reading));
+                }
+            }
+        }
+    }
+    let gap = |height: f32| Space::with_height(Length::Fixed(height));
+    let mut body = column![gap(tops[near.start])].width(Length::Fill);
+    for at in near.clone() {
+        let buttons = beside.remove(&at);
+        body = body.push(match &layout.lines[at] {
+            Line::File { path } => file_row(path, tokens, reading),
+            Line::Note { text } => note_row(text, NOTE_HEIGHT, tokens, reading),
+            Line::Fold { path, first, count } => fold_row(surface, path, *first, *count, measures.row, tokens, reading),
+            Line::Split { left, right } => split_row(left, right, first_col, buttons, measures, tokens, reading),
+            Line::Unified { old, new, kind, text } => {
+                unified_row((*old, *new), *kind, text, first_col, buttons, measures, tokens, reading)
+            }
+        });
+    }
+    body.push(gap(tops[tops.len() - 1] - tops[near.end]))
 }
 
 fn note_pane<'a>(value: &str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
@@ -278,59 +479,111 @@ fn file_row<'a>(path: &str, tokens: DesignTokens, reading: Reading) -> Element<'
     .into()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn hunk_row<'a>(
+/// Unchanged lines folded into one row, which opens them.
+fn fold_row<'a>(
+    surface: Surface,
     path: &str,
-    index: usize,
-    header: &str,
-    buttons: Option<(FileDisposition, Option<ChosenLines>)>,
-    busy: bool,
+    first: u32,
+    count: u32,
+    height: f32,
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
-    let mut line = row![
-        text(header.to_string())
-            .font(reading.mono)
-            .size(crate::appearance::step_down(reading.mono_size, 1.0, 11.0))
-            .style(move |_| text::Style { color: Some(tokens.text_muted) }),
-        horizontal_space(),
+    let said = if count == 1 { "1 unchanged line".to_string() } else { format!("{count} unchanged lines") };
+    let label = row![
+        glyph(Icon::UnfoldLines, number_size(reading), tokens.diff_quiet, &reading),
+        text(said).font(reading.mono).size(number_size(reading)),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
-    if let Some((place, chosen)) = buttons {
-        for (label, message) in hunk_buttons(path, index, place, chosen) {
-            line = line.push(command_button(label, message, !busy, tokens, reading));
-        }
-    }
-    container(line)
-        .height(Length::Fixed(HUNK_HEIGHT))
+    button(container(label).center(Length::Fill))
+        .padding(0)
         .width(Length::Fill)
-        .align_y(Alignment::Center)
-        .padding([0.0, TEXT_PAD_X])
-        .clip(true)
-        .style(wash(tokens.bg_chrome))
+        .height(Length::Fixed(height))
+        .on_press(Message::OpenDiffFold { surface, path: path.to_string(), first })
+        .style(move |_theme, status| {
+            let hot = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: Some(Background::Color(if hot { tokens.removed_line_bg } else { tokens.diff_gutter })),
+                text_color: if hot { tokens.text_primary } else { tokens.diff_quiet },
+                border: Border::default(),
+                shadow: Shadow::default(),
+            }
+        })
         .into()
 }
 
-/// A working-tree hunk's buttons. A staged hunk's discard only unstages it (`git apply --cached
-/// --reverse`), so it is called that.
-/// With lines `chosen` the buttons act on those, and count them.
-fn hunk_buttons(path: &str, index: usize, place: FileDisposition, chosen: Option<ChosenLines>) -> Vec<(String, Message)> {
+fn button_count(place: FileDisposition) -> usize {
+    hunk_buttons("", 0, place, &Target::Change(None)).len()
+}
+
+/// What the buttons on a row act on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Target {
+    /// The change they are beside: these lines of its hunk, or all of a hunk that has one change.
+    Change(Option<LineChoice>),
+    /// The lines the selection chose.
+    Chosen(ChosenLines),
+}
+
+/// Where the buttons of a hunk go, and what those act on. Git puts changes that are near each
+/// other in one hunk, and nothing on screen says where a hunk ends, so each change has its own.
+/// `rows` is where each of the hunk's `changes` starts.
+fn targets(rows: &[usize], changes: Vec<LineChoice>, chosen: Option<ChosenLines>) -> Vec<(usize, Target)> {
+    if let Some(chosen) = chosen {
+        return vec![(chosen.row, Target::Chosen(chosen))];
+    }
+    let one = changes.len() == 1;
+    rows.iter().copied().zip(changes).map(|(row, lines)| (row, Target::Change((!one).then_some(lines)))).collect()
+}
+
+/// The buttons on a row, small enough for it. They light up while they act on chosen lines.
+#[allow(clippy::too_many_arguments)]
+fn buttons_beside<'a>(
+    app: &GitApp,
+    buttons: Vec<(Icon, String, Message)>,
+    key: &str,
+    accent: bool,
+    busy: bool,
+    measures: Measures,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
+    let mut line = row![].spacing(BUTTON_GAP).align_y(Alignment::Center);
+    for (at, (icon, title, message)) in buttons.into_iter().enumerate() {
+        let ink = if busy { tokens.text_muted } else if accent { Color::BLACK } else { tokens.text_primary };
+        let control = button(container(glyph(icon, (measures.row * 0.7).round(), ink, &reading)).center(Length::Fill))
+            .padding(0)
+            .width(Length::Fixed(measures.row))
+            .height(Length::Fixed(measures.row - 1.0))
+            .on_press_maybe((!busy).then_some(message))
+            .style(move |_theme, status| bordered_button(tokens, status, !busy, accent));
+        let key = format!("{key}-{at}");
+        let ready = app.tip_ready(&key);
+        line = line.push(with_tip(control, title, key, ready, tokens, reading));
+    }
+    line.into()
+}
+
+/// The buttons for `target` in hunk `index` of a working-tree file. A staged change's discard only
+/// unstages it (`git apply --cached --reverse`), so it is called that. Chosen lines are counted.
+fn hunk_buttons(path: &str, index: usize, place: FileDisposition, target: &Target) -> Vec<(Icon, String, Message)> {
     let what = |count: Option<usize>| match count {
-        None => "hunk".to_string(),
+        None => "change".to_string(),
         Some(1) => "1 line".to_string(),
         Some(count) => format!("{count} lines"),
     };
-    let lines = chosen.as_ref().map(|chosen| chosen.lines.clone());
-    let stage = what(chosen.as_ref().map(|chosen| chosen.stage));
-    let take_back = what(chosen.as_ref().map(|chosen| chosen.take_back));
+    let (lines, stage, take_back) = match target {
+        Target::Change(lines) => (lines.clone(), what(None), what(None)),
+        Target::Chosen(chosen) => (Some(chosen.lines.clone()), what(Some(chosen.stage)), what(Some(chosen.take_back))),
+    };
     let discard = Message::DiscardHunk { path: path.to_string(), index, lines: lines.clone() };
     match place {
-        FileDisposition::Staged => vec![(format!("Unstage {take_back}"), discard)],
+        FileDisposition::Staged => vec![(Icon::Remove, format!("Unstage {take_back}"), discard)],
         FileDisposition::Unstaged | FileDisposition::Untracked => {
             vec![
-                (format!("Stage {stage}"), Message::StageHunk { path: path.to_string(), index, lines }),
-                (format!("Discard {take_back}"), discard),
+                (Icon::Add, format!("Stage {stage}"), Message::StageHunk { path: path.to_string(), index, lines }),
+                (Icon::Discard, format!("Discard {take_back}"), discard),
             ]
         }
     }
@@ -343,6 +596,8 @@ struct ChosenLines {
     lines: LineChoice,
     stage: usize,
     take_back: usize,
+    /// The first row chosen: the buttons go there.
+    row: usize,
 }
 
 /// What the pane's selection chose, by hunk; empty for one made in the other mode, whose columns
@@ -357,24 +612,40 @@ fn chosen_by_hunk(session: &crate::session::WorktreeSession, layout: &diff_view:
             let hunk = session.hunk_at(path, index)?;
             let count = |base| hunk.only(&lines, base).map(|chosen| if split { chosen.rows } else { chosen.lines });
             let (stage, take_back) = (count(HunkBase::Old)?, count(HunkBase::New)?);
-            Some(((path.to_string(), index), ChosenLines { lines, stage, take_back }))
+            let from = held.range().0.line;
+            let rows = layout.hunks.iter().find(|rows| rows.path == path && rows.index == index)?;
+            let row = rows.lines.clone().find(|at| *at >= from && layout.lines[*at].is_change())?;
+            Some(((path.to_string(), index), ChosenLines { lines, stage, take_back, row }))
         })
         .collect()
 }
 
-fn line_number<'a>(number: Option<u32>, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+fn line_number<'a>(number: Option<u32>, changed: bool, measures: Measures, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let ink = if changed { tokens.diff_number_changed } else { tokens.diff_number };
     container(
         text(number.map(|n| n.to_string()).unwrap_or_default())
             .font(reading.mono)
-            .size(crate::appearance::step_down(reading.mono_size, 1.0, 11.0))
-            .style(move |_| text::Style { color: Some(tokens.text_muted) }),
+            .size(number_size(reading))
+            .wrapping(text::Wrapping::None)
+            .style(move |_| text::Style { color: Some(ink) }),
     )
-    .width(Length::Fixed(LINE_NO_WIDTH))
-    .height(Length::Fixed(ROW_HEIGHT))
+    .width(Length::Fixed(measures.number))
+    .height(Length::Fixed(measures.row))
     .align_x(Alignment::End)
     .align_y(Alignment::Center)
-    .padding([0.0, 6.0])
+    .padding([0.0, NUMBER_PAD])
+    .style(wash(tokens.diff_gutter))
     .into()
+}
+
+/// The strip the buttons are in, on the rows that have them and on those that do not.
+fn button_strip<'a>(buttons: Option<Element<'a, Message>>, width: f32, measures: Measures, tokens: DesignTokens) -> Element<'a, Message> {
+    let buttons = buttons.unwrap_or_else(|| Space::new(Length::Shrink, Length::Shrink).into());
+    container(buttons)
+        .center_x(Length::Fixed(width))
+        .center_y(Length::Fixed(measures.row))
+        .style(wash(tokens.diff_gutter))
+        .into()
 }
 
 /// Background of a side, and of its changed words.
@@ -383,8 +654,8 @@ fn cell_washes(cell: Cell, tokens: DesignTokens) -> (Color, Color) {
         Cell::Context => (Color::TRANSPARENT, Color::TRANSPARENT),
         Cell::Changed => (tokens.modified_bg, tokens.modified_word_bg),
         Cell::Added => (tokens.added_bg, tokens.added_word_bg),
-        Cell::Removed => (tokens.removed_bg, tokens.removed_word_bg),
-        Cell::Empty => (tokens.bg_sidebar, tokens.bg_sidebar),
+        Cell::Removed => (tokens.removed_line_bg, tokens.removed_word_bg),
+        Cell::Empty => (tokens.diff_filler, tokens.diff_filler),
     }
 }
 
@@ -405,99 +676,105 @@ pub(crate) fn from_column(pieces: &[diff_view::Piece], first: usize) -> Vec<diff
     kept
 }
 
-fn side_cell<'a>(side: &Side, first_col: usize, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+fn side_cell<'a>(side: &Side, first_col: usize, measures: Measures, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let (line_wash, word_wash) = cell_washes(side.cell, tokens);
-    let ink = if side.cell == Cell::Context { tokens.text_secondary } else { tokens.text_primary };
+    let height = Length::Fixed(measures.row);
     // One text widget per piece, not `rich_text`: iced 0.13 ignores `Wrapping::None`, and a
     // rich paragraph broke at the first highlighted span, so the fixed-height row clipped
     // everything after the change.
-    let mut pieces = row![].height(Length::Fixed(ROW_HEIGHT)).align_y(Alignment::Center);
+    let mut pieces = row![].height(height).align_y(Alignment::Center);
     for piece in &from_column(&side.pieces, first_col) {
         let words = text(piece.text.clone())
             .font(reading.mono)
             .size(reading.mono_size)
-            .wrapping(iced::widget::text::Wrapping::None)
-            .style(move |_| text::Style { color: Some(ink) });
+            .wrapping(text::Wrapping::None)
+            .style(move |_| text::Style { color: Some(tokens.diff_text) });
         pieces = pieces.push(if piece.changed {
-            container(words).style(wash(word_wash)).into()
+            container(words).center_y(height).style(wash(word_wash)).into()
         } else {
             Element::from(words)
         });
     }
-    container(
-        row![
-            line_number(side.number, tokens, reading),
-            container(pieces)
-                .width(Length::Fill)
-                .height(Length::Fixed(ROW_HEIGHT))
-                .align_y(Alignment::Center)
-                .clip(true),
-        ]
-        .align_y(Alignment::Center),
-    )
-    .width(Length::FillPortion(1))
-    .height(Length::Fixed(ROW_HEIGHT))
-    .clip(true)
-    .style(wash(line_wash))
-    .into()
-}
-
-fn split_row<'a>(left: &Side, right: &Side, first_col: usize, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     row![
-        side_cell(left, first_col, tokens, reading),
-        container(Space::new(Length::Fixed(DIVIDER_WIDTH), Length::Fixed(ROW_HEIGHT))).style(wash(tokens.border)),
-        side_cell(right, first_col, tokens, reading),
+        line_number(side.number, side.cell != Cell::Context, measures, tokens, reading),
+        container(pieces)
+            .width(Length::Fill)
+            .height(height)
+            .align_y(Alignment::Center)
+            .padding(iced::Padding::ZERO.left(TEXT_GAP))
+            .clip(true)
+            .style(wash(line_wash)),
     ]
-    .height(Length::Fixed(ROW_HEIGHT))
-    .width(Length::Fill)
+    .width(Length::FillPortion(1))
+    .height(height)
     .into()
 }
 
-fn unified_row<'a>(
-    old: Option<u32>,
-    new: Option<u32>,
-    kind: DiffLineKind,
-    value: &str,
+#[allow(clippy::too_many_arguments)]
+fn split_row<'a>(
+    left: &Side,
+    right: &Side,
     first_col: usize,
+    buttons: Option<Element<'a, Message>>,
+    measures: Measures,
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
-    let (mark, ink, line_wash) = match kind {
-        DiffLineKind::Added => ("+", tokens.added, tokens.added_bg),
-        DiffLineKind::Removed => ("-", tokens.removed, tokens.removed_bg),
-        DiffLineKind::Context => (" ", tokens.text_secondary, Color::TRANSPARENT),
+    row![
+        side_cell(left, first_col, measures, tokens, reading),
+        button_strip(buttons, measures.divider(), measures, tokens),
+        side_cell(right, first_col, measures, tokens, reading),
+    ]
+    .height(Length::Fixed(measures.row))
+    .width(Length::Fill)
+    .into()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn unified_row<'a>(
+    (old, new): (Option<u32>, Option<u32>),
+    kind: DiffLineKind,
+    value: &str,
+    first_col: usize,
+    buttons: Option<Element<'a, Message>>,
+    measures: Measures,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
+    let (mark, line_wash) = match kind {
+        DiffLineKind::Added => ("+", tokens.added_bg),
+        DiffLineKind::Removed => ("-", tokens.removed_line_bg),
+        DiffLineKind::Context => (" ", Color::TRANSPARENT),
     };
-    container(
-        row![
-            line_number(old, tokens, reading),
-            line_number(new, tokens, reading),
-            container(
-                text(mark)
-                    .font(reading.mono)
-                    .size(reading.mono_size)
-                    .style(move |_| text::Style { color: Some(ink) }),
-            )
-            .width(Length::Fixed(MARK_WIDTH)),
-            container(
-                text(value.chars().skip(first_col).collect::<String>())
-                    .font(reading.mono)
-                    .size(reading.mono_size)
-                    .wrapping(iced::widget::text::Wrapping::None)
-                    .style(move |_| text::Style {
-                        color: Some(if kind == DiffLineKind::Context { tokens.text_secondary } else { tokens.text_primary }),
-                    }),
-            )
-            .width(Length::Fill)
-            .height(Length::Fixed(ROW_HEIGHT))
-            .align_y(Alignment::Center)
-            .clip(true),
-        ]
-        .align_y(Alignment::Center),
+    let height = Length::Fixed(measures.row);
+    let changed = kind != DiffLineKind::Context;
+    let words = |value: String| {
+        text(value)
+            .font(reading.mono)
+            .size(reading.mono_size)
+            .wrapping(text::Wrapping::None)
+            .style(move |_| text::Style { color: Some(tokens.diff_text) })
+    };
+    let mut line = row![
+        line_number(old, changed, measures, tokens, reading),
+        line_number(new, changed, measures, tokens, reading),
+    ];
+    if measures.buttons > 0.0 {
+        line = line.push(button_strip(buttons, measures.buttons, measures, tokens));
+    }
+    line.push(
+        container(row![
+            container(words(mark.to_string())).width(Length::Fixed(MARK_WIDTH)).align_x(Alignment::Center),
+            words(value.chars().skip(first_col).collect()),
+        ])
+        .width(Length::Fill)
+        .height(height)
+        .align_y(Alignment::Center)
+        .clip(true)
+        .style(wash(line_wash)),
     )
     .width(Length::Fill)
-    .height(Length::Fixed(ROW_HEIGHT))
-    .clip(true)
-    .style(wash(line_wash))
+    .height(height)
     .into()
 }
 
@@ -584,29 +861,65 @@ mod tests {
 
     #[test]
     fn the_pane_says_unstage_on_a_staged_file() {
-        let labels = |place| hunk_buttons("a.txt", 0, place, None).into_iter().map(|(label, _)| label).collect::<Vec<_>>();
-        assert_eq!(labels(FileDisposition::Staged), vec!["Unstage hunk"]);
-        assert_eq!(labels(FileDisposition::Unstaged), vec!["Stage hunk", "Discard hunk"]);
-        assert_eq!(labels(FileDisposition::Untracked), vec!["Stage hunk", "Discard hunk"]);
+        let labels = |place| hunk_buttons("a.txt", 0, place, &Target::Change(None)).into_iter().map(|(_, label, _)| label).collect::<Vec<_>>();
+        assert_eq!(labels(FileDisposition::Staged), vec!["Unstage change"]);
+        assert_eq!(labels(FileDisposition::Unstaged), vec!["Stage change", "Discard change"]);
+        assert_eq!(labels(FileDisposition::Untracked), vec!["Stage change", "Discard change"]);
         // Unstaging is the hunk discard, which for a staged file only unstages.
-        let staged = hunk_buttons("a.txt", 2, FileDisposition::Staged, None);
-        assert!(matches!(&staged[0].1, Message::DiscardHunk { path, index: 2, lines: None } if path == "a.txt"));
+        let staged = hunk_buttons("a.txt", 2, FileDisposition::Staged, &Target::Change(None));
+        assert!(matches!(&staged[0].2, Message::DiscardHunk { path, index: 2, lines: None } if path == "a.txt"));
     }
 
     #[test]
     fn with_lines_chosen_the_buttons_count_them_and_carry_them() {
         let lines = core_domain::LineChoice { old: [3].into(), new: [3, 4].into() };
-        let chosen = |stage, take_back| Some(ChosenLines { lines: lines.clone(), stage, take_back });
-        let labels = |place, chosen| hunk_buttons("a.txt", 0, place, chosen).into_iter().map(|(label, _)| label).collect::<Vec<_>>();
+        let chosen = |stage, take_back| Target::Chosen(ChosenLines { lines: lines.clone(), stage, take_back, row: 0 });
+        let labels = |place, chosen| hunk_buttons("a.txt", 0, place, &chosen).into_iter().map(|(_, label, _)| label).collect::<Vec<_>>();
         assert_eq!(labels(FileDisposition::Unstaged, chosen(3, 4)), vec!["Stage 3 lines", "Discard 4 lines"]);
         assert_eq!(labels(FileDisposition::Untracked, chosen(1, 1)), vec!["Stage 1 line", "Discard 1 line"]);
         assert_eq!(labels(FileDisposition::Staged, chosen(3, 2)), vec!["Unstage 2 lines"]);
-        for (_, message) in hunk_buttons("a.txt", 0, FileDisposition::Unstaged, chosen(3, 3)) {
+        for (_, _, message) in hunk_buttons("a.txt", 0, FileDisposition::Unstaged, &chosen(3, 3)) {
             let (Message::StageHunk { lines: sent, .. } | Message::DiscardHunk { lines: sent, .. }) = message else {
                 panic!("not a hunk edit: {message:?}");
             };
             assert_eq!(sent.as_ref(), Some(&lines));
         }
+    }
+
+    #[test]
+    fn each_change_of_a_hunk_has_buttons_that_leave_the_others_alone() {
+        let lines = |new: u32| LineChoice { old: [].into(), new: [new].into() };
+        let two = targets(&[3, 8], vec![lines(14), lines(18)], None);
+        assert_eq!(two, [(3, Target::Change(Some(lines(14)))), (8, Target::Change(Some(lines(18))))]);
+        for (_, label, message) in hunk_buttons("a.txt", 0, FileDisposition::Unstaged, &two[0].1) {
+            assert!(label.ends_with("change"), "{label}");
+            let (Message::StageHunk { lines: sent, .. } | Message::DiscardHunk { lines: sent, .. }) = message else {
+                panic!("not a hunk edit: {message:?}");
+            };
+            assert_eq!(sent, Some(lines(14)));
+        }
+        assert_eq!(targets(&[3], vec![lines(14)], None), [(3, Target::Change(None))], "all of the hunk");
+        let chosen = ChosenLines { lines: lines(18), stage: 1, take_back: 1, row: 9 };
+        assert_eq!(targets(&[3, 8], vec![lines(14), lines(18)], Some(chosen.clone())), [(9, Target::Chosen(chosen))]);
+    }
+
+    #[test]
+    fn only_rows_near_the_view_are_drawn() {
+        let tops: Vec<f32> = (0..=10_000).map(|at| at as f32 * 20.0).collect();
+        assert_eq!(near_view(&tops, 0.0, 400.0), 0..120);
+        assert_eq!(near_view(&tops, 100_000.0, 400.0), 4_900..5_120);
+        assert_eq!(near_view(&tops, 900_000.0, 400.0), 9_880..10_000, "held to the end");
+        assert_eq!(near_view(&[0.0], 0.0, 400.0), 0..0, "nothing to show");
+    }
+
+    #[test]
+    fn the_text_starts_where_the_selection_is_drawn() {
+        let measures = Measures { split: true, row: 18.0, number: 30.0, buttons: 40.0 };
+        let split = measures.columns();
+        assert_eq!(split.span(Pane::Left, 840.0), (34.0, 400.0));
+        assert_eq!(split.span(Pane::Right, 840.0), (474.0, 840.0));
+        assert_eq!(Measures { split: false, ..measures }.columns().gutter, 30.0 * 2.0 + 40.0 + MARK_WIDTH);
+        assert_eq!(Measures { buttons: 0.0, ..measures }.columns().divider, DIVIDER_WIDTH);
     }
 
     #[test]

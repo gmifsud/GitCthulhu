@@ -8,7 +8,7 @@ use crate::icons::Icon;
 use crate::theme::DesignTokens;
 use core_domain::ConflictSide;
 use crate::palette::PalettePurpose;
-use iced::widget::{button, column, container, horizontal_space, row, scrollable, text, text_input, tooltip, Space};
+use iced::widget::{button, column, container, horizontal_space, row, text, text_input, tooltip};
 
 use crate::diff_select::Surface;
 use iced::{Alignment, Background, Border, Element, Length, Shadow, Theme};
@@ -47,6 +47,13 @@ pub(super) fn compare_window<'a>(
         command_button(
             if app.diff_split { "Unified" } else { "Side by side" },
             Message::ToggleDiffSplit,
+            true,
+            tokens,
+            reading,
+        ),
+        command_button(
+            if app.diff_show_all || state.folds.any_open() { "Fold unchanged lines" } else { "Show all lines" },
+            Message::ToggleDiffUnchanged,
             true,
             tokens,
             reading,
@@ -356,30 +363,5 @@ fn body<'a>(app: &'a GitApp, state: &'a CompareState, tokens: DesignTokens, read
     if patch.hunks.is_empty() {
         return note("No differences: both sides are the same.".to_string());
     }
-    let layout = crate::diff_view::layout(std::slice::from_ref(patch), None, crate::compare::LINE_BUDGET, app.diff_split);
-    let rows = super::patch::read_only_rows(&layout, state.columns.first, tokens, reading);
-    let body = super::patch::selectable(rows, &layout, Surface::Compare, state.selection, app, tokens, reading);
-    let list = scrollable(body)
-        .id(scrollable::Id::new(crate::app::COMPARE_DIFF_SCROLL_ID))
-        .on_scroll(|viewport| Message::CompareDiffScrolled {
-            offset: viewport.absolute_offset().y,
-            height: viewport.bounds().height,
-        })
-        .height(Length::Fill);
-    // Always a column of two, so the list keeps its scroll position when the bar opens.
-    let bar: Element<'a, Message> = super::patch::find_bar(app, Surface::Compare, tokens, reading)
-        .unwrap_or_else(|| Space::new(Length::Fill, Length::Fixed(0.0)).into());
-    container(column![bar, list])
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(tokens.bg_app)),
-            border: Border {
-                color: tokens.border,
-                width: 1.0,
-                radius: tokens.radius.pane.into(),
-            },
-            ..container::Style::default()
-        })
-        .into()
+    super::patch::compared(app, &app.diff_layout(Surface::Compare), tokens, reading)
 }

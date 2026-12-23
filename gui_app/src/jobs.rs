@@ -12,7 +12,7 @@ use iced::futures::channel::oneshot;
 pub(crate) type SharedRepository = Arc<dyn GitRepository + Send + Sync>;
 
 /// A diff the patch pane asked to read.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PatchQuery {
     Commit(String),
     File {
@@ -553,6 +553,17 @@ pub(crate) fn compare_in_background(
     in_background(
         move || repo.compare_file(&path, &left, right.as_deref()),
         || Err(DomainError::Unknown("compare was interrupted".to_string())),
+    )
+}
+
+/// The new version of a file in a diff, for the lines its patch leaves out.
+pub(crate) fn read_new_side_in_background(
+    repo: SharedRepository,
+    side: crate::diff_folds::NewSide,
+) -> impl Future<Output = Result<String, DomainError>> {
+    in_background(
+        move || side.read(repo.as_ref()),
+        || Err(DomainError::Unknown("reading the file was interrupted".to_string())),
     )
 }
 

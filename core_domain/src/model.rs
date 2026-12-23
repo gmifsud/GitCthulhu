@@ -239,6 +239,18 @@ pub struct HunkRanges {
     pub new_lines: u32,
 }
 
+impl HunkRanges {
+    /// The first old line the hunk covers. A range of no lines names the line before it.
+    pub fn first_old(&self) -> u32 {
+        self.old_start + u32::from(self.old_lines == 0)
+    }
+
+    /// The first new line the hunk covers, or would.
+    pub fn first_new(&self) -> u32 {
+        self.new_start + u32::from(self.new_lines == 0)
+    }
+}
+
 impl Hunk {
     /// The ranges the header names; a missing count means 1. `None` when the header is not a
     /// unified-diff `@@` header.

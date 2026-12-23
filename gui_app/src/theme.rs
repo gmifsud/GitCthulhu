@@ -85,7 +85,7 @@ pub(crate) struct DesignTokens {
     pub removed: Color,
     /// Solid dark wash behind added lines (opaque — not a translucent overlay).
     pub added_bg: Color,
-    /// Solid dark wash behind removed lines.
+    /// Solid dark wash behind something that failed.
     pub removed_bg: Color,
     /// File-status ink, after the JetBrains changes view: modified, added, deleted,
     /// unversioned, renamed, conflicted.
@@ -101,6 +101,21 @@ pub(crate) struct DesignTokens {
     pub modified_word_bg: Color,
     pub added_word_bg: Color,
     pub removed_word_bg: Color,
+    /// The diff, in the colours of the Diff window: behind its text, its gutters and folds, and
+    /// the side of a row that has no line.
+    pub diff_bg: Color,
+    pub diff_gutter: Color,
+    pub diff_filler: Color,
+    pub diff_text: Color,
+    /// What a fold and the head over each side say.
+    pub diff_quiet: Color,
+    pub diff_number: Color,
+    pub diff_number_changed: Color,
+    pub removed_line_bg: Color,
+    /// The marks beside the scrollbar.
+    pub added_mark: Color,
+    pub modified_mark: Color,
+    pub removed_mark: Color,
     /// Commits on the upstream not here (↓). Not green or red: those mean added and
     /// removed lines, which a commit count is not.
     pub incoming: Color,
@@ -131,7 +146,7 @@ impl DesignTokens {
             // Diff ink: bright enough to read on the solid washes below.
             added: hex_color(0x7EE787),
             removed: hex_color(0xFFA198),
-            added_bg: hex_color(0x163227),
+            added_bg: hex_color(0x294436),
             removed_bg: hex_color(0x3B1719),
             vcs_modified: hex_color(0x70AEFF),
             vcs_added: hex_color(0x73BD79),
@@ -139,10 +154,21 @@ impl DesignTokens {
             vcs_untracked: hex_color(0xD1675A),
             vcs_renamed: hex_color(0x6BC1C1),
             vcs_conflicted: hex_color(0xF75464),
-            modified_bg: hex_color(0x1C2A3F),
-            modified_word_bg: hex_color(0x2C4A73),
-            added_word_bg: hex_color(0x23593A),
-            removed_word_bg: hex_color(0x6B2A2C),
+            modified_bg: hex_color(0x2A3A55),
+            modified_word_bg: hex_color(0x3D5A8A),
+            added_word_bg: hex_color(0x3E6B4B),
+            removed_word_bg: hex_color(0x55595F),
+            diff_bg: hex_color(0x1E1F22),
+            diff_gutter: hex_color(0x2B2D30),
+            diff_filler: hex_color(0x25262A),
+            diff_text: hex_color(0xBCBEC4),
+            diff_quiet: hex_color(0x9DA0A8),
+            diff_number: hex_color(0x4B5059),
+            diff_number_changed: hex_color(0xA1A3AB),
+            removed_line_bg: hex_color(0x3A3D41),
+            added_mark: hex_color(0x5FB865),
+            modified_mark: hex_color(0x5A8DD6),
+            removed_mark: hex_color(0x868A91),
             // One quiet ink for every commit count: the arrow tells incoming from outgoing.
             // Colour is kept for meaning elsewhere: green/red are added/removed lines.
             incoming: hex_color(0xC8C8CC),

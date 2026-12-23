@@ -99,16 +99,17 @@
 .gc-tip--mono { font-family: var(--font-mono); }
 
 /* Diff — theme.rs washes, diff_view.rs rows */
-.gc-diff { font: 400 14px/20px var(--font-mono); color: var(--text-secondary); }
-.gc-diff__row { display: flex; height: 20px; align-items: center; }
+.gc-diff { font: 400 14px/19px var(--font-mono); color: var(--diff-text); background: var(--diff-bg); }
+.gc-diff__row { display: flex; height: 19px; align-items: center; }
 .gc-diff__row--file { height: 26px; color: var(--text-primary); background: var(--bg-sidebar); border-bottom: 1px solid var(--border); }
-.gc-diff__row--hunk { height: 24px; color: var(--text-muted); }
-.gc-diff__no { width: 44px; flex: none; text-align: right; padding-right: 6px; color: var(--text-muted); font-size: 12px; }
+.gc-diff__row--fold { justify-content: center; color: var(--diff-quiet); background: var(--diff-gutter); }
+.gc-diff__no { width: 44px; flex: none; text-align: right; padding-right: 6px; color: var(--diff-number); background: var(--diff-gutter); font-size: 13px; }
+.gc-diff__row--added .gc-diff__no, .gc-diff__row--removed .gc-diff__no, .gc-diff__row--modified .gc-diff__no { color: var(--diff-number-changed); }
 .gc-diff__mark { width: 14px; flex: none; text-align: center; }
 .gc-diff__text { padding: 0 6px; white-space: pre; }
-.gc-diff__row--added { background: var(--added-bg); color: var(--added); }
-.gc-diff__row--removed { background: var(--removed-bg); color: var(--removed); }
-.gc-diff__row--modified { background: var(--modified-bg); color: var(--text-primary); }
+.gc-diff__row--added { background: var(--added-bg); }
+.gc-diff__row--removed { background: var(--removed-line-bg); }
+.gc-diff__row--modified { background: var(--modified-bg); }
 .gc-diff__word--added { background: var(--added-word-bg); }
 .gc-diff__word--removed { background: var(--removed-word-bg); }
 .gc-diff__word--modified { background: var(--modified-word-bg); }

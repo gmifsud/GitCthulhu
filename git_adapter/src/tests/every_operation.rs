@@ -159,6 +159,7 @@ const ROWS: &[Row] = &[
     Row("merge_tool", Read, |a, _| done(a.merge_tool())),
     Row("run_merge_tool", Elsewhere("it opens a window"), |_, _| Ok(())),
     Row("compare_file", Read, |a, _| done(a.compare_file(NAMED, "HEAD", None))),
+    Row("compared_text", Read, |a, _| done(a.compared_text(NAMED, None))),
 ];
 
 /// The methods of the `GitRepository` trait, read from its source.

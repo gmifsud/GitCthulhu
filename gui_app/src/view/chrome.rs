@@ -470,8 +470,6 @@ pub(super) fn icon_button<'a>(
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
-    use iced::widget::{mouse_area, tooltip};
-
     let title = title.into();
     let tip_key = tip_key.into();
     let size = reading.size + 1.0;
@@ -486,6 +484,20 @@ pub(super) fn icon_button<'a>(
         .padding([3, 5])
         .on_press_maybe(enabled.then_some(message))
         .style(move |_theme, status| bordered_button(tokens, status, enabled, accent));
+
+    with_tip(control, title, tip_key, tip_ready, tokens, reading)
+}
+
+/// `control` with a tip that says `title` once the pointer has rested on it.
+pub(super) fn with_tip<'a>(
+    control: impl Into<Element<'a, Message>>,
+    title: String,
+    tip_key: String,
+    tip_ready: bool,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
+    use iced::widget::{mouse_area, tooltip};
 
     let sensed = mouse_area(control)
         .on_enter(Message::IconTipEnter {
@@ -685,7 +697,7 @@ pub(super) fn labelled_button<'a>(
         .into()
 }
 
-fn bordered_button(
+pub(super) fn bordered_button(
     tokens: DesignTokens,
     status: Status,
     enabled: bool,

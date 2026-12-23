@@ -402,6 +402,11 @@ pub trait GitRepository {
     /// (branch, tag, commit, or `:2` / `:3` for the yours / theirs stage of a conflict);
     /// `right` is another, or `None` for the file on disk. A side without the file reads as empty.
     fn compare_file(&self, path: &str, left: &str, right: Option<&str>) -> Result<Patch, DomainError>;
+    /// The text `compare_file` reads for its `right` side. Adapters that cannot read file versions
+    /// keep the default.
+    fn compared_text(&self, _path: &str, _right: Option<&str>) -> Result<String, DomainError> {
+        Err(DomainError::Unknown("this repository cannot read file versions".to_string()))
+    }
 }
 
 pub trait CredentialStore {

@@ -244,6 +244,8 @@ pub(crate) struct GitApp {
     pub(crate) lost_stash_applying: bool,
     /// Diff drawn side by side (true) or as one unified column.
     pub(crate) diff_split: bool,
+    /// The diff shows every unchanged line, not only those near a change.
+    pub(crate) diff_show_all: bool,
     /// Keyboard modifiers held now.
     modifiers: iced::keyboard::Modifiers,
     /// Window width from the last resize event; 0 until the first one.
@@ -903,6 +905,13 @@ pub(crate) enum Message {
     ShowMoreDiff,
     /// Side by side ↔ unified.
     ToggleDiffSplit,
+    /// Show every unchanged line of the diff, or fold them all away again.
+    ToggleDiffUnchanged,
+    /// The fold that starts at line `first` of the new version was pressed.
+    OpenDiffFold { surface: crate::diff_select::Surface, path: String, first: u32 },
+    DiffFileRead(crate::diff_folds::FileRead),
+    /// The mark of the difference that starts at row `line` was pressed.
+    ShowDiffLine { surface: crate::diff_select::Surface, line: usize },
     /// Start the Diff window, or close it. The Diff pane steps aside while it is on.
     ToggleDiffWindow,
     /// The window started and said `hello` (its ends wait in `diff_window_handoff`), or why not.
@@ -1727,6 +1736,7 @@ impl GitApp {
             lost_stashes_applied: Vec::new(),
             lost_stash_applying: false,
             diff_split: true,
+            diff_show_all: false,
             modifiers: iced::keyboard::Modifiers::default(),
             window_width: 0.0,
             window_height: 0.0,
@@ -2432,30 +2442,43 @@ impl GitApp {
             self.error = error;
         }
         self.install_layout();
-        self.remember_layout()
+        let saved = self.remember_layout();
+        Task::batch([saved, self.read_shown_file(crate::diff_select::Surface::Pane)])
     }
 
     /// A diff's lines, as it draws them.
     pub(crate) fn diff_layout(&self, surface: crate::diff_select::Surface) -> crate::diff_view::Layout {
         use crate::diff_select::Surface;
+        let nothing = crate::diff_folds::DiffFolds::default();
+        let shape = crate::diff_view::Shape {
+            focus: None,
+            budget: 0,
+            split: self.diff_split,
+            row: crate::diff_view::row_height(crate::appearance::FontRole::Code.size(&self.settings)),
+            folds: &nothing,
+            all: self.diff_show_all,
+        };
         match surface {
-            Surface::Pane => {
-                let (patches, focus, limit): (&[core_domain::Patch], _, _) = match self.active_session() {
-                    Some(session) => (&session.patches, session.focused_diff_path.as_deref(), session.diff_lines_limit),
-                    None => (&[], None, 0),
-                };
-                crate::diff_view::layout(patches, focus, limit, self.diff_split)
-            }
-            Surface::Compare => {
-                let patch = self.compare.as_ref().and_then(|compare| compare.result.as_ref()).and_then(|result| result.as_ref().ok());
-                let patches = patch.map(std::slice::from_ref).unwrap_or(&[]);
-                crate::diff_view::layout(patches, None, crate::compare::LINE_BUDGET, self.diff_split)
-            }
+            Surface::Pane => match self.active_session() {
+                Some(session) => {
+                    let focus = session.focused_diff_path.as_deref();
+                    let shape = crate::diff_view::Shape { focus, budget: session.diff_lines_limit, folds: &session.diff_folds, ..shape };
+                    crate::diff_view::layout(&session.patches, &shape)
+                }
+                None => crate::diff_view::layout(&[], &shape),
+            },
+            Surface::Compare => match &self.compare {
+                Some(compare) => {
+                    let shape = crate::diff_view::Shape { budget: crate::compare::LINE_BUDGET, folds: &compare.folds, ..shape };
+                    crate::diff_view::layout(compare.patches(), &shape)
+                }
+                None => crate::diff_view::layout(&[], &shape),
+            },
         }
     }
 
     /// A diff's selection, where it is scrolled to, and how tall it is.
-    fn diff_view_state(
+    pub(crate) fn diff_view_state(
         &mut self,
         surface: crate::diff_select::Surface,
     ) -> Option<(&mut Option<crate::diff_select::DiffSelection>, &mut f32, f32)> {
@@ -2515,7 +2538,6 @@ impl GitApp {
 
     /// Scroll a diff just far enough to show `line`.
     fn scroll_diff_to(&mut self, surface: crate::diff_select::Surface, line: usize) -> Task<Message> {
-        use crate::diff_select::Surface;
         let layout = self.diff_layout(surface);
         let Some((_, offset, viewport)) = self.diff_view_state(surface) else {
             return Task::none();
@@ -2531,14 +2553,24 @@ impl GitApp {
         } else {
             return Task::none();
         };
-        *offset = target.max(0.0);
+        self.scroll_diff(surface, target)
+    }
+
+    /// Scroll a diff to `offset`. Said here as well as to the list, which does not report a scroll
+    /// it was told to make: the rows drawn are those around the offset known here.
+    pub(crate) fn scroll_diff(&mut self, surface: crate::diff_select::Surface, offset: f32) -> Task<Message> {
+        use crate::diff_select::Surface;
+        let offset = offset.max(0.0);
+        if let Some((_, known, _)) = self.diff_view_state(surface) {
+            *known = offset;
+        }
         let id = match surface {
             Surface::Pane => DIFF_SCROLL_ID,
             Surface::Compare => COMPARE_DIFF_SCROLL_ID,
         };
         iced::widget::scrollable::scroll_to(
             iced::widget::scrollable::Id::new(id),
-            iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: target.max(0.0) },
+            iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: offset },
         )
     }
 
@@ -2572,7 +2604,7 @@ impl GitApp {
             crate::diff_select::Surface::Compare => self.compare.as_ref().map_or(0.0, |compare| compare.viewport),
         };
         let height = if height > 0.0 { height } else { DIFF_VIEWPORT_GUESS };
-        ((height / crate::diff_view::ROW_HEIGHT) as usize).saturating_sub(1).max(1)
+        ((height / crate::diff_view::row_height(crate::appearance::FontRole::Code.size(&self.settings))) as usize).saturating_sub(1).max(1)
     }
 
     /// A key in the diff with the caret: copy, select all, or move the caret and keep it in view.
@@ -2620,25 +2652,16 @@ impl GitApp {
     /// Scroll the Diff pane to the next or previous difference, using the same layout the
     /// pane is drawn with.
     fn step_diff_change(&mut self, forward: bool) -> Task<Message> {
-        let split = self.diff_split;
+        let layout = self.diff_layout(crate::diff_select::Surface::Pane);
         let Some(session) = self.active_session_mut().filter(|session| session.blame.is_none()) else {
             return Task::none();
         };
-        let layout = crate::diff_view::layout(
-            &session.patches,
-            session.focused_diff_path.as_deref(),
-            session.diff_lines_limit,
-            split,
-        );
         let changes = layout.changes();
         let Some(next) = crate::diff_view::step(session.diff_change, changes.len(), forward) else {
             return Task::none();
         };
         session.diff_change = Some(next);
-        iced::widget::scrollable::scroll_to(
-            iced::widget::scrollable::Id::new(DIFF_SCROLL_ID),
-            iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: layout.offset_of(changes[next]) },
-        )
+        self.scroll_diff(crate::diff_select::Surface::Pane, layout.offset_of(changes[next]))
     }
 
     pub(crate) fn start_patch(&mut self) -> Task<Message> {
@@ -2647,8 +2670,16 @@ impl GitApp {
         let Some(session) = self.active_session_mut() else {
             return Task::none();
         };
-        session.diff_lines_limit = DIFF_LINES_PER_PAGE;
         session.diff_change = None;
+        let query = session.patch_query();
+        if query.is_some() && query == session.patch_shown {
+            // The same diff again, after a change was staged or git was read: it stays where it was.
+            session.diff_restore_pending = true;
+        } else {
+            session.diff_lines_limit = DIFF_LINES_PER_PAGE;
+            session.diff_folds = Default::default();
+            session.patch_shown = query;
+        }
         let blame = session.follow_patch_in_blame();
         let Some(query) = session.patch_query() else {
             session.patches.clear();
@@ -3336,7 +3367,7 @@ impl GitApp {
                     session.diff_change = None;
                     session.blame = None;
                 }
-                self.follow_selection()
+                Task::batch([self.follow_selection(), self.read_shown_file(crate::diff_select::Surface::Pane)])
             }
             Message::ClearDiffFocus => {
                 if let Some(session) = self.active_session_mut() {
@@ -3344,7 +3375,7 @@ impl GitApp {
                     session.focused_diff_path = None;
                     session.diff_change = None;
                 }
-                self.follow_selection()
+                Task::batch([self.follow_selection(), self.read_shown_file(crate::diff_select::Surface::Pane)])
             }
             Message::ToggleDiffSplit => {
                 self.diff_split = !self.diff_split;
@@ -3352,6 +3383,17 @@ impl GitApp {
                     session.diff_change = None;
                 }
                 Task::none()
+            }
+            Message::ToggleDiffUnchanged => self.toggle_diff_unchanged(),
+            Message::OpenDiffFold { surface, path, first } => self.open_diff_fold(surface, path, first),
+            Message::DiffFileRead(read) => self.diff_file_read(read),
+            Message::ShowDiffLine { surface, line } => {
+                let layout = self.diff_layout(surface);
+                let at = layout.changes().iter().position(|start| *start == line);
+                if let Some(session) = self.active_session_mut().filter(|_| surface == crate::diff_select::Surface::Pane) {
+                    session.diff_change = at;
+                }
+                self.scroll_diff(surface, layout.offset_of(line))
             }
             Message::StepDiffChange(forward) => self.step_diff_change(forward),
             Message::ToggleDiffWindow => self.toggle_diff_window(),
@@ -4968,6 +5010,11 @@ impl GitApp {
                         // Another diff: the old selection points at lines that are gone.
                         compare.selection = None;
                         compare.columns.first = 0;
+                        compare.folds = Default::default();
+                        return Task::batch([
+                            self.scroll_diff(crate::diff_select::Surface::Compare, 0.0),
+                            self.read_shown_file(crate::diff_select::Surface::Compare),
+                        ]);
                     }
                 }
                 Task::none()
@@ -5318,6 +5365,7 @@ impl GitApp {
                 let restoring = std::mem::take(&mut session.diff_restore_pending);
                 match result {
                     Ok(patches) => {
+                        session.diff_folds.keep_for(&patches);
                         session.patches = patches;
                         // Another diff: the old selection points at lines that are gone.
                         session.diff_selection = None;
@@ -5332,23 +5380,23 @@ impl GitApp {
                         session.patch_error = Some(error_message(&error));
                     }
                 }
-                let offset = restoring.then_some(session.diff_offset);
+                // Another diff starts at its top.
+                let offset = if restoring { session.diff_offset } else { 0.0 };
                 // The Diff window shows the active tab's selection only.
                 let window = if self.active_session().is_some_and(|session| session.id == path.id) {
                     self.follow_selection()
                 } else {
                     Task::none()
                 };
-                if let Some(offset) = offset {
-                    return Task::batch([
-                        iced::widget::scrollable::scroll_to(
-                            iced::widget::scrollable::Id::new(DIFF_SCROLL_ID),
-                            iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: offset },
-                        ),
-                        window,
-                    ]);
+                if self.active_session().is_none_or(|session| session.id != path.id) {
+                    if let Some(session) = self.session_mut_for(&path) {
+                        session.diff_offset = offset;
+                    }
+                    return window;
                 }
-                window
+                let scroll = self.scroll_diff(crate::diff_select::Surface::Pane, offset);
+                let read = self.read_shown_file(crate::diff_select::Surface::Pane);
+                Task::batch([scroll, window, read])
             }
             Message::ShowMoreDiff => {
                 if let Some(session) = self.active_session_mut() {
