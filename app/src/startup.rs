@@ -90,6 +90,12 @@ pub fn merge_window_settings(stored: &mut AppSettings, incoming: AppSettings) {
     stored.git = incoming.git;
     stored.diff_window_font_size = incoming.diff_window_font_size;
     stored.editor_command = incoming.editor_command;
+    stored.dates = incoming.dates;
+    stored.diffs = incoming.diffs;
+    stored.summary_guide = incoming.summary_guide;
+    stored.terminal_command = incoming.terminal_command;
+    stored.clone_folder = incoming.clone_folder;
+    stored.repository_choices = incoming.repository_choices;
     stored.sidebar = incoming.sidebar;
 }
 
@@ -188,6 +194,12 @@ mod tests {
             git: Default::default(),
             diff_window_font_size: AppSettings::DEFAULT_DIFF_WINDOW_FONT_SIZE,
             editor_command: String::new(),
+            dates: Default::default(),
+            diffs: Default::default(),
+            summary_guide: AppSettings::default().summary_guide,
+            terminal_command: String::new(),
+            clone_folder: String::new(),
+            repository_choices: Vec::new(),
             sidebar: Default::default(),
         }
     }
@@ -246,6 +258,26 @@ mod tests {
         assert_eq!(stored.diff_window_font_size, 20, "the diff window's text size is kept");
         assert_eq!(stored.editor_command, "zed {file}:{line}", "the editor is kept");
         assert_eq!(stored.recent_repositories, vec![r"D:\last".to_string()]);
+    }
+
+    #[test]
+    fn dates_diffs_folders_and_a_repositorys_own_way_reach_the_disk() {
+        let mut stored = settings_with(None);
+        let mut incoming = settings_with(None);
+        incoming.dates.clock = core_domain::ClockChoice::AmPm;
+        incoming.diffs.tab_width = 2;
+        incoming.summary_guide = 0;
+        incoming.terminal_command = "cmd".to_string();
+        incoming.clone_folder = r"D:\clones".to_string();
+        incoming.set_repository_choices(core_domain::RepositoryChoices {
+            repository: r"D:\last".to_string(),
+            pull_mode: Some(core_domain::PullMode::Rebase),
+            fetch_prune: None,
+        });
+
+        merge_window_settings(&mut stored, incoming.clone());
+
+        assert_eq!(stored, incoming);
     }
 
     #[test]
