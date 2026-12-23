@@ -264,6 +264,8 @@ pub(crate) struct WorktreeSession {
     pub(crate) diff_columns: crate::diff_select::Columns,
     /// The unchanged lines opened in the Diff pane.
     pub(crate) diff_folds: crate::diff_folds::DiffFolds,
+    /// The colours of the code in the Diff pane.
+    pub(crate) diff_colours: crate::code_colours::DiffColours,
     /// What `patches` was read for, or is being: asked for again, it keeps its folds and its place.
     pub(crate) patch_shown: Option<PatchQuery>,
     /// Put the Diff pane back at `diff_offset` once the diff loads (after a return to this tab).
@@ -349,6 +351,7 @@ impl WorktreeSession {
             diff_selection: None,
             diff_columns: Default::default(),
             diff_folds: Default::default(),
+            diff_colours: Default::default(),
             patch_shown: None,
             diff_restore_pending: false,
             load_generation: 0,

@@ -158,13 +158,34 @@ impl GitApp {
         let Some((_, patches)) = self.folds(surface) else {
             return Task::none();
         };
-        let mut shown = patches.iter().filter(|patch| focus.is_none_or(|path| patch.path == path));
-        match (shown.next(), shown.next()) {
-            (Some(patch), None) if !patch.hunks.is_empty() => {
-                let path = patch.path.clone();
-                self.read_new_side(surface, path, false)
-            }
+        let shown: Vec<Patch> = patches.iter().filter(|patch| focus.is_none_or(|path| patch.path == path)).cloned().collect();
+        let read = match &shown[..] {
+            [patch] if !patch.hunks.is_empty() => self.read_new_side(surface, patch.path.clone(), false),
             _ => Task::none(),
+        };
+        Task::batch([self.colour_patches(surface, shown), read])
+    }
+
+    /// The diff `surface` shows now.
+    pub(crate) fn shown_diff(&self, surface: Surface) -> Option<FoldsOf> {
+        match surface {
+            Surface::Pane => {
+                self.active_session().map(|session| FoldsOf::Pane { session: session.key(), generation: session.patch_generation })
+            }
+            Surface::Compare => self.compare.as_ref().map(|compare| FoldsOf::Compare { generation: compare.generation }),
+        }
+    }
+
+    /// Where the diff `of` is on show, if it still is.
+    pub(crate) fn surface_showing(&self, of: &FoldsOf) -> Option<Surface> {
+        match of {
+            FoldsOf::Pane { session, generation } => {
+                let wanted = |front: &&crate::session::WorktreeSession| front.id == session.id && front.patch_generation == *generation;
+                self.active_session().filter(wanted).map(|_| Surface::Pane)
+            }
+            FoldsOf::Compare { generation } => {
+                self.compare.as_ref().filter(|compare| compare.generation == *generation).map(|_| Surface::Compare)
+            }
         }
     }
 
@@ -216,16 +237,7 @@ impl GitApp {
 
     pub(crate) fn diff_file_read(&mut self, read: FileRead) -> Task<Message> {
         let FileRead { of, path, asked, result } = read;
-        let surface = match &of {
-            FoldsOf::Pane { session, generation } => {
-                let wanted = |front: &&crate::session::WorktreeSession| front.id == session.id && front.patch_generation == *generation;
-                self.active_session().filter(wanted).map(|_| Surface::Pane)
-            }
-            FoldsOf::Compare { generation } => {
-                self.compare.as_ref().filter(|compare| compare.generation == *generation).map(|_| Surface::Compare)
-            }
-        };
-        let Some(surface) = surface else {
+        let Some(surface) = self.surface_showing(&of) else {
             return Task::none();
         };
         let Some(patch) = self.folds(surface).and_then(|(_, patches)| patches.iter().find(|patch| patch.path == path)).cloned() else {
@@ -237,7 +249,9 @@ impl GitApp {
                 let place = self.diff_show_all.then(|| self.top_line(surface)).flatten();
                 self.refold(surface, |folds| fits = folds.read(&patch, text));
                 if fits {
-                    return self.keep_top_line(surface, place);
+                    let lines = self.folds(surface).and_then(|(folds, _)| folds.texts.get(&path).cloned());
+                    let colour = lines.map_or_else(Task::none, |lines| self.colour_file(surface, patch, lines));
+                    return Task::batch([self.keep_top_line(surface, place), colour]);
                 }
                 CHANGED_SINCE.to_string()
             }
@@ -402,6 +416,27 @@ mod tests {
         let of = FoldsOf::Pane { session: app.session().key(), generation: app.session().patch_generation - 1 };
         let _ = app.update(Message::DiffFileRead(FileRead { of, path: "a.rs".into(), asked: false, result: Ok(file()) }));
         assert_eq!(folds(&app).len(), 2, "the fold at the end is not known");
+    }
+
+    #[test]
+    fn colours_worked_out_for_an_older_diff_are_dropped() {
+        let mut app = app();
+        let colour = |app: &mut GitApp, of: FoldsOf| {
+            let read = crate::code_colours::tests::all_of(of, vec![patch("a.rs")]);
+            let _ = app.update(Message::DiffColoursRead(read));
+            app.session().diff_colours.of("a.rs").is_some()
+        };
+        let now = app.shown_diff(Surface::Pane).expect("a diff");
+        let _ = app.start_patch();
+        assert!(!colour(&mut app, now));
+        let now = app.shown_diff(Surface::Pane).expect("a diff");
+        assert!(colour(&mut app, now));
+        // The same diff read again keeps them on show; another has none yet.
+        load(&mut app, vec![patch("a.rs")]);
+        assert!(app.session().diff_colours.of("a.rs").is_some());
+        app.session_mut().selection = Some(Selection::File { path: "b.rs".into(), place: FileDisposition::Unstaged });
+        load(&mut app, vec![patch("b.rs")]);
+        assert!(app.session().diff_colours.of("a.rs").is_none());
     }
 
     #[test]

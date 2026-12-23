@@ -6,6 +6,7 @@
 //! [`crate::diff_view::layout`], and only those near the view are drawn.
 
 use crate::app::{GitApp, Message, COMPARE_DIFF_SCROLL_ID, DIFF_SCROLL_ID};
+use crate::code_colours::{FileColours, Ink, Run};
 use crate::diff_view::{self, Cell, Line, Side, FILE_HEIGHT, NOTE_HEIGHT};
 use crate::icons::Icon;
 use crate::theme::DesignTokens;
@@ -416,15 +417,23 @@ fn diff_rows<'a>(
     }
     let gap = |height: f32| Space::with_height(Length::Fixed(height));
     let mut body = column![gap(tops[near.start])].width(Length::Fill);
+    // The file the rows are of: the last one named, or the only one.
+    let named = layout.lines[..near.start].iter().rev().find_map(|line| if let Line::File { path } = line { Some(path) } else { None });
+    let known = app.code_colours(surface);
+    let colours_of = |path: &str| known.and_then(|known| known.of(path));
+    let mut colours = named.or_else(|| layout.hunks.first().map(|hunk| &hunk.path)).and_then(|path| colours_of(path));
     for at in near.clone() {
+        if let Line::File { path } = &layout.lines[at] {
+            colours = colours_of(path);
+        }
         let buttons = beside.remove(&at);
         body = body.push(match &layout.lines[at] {
             Line::File { path } => file_row(path, tokens, reading),
             Line::Note { text } => note_row(text, NOTE_HEIGHT, tokens, reading),
             Line::Fold { path, first, count } => fold_row(surface, path, *first, *count, measures.row, tokens, reading),
-            Line::Split { left, right } => split_row(left, right, first_col, buttons, measures, tokens, reading),
+            Line::Split { left, right } => split_row(left, right, first_col, colours, buttons, measures, tokens, reading),
             Line::Unified { old, new, kind, text } => {
-                unified_row((*old, *new), *kind, text, first_col, buttons, measures, tokens, reading)
+                unified_row((*old, *new), *kind, text, first_col, colours, buttons, measures, tokens, reading)
             }
         });
     }
@@ -676,28 +685,90 @@ pub(crate) fn from_column(pieces: &[diff_view::Piece], first: usize) -> Vec<diff
     kept
 }
 
-fn side_cell<'a>(side: &Side, first_col: usize, measures: Measures, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    let (line_wash, word_wash) = cell_washes(side.cell, tokens);
+/// Text drawn in one go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Word {
+    text: String,
+    changed: bool,
+    ink: Option<Ink>,
+}
+
+/// `pieces`, which start at character `first` of their line, cut where the colour of the code
+/// changes too.
+fn words(pieces: &[diff_view::Piece], first: usize, runs: &[Run]) -> Vec<Word> {
+    let mut words = Vec::with_capacity(pieces.len() + runs.len() * 2);
+    let mut runs = runs.iter().peekable();
+    let mut at = first;
+    for piece in pieces {
+        let mut left = piece.text.chars();
+        let end = at + piece.text.chars().count();
+        while at < end {
+            while runs.next_if(|run| run.to <= at).is_some() {}
+            let (to, ink) = match runs.peek() {
+                Some(run) if run.from <= at => (run.to, Some(run.ink)),
+                Some(run) => (run.from, None),
+                None => (end, None),
+            };
+            let to = to.min(end);
+            words.push(Word { text: left.by_ref().take(to - at).collect(), changed: piece.changed, ink });
+            at = to;
+        }
+    }
+    words
+}
+
+fn ink_colour(ink: Option<Ink>, tokens: DesignTokens) -> Color {
+    match ink {
+        None => tokens.diff_text,
+        Some(Ink::Keyword) => tokens.code_keyword,
+        Some(Ink::Text) => tokens.code_text,
+        Some(Ink::Comment) => tokens.code_comment,
+        Some(Ink::Number) => tokens.code_number,
+        Some(Ink::Directive) => tokens.code_directive,
+        Some(Ink::Call) => tokens.code_call,
+        Some(Ink::Field) => tokens.code_field,
+        Some(Ink::Tag) => tokens.code_tag,
+        Some(Ink::Attribute) => tokens.code_attribute,
+    }
+}
+
+/// A line of code, from character `first_col` on.
+fn code<'a>(
+    pieces: &[diff_view::Piece],
+    first_col: usize,
+    runs: &[Run],
+    word_wash: Color,
+    measures: Measures,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> iced::widget::Row<'a, Message> {
     let height = Length::Fixed(measures.row);
-    // One text widget per piece, not `rich_text`: iced 0.13 ignores `Wrapping::None`, and a
+    // One text widget per word, not `rich_text`: iced 0.13 ignores `Wrapping::None`, and a
     // rich paragraph broke at the first highlighted span, so the fixed-height row clipped
     // everything after the change.
-    let mut pieces = row![].height(height).align_y(Alignment::Center);
-    for piece in &from_column(&side.pieces, first_col) {
-        let words = text(piece.text.clone())
+    let mut drawn = row![].height(height).align_y(Alignment::Center);
+    for word in words(&from_column(pieces, first_col), first_col, runs) {
+        let ink = ink_colour(word.ink, tokens);
+        let words = text(word.text)
             .font(reading.mono)
             .size(reading.mono_size)
             .wrapping(text::Wrapping::None)
-            .style(move |_| text::Style { color: Some(tokens.diff_text) });
-        pieces = pieces.push(if piece.changed {
+            .style(move |_| text::Style { color: Some(ink) });
+        drawn = drawn.push(if word.changed {
             container(words).center_y(height).style(wash(word_wash)).into()
         } else {
             Element::from(words)
         });
     }
+    drawn
+}
+
+fn side_cell<'a>(side: &Side, first_col: usize, runs: &[Run], measures: Measures, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let (line_wash, word_wash) = cell_washes(side.cell, tokens);
+    let height = Length::Fixed(measures.row);
     row![
         line_number(side.number, side.cell != Cell::Context, measures, tokens, reading),
-        container(pieces)
+        container(code(&side.pieces, first_col, runs, word_wash, measures, tokens, reading))
             .width(Length::Fill)
             .height(height)
             .align_y(Alignment::Center)
@@ -715,15 +786,19 @@ fn split_row<'a>(
     left: &Side,
     right: &Side,
     first_col: usize,
+    colours: Option<&FileColours>,
     buttons: Option<Element<'a, Message>>,
     measures: Measures,
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
+    let runs = |number, old_side| colours.map_or(&[][..], |colours| colours.line(number, old_side));
+    // An unchanged line is known by its new number, on both sides.
+    let old = if left.cell == Cell::Context { runs(right.number, false) } else { runs(left.number, true) };
     row![
-        side_cell(left, first_col, measures, tokens, reading),
+        side_cell(left, first_col, old, measures, tokens, reading),
         button_strip(buttons, measures.divider(), measures, tokens),
-        side_cell(right, first_col, measures, tokens, reading),
+        side_cell(right, first_col, runs(right.number, false), measures, tokens, reading),
     ]
     .height(Length::Fixed(measures.row))
     .width(Length::Fill)
@@ -736,6 +811,7 @@ fn unified_row<'a>(
     kind: DiffLineKind,
     value: &str,
     first_col: usize,
+    colours: Option<&FileColours>,
     buttons: Option<Element<'a, Message>>,
     measures: Measures,
     tokens: DesignTokens,
@@ -748,13 +824,13 @@ fn unified_row<'a>(
     };
     let height = Length::Fixed(measures.row);
     let changed = kind != DiffLineKind::Context;
-    let words = |value: String| {
-        text(value)
-            .font(reading.mono)
-            .size(reading.mono_size)
-            .wrapping(text::Wrapping::None)
-            .style(move |_| text::Style { color: Some(tokens.diff_text) })
-    };
+    let removed = kind == DiffLineKind::Removed;
+    let runs = colours.map_or(&[][..], |colours| colours.line(if removed { old } else { new }, removed));
+    let pieces = [diff_view::Piece { text: value.to_string(), changed: false }];
+    let mark = text(mark)
+        .font(reading.mono)
+        .size(reading.mono_size)
+        .style(move |_| text::Style { color: Some(tokens.diff_text) });
     let mut line = row![
         line_number(old, changed, measures, tokens, reading),
         line_number(new, changed, measures, tokens, reading),
@@ -764,8 +840,8 @@ fn unified_row<'a>(
     }
     line.push(
         container(row![
-            container(words(mark.to_string())).width(Length::Fixed(MARK_WIDTH)).align_x(Alignment::Center),
-            words(value.chars().skip(first_col).collect()),
+            container(mark).width(Length::Fixed(MARK_WIDTH)).align_x(Alignment::Center),
+            code(&pieces, first_col, runs, Color::TRANSPARENT, measures, tokens, reading),
         ])
         .width(Length::Fill)
         .height(height)
@@ -901,6 +977,30 @@ mod tests {
         assert_eq!(targets(&[3], vec![lines(14)], None), [(3, Target::Change(None))], "all of the hunk");
         let chosen = ChosenLines { lines: lines(18), stage: 1, take_back: 1, row: 9 };
         assert_eq!(targets(&[3, 8], vec![lines(14), lines(18)], Some(chosen.clone())), [(9, Target::Chosen(chosen))]);
+    }
+
+    #[test]
+    fn a_line_is_cut_where_its_colour_or_its_change_begins() {
+        let piece = |text: &str, changed| diff_view::Piece { text: text.into(), changed };
+        let word = |text: &str, changed, ink| Word { text: text.into(), changed, ink };
+        let run = |from, to, ink| Run { from, to, ink };
+        // `let é = "ab";` with `= "a` changed.
+        let pieces = [piece("let é ", false), piece("= \"a", true), piece("b\";", false)];
+        let runs = [run(0, 4, Ink::Keyword), run(8, 12, Ink::Text)];
+        let all = [
+            word("let ", false, Some(Ink::Keyword)),
+            word("é ", false, None),
+            word("= ", true, None),
+            word("\"a", true, Some(Ink::Text)),
+            word("b\"", false, Some(Ink::Text)),
+            word(";", false, None),
+        ];
+        assert_eq!(words(&pieces, 0, &runs), all);
+        assert_eq!(words(&pieces, 0, &[]).len(), 3, "no colours known: as it was");
+        // Scrolled sideways by nine characters, into the string.
+        let scrolled = words(&from_column(&pieces, 9), 9, &runs);
+        assert_eq!(scrolled, [word("a", true, Some(Ink::Text)), all[4].clone(), all[5].clone()]);
+        assert_eq!(words(&pieces[2..], 10, &[run(0, 99, Ink::Comment)]), [word("b\";", false, Some(Ink::Comment))], "a run past the end");
     }
 
     #[test]

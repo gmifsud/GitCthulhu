@@ -126,6 +126,15 @@ pub fn code_colours() -> Vec<(String, Color)> {
         ("diff-number", t.diff_number),
         ("diff-number-changed", t.diff_number_changed),
         ("removed-line-bg", t.removed_line_bg),
+        ("code-keyword", t.code_keyword),
+        ("code-text", t.code_text),
+        ("code-comment", t.code_comment),
+        ("code-number", t.code_number),
+        ("code-directive", t.code_directive),
+        ("code-call", t.code_call),
+        ("code-field", t.code_field),
+        ("code-tag", t.code_tag),
+        ("code-attribute", t.code_attribute),
         ("added-mark", t.added_mark),
         ("modified-mark", t.modified_mark),
         ("removed-mark", t.removed_mark),
@@ -595,8 +604,8 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), colours.len());
-        // 38 DesignTokens fields + on-accent + 6 lanes + 10 worktrees.
-        assert_eq!(colours.len(), 55);
+        // 47 DesignTokens fields + on-accent + 6 lanes + 10 worktrees.
+        assert_eq!(colours.len(), 64);
     }
 
     #[test]

@@ -90,6 +90,7 @@ pub(crate) struct CompareState {
     pub columns: crate::diff_select::Columns,
     /// The unchanged lines opened in its diff.
     pub folds: crate::diff_folds::DiffFolds,
+    pub colours: crate::code_colours::DiffColours,
 }
 
 /// Most diff lines the Compare window draws.
@@ -122,6 +123,7 @@ impl CompareState {
             viewport: 0.0,
             columns: Default::default(),
             folds: Default::default(),
+            colours: Default::default(),
         }
     }
 

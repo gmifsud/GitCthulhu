@@ -210,7 +210,7 @@ mod tests {
             packages: vec![
                 package("core_domain", &["serde"]),
                 package("git_adapter", &["core_domain", "gix", "serde_json", "windows-sys"]),
-                package("gui_app", &["core_domain", "iced", "rfd", "serde_json", "terminal_widget", "windows-sys"]),
+                package("gui_app", &["core_domain", "iced", "rfd", "serde_json", "syntect", "terminal_widget", "two-face", "windows-sys"]),
                 package("terminal_widget", &["alacritty_terminal", "anyhow", "iced", "iced_core", "iced_graphics", "open", "tokio"]),
                 package("test_support", &["core_domain"]),
                 package("keyring_adapter", &["core_domain", "keyring"]),

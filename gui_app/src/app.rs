@@ -910,6 +910,7 @@ pub(crate) enum Message {
     /// The fold that starts at line `first` of the new version was pressed.
     OpenDiffFold { surface: crate::diff_select::Surface, path: String, first: u32 },
     DiffFileRead(crate::diff_folds::FileRead),
+    DiffColoursRead(crate::code_colours::ColoursRead),
     /// The mark of the difference that starts at row `line` was pressed.
     ShowDiffLine { surface: crate::diff_select::Surface, line: usize },
     /// Start the Diff window, or close it. The Diff pane steps aside while it is on.
@@ -2675,9 +2676,11 @@ impl GitApp {
         if query.is_some() && query == session.patch_shown {
             // The same diff again, after a change was staged or git was read: it stays where it was.
             session.diff_restore_pending = true;
+            session.diff_colours.read_again();
         } else {
             session.diff_lines_limit = DIFF_LINES_PER_PAGE;
             session.diff_folds = Default::default();
+            session.diff_colours = Default::default();
             session.patch_shown = query;
         }
         let blame = session.follow_patch_in_blame();
@@ -3387,6 +3390,7 @@ impl GitApp {
             Message::ToggleDiffUnchanged => self.toggle_diff_unchanged(),
             Message::OpenDiffFold { surface, path, first } => self.open_diff_fold(surface, path, first),
             Message::DiffFileRead(read) => self.diff_file_read(read),
+            Message::DiffColoursRead(read) => self.diff_colours_read(read),
             Message::ShowDiffLine { surface, line } => {
                 let layout = self.diff_layout(surface);
                 let at = layout.changes().iter().position(|start| *start == line);
@@ -5011,6 +5015,7 @@ impl GitApp {
                         compare.selection = None;
                         compare.columns.first = 0;
                         compare.folds = Default::default();
+                        compare.colours = Default::default();
                         return Task::batch([
                             self.scroll_diff(crate::diff_select::Surface::Compare, 0.0),
                             self.read_shown_file(crate::diff_select::Surface::Compare),
