@@ -1,6 +1,6 @@
 # Tidying up commits (interactive rebase): design
 
-2026-12-23, waiting for grego's approval. Step 5, the last, of section 5 of `2026-12-21-git-operations-and-worktrees-design.md`.
+2026-12-23, approved by grego the same day ("Yes please go ahead"), both the quick actions and the list. Step 5, the last, of section 5 of `2026-12-21-git-operations-and-worktrees-design.md`.
 
 ## What you will be able to do
 
@@ -70,6 +70,6 @@ With git 2.56.1, on throwaway repositories, and on `D:\Repos\Backend` by reading
 
 1. The fault in Continue. 2. The three quick actions, with Undo. 3. The list. Each is usable by itself and gets its own commit.
 
-## To decide
+## Decided
 
-- Is the list needed, or are the three quick actions enough? Recommended: both, as the list is the only way to reorder.
+- Both the list and the three quick actions, as the list is the only way to reorder.

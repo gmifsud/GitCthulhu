@@ -1336,6 +1336,16 @@ pub(crate) enum HistoryAction {
     ResolveInTool { path: String },
 }
 
+impl HistoryAction {
+    /// It is a step of the merge, rebase… that is stopped, and not something else.
+    pub(crate) fn goes_on(&self) -> bool {
+        matches!(
+            self,
+            Self::Continue(_) | Self::Skip(_) | Self::Resolve { .. } | Self::MergeTool { .. } | Self::ResolveInTool { .. }
+        )
+    }
+}
+
 pub(crate) fn merge_preview_in_background(
     repo: SharedRepository,
     name: String,

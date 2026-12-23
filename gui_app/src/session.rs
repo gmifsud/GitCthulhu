@@ -247,6 +247,8 @@ pub(crate) struct WorktreeSession {
     pub(crate) blame: Option<crate::blame::BlameView>,
     /// The branch deleted last here, to be offered back.
     pub(crate) deleted_branch: Option<core_domain::BranchDeletion>,
+    /// The commits rewritten last here, to be taken back.
+    pub(crate) tidied: Option<crate::tidy::Tidied>,
     /// Numbers the blame reads of this tab.
     pub(crate) blame_id: u64,
     /// Numbers the reads of file histories in this tab.
@@ -342,6 +344,7 @@ impl WorktreeSession {
             history_anchor: None,
             blame: None,
             deleted_branch: None,
+            tidied: None,
             blame_id: 0,
             file_history: None,
             file_history_id: 0,

@@ -416,6 +416,8 @@ pub struct RebaseSides {
     pub onto: String,
     /// The branch being rebased, or a short commit id when HEAD was detached.
     pub branch: String,
+    /// How far it is: the step it is stopped at, and how many there are.
+    pub step: Option<(usize, usize)>,
 }
 
 impl RebaseSides {

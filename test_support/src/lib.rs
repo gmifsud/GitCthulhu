@@ -53,6 +53,9 @@ pub struct FakeGitRepository {
     pub remote_branch_deletion: core_domain::RemoteBranchDeletion,
     pub remote_info: core_domain::RemoteInfo,
     pub branch_deletion: core_domain::BranchDeletion,
+    pub tidy_range: core_domain::TidyRange,
+    /// Every plan `tidy_commits` was given, oldest first.
+    pub tidy_plans: std::sync::Mutex<Vec<core_domain::TidyPlan>>,
     pub checkout_result: Result<(), DomainError>,
     pub create_branch_result: Result<(), DomainError>,
     pub rename_branch_result: Result<(), DomainError>,
@@ -161,6 +164,8 @@ impl FakeGitRepository {
             remote_branch_deletion: core_domain::RemoteBranchDeletion::default(),
             remote_info: core_domain::RemoteInfo::default(),
             branch_deletion: core_domain::BranchDeletion::default(),
+            tidy_range: Default::default(),
+            tidy_plans: Default::default(),
             checkout_result: Ok(()),
             create_branch_result: Ok(()),
             rename_branch_result: Ok(()),
@@ -335,6 +340,19 @@ impl GitRepository for FakeGitRepository {
 
     fn remove_branch(&self, name: &str, expected_tip: &str) -> Result<core_domain::BranchRemoval, DomainError> {
         self.ref_call("remove_branch", &[name, expected_tip]).map(|()| core_domain::BranchRemoval::Removed)
+    }
+
+    fn commits_to_tidy(&self, _from: &str) -> Result<core_domain::TidyRange, DomainError> {
+        Ok(self.tidy_range.clone())
+    }
+
+    fn tidy_commits(&self, plan: &core_domain::TidyPlan) -> Result<core_domain::TidyOutcome, DomainError> {
+        self.tidy_plans.lock().expect("unpoisoned").push(plan.clone());
+        Ok(core_domain::TidyOutcome::Rewritten)
+    }
+
+    fn undo_tidy(&self, commit_id: &str, expected_head: &str) -> Result<(), DomainError> {
+        self.ref_call("undo_tidy", &[commit_id, expected_head])
     }
 
     fn create_tag(&self, name: &str, commit_id: &str, message: &str) -> Result<(), DomainError> {

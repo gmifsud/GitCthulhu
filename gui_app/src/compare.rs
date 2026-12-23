@@ -256,7 +256,7 @@ mod tests {
 
     #[test]
     fn a_rebase_names_its_sides_by_branch() {
-        let sides = RebaseSides { onto: "main".into(), branch: "feature".into() };
+        let sides = RebaseSides { onto: "main".into(), branch: "feature".into(), step: None };
         let title = |stage: &str, rebase| CompareSide::Revision(stage.into()).title(rebase);
         assert_eq!(title(STAGE_YOURS, Some(&sides)), "main (rebasing onto)");
         assert_eq!(title(STAGE_THEIRS, Some(&sides)), "feature (your commit)");

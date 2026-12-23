@@ -16,6 +16,7 @@ mod remote;
 mod remote_admin;
 mod stash;
 mod status;
+mod tidy;
 mod worktree;
 mod worktree_creation;
 mod worktree_removal;
@@ -839,6 +840,19 @@ impl GitRepository for GitoxideAdapter {
     fn remove_branch(&self, name: &str, expected_tip: &str) -> Result<BranchRemoval, DomainError> {
         self.open_repo()?;
         self.remove_branch_at(name, expected_tip)
+    }
+
+    fn commits_to_tidy(&self, from: &str) -> Result<core_domain::TidyRange, DomainError> {
+        self.open_repo()?;
+        self.read_tidy_range(from)
+    }
+
+    fn tidy_commits(&self, plan: &core_domain::TidyPlan) -> Result<core_domain::TidyOutcome, DomainError> {
+        self.carry_out(plan)
+    }
+
+    fn undo_tidy(&self, commit_id: &str, expected_head: &str) -> Result<(), DomainError> {
+        self.back_to(commit_id, expected_head)
     }
 
     fn create_tag(&self, name: &str, commit_id: &str, message: &str) -> Result<(), DomainError> {
@@ -2421,7 +2435,9 @@ impl GitoxideAdapter {
         let branch = read("head-name")
             .and_then(|name| name.strip_prefix("refs/heads/").map(str::to_string))
             .or_else(|| read("orig-head").map(|id| short(&id)))?;
-        Some(core_domain::RebaseSides { onto, branch })
+        let number = |names: [&str; 2]| names.iter().find_map(|name| read(name)?.parse().ok());
+        let step = number(["msgnum", "next"]).zip(number(["end", "last"]));
+        Some(core_domain::RebaseSides { onto, branch, step })
     }
 
     /// A branch whose tip is `commit_id`, a remote one first: a pull rebases onto those.

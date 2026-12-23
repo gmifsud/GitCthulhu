@@ -13,6 +13,7 @@ mod compare;
 mod context_menu;
 mod blame;
 mod branch_removal;
+mod tidy;
 mod file_history;
 mod history_index;
 mod git_error;

@@ -16,6 +16,7 @@ mod branches;
 mod reflog;
 mod sidebar;
 mod state;
+mod tidy;
 mod working_set;
 
 pub use blame::*;
@@ -33,4 +34,5 @@ pub use branches::*;
 pub use reflog::*;
 pub use sidebar::*;
 pub use state::*;
+pub use tidy::*;
 pub use working_set::*;

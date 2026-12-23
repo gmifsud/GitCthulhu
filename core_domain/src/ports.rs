@@ -1,4 +1,4 @@
-use super::{MergePreview, 
+use super::{MergePreview, TidyOutcome, TidyPlan, TidyRange,
     ActivityRecord, AppSettings, Blame, Branch, BranchDeletion, BranchRemoval, Commit, ConflictSide, DagNode, DomainError, FileDisposition, ForceGuard, FileHistoryCursor, Hunk, DiffSource, DiffTexts, LineCounts, LostStash, Patch,
     PullMode, ReflogEntry, RemoteBranch, RemoteBranchDeletion, RemoteInfo, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
     MissingWorktree, NewWorktree, WorktreeChoices, WorktreeFault, WorktreeLosses, WorktreeRemoval,
@@ -148,6 +148,21 @@ pub trait GitRepository {
     fn remove_branch(&self, name: &str, expected_tip: &str) -> Result<BranchRemoval, DomainError> {
         let _ = (name, expected_tip);
         Err(DomainError::Unknown("this repository cannot delete a branch".to_string()))
+    }
+    /// The commits from HEAD down to `from`, to be changed. Refused when `from` is not under HEAD
+    /// or a merge is among them.
+    fn commits_to_tidy(&self, _from: &str) -> Result<TidyRange, DomainError> {
+        Err(DomainError::Unknown("this repository cannot change its commits".to_string()))
+    }
+    /// Make the newest commits into what `plan` says, by `git rebase -i`. A conflict is an error
+    /// that leaves the rebase in progress; [`Self::status`] tells.
+    fn tidy_commits(&self, _plan: &TidyPlan) -> Result<TidyOutcome, DomainError> {
+        Err(DomainError::Unknown("this repository cannot change its commits".to_string()))
+    }
+    /// `git reset --keep <commit_id>`, once HEAD is `expected_head`: the branch goes back, and
+    /// uncommitted changes stay. Refused when they are in the way.
+    fn undo_tidy(&self, _commit_id: &str, _expected_head: &str) -> Result<(), DomainError> {
+        Err(DomainError::Unknown("this repository cannot change its commits".to_string()))
     }
     /// `git tag <name> <commit>`; annotated when `message` is not blank. Refuses a name that is
     /// taken: a tag is never moved. `commit_id` is a hex object id.

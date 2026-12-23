@@ -393,6 +393,8 @@ pub(crate) struct GitApp {
     pub(crate) confirm_forget: Option<String>,
     pub(crate) branch_prompt: Option<BranchPrompt>,
     pub(crate) ref_prompt: Option<crate::ref_admin::RefPrompt>,
+    /// The dialog that changes commits, while it is open.
+    pub(crate) tidy: Option<crate::tidy::TidyDialog>,
     pub(crate) history_prompt: Option<HistoryPrompt>,
     /// What the merge being asked about would do: the name it was worked out for, and the
     /// answer. Read off-thread while the Merge dialog is open; nothing in the repository moves.
@@ -1020,6 +1022,8 @@ pub(crate) enum Message {
     FileHistory(crate::file_history::FileHistoryMessage),
     Blame(crate::blame::BlameMessage),
     BranchRemoval(crate::branch_removal::BranchRemovalMessage),
+    /// Changing commits that are already made.
+    Tidy(crate::tidy::TidyMessage),
     AskCherryPick,
     AskRevert,
     AskReset,
@@ -1428,7 +1432,7 @@ fn listed_amend_draft(session: &WorktreeSession, head: &str) -> (String, String)
 
 /// What the error line says of a history rewrite that failed. The canned stop is the summary;
 /// git's own text stays for the details.
-fn history_failure(error: &DomainError) -> String {
+pub(crate) fn history_failure(error: &DomainError) -> String {
     let message = error_message(error);
     match stopped_on_conflicts(&message) {
         Some(canned) => format!("{canned}\n\n{message}"),
@@ -1462,6 +1466,9 @@ fn finished_outcome(message: &Message) -> Option<(crate::activity::Lane, core_do
         return Some((Lane::Worktree(path.path.clone()), outcome));
     }
     if let Message::BranchRemoval(ended) = message {
+        return ended.outcome().map(|(key, outcome)| (Lane::Worktree(key.path.clone()), outcome));
+    }
+    if let Message::Tidy(ended) = message {
         return ended.outcome().map(|(key, outcome)| (Lane::Worktree(key.path.clone()), outcome));
     }
     if let Message::ForcePushFinished(path, result) = message {
@@ -1811,6 +1818,7 @@ impl GitApp {
             confirm_forget: None,
             branch_prompt: None,
             ref_prompt: None,
+            tidy: None,
             history_prompt: None,
             merge_preview: None,
             stash_prompt: None,
@@ -1850,6 +1858,10 @@ impl GitApp {
 
     /// The session that started a background job. Matched by identity, so a result for a
     /// closed tab, or for an earlier opening of the same folder, resolves to `None` and is dropped.
+    pub(crate) fn session_for(&self, key: &SessionKey) -> Option<&WorktreeSession> {
+        self.sessions.iter().find(|session| session.id == key.id)
+    }
+
     pub(crate) fn session_mut_for(&mut self, key: &SessionKey) -> Option<&mut WorktreeSession> {
         self.sessions.iter_mut().find(|session| session.id == key.id)
     }
@@ -1857,7 +1869,7 @@ impl GitApp {
     /// The session that started a background job, when its repository is parked: the
     /// repository's key and the tab. A result that finds its tab here is kept in it, never
     /// shown over the repository on screen.
-    fn parked_session_mut_for(&mut self, key: &SessionKey) -> Option<(&str, &mut WorktreeSession)> {
+    pub(crate) fn parked_session_mut_for(&mut self, key: &SessionKey) -> Option<(&str, &mut WorktreeSession)> {
         self.parked.iter_mut().find_map(|entry| {
             let session = entry.sessions.iter_mut().find(|session| session.id == key.id)?;
             Some((entry.key.as_str(), session))
@@ -5637,6 +5649,7 @@ impl GitApp {
             Message::FileHistory(message) => self.on_file_history(message),
             Message::Blame(message) => self.on_blame(message),
             Message::BranchRemoval(message) => self.on_branch_removal(message),
+            Message::Tidy(message) => self.on_tidy(message),
             Message::BranchFinished(path, result) => {
                 // An unknown path (closed or foreign tab) is dropped whole: no checkout,
                 // no error, no refresh.
@@ -5738,7 +5751,10 @@ impl GitApp {
                 };
                 session.state.loading = false;
                 match result {
-                    Ok(()) => self.begin_refresh_for(&path, true),
+                    Ok(()) => {
+                        let landed = self.land_stopped_tidy(&path);
+                        Task::batch([self.begin_refresh_for(&path, true), landed])
+                    }
                     Err(error) => {
                         self.error = Some(history_failure(&error));
                         self.begin_refresh_for(&path, false)
@@ -5990,7 +6006,13 @@ impl GitApp {
                 let (x, y) = crate::pointer::position();
                 let asked = self.branch_page_question(&target);
                 let page = if asked.is_some() { PageLink::Reading } else { PageLink::NotAsked };
-                self.context_menu = Some(crate::context_menu::ContextMenuState { target: target.clone(), x, y, page });
+                let tidy = match (&target, self.active_session()) {
+                    (crate::context_menu::ContextTarget::Commit { id, .. }, Some(session)) => {
+                        crate::tidy::reach(session.seen_head(), id, &session.state.commits)
+                    }
+                    _ => crate::tidy::TidyReach::default(),
+                };
+                self.context_menu = Some(crate::context_menu::ContextMenuState { target: target.clone(), x, y, page, tidy });
                 let Some((repo, branch, is_remote)) = asked else {
                     return Task::none();
                 };
@@ -6192,6 +6214,7 @@ impl GitApp {
     /// Close every modal that belongs to the window rather than a tab.
     pub(crate) fn close_prompts(&mut self) {
         self.ref_prompt = None;
+        self.tidy = None;
         self.context_menu = None;
         self.confirm_detach = None;
         self.confirm_discard = None;
@@ -8423,6 +8446,7 @@ impl GitApp {
             || self.confirm_forget.is_some()
             || self.branch_prompt.is_some()
             || self.ref_prompt.is_some()
+            || self.tidy.is_some()
             || self.history_prompt.is_some()
             || self.stash_prompt.is_some()
             || self.confirm_detach.is_some()
@@ -9385,6 +9409,7 @@ impl GitApp {
         let repo = session.adapter.clone();
         let key = session.key();
         let path = key.path.clone();
+        self.follow_stopped_tidy(action.goes_on());
         self.history_prompt = None;
         self.branch_prompt = None;
         self.confirm_discard = None;
@@ -9831,6 +9856,7 @@ impl GitApp {
                 self.update(Message::AskReset)
             }
             Kind::UndoCommit { id } => self.ask_undo_commit(id),
+            Kind::Tidy { ask, id } => self.on_tidy(crate::tidy::TidyMessage::Ask { ask, id }),
             Kind::CopyText { text } => iced::clipboard::write(text),
             Kind::OpenWorktreeTab { path } => self.update(Message::OpenWorktree(path)),
             Kind::NewWorktree { repository, set } => self.ask_create_worktree(Some(repository), set, None),
@@ -10224,6 +10250,9 @@ impl GitApp {
         }
         if self.ref_prompt.is_some() {
             return Some(self.update(Message::Refs(crate::ref_admin::RefMessage::Cancel)));
+        }
+        if self.tidy.is_some() {
+            return Some(self.update(Message::Tidy(crate::tidy::TidyMessage::Cancel)));
         }
         if self.branch_prompt.is_some() {
             return Some(self.update(Message::CancelBranch));
@@ -12092,7 +12121,7 @@ pub(crate) mod tests {
         assert!(!app.branch_list_open && app.settings_panel.open);
 
         let target = crate::context_menu::ContextTarget::LocalBranch { name: "main".into(), tip: String::new() };
-        app.context_menu = Some(crate::context_menu::ContextMenuState { target, x: 0.0, y: 0.0, page: PageLink::default() });
+        app.context_menu = Some(crate::context_menu::ContextMenuState { target, x: 0.0, y: 0.0, page: PageLink::default(), tidy: Default::default() });
         escape(&mut app);
         assert!(app.context_menu.is_none() && app.settings_panel.open);
 
@@ -12818,7 +12847,7 @@ pub(crate) mod tests {
             is_dir: true,
         };
         let _ = app.update(Message::ChangeFilterChanged("rs".to_string()));
-        app.context_menu = Some(crate::context_menu::ContextMenuState { target: target.clone(), x: 0.0, y: 0.0, page: PageLink::default() });
+        app.context_menu = Some(crate::context_menu::ContextMenuState { target: target.clone(), x: 0.0, y: 0.0, page: PageLink::default(), tidy: Default::default() });
         let _ = app.update(Message::ContextMenuAction(discard.clone()));
         let asked: Vec<_> = app.confirm_discard.as_ref().expect("a prompt").iter().map(|f| f.path.as_str()).collect();
         assert_eq!(asked, ["src/a.rs"]);
@@ -12826,7 +12855,7 @@ pub(crate) mod tests {
         // No filter: the whole folder, as before.
         app.confirm_discard = None;
         let _ = app.update(Message::ChangeFilterChanged(String::new()));
-        app.context_menu = Some(crate::context_menu::ContextMenuState { target, x: 0.0, y: 0.0, page: PageLink::default() });
+        app.context_menu = Some(crate::context_menu::ContextMenuState { target, x: 0.0, y: 0.0, page: PageLink::default(), tidy: Default::default() });
         let _ = app.update(Message::ContextMenuAction(discard));
         assert_eq!(app.confirm_discard.as_ref().map(Vec::len), Some(2));
     }

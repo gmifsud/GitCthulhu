@@ -317,7 +317,7 @@ fn about_to_rebase() -> (TestRepo, String) {
 }
 
 fn sides(onto: &str, branch: &str) -> Option<core_domain::RebaseSides> {
-    Some(core_domain::RebaseSides { onto: onto.to_string(), branch: branch.to_string() })
+    Some(core_domain::RebaseSides { onto: onto.to_string(), branch: branch.to_string(), step: Some((1, 1)) })
 }
 
 #[test]

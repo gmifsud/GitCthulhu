@@ -8,7 +8,7 @@
 
 use super::operations::{conflicting_edits, git_text};
 use super::*;
-use core_domain::{ConflictSide, NewWorktree, WorktreeBranch};
+use core_domain::{ConflictSide, NewWorktree, TidyChoice, TidyPlan, TidyStep, WorktreeBranch};
 
 /// The file every command that takes names is given. As a pattern it also matches `a.txt`.
 const NAMED: &str = "[ab].txt";
@@ -98,6 +98,13 @@ const ROWS: &[Row] = &[
     Row("delete_branch", Write, |a, _| a.delete_branch("other")),
     Row("branch_deletion", Read, |a, _| done(a.branch_deletion("other"))),
     Row("remove_branch", Write, |a, given| done(a.remove_branch("other", &given.other))),
+    Row("commits_to_tidy", Read, |a, given| done(a.commits_to_tidy(&given.head))),
+    Row("tidy_commits", Write, |a, given| {
+        let range = a.commits_to_tidy(&given.head)?;
+        let step = TidyStep { id: given.head.clone(), choice: TidyChoice::Keep, message: Some("made".into()) };
+        done(a.tidy_commits(&TidyPlan { head: range.head, base: range.base, steps: vec![step] }))
+    }),
+    Row("undo_tidy", Write, |a, given| a.undo_tidy(&given.other, &given.head)),
     Row("create_tag", Write, |a, given| a.create_tag("made", &given.head, "")),
     Row("delete_tag", Write, |a, _| a.delete_tag("made")),
     Row("push_tag", Write, |a, _| a.push_tag("origin", "made")),

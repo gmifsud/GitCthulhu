@@ -1,6 +1,7 @@
 mod blame;
 mod branch;
 mod branch_notice;
+mod tidy;
 mod activity;
 mod branch_popup;
 mod changes;
@@ -112,6 +113,7 @@ impl GitApp {
                     tab_strip(self, tokens, reading),
                     operation::operation_banner(self, tokens, reading),
                     branch_notice::deleted_branch_notice(self, tokens, reading),
+                    branch_notice::tidied_notice(self, tokens, reading),
                     opening::open_banner(self, tokens, reading),
                     workspace(self, &selection, tokens, reading),
                     terminal_pane(self, tokens, reading),
@@ -221,6 +223,9 @@ impl GitApp {
         }
         if let Some(prompt) = &self.ref_prompt {
             return Some(ref_prompt::ref_prompt(self, prompt, tokens, reading));
+        }
+        if let Some(dialog) = &self.tidy {
+            return Some(tidy::tidy_dialog(self, dialog, tokens, reading));
         }
         if let Some(prompt) = &self.history_prompt {
             let branches = &self.session().state.branches;

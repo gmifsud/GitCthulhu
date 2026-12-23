@@ -64,6 +64,7 @@ pub(super) fn context_menu_overlay<'a>(
             crate::context_menu::ContextTarget::SetRow { item, .. } => app.settings.sidebar.is_pinned(item.folder()),
             _ => false,
         },
+        tidy: menu.tidy,
         // An organisation is for Backends and Frontends only.
         organisable: menu
             .target

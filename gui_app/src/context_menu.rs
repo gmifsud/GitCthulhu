@@ -8,6 +8,7 @@ use core_domain::{Branch, FileDisposition, WorkingSetItem, Worktree, WorktreeBra
 use crate::new_worktree::Upkeep;
 use crate::selection::short_hash;
 use crate::session::same_path;
+use crate::tidy::{TidyAsk, TidyReach};
 
 /// What the user right-clicked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,6 +105,8 @@ pub(crate) struct ListFacts {
     pub row_pinned: bool,
     /// The repository the menu is for is a Backend or a Frontend, so it can have an organisation.
     pub organisable: bool,
+    /// Whether the commit the menu is for can be changed.
+    pub tidy: TidyReach,
 }
 
 /// One row in the context menu.
@@ -174,6 +177,8 @@ pub(crate) enum ContextActionKind {
     ResetTo { id: String },
     /// Undo this commit, the HEAD one, keeping its changes staged.
     UndoCommit { id: String },
+    /// Change commits that are already made, starting from this one.
+    Tidy { ask: TidyAsk, id: String },
     CopyText { text: String },
     OpenWorktreeTab { path: String },
     /// A worktree of `repository`, to go in workspace `set` when the row is of one.
@@ -241,6 +246,23 @@ fn revert_action(id: &str, parents: usize, idle: bool) -> ContextAction {
     }
 }
 
+/// The entries that change a commit already made. Across a merge they are grey, and the first says why.
+fn tidy_actions(id: &str, reach: TidyReach, idle: bool) -> Vec<ContextAction> {
+    let (free, has_older, why) = match reach {
+        TidyReach::NotHere => return Vec::new(),
+        TidyReach::Merge => (false, false, " (not across a merge)"),
+        TidyReach::Free { has_older } => (true, has_older, ""),
+    };
+    let entry = |label: String, enabled: bool, ask: TidyAsk| {
+        action(label, idle && enabled, ContextActionKind::Tidy { ask, id: id.to_string() })
+    };
+    vec![
+        entry(format!("Change message…{why}"), free, TidyAsk::Reword),
+        entry("Combine with the one before…".to_string(), has_older, TidyAsk::Combine),
+        entry("Remove this commit…".to_string(), free, TidyAsk::Remove),
+    ]
+}
+
 fn action(label: impl Into<String>, enabled: bool, kind: ContextActionKind) -> ContextAction {
     ContextAction {
         label: label.into(),
@@ -267,6 +289,7 @@ pub(crate) struct ContextMenuState {
     pub x: f32,
     pub y: f32,
     pub page: PageLink,
+    pub tidy: TidyReach,
 }
 
 /// The web page of a branch on its remote's service.
@@ -382,6 +405,7 @@ pub(crate) fn context_actions(
                     ContextActionKind::UndoCommit { id: id.clone() },
                 ));
             }
+            actions.extend(tidy_actions(id, lists.tidy, idle));
             actions.extend([
                 action("Copy hash", true, ContextActionKind::CopyText { text: id.clone() }),
                 action(format!("Copy short hash ({short})"), true, ContextActionKind::CopyText { text: short.to_string() }),
@@ -1055,7 +1079,7 @@ mod tests {
             context_actions(target, &[], &[], None, false, false, false).into_iter().take(2).map(|action| action.label.to_string()).collect()
         };
         assert_eq!(labels(&conflict(None)), ["Accept yours (keep this branch)", "Accept theirs (take the incoming change)"]);
-        let sides = core_domain::RebaseSides { onto: "main".into(), branch: "feature".into() };
+        let sides = core_domain::RebaseSides { onto: "main".into(), branch: "feature".into(), step: None };
         assert_eq!(labels(&conflict(Some(sides))), ["Accept 'main' (the branch you rebase onto)", "Accept 'feature' (your commit)"]);
     }
 
@@ -1491,6 +1515,27 @@ mod tests {
         let actions = context_actions(&target, &[], &[], None, false, false, false);
         assert!(matches!(&find(&actions, "Copy message").kind, ContextActionKind::CopyText { text } if text == "WIP on main: tidy"));
         assert!(matches!(&find(&actions, "Copy name (stash@{2})").kind, ContextActionKind::CopyText { text } if text == "stash@{2}"));
+    }
+
+    #[test]
+    fn a_commit_of_the_current_branch_can_be_changed_but_not_across_a_merge() {
+        let target = ContextTarget::Commit { id: "abc".into(), subject: "Fix".into(), parents: 1 };
+        let offered = |tidy: TidyReach, loading: bool| -> Vec<(String, bool)> {
+            let lists = ListFacts { tidy, ..ListFacts::default() };
+            super::context_actions(&target, &[], &[], None, false, loading, false, lists, &PageLink::NotAsked, &[])
+                .into_iter()
+                .filter(|action| matches!(&action.kind, ContextActionKind::Tidy { id, .. } if id == "abc"))
+                .map(|action| (action.label, action.enabled))
+                .collect()
+        };
+        let rows = |first: &str, enabled: [bool; 3]| -> Vec<(String, bool)> {
+            [first, "Combine with the one before…", "Remove this commit…"].into_iter().map(str::to_string).zip(enabled).collect()
+        };
+        assert_eq!(offered(TidyReach::Free { has_older: true }, false), rows("Change message…", [true; 3]));
+        assert_eq!(offered(TidyReach::Free { has_older: false }, false), rows("Change message…", [true, false, true]));
+        assert_eq!(offered(TidyReach::Free { has_older: true }, true), rows("Change message…", [false; 3]));
+        assert_eq!(offered(TidyReach::Merge, false), rows("Change message… (not across a merge)", [false; 3]));
+        assert_eq!(offered(TidyReach::NotHere, false), []);
     }
 
     #[test]

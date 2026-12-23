@@ -11,7 +11,13 @@ use iced::{Alignment, Background, Border, Element, Length, Shadow, Theme};
 use super::chrome::{glyph, labelled_button, one_line, Reading};
 
 /// What the bar says, and whether Continue is ready. `staged` is how many files are. Pure, for the tests.
-pub(crate) fn banner_text(operation: RepoOperation, conflicts: usize, staged: usize) -> (String, String, bool) {
+/// `step` is how far a rebase is: the commit it is at, and how many there are.
+pub(crate) fn banner_text(
+    operation: RepoOperation,
+    conflicts: usize,
+    staged: usize,
+    step: Option<(usize, usize)>,
+) -> (String, String, bool) {
     // git refuses to commit these with no change left, and a rebase drops such a commit itself.
     let empty = conflicts == 0 && staged == 0 && matches!(operation, RepoOperation::CherryPick | RepoOperation::Revert);
     let what = match operation {
@@ -30,6 +36,10 @@ pub(crate) fn banner_text(operation: RepoOperation, conflicts: usize, staged: us
         RepoOperation::Merge => "Commit merge".to_string(),
         other => format!("Continue {}", other.noun()),
     };
+    let what = match step {
+        Some((at, all)) if all > 1 => format!("{what} · commit {at} of {all}"),
+        _ => what.to_string(),
+    };
     (format!("{what} · {state}"), finish, conflicts == 0 && !empty)
 }
 
@@ -37,12 +47,13 @@ pub(crate) fn banner_text(operation: RepoOperation, conflicts: usize, staged: us
 pub(super) fn operation_banner<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let status = app.session().state.current_status.as_ref();
     let counted = |status: &core_domain::RepoStatus| {
-        status.operation.map(|operation| (operation, status.conflicted_files.len(), status.staged_files.len()))
+        let step = status.rebase.as_ref().and_then(|rebase| rebase.step);
+        status.operation.map(|operation| (operation, status.conflicted_files.len(), status.staged_files.len(), step))
     };
-    let Some((operation, conflicts, staged)) = status.and_then(counted) else {
+    let Some((operation, conflicts, staged, step)) = status.and_then(counted) else {
         return Space::new(Length::Fill, Length::Fixed(0.0)).into();
     };
-    let (message, finish, ready) = banner_text(operation, conflicts, staged);
+    let (message, finish, ready) = banner_text(operation, conflicts, staged, step);
     let busy = app.session().state.loading;
     let ink = if ready { tokens.vcs_added } else { tokens.vcs_conflicted };
     let skip = operation.can_skip().then(|| {
@@ -97,12 +108,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_rebase_of_several_commits_says_how_far_it_is() {
+        let text = |step| banner_text(RepoOperation::Rebase, 0, 1, step).0;
+        assert_eq!(text(Some((3, 6))), "Rebase in progress · commit 3 of 6 · all conflicts resolved");
+        assert_eq!(text(Some((1, 1))), text(None));
+    }
+
+    #[test]
     fn continue_waits_for_every_conflict() {
-        let (text, finish, ready) = banner_text(RepoOperation::Merge, 2, 0);
+        let (text, finish, ready) = banner_text(RepoOperation::Merge, 2, 0, None);
         assert_eq!(text, "Merge in progress · 2 conflicted files: resolve them in the working tree");
         assert_eq!(finish, "Commit merge");
         assert!(!ready);
-        let (_, finish, ready) = banner_text(RepoOperation::Rebase, 0, 1);
+        let (_, finish, ready) = banner_text(RepoOperation::Rebase, 0, 1, None);
         assert_eq!(finish, "Continue rebase");
         assert!(ready);
     }
@@ -110,12 +128,12 @@ mod tests {
     #[test]
     fn a_pick_with_nothing_left_offers_only_skip() {
         for operation in [RepoOperation::CherryPick, RepoOperation::Revert] {
-            let (text, _, ready) = banner_text(operation, 0, 0);
+            let (text, _, ready) = banner_text(operation, 0, 0, None);
             assert!(text.ends_with("nothing is left to commit, so skip it"), "{text}");
             assert!(!ready);
-            assert!(banner_text(operation, 0, 1).2);
+            assert!(banner_text(operation, 0, 1, None).2);
         }
-        assert!(banner_text(RepoOperation::Merge, 0, 0).2, "a merge may change nothing");
-        assert!(banner_text(RepoOperation::Rebase, 0, 0).2, "a rebase drops it itself");
+        assert!(banner_text(RepoOperation::Merge, 0, 0, None).2, "a merge may change nothing");
+        assert!(banner_text(RepoOperation::Rebase, 0, 0, None).2, "a rebase drops it itself");
     }
 }
