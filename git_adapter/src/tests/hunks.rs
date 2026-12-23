@@ -420,3 +420,32 @@ fn an_untracked_files_hunk_is_stored_as_its_attributes_say() {
         assert_eq!(index_entry(&repo, name), entry("100644", stored), "{name}");
     }
 }
+
+#[test]
+fn a_diff_can_leave_out_lines_whose_line_end_alone_changed() {
+    let repo = repo();
+    let adapter = repo.adapter();
+    let changed = |patch: &Patch| -> Vec<String> {
+        let lines = patch.hunks.iter().flat_map(|hunk| &hunk.lines);
+        lines.filter(|line| line.kind != core_domain::DiffLineKind::Context).map(|line| line.text.trim_end().to_string()).collect()
+    };
+    let (show, ignore) = (LineEnds::Show, LineEnds::Ignore);
+    repo.write_file("a.txt", "one\r\ntwo\r\n");
+    repo.write_file("run.sh", "one\r\n2\r\n");
+    for place in [FileDisposition::Unstaged, FileDisposition::Staged] {
+        if place == FileDisposition::Staged {
+            git_in(repo.workdir(), &["add", "-A"]);
+        }
+        let of = |path: &str, line_ends| changed(&adapter.file_patch_as(path, place, line_ends).expect("patch"));
+        assert_eq!(of("a.txt", show).len(), 4, "every line, twice");
+        assert_eq!(of("a.txt", ignore), [""; 0]);
+        assert_eq!(of("run.sh", ignore), ["two", "2"], "a line that says something else is still there");
+    }
+    let compared = |line_ends| changed(&adapter.compare_file_as("run.sh", "HEAD", None, line_ends).expect("compared"));
+    assert_eq!((compared(show).len(), compared(ignore).len()), (4, 2));
+
+    git_in(repo.workdir(), &["commit", "-qm", "second"]);
+    let head = git_text(&repo, &["rev-parse", "HEAD"]);
+    let of = |line_ends| adapter.commit_patch_as(head.trim(), line_ends).expect("patch").iter().map(|patch| changed(patch).len()).sum::<usize>();
+    assert_eq!((of(show), of(ignore)), (8, 2));
+}

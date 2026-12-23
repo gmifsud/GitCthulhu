@@ -3,7 +3,7 @@
 //! Add as `[dev-dependencies]` only — never in `[dependencies]`.
 
 use core_domain::{
-    Branch, Commit, DiffSource, DiffTexts, DiffWindowLauncher, DiffWindowReceiver, DiffWindowSender, FromWindow, ToWindow, DomainError, FileDisposition, ForceGuard, GitRepository, Hunk, LineCounts, LostStash, Patch,
+    Branch, Commit, DiffSource, DiffTexts, DiffWindowLauncher, DiffWindowReceiver, DiffWindowSender, FromWindow, ToWindow, DomainError, FileDisposition, ForceGuard, GitRepository, Hunk, LineCounts, LineEnds, LostStash, Patch,
     PullMode, RemoteBranch, RepoStatus, Stash, Tag, Worktree, NewWorktree, WorktreeFault, WorktreeLosses, WorktreeRemoval,
 };
 use std::collections::VecDeque;
@@ -106,6 +106,8 @@ pub struct FakeGitRepository {
     pub diff_texts_result: Result<DiffTexts, DomainError>,
     /// How many times `file_patch` was called.
     pub file_patch_calls: std::sync::Mutex<usize>,
+    /// What each patch was asked to do about line ends, in order.
+    pub line_ends_asked: std::sync::Mutex<Vec<LineEnds>>,
     pub compare_result: Result<Patch, DomainError>,
     pub discard_result: Result<(), DomainError>,
     /// Every `(path, place)` `discard_path` was called with, oldest first.
@@ -203,6 +205,7 @@ impl FakeGitRepository {
             force_push_upstreams: Default::default(),
             commit_patch_result: Ok(vec![]),
             file_patch_calls: Default::default(),
+            line_ends_asked: Default::default(),
             diff_texts_result: Ok(DiffTexts::Text { left: Some(String::new()), right: Some(String::new()) }),
             file_patch_result: Ok(Patch {
                 path: String::new(),
@@ -508,7 +511,8 @@ impl GitRepository for FakeGitRepository {
         self.file_history_result.clone().map(|rows| Box::new(FakeFileHistory(rows)) as Box<dyn core_domain::FileHistoryCursor>)
     }
 
-    fn commit_patch(&self, _commit_id: &str) -> Result<Vec<Patch>, DomainError> {
+    fn commit_patch_as(&self, _commit_id: &str, line_ends: LineEnds) -> Result<Vec<Patch>, DomainError> {
+        self.line_ends_asked.lock().expect("unpoisoned").push(line_ends);
         self.commit_patch_result.clone()
     }
 
@@ -516,7 +520,8 @@ impl GitRepository for FakeGitRepository {
         self.diff_texts_result.clone()
     }
 
-    fn file_patch(&self, _path: &str, _place: FileDisposition) -> Result<Patch, DomainError> {
+    fn file_patch_as(&self, _path: &str, _place: FileDisposition, line_ends: LineEnds) -> Result<Patch, DomainError> {
+        self.line_ends_asked.lock().expect("unpoisoned").push(line_ends);
         *self.file_patch_calls.lock().expect("unpoisoned") += 1;
         self.file_patch_result.clone()
     }
@@ -595,7 +600,8 @@ impl GitRepository for FakeGitRepository {
         self.run_merge_tool_result.clone()
     }
 
-    fn compare_file(&self, path: &str, _left: &str, _right: Option<&str>) -> Result<Patch, DomainError> {
+    fn compare_file_as(&self, path: &str, _left: &str, _right: Option<&str>, line_ends: LineEnds) -> Result<Patch, DomainError> {
+        self.line_ends_asked.lock().expect("unpoisoned").push(line_ends);
         self.compare_result.clone().map(|mut patch| {
             patch.path = path.to_string();
             patch

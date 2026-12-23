@@ -597,6 +597,41 @@ pub struct DateChoices {
     pub graph: GraphDates,
 }
 
+/// Whether a diff shows a line whose line end alone changed (CRLF or LF).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineEnds {
+    #[default]
+    Show,
+    /// Its hunks no longer say what is in the files, so they cannot be staged or discarded.
+    Ignore,
+}
+
+/// How diffs are drawn. A choice missing from the settings file has its default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiffChoices {
+    /// Columns between tab stops. Read it through [`Self::tab`].
+    pub tab_width: u8,
+    pub line_ends: LineEnds,
+}
+
+impl Default for DiffChoices {
+    fn default() -> Self {
+        Self { tab_width: 4, line_ends: LineEnds::Show }
+    }
+}
+
+impl DiffChoices {
+    pub const TAB_WIDTHS: [u8; 3] = [2, 4, 8];
+    const WIDEST_TAB: usize = 16;
+
+    /// Columns between tab stops, at least one whatever a hand-edited settings file says.
+    pub fn tab(self) -> usize {
+        usize::from(self.tab_width).clamp(1, Self::WIDEST_TAB)
+    }
+}
+
 /// The worktree tabs a repository had open, so the next launch can put them back.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct WorkspaceTabs {
@@ -762,6 +797,9 @@ pub struct AppSettings {
     /// Pull mode, merge, fetch and push choices under Settings → Git.
     pub git: GitBehaviour,
     pub dates: DateChoices,
+    pub diffs: DiffChoices,
+    /// Characters a commit's summary should stay within; the commit box counts them. 0 is off.
+    pub summary_guide: u16,
     /// The Diff window's text size, clamped to
     /// [`Self::MIN_DIFF_WINDOW_FONT_SIZE`]..=[`Self::MAX_DIFF_WINDOW_FONT_SIZE`]. Under Appearance,
     /// and changed in the window itself.
@@ -782,6 +820,9 @@ impl AppSettings {
     pub const DEFAULT_DIFF_WINDOW_FONT_SIZE: u8 = 12;
     pub const MIN_DIFF_WINDOW_FONT_SIZE: u8 = 6;
     pub const MAX_DIFF_WINDOW_FONT_SIZE: u8 = 24;
+    pub const DEFAULT_SUMMARY_GUIDE: u16 = 72;
+    /// The lengths offered; 0 is off.
+    pub const SUMMARY_GUIDES: [u16; 4] = [0, 50, 72, 100];
     pub const DEFAULT_AGENT_MODEL: &'static str = "kilo-auto/free";
 
     /// Add `path` to the end of [`Self::recent_repositories`] unless the folder is already
@@ -987,6 +1028,8 @@ impl Default for AppSettings {
             history_columns: HistoryColumnWidths::default(),
             git: GitBehaviour::default(),
             dates: DateChoices::default(),
+            diffs: DiffChoices::default(),
+            summary_guide: Self::DEFAULT_SUMMARY_GUIDE,
             diff_window_font_size: Self::DEFAULT_DIFF_WINDOW_FONT_SIZE,
             editor_command: String::new(),
             sidebar: SidebarSettings::default(),

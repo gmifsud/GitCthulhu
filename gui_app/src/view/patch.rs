@@ -95,6 +95,9 @@ fn number_size(reading: Reading) -> f32 {
     crate::appearance::step_down(reading.mono_size, 1.0, 11.0)
 }
 
+const ONLY_LINE_ENDS: &str =
+    "No change in the text here. Changes in line ends alone are left out: Settings, Changes, Ignore line ends.";
+
 pub(super) fn patch_pane<'a>(
     app: &'a GitApp,
     layout: &diff_view::Layout,
@@ -113,10 +116,11 @@ pub(super) fn patch_pane<'a>(
         return note_pane("Select a commit or a changed file to see its diff.", tokens, reading);
     }
     // Stage and discard act on the working tree, so they belong to working-tree files only.
-    let hunk_place = match session.selection.as_ref() {
-        Some(crate::selection::Selection::File { place, .. }) => Some(*place),
-        _ => None,
-    };
+    let hunk_place = session.hunk_place();
+    let line_ends_left_out = app.settings.diffs.line_ends == core_domain::LineEnds::Ignore;
+    if line_ends_left_out && matches!(&session.patches[..], [patch] if patch.hunks.is_empty() && !patch.binary) {
+        return note_pane(ONLY_LINE_ENDS, tokens, reading);
+    }
     let hunks = hunk_place.map(|place| Hunks {
         place,
         chosen: chosen_by_hunk(session, layout, app.diff_split),

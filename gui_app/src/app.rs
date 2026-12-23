@@ -900,6 +900,10 @@ pub(crate) enum Message {
     GitBehaviourChanged(core_domain::GitBehaviour),
     /// The zone, the clock or the graph's dates chosen under Settings → Appearance.
     DatesChosen(core_domain::DateChoices),
+    /// The tab width or what diffs do about line ends.
+    DiffsChosen(core_domain::DiffChoices),
+    /// The length a commit's summary should stay within; 0 is off.
+    SummaryGuideChosen(u16),
     /// Typing in the Editor command box.
     EditorCommandChanged(String),
     /// A ready-made editor command picked from the list: it fills the box.
@@ -2478,6 +2482,7 @@ impl GitApp {
             row: crate::diff_view::row_height(crate::appearance::FontRole::Code.size(&self.settings)),
             folds: &nothing,
             all: self.diff_show_all,
+            tab: self.settings.diffs.tab(),
         };
         match surface {
             Surface::Pane => match self.active_session() {
@@ -2712,13 +2717,14 @@ impl GitApp {
             return self.follow_selection();
         };
         let repo = session.adapter.clone();
+        let line_ends = session.state.settings.diffs.line_ends;
         session.patch_generation = session.patch_generation.wrapping_add(1);
         let generation = session.patch_generation;
         let key = session.key();
         session.patches.clear();
         session.patch_error = None;
         session.patch_pending = true;
-        let patch = Task::perform(load_patch_in_background(repo, query), move |result| {
+        let patch = Task::perform(load_patch_in_background(repo, query, line_ends), move |result| {
             Message::PatchLoaded {
                 session: key.clone(),
                 generation,
@@ -2736,6 +2742,38 @@ impl GitApp {
                 .state
                 .apply_event(ViewEvent::SettingsUpdated(settings.clone()));
         }
+    }
+
+    /// Draw every diff as `diffs` says. The one on show is read again now, those of the other tabs
+    /// when they are shown.
+    fn choose_diffs(&mut self, diffs: core_domain::DiffChoices) -> Task<Message> {
+        if self.settings.diffs == diffs {
+            return Task::none();
+        }
+        self.settings.diffs = diffs;
+        self.apply_settings_to_sessions();
+        let front = self.active_session().map(WorktreeSession::key);
+        let mut tasks = Vec::new();
+        for session in &mut self.sessions {
+            // What is kept of a diff counts in columns of the old width.
+            session.patch_shown = None;
+            session.diff_colours = Default::default();
+            session.diff_selection = None;
+            if Some(session.key()) != front {
+                session.patches.clear();
+                session.load_on_show = true;
+                session.quiet_on_show = true;
+            }
+            if session.blame.is_some() {
+                tasks.push(crate::blame::read(session));
+            }
+        }
+        tasks.push(self.start_patch());
+        if self.compare.is_some() {
+            tasks.push(self.run_compare());
+        }
+        tasks.push(self.persist_settings(self.settings.clone()));
+        Task::batch(tasks)
     }
 
     fn store_agent(&mut self, token: String, model: String, persist: bool) -> Task<Message> {
@@ -5369,6 +5407,11 @@ impl GitApp {
                 // Read when each command starts, so nothing running changes under the user.
                 self.settings.git = git;
                 self.apply_settings_to_sessions();
+                self.persist_settings(self.settings.clone())
+            }
+            Message::DiffsChosen(diffs) => self.choose_diffs(diffs),
+            Message::SummaryGuideChosen(characters) => {
+                self.settings.summary_guide = characters;
                 self.persist_settings(self.settings.clone())
             }
             Message::DatesChosen(dates) => {
@@ -8856,7 +8899,7 @@ impl GitApp {
             return Task::none();
         };
         compare.loading = true;
-        Task::perform(compare_in_background(repo, path, left, right), move |result| {
+        Task::perform(compare_in_background(repo, path, left, right, self.settings.diffs.line_ends), move |result| {
             Message::CompareLoaded {
                 generation,
                 result: result.map(|patch| {
@@ -10044,9 +10087,8 @@ impl GitApp {
         };
         // Hunk edits act on the working tree and index. A commit's or stash's hunks must never
         // reach them: reverse-applying HEAD's own hunk would silently undo that commit on disk.
-        let place = match session.selection.as_ref() {
-            Some(Selection::File { place, .. }) => *place,
-            _ => return Task::none(),
+        let Some(place) = session.hunk_place() else {
+            return Task::none();
         };
         if stage && place == FileDisposition::Staged {
             return Task::none();
@@ -17561,6 +17603,29 @@ pub(crate) mod tests {
         let _ = app.update(Message::DatesChosen(utc));
         assert_eq!((app.settings.dates, app.session().state.settings.dates), (utc, utc));
         assert_eq!(HistoryColumn::Date.title(app.settings.dates.zone), "Date (UTC)");
+    }
+
+    #[test]
+    fn a_diff_that_leaves_line_ends_out_has_nothing_to_stage() {
+        use core_domain::{DiffChoices, LineEnds};
+        let repo = Arc::new(FakeGitRepository::ok());
+        let mut app = app_diverged(0, 0);
+        app.session_mut().adapter = repo.clone();
+        let place = FileDisposition::Unstaged;
+        app.session_mut().selection = Some(Selection::File { path: "a.txt".into(), place });
+        assert_eq!(app.session().hunk_place(), Some(place));
+
+        let task = app.update(Message::DiffsChosen(DiffChoices { line_ends: LineEnds::Ignore, ..DiffChoices::default() }));
+        assert!(app.session().patch_pending, "the diff on show is read again");
+        if let Some(stream) = iced_runtime::task::into_stream(task) {
+            use iced::futures::StreamExt;
+            drop(iced::futures::executor::block_on(stream.collect::<Vec<_>>()));
+        }
+        assert_eq!(*repo.line_ends_asked.lock().expect("unpoisoned"), [LineEnds::Ignore]);
+        assert_eq!(app.session().hunk_place(), None);
+
+        app.session_mut().selection = Some(Selection::File { path: "a.txt".into(), place: FileDisposition::Untracked });
+        assert_eq!(app.session().hunk_place(), Some(FileDisposition::Untracked), "a new file has no line ends to leave out");
     }
 
     #[test]

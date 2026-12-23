@@ -121,6 +121,8 @@ pub(crate) struct Shape<'a> {
     pub folds: &'a DiffFolds,
     /// Every fold is open, where its file has been read.
     pub all: bool,
+    /// Columns between tab stops.
+    pub tab: usize,
 }
 
 impl Layout {
@@ -194,7 +196,7 @@ pub(crate) fn layout(patches: &[Patch], shape: &Shape<'_>) -> Layout {
         let mut next = (1, 1);
         for (index, hunk) in patch.hunks.iter().enumerate() {
             let ranges = hunk.ranges();
-            let hunk = displayable(hunk);
+            let hunk = displayable(hunk, shape.tab);
             let rows = if shape.split { split_rows(&hunk) } else { unified_rows(&hunk) };
             if left == 0 {
                 hidden += rows.len();
@@ -247,11 +249,12 @@ fn unchanged(lines: &mut Vec<Line>, path: &str, next: (u32, u32), count: u32, sh
     *opened += text.len();
     lines.extend((0..count).zip(text).map(|(at, text)| {
         let (old, new) = (Some(old + at), Some(new + at));
+        let text = display_text(text, shape.tab);
         if shape.split {
-            let side = |number| Side { number, cell: Cell::Context, pieces: whole(text, false) };
+            let side = |number| Side { number, cell: Cell::Context, pieces: whole(&text, false) };
             Line::Split { left: side(old), right: side(new) }
         } else {
-            Line::Unified { old, new, kind: DiffLineKind::Context, text: text.clone() }
+            Line::Unified { old, new, kind: DiffLineKind::Context, text }
         }
     }));
 }
@@ -282,30 +285,27 @@ fn unified_rows(hunk: &Hunk) -> Vec<Line> {
         .collect()
 }
 
-/// Columns between tab stops when a tab is drawn.
-const TAB_WIDTH: usize = 4;
-
-/// A hunk whose lines can be drawn as they are: tabs expanded to the next tab stop, carriage
+/// A hunk whose lines can be drawn as they are: tabs expanded to the next tab stop, `tab` apart, carriage
 /// returns and other control characters dropped. iced's basic text shaping has no tab glyph:
 /// it drew a box and misplaced every glyph after it, so indented code came out spread apart.
-fn displayable(hunk: &Hunk) -> Hunk {
+fn displayable(hunk: &Hunk, tab: usize) -> Hunk {
     Hunk {
         header: hunk.header.clone(),
         lines: hunk
             .lines
             .iter()
-            .map(|line| core_domain::DiffLine::new(line.kind, display_text(&line.text)))
+            .map(|line| core_domain::DiffLine::new(line.kind, display_text(&line.text, tab)))
             .collect(),
     }
 }
 
-pub(crate) fn display_text(text: &str) -> String {
+pub(crate) fn display_text(text: &str, tab: usize) -> String {
     let mut out = String::with_capacity(text.len());
     let mut column = 0;
     for c in text.chars() {
         match c {
             '\t' => {
-                let spaces = TAB_WIDTH - column % TAB_WIDTH;
+                let spaces = tab - column % tab;
                 out.extend(std::iter::repeat_n(' ', spaces));
                 column += spaces;
             }
@@ -493,14 +493,18 @@ fn prefix_suffix(before: &str, after: &str) -> (Vec<Piece>, Vec<Piece>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TAB: usize = 4;
     use core_domain::DiffLine;
 
     #[test]
     fn tabs_expand_to_tab_stops_and_control_characters_go() {
-        assert_eq!(display_text("\t\tif (x)"), "        if (x)");
-        assert_eq!(display_text("ab\tc"), "ab  c");
-        assert_eq!(display_text("end;\r"), "end;");
-        assert_eq!(display_text("naïve\tx"), "naïve   x");
+        assert_eq!(display_text("\t\tif (x)", TAB), "        if (x)");
+        assert_eq!(display_text("ab\tc", TAB), "ab  c");
+        assert_eq!(display_text("end;\r", TAB), "end;");
+        assert_eq!(display_text("naïve\tx", TAB), "naïve   x");
+        assert_eq!(display_text("\tif\tx", 2), "  if  x");
+        assert_eq!(display_text("\tif\tx", 8), "        if      x");
     }
 
     #[test]
@@ -641,7 +645,7 @@ mod tests {
 
     fn shape(budget: usize, split: bool) -> Shape<'static> {
         static NONE: std::sync::LazyLock<DiffFolds> = std::sync::LazyLock::new(DiffFolds::default);
-        Shape { focus: None, budget, split, row: ROW, folds: &NONE, all: false }
+        Shape { focus: None, budget, split, row: ROW, folds: &NONE, all: false, tab: TAB }
     }
 
     /// Lines 1 to 30 of a file whose lines 5 and 20 changed, with one line of context round each.

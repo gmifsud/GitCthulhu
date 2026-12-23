@@ -1,7 +1,7 @@
 //! config_adapter
 //! Implements the ConfigStore port for persisting user-defined settings using confy.
 
-use core_domain::{AppSettings, ConfigStore, DateChoices, DomainError, GitBehaviour, HeaderMark, HistoryColumnWidths, WindowLayout, SidebarSettings, WindowPlacement, WorkspaceTabs, WorktreeTabRetention};
+use core_domain::{AppSettings, ConfigStore, DateChoices, DiffChoices, DomainError, GitBehaviour, HeaderMark, HistoryColumnWidths, WindowLayout, SidebarSettings, WindowPlacement, WorkspaceTabs, WorktreeTabRetention};
 
 mod activity;
 pub use activity::JsonlActivityStore;
@@ -78,6 +78,11 @@ struct AppSettingsDto {
     /// Absent in settings written before the time zone and the clock could be chosen.
     #[serde(default)]
     pub dates: DateChoices,
+    /// Absent, like the next, in settings written before diffs could be drawn another way.
+    #[serde(default)]
+    pub diffs: DiffChoices,
+    #[serde(default = "default_summary_guide")]
+    pub summary_guide: u16,
     /// Absent in settings written before the Diff window's text size could be chosen.
     #[serde(default = "default_diff_window_font_size")]
     pub diff_window_font_size: u8,
@@ -91,6 +96,10 @@ struct AppSettingsDto {
 
 fn default_diff_window_font_size() -> u8 {
     AppSettings::DEFAULT_DIFF_WINDOW_FONT_SIZE
+}
+
+fn default_summary_guide() -> u16 {
+    AppSettings::DEFAULT_SUMMARY_GUIDE
 }
 
 fn default_repositories_pinned() -> bool {
@@ -147,6 +156,8 @@ impl Default for AppSettingsDto {
             history_columns: HistoryColumnWidths::default(),
             git: GitBehaviour::default(),
             dates: DateChoices::default(),
+            diffs: DiffChoices::default(),
+            summary_guide: default_summary_guide(),
             diff_window_font_size: default_diff_window_font_size(),
             editor_command: String::new(),
             sidebar: SidebarSettings::default(),
@@ -184,6 +195,8 @@ impl From<AppSettingsDto> for AppSettings {
             history_columns: dto.history_columns,
             git: dto.git,
             dates: dto.dates,
+            diffs: dto.diffs,
+            summary_guide: dto.summary_guide,
             diff_window_font_size: dto.diff_window_font_size,
             editor_command: dto.editor_command,
             sidebar: dto.sidebar,
@@ -221,6 +234,8 @@ impl From<&AppSettings> for AppSettingsDto {
             history_columns: domain.history_columns,
             git: domain.git,
             dates: domain.dates,
+            diffs: domain.diffs,
+            summary_guide: domain.summary_guide,
             diff_window_font_size: domain.diff_window_font_size,
             editor_command: domain.editor_command.clone(),
             sidebar: domain.sidebar.clone(),
@@ -754,6 +769,24 @@ mod tests {
             assert_eq!(store.load_settings().expect("load").dates, first);
             std::fs::write(store.path().expect("path"), format!("{old}\n[dates]\nclock = \"am_pm\"\n")).expect("half a table");
             assert_eq!(store.load_settings().expect("load").dates, DateChoices { clock: ClockChoice::AmPm, ..first });
+        });
+    }
+
+    #[test]
+    fn diff_choices_and_the_summary_guide_round_trip_and_an_old_file_has_the_usual_ones() {
+        use core_domain::LineEnds;
+        with_store("diffs", |store| {
+            let mut settings = store.load_settings().expect("default");
+            assert_eq!((settings.diffs, settings.summary_guide), (DiffChoices { tab_width: 4, line_ends: LineEnds::Show }, 72));
+            settings.diffs = DiffChoices { tab_width: 8, line_ends: LineEnds::Ignore };
+            settings.summary_guide = 0;
+            store.save_settings(&settings).expect("save");
+            assert_eq!(store.load_settings().expect("reload"), settings);
+
+            let old = "theme = \"DeepFocus\"\nrepository_shortcuts = []\n";
+            std::fs::write(store.path().expect("path"), format!("{old}\n[diffs]\ntab_width = 0\n")).expect("by hand");
+            let settings = store.load_settings().expect("load");
+            assert_eq!((settings.diffs.tab(), settings.summary_guide), (1, 72), "no tab stops would never end");
         });
     }
 

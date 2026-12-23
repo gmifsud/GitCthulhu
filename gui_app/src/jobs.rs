@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::thread;
 
 use core_domain::{
-    DomainError, FileDisposition, GitRepository, Hunk, MissingWorktree, NewWorktree, Patch, ResetMode, ViewEvent, Worktree,
+    DomainError, FileDisposition, GitRepository, Hunk, LineEnds, MissingWorktree, NewWorktree, Patch, ResetMode, ViewEvent, Worktree,
     WorktreeChoices, WorktreeFault,
 };
 use iced::futures::channel::oneshot;
@@ -549,9 +549,10 @@ pub(crate) fn compare_in_background(
     path: String,
     left: String,
     right: Option<String>,
+    line_ends: LineEnds,
 ) -> impl Future<Output = Result<Patch, DomainError>> {
     in_background(
-        move || repo.compare_file(&path, &left, right.as_deref()),
+        move || repo.compare_file_as(&path, &left, right.as_deref(), line_ends),
         || Err(DomainError::Unknown("compare was interrupted".to_string())),
     )
 }
@@ -1242,19 +1243,21 @@ pub(crate) fn choose_folder_in(title: &'static str, start: Option<String>) -> im
 pub(crate) fn load_patch(
     repo: &dyn GitRepository,
     query: PatchQuery,
+    line_ends: LineEnds,
 ) -> Result<Vec<Patch>, DomainError> {
     match query {
-        PatchQuery::Commit(id) => repo.commit_patch(&id),
-        PatchQuery::File { path, place } => repo.file_patch(&path, place).map(|patch| vec![patch]),
+        PatchQuery::Commit(id) => repo.commit_patch_as(&id, line_ends),
+        PatchQuery::File { path, place } => repo.file_patch_as(&path, place, line_ends).map(|patch| vec![patch]),
     }
 }
 
 pub(crate) fn load_patch_in_background(
     repo: SharedRepository,
     query: PatchQuery,
+    line_ends: LineEnds,
 ) -> impl Future<Output = Result<Vec<Patch>, DomainError>> {
     in_background(
-        move || load_patch(repo.as_ref(), query),
+        move || load_patch(repo.as_ref(), query, line_ends),
         || {
             Err(DomainError::Unknown(
                 "patch load was interrupted".to_string(),
@@ -1730,13 +1733,14 @@ mod tests {
         fn commit(&self, _message: &str) -> Result<(), DomainError> {
             unreachable!("not used by load_repository")
         }
-        fn commit_patch(&self, _commit_id: &str) -> Result<Vec<core_domain::Patch>, DomainError> {
+        fn commit_patch_as(&self, _commit_id: &str, _line_ends: LineEnds) -> Result<Vec<core_domain::Patch>, DomainError> {
             unreachable!("not used by load_repository")
         }
-        fn file_patch(
+        fn file_patch_as(
             &self,
             _path: &str,
             _place: core_domain::FileDisposition,
+            _line_ends: LineEnds,
         ) -> Result<core_domain::Patch, DomainError> {
             unreachable!("not used by load_repository")
         }
@@ -1770,7 +1774,7 @@ mod tests {
         fn resolve_conflict(&self, _path: &str, _side: core_domain::ConflictSide) -> Result<(), DomainError> {
             unreachable!("not used by load_repository")
         }
-        fn compare_file(&self, _path: &str, _left: &str, _right: Option<&str>) -> Result<Patch, DomainError> {
+        fn compare_file_as(&self, _path: &str, _left: &str, _right: Option<&str>, _line_ends: LineEnds) -> Result<Patch, DomainError> {
             unreachable!("not used by load_repository")
         }
         fn stash_push_paths(&self, _message: &str, _paths: &[String]) -> Result<(), DomainError> {

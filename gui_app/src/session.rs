@@ -482,6 +482,17 @@ impl WorktreeSession {
         }
     }
 
+    /// Where the hunks on show can be staged, unstaged or discarded: in a file of the working tree
+    /// or the index, never in a commit. Not in a diff that leaves line ends out, whose hunks do
+    /// not say what is in the file; a new file has none to leave out.
+    pub(crate) fn hunk_place(&self) -> Option<FileDisposition> {
+        let Some(Selection::File { place, .. }) = &self.selection else {
+            return None;
+        };
+        let whole = self.state.settings.diffs.line_ends == core_domain::LineEnds::Show;
+        (whole || *place == FileDisposition::Untracked).then_some(*place)
+    }
+
     pub(crate) fn hunk_at(&self, path: &str, index: usize) -> Option<Hunk> {
         self.patches
             .iter()

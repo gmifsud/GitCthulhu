@@ -23,8 +23,8 @@ const TOO_MANY: &str = "Too many lines to open here.";
 /// The folds opened in one diff, and the files read to fill them.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct DiffFolds {
-    /// The new version of each file read, a line at a time, as it is drawn. Unchanged lines are
-    /// the same in the old one.
+    /// The new version of each file read, a line at a time, its tabs as they are. Unchanged lines
+    /// are the same in the old one.
     texts: HashMap<String, Arc<[String]>>,
     /// The first line of each fold opened, by its number in the new version. A number and not a
     /// fold's place in the list: staging a change joins the folds either side of it.
@@ -35,7 +35,7 @@ impl DiffFolds {
     /// Take `text` as the new version of `patch`'s file. False when it is not the one the patch
     /// was made from.
     pub(crate) fn read(&mut self, patch: &Patch, text: &str) -> bool {
-        let lines: Arc<[String]> = text.lines().map(display_text).collect();
+        let lines: Arc<[String]> = text.lines().map(str::to_string).collect();
         let fits = fits(patch, &lines);
         if fits {
             self.texts.insert(patch.path.clone(), lines);
@@ -78,13 +78,15 @@ impl DiffFolds {
 
 /// Whether the new side of every hunk of `patch` is what `lines` has there.
 fn fits(patch: &Patch, lines: &[String]) -> bool {
+    // Any tab width will do: both sides get the same.
+    let seen = |text: &str| display_text(text, 1);
     patch.hunks.iter().all(|hunk| {
         let Some(ranges) = hunk.ranges() else {
             return false;
         };
         let from = ranges.first_new().saturating_sub(1) as usize;
         let new = hunk.lines.iter().filter(|line| line.kind != DiffLineKind::Removed);
-        new.enumerate().all(|(at, line)| lines.get(from + at).is_some_and(|text| *text == display_text(&line.text)))
+        new.enumerate().all(|(at, line)| lines.get(from + at).is_some_and(|text| seen(text) == seen(&line.text)))
     })
 }
 

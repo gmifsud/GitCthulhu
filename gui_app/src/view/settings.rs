@@ -1,6 +1,6 @@
 use std::borrow::Borrow;
 
-use core_domain::{AppSettings, ClockChoice, DateChoices, GitBehaviour, GraphDates, PullMode, WorktreeTabRetention, ZoneChoice};
+use core_domain::{AppSettings, ClockChoice, DateChoices, DiffChoices, GitBehaviour, GraphDates, LineEnds, PullMode, WorktreeTabRetention, ZoneChoice};
 use iced::widget::{
     button, checkbox, column, container, mouse_area, opaque, pick_list, row, scrollable, slider, text,
     text_input, Column, PickList, Space,
@@ -33,6 +33,8 @@ const VALUE_WIDTH: f32 = 52.0;
 const SCROLL_BAR: f32 = 6.0;
 const SCROLL_BAR_INSET: f32 = 4.0;
 const READY_MADE_WIDTH: f32 = 130.0;
+const COLUMNS: &str = "columns";
+const CHARACTERS: &str = "characters";
 const FOLLOW_UI_SIZE: &str = "Follow the UI size";
 
 /// Wraps [`WorktreeTabRetention`] so the Settings pick list can show friendly labels.
@@ -80,6 +82,27 @@ impl<T> std::fmt::Display for Named<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.1)
     }
+}
+
+/// A number and what it counts; 0 is off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Count(u16, &'static str);
+
+impl std::fmt::Display for Count {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            0 => f.write_str("Off"),
+            count => write!(f, "{count} {}", self.1),
+        }
+    }
+}
+
+/// The numbers offered, plus one a hand-edited settings file holds.
+fn counts(offered: impl IntoIterator<Item = u16>, current: u16, unit: &'static str) -> Vec<Count> {
+    let mut choices: Vec<u16> = offered.into_iter().chain([current]).collect();
+    choices.sort_unstable();
+    choices.dedup();
+    choices.into_iter().map(|count| Count(count, unit)).collect()
 }
 
 /// The one of `choices` that is `value`.
@@ -385,6 +408,7 @@ fn control<'a>(app: &'a GitApp, id: SettingId, tokens: DesignTokens, reading: Re
     let settings = &app.settings;
     let git = settings.git;
     let dates = settings.dates;
+    let diffs = settings.diffs;
     let git_tick = |on: bool, set: fn(&mut GitBehaviour)| {
         let mut changed = git;
         set(&mut changed);
@@ -413,6 +437,24 @@ fn control<'a>(app: &'a GitApp, id: SettingId, tokens: DesignTokens, reading: Re
                 Message::DatesChosen(DateChoices { graph: choice.0, ..dates })
             }))
         }
+        SettingId::TabWidth => {
+            let width = diffs.tab() as u16;
+            Control::Below(pick.list(
+                counts(DiffChoices::TAB_WIDTHS.map(u16::from), width, COLUMNS),
+                Some(Count(width, COLUMNS)),
+                move |choice: Count| Message::DiffsChosen(DiffChoices { tab_width: choice.0 as u8, ..diffs }),
+            ))
+        }
+        SettingId::LineEnds => {
+            let ignored = diffs.line_ends == LineEnds::Ignore;
+            let line_ends = if ignored { LineEnds::Show } else { LineEnds::Ignore };
+            Control::Tick(ignored, Box::new(Message::DiffsChosen(DiffChoices { line_ends, ..diffs })))
+        }
+        SettingId::SummaryGuide => Control::Below(pick.list(
+            counts(AppSettings::SUMMARY_GUIDES, settings.summary_guide, CHARACTERS),
+            Some(Count(settings.summary_guide, CHARACTERS)),
+            |choice: Count| Message::SummaryGuideChosen(choice.0),
+        )),
         SettingId::DiffTextSize => Control::Below(size_control(
             app,
             id,

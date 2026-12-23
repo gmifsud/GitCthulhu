@@ -28,7 +28,7 @@ use std::fmt::Display;
 
 use command::{run_git, run_git_patch, run_git_paths, run_git_stdin, run_git_stdout, BLANK_COMMIT_MESSAGE, LITERAL};
 use core_domain::{
-    Blame, Branch, BranchDeletion, BranchRemoval, CloneRequest, Commit, ConflictSide, DiffSource, DiffTexts, DomainError, FileDisposition, ForceGuard, GitRepository, Hunk, HunkBase, LineCounts, LogCursor, LostStash, MergePreview,
+    Blame, Branch, BranchDeletion, BranchRemoval, CloneRequest, Commit, ConflictSide, DiffSource, DiffTexts, DomainError, FileDisposition, ForceGuard, GitRepository, Hunk, HunkBase, LineCounts, LineEnds, LogCursor, LostStash, MergePreview,
     Patch, PullMode, RemoteBranch, RemoteBranchDeletion, RemoteInfo, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
     MissingWorktree, NewWorktree, WorktreeChoices, WorktreeFault, WorktreeLosses, WorktreeRemoval,
 };
@@ -519,6 +519,14 @@ impl GitoxideAdapter {
         status.unstaged_files.sort();
         status.untracked_files.sort();
         Ok(status)
+    }
+}
+
+/// What tells `git diff` and `git show` to leave out a line whose line end alone changed.
+fn line_ends_option(line_ends: LineEnds) -> Option<&'static str> {
+    match line_ends {
+        LineEnds::Show => None,
+        LineEnds::Ignore => Some("--ignore-cr-at-eol"),
     }
 }
 
@@ -1238,23 +1246,23 @@ impl GitRepository for GitoxideAdapter {
         })
     }
 
-    fn commit_patch(&self, commit_id: &str) -> Result<Vec<Patch>, DomainError> {
+    fn commit_patch_as(&self, commit_id: &str, line_ends: LineEnds) -> Result<Vec<Patch>, DomainError> {
         self.open_repo()?;
         if !is_hex_revision(commit_id) {
             return Err(DomainError::Unknown(format!(
                 "invalid commit: {commit_id:?}"
             )));
         }
-        let text = run_git_patch(
-            &self.repo_path,
-            // -m --first-parent: a merge (and a stash, which is a merge commit) diffs against
-            // its first parent. Without it `git show` prints a combined diff, usually empty.
-            &["show", "--format=", "--unified=3", "-m", "--first-parent", commit_id],
-        )?;
+        // -m --first-parent: a merge (and a stash, which is a merge commit) diffs against
+        // its first parent. Without it `git show` prints a combined diff, usually empty.
+        let mut args = vec!["show", "--format=", "--unified=3", "-m", "--first-parent"];
+        args.extend(line_ends_option(line_ends));
+        args.push(commit_id);
+        let text = run_git_patch(&self.repo_path, &args)?;
         Ok(parse_patches(&text))
     }
 
-    fn file_patch(&self, path: &str, place: FileDisposition) -> Result<Patch, DomainError> {
+    fn file_patch_as(&self, path: &str, place: FileDisposition, line_ends: LineEnds) -> Result<Patch, DomainError> {
         let empty_tree = empty_tree(&self.open_repo()?);
         require_safe_path(path)?;
         if place == FileDisposition::Untracked {
@@ -1268,6 +1276,7 @@ impl GitRepository for GitoxideAdapter {
             };
         }
         let mut args = vec![LITERAL, "diff", "--unified=3"];
+        args.extend(line_ends_option(line_ends));
         if place == FileDisposition::Staged {
             args.push("--cached");
         } else if self.find_on_disk(path)? == Found::Outside {
@@ -1580,7 +1589,7 @@ impl GitRepository for GitoxideAdapter {
         run_git(&self.repo_path, &[LITERAL, "mergetool", "--no-prompt", "--tool", tool, "--", path])
     }
 
-    fn compare_file(&self, path: &str, left: &str, right: Option<&str>) -> Result<Patch, DomainError> {
+    fn compare_file_as(&self, path: &str, left: &str, right: Option<&str>, line_ends: LineEnds) -> Result<Patch, DomainError> {
         self.open_repo()?;
         require_safe_path(path)?;
         let left_bytes = self.version_bytes(path, Some(left))?;
@@ -1588,19 +1597,10 @@ impl GitRepository for GitoxideAdapter {
         let scratch = CompareScratch::new()?;
         let left_file = scratch.write("left", &left_bytes)?;
         let right_file = scratch.write("right", &right_bytes)?;
-        let output = command::git_output(
-            &self.repo_path,
-            &[
-                "diff",
-                "--no-index",
-                "--no-color",
-                "--no-ext-diff",
-                "--unified=3",
-                "--",
-                &left_file,
-                &right_file,
-            ],
-        )?;
+        let mut args = vec!["diff", "--no-index", "--no-color", "--no-ext-diff", "--unified=3"];
+        args.extend(line_ends_option(line_ends));
+        args.extend(["--", &left_file, &right_file]);
+        let output = command::git_output(&self.repo_path, &args)?;
         // 0: same, 1: different. Anything else is git refusing.
         if !matches!(output.status.code(), Some(0) | Some(1)) {
             return Err(DomainError::Unknown(

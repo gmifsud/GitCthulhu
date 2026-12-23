@@ -129,7 +129,7 @@ mod tests {
         };
         let patch = Patch { path: "a.rs".into(), hunks: vec![hunk], binary: false, kind: ChangeKind::Modified, old_path: None };
         let folds = DiffFolds::default();
-        layout(&[patch], &Shape { focus: None, budget: 100, split, row: 10.0, folds: &folds, all: false })
+        layout(&[patch], &Shape { focus: None, budget: 100, split, row: 10.0, folds: &folds, all: false, tab: 4 })
     }
 
     #[test]

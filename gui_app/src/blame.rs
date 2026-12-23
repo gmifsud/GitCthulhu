@@ -110,11 +110,12 @@ fn commit_on_show(session: &WorktreeSession) -> Option<String> {
 }
 
 impl BlamedFile {
-    pub(crate) fn new(mut blame: Blame) -> Self {
+    /// `tab` columns between tab stops.
+    pub(crate) fn new(mut blame: Blame, tab: usize) -> Self {
         let mut blocks: Vec<usize> = Vec::with_capacity(blame.lines.len());
         let mut longest = (0, 0);
         for (at, line) in blame.lines.iter_mut().enumerate() {
-            line.text = display_text(&line.text);
+            line.text = display_text(&line.text, tab);
             longest = longest.max((line.text.chars().count(), at));
         }
         for (at, line) in blame.lines.iter().enumerate() {
@@ -194,8 +195,9 @@ pub(crate) fn line_shown_at(layout: &Layout, offset: f32) -> Option<u32> {
     None
 }
 
-fn read(session: &mut WorktreeSession) -> Task<Message> {
+pub(crate) fn read(session: &mut WorktreeSession) -> Task<Message> {
     let key = session.key();
+    let tab = session.state.settings.diffs.tab();
     let repo: SharedRepository = session.adapter.clone();
     session.blame_id += 1;
     let id = session.blame_id;
@@ -207,7 +209,7 @@ fn read(session: &mut WorktreeSession) -> Task<Message> {
     let BlameSource { path, at } = view.source.clone();
     Task::perform(
         in_background(
-            move || repo.blame(&path, at.as_deref()).map(|blame| Arc::new(BlamedFile::new(blame))),
+            move || repo.blame(&path, at.as_deref()).map(|blame| Arc::new(BlamedFile::new(blame, tab))),
             || Err(DomainError::Unknown("reading the blame was interrupted".to_string())),
         ),
         move |result| Message::Blame(BlameMessage::Read { session: key.clone(), id, result }),
@@ -525,7 +527,7 @@ mod tests {
 
     fn arrive(app: &mut GitApp) {
         let (session, id) = (app.session().key(), view(app).id);
-        send(app, BlameMessage::Read { session, id, result: Ok(Arc::new(BlamedFile::new(blamed()))) });
+        send(app, BlameMessage::Read { session, id, result: Ok(Arc::new(BlamedFile::new(blamed(), 4))) });
     }
 
     fn source(path: &str, at: Option<&str>) -> BlameSource {
@@ -565,7 +567,7 @@ mod tests {
 
     #[test]
     fn lines_beside_each_other_with_one_commit_are_a_block() {
-        let file = BlamedFile::new(blamed());
+        let file = BlamedFile::new(blamed(), 4);
         assert_eq!(file.blocks, [0, 0, 1, 2, 3]);
         assert_eq!(file.blame.lines[1].text, "    two", "a tab is drawn as spaces");
         assert_eq!(file.longest, 1);
@@ -601,7 +603,7 @@ mod tests {
         let (session, id) = (app.session().key(), view(&app).id);
         send(&mut app, BlameMessage::Toggle);
         send(&mut app, BlameMessage::Toggle);
-        send(&mut app, BlameMessage::Read { session, id, result: Ok(Arc::new(BlamedFile::new(blamed()))) });
+        send(&mut app, BlameMessage::Read { session, id, result: Ok(Arc::new(BlamedFile::new(blamed(), 4))) });
         assert!(view(&app).file.is_none());
     }
 
@@ -757,7 +759,7 @@ mod tests {
         send(&mut app, BlameMessage::Scrolled { x: 0.0, offset: ROW_HEIGHT * 0.5 });
         assert_eq!(named(&app), [0, 1, 2, 3, 4], "line 1 is the first that is wholly in view");
         // Going back to a shorter version: its own end is what is seen.
-        let file = BlamedFile::new(Blame { commits: vec![commit("a", "a.rs")], lines: vec![line(Some(0), "x"); 10] });
+        let file = BlamedFile::new(Blame { commits: vec![commit("a", "a.rs")], lines: vec![line(Some(0), "x"); 10] }, 4);
         app.session_mut().blame.as_mut().expect("on").file = Some(Arc::new(file));
         send(&mut app, BlameMessage::Scrolled { x: 0.0, offset: 90_000.0 });
         let named: Vec<_> = (0..10).filter(|at| view(&app).names_block(*at, ROW_HEIGHT * 5.0)).collect();

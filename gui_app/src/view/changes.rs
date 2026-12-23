@@ -165,6 +165,12 @@ fn body_key_binding(press: text_editor::KeyPress) -> Option<text_editor::Binding
     }
 }
 
+/// "58 / 72" for a summary of 58 characters, and whether it is over the `guide`.
+fn summary_count(summary: &str, guide: u16) -> Option<(String, bool)> {
+    let count = summary.chars().count();
+    (guide > 0 && count > 0).then(|| (format!("{count} / {guide}"), count > usize::from(guide)))
+}
+
 /// Summary, body, and a row with Suggest and Commit. Enter in the summary moves on to the
 /// body; Ctrl+Enter commits from either field.
 fn commit_box<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
@@ -188,8 +194,11 @@ fn commit_box<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> El
         .padding(BODY_PADDING)
         .height(Length::Fixed(one_line_height(reading.size) * BODY_LINES + BODY_PADDING * 2.0))
         .style(editor_style(tokens));
-    let actions = row![
-        horizontal_space(),
+    let count = summary_count(&session.commit_message, app.settings.summary_guide).map(|(count, over)| {
+        let ink = if over { tokens.removed } else { tokens.text_muted };
+        text(count).font(reading.font).size(reading.size).style(move |_| text::Style { color: Some(ink) })
+    });
+    let actions = row![].push_maybe(count).push(horizontal_space()).extend([
         icon_button(
             Icon::Sparkle,
             "Suggest commit message",
@@ -204,7 +213,8 @@ fn commit_box<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> El
         // Nothing to amend before the first commit.
         tick_box("Amend", session.amending.is_some(), tokens, reading).on_toggle_maybe(
             (session.seen_head().is_some() && !session.state.loading).then_some(|_| Message::ToggleAmend),
-        ),
+        )
+        .into(),
         labelled_button(
             Icon::Check,
             if session.amending.is_some() { "Amend" } else { "Commit" }.to_string(),
@@ -214,7 +224,7 @@ fn commit_box<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> El
             tokens,
             reading,
         ),
-    ]
+    ])
     .spacing(6)
     .align_y(Alignment::Center);
     column![summary, body, actions].spacing(6).into()
@@ -613,6 +623,14 @@ fn row_style(tokens: DesignTokens, status: Status, selected: bool) -> iced::widg
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_summary_is_counted_in_characters_and_over_only_past_the_guide() {
+        assert_eq!(summary_count("naïve", 5), Some(("5 / 5".to_string(), false)));
+        assert_eq!(summary_count("naïve!", 5), Some(("6 / 5".to_string(), true)));
+        assert_eq!(summary_count("", 72), None, "nothing to count yet");
+        assert_eq!(summary_count("naïve", 0), None, "off");
+    }
 
     fn press(key: iced::keyboard::Key, modifiers: iced::keyboard::Modifiers) -> text_editor::KeyPress {
         text_editor::KeyPress { key, modifiers, text: None, status: text_editor::Status::Focused }

@@ -254,8 +254,9 @@ impl Reader {
 
 /// The colours of the lines of `patch`, or of its whole file when its new version is given as
 /// `file`. The old version is not read for them: up to a change it is the same as the new one, so
-/// removed lines are read from there. `None` once `stop` says so.
-fn colours(patch: &Patch, file: Option<&[String]>, stop: &AtomicBool) -> Option<FileColours> {
+/// removed lines are read from there. Counted in the characters drawn, with `tab` columns between
+/// tab stops. `None` once `stop` says so.
+fn colours(patch: &Patch, file: Option<&[String]>, tab: usize, stop: &AtomicBool) -> Option<FileColours> {
     let mut found = FileColours::default();
     let Some(grammar) = grammar(&patch.path) else {
         return Some(found);
@@ -268,7 +269,7 @@ fn colours(patch: &Patch, file: Option<&[String]>, stop: &AtomicBool) -> Option<
             if stop.load(Ordering::Relaxed) {
                 return None;
             }
-            match reader.line(text) {
+            match reader.line(&display_text(text, tab)) {
                 Ok(runs) => found.new.insert(at as u32 + 1, runs),
                 Err(error) => return Some(Err(error)),
             };
@@ -291,7 +292,7 @@ fn colours(patch: &Patch, file: Option<&[String]>, stop: &AtomicBool) -> Option<
             if stop.load(Ordering::Relaxed) {
                 return None;
             }
-            let text = display_text(&line.text);
+            let text = display_text(&line.text, tab);
             let removed = line.kind == DiffLineKind::Removed;
             let read = if removed {
                 before.get_or_insert_with(|| reader.clone()).line(&text)
@@ -330,7 +331,7 @@ pub(crate) struct ColoursRead {
 }
 
 /// Colour the first of `patches`, for a while. Blocking.
-fn colour_some(of: FoldsOf, patches: Vec<Patch>, stop: &AtomicBool) -> ColoursRead {
+fn colour_some(of: FoldsOf, patches: Vec<Patch>, tab: usize, stop: &AtomicBool) -> ColoursRead {
     let started = Instant::now();
     let mut done = Vec::new();
     let mut patches = patches.into_iter();
@@ -338,7 +339,7 @@ fn colour_some(of: FoldsOf, patches: Vec<Patch>, stop: &AtomicBool) -> ColoursRe
         let Some(patch) = patches.next() else {
             break;
         };
-        match colours(&patch, None, stop) {
+        match colours(&patch, None, tab, stop) {
             Some(colours) => done.push((patch.path, Arc::new(colours))),
             None => return ColoursRead { of, done: Vec::new(), whole: false, rest: Vec::new() },
         }
@@ -378,11 +379,11 @@ impl GitApp {
         if wanted.is_empty() {
             return Task::none();
         }
-        let stop = held.stop();
+        let (stop, tab) = (held.stop(), self.settings.diffs.tab());
         let interrupted = of.clone();
         Task::perform(
             crate::jobs::in_background(
-                move || colour_some(of, wanted, &stop),
+                move || colour_some(of, wanted, tab, &stop),
                 || ColoursRead { of: interrupted, done: Vec::new(), whole: false, rest: Vec::new() },
             ),
             Message::DiffColoursRead,
@@ -394,13 +395,13 @@ impl GitApp {
         let (Some(of), Some(held)) = (self.shown_diff(surface), self.code_colours(surface)) else {
             return Task::none();
         };
-        let stop = held.stop();
+        let (stop, tab) = (held.stop(), self.settings.diffs.tab());
         let read = move |done| ColoursRead { of: of.clone(), done, whole: true, rest: Vec::new() };
         let interrupted = read.clone();
         Task::perform(
             crate::jobs::in_background(
                 move || {
-                    let found = colours(&patch, Some(&file), &stop);
+                    let found = colours(&patch, Some(&file), tab, &stop);
                     read(found.map(|found| (patch.path, Arc::new(found))).into_iter().collect())
                 },
                 move || interrupted(Vec::new()),
@@ -428,7 +429,7 @@ pub(crate) mod tests {
 
     /// `patches` coloured, for the diff `of`.
     pub(crate) fn all_of(of: FoldsOf, patches: Vec<Patch>) -> ColoursRead {
-        colour_some(of, patches, &AtomicBool::new(false))
+        colour_some(of, patches, 4, &AtomicBool::new(false))
     }
 
     use core_domain::{ChangeKind, DiffLine, Hunk};
@@ -444,7 +445,7 @@ pub(crate) mod tests {
 
     /// The words of `text` that have a colour, read as line 1 of a file called `path`.
     fn words(path: &str, text: &str) -> Vec<(String, Ink)> {
-        let found = colours(&patch(path, &[("@@ -0,0 +1 @@", &[(A, text)])]), None, &AtomicBool::new(false)).expect("not stopped");
+        let found = colours(&patch(path, &[("@@ -0,0 +1 @@", &[(A, text)])]), None, 4, &AtomicBool::new(false)).expect("not stopped");
         inked(text, found.line(Some(1), false))
     }
 
@@ -502,10 +503,10 @@ pub(crate) mod tests {
     fn a_comment_opened_above_the_change_is_known_once_the_file_is_read() {
         let patch = patch("a.cs", &[("@@ -4 +4 @@", &[(R, "int old = 3;"), (A, "three")])]);
         let stop = AtomicBool::new(false);
-        let part = colours(&patch, None, &stop).expect("not stopped");
+        let part = colours(&patch, None, 4, &stop).expect("not stopped");
         assert_eq!(inked("int old = 3;", part.line(Some(4), true))[0], word("int", Ink::Keyword), "a guess");
         let file: Vec<String> = FILE.map(String::from).to_vec();
-        let whole = colours(&patch, Some(&file), &stop).expect("not stopped");
+        let whole = colours(&patch, Some(&file), 4, &stop).expect("not stopped");
         assert_eq!(inked("int old = 3;", whole.line(Some(4), true)), [word("int old = 3;", Ink::Comment)]);
         assert_eq!(inked("three", whole.line(Some(4), false)), [word("three", Ink::Comment)]);
         assert_eq!(inked(FILE[5], whole.line(Some(6), false))[0], word("int", Ink::Keyword), "after the last change too");
@@ -514,7 +515,7 @@ pub(crate) mod tests {
     #[test]
     fn a_removed_line_does_not_change_how_the_new_version_is_read() {
         let patch = patch("a.cs", &[("@@ -1,2 +1,2 @@", &[(R, "/* open"), (A, "int a;"), (C, "int b;")])]);
-        let found = colours(&patch, None, &AtomicBool::new(false)).expect("not stopped");
+        let found = colours(&patch, None, 4, &AtomicBool::new(false)).expect("not stopped");
         assert_eq!(inked("/* open", found.line(Some(1), true)), [word("/* open", Ink::Comment)]);
         assert_eq!(inked("int b;", found.line(Some(2), false)), [word("int", Ink::Keyword)]);
     }
@@ -523,7 +524,7 @@ pub(crate) mod tests {
     fn a_very_long_line_is_left_plain_and_a_stopped_job_ends() {
         let long = "int a; ".repeat(LONG_LINE / 7 + 1);
         assert_eq!(words("a.cs", &long), []);
-        assert_eq!(colours(&patch("a.cs", &[("@@ -0,0 +1 @@", &[(A, "int a;")])]), None, &AtomicBool::new(true)), None);
+        assert_eq!(colours(&patch("a.cs", &[("@@ -0,0 +1 @@", &[(A, "int a;")])]), None, 4, &AtomicBool::new(true)), None);
     }
 
     #[test]

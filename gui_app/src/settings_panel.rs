@@ -208,6 +208,7 @@ pub(crate) enum SettingId {
     TimeZone,
     Clock,
     GraphDates,
+    TabWidth,
     DiffTextSize,
     PullMode,
     MergeNoFf,
@@ -217,6 +218,8 @@ pub(crate) enum SettingId {
     BranchFromRemote,
     EditorCommand,
     ShowUnversioned,
+    LineEnds,
+    SummaryGuide,
     KeepTab,
     KiloKey,
     KiloModel,
@@ -330,6 +333,13 @@ pub(crate) const SETTINGS: &[Setting] = &[
          point at it.",
     ),
     setting(
+        SettingId::TabWidth,
+        SettingsSection::Appearance,
+        Some("Diffs"),
+        "Tab width",
+        "How far apart tab stops are in diffs, in Compare and in blame. The Diff window keeps 4.",
+    ),
+    setting(
         SettingId::DiffTextSize,
         SettingsSection::Appearance,
         Some("Diff window"),
@@ -403,6 +413,23 @@ pub(crate) const SETTINGS: &[Setting] = &[
         "When off, the changes list leaves Unversioned Files out and says how many it hid. \
          Select all, Shift-click and the arrow keys skip them. The Hide and Show links in the \
          list switch the same setting.",
+    ),
+    setting(
+        SettingId::LineEnds,
+        SettingsSection::Changes,
+        Some("Diffs"),
+        "Ignore line ends",
+        "Leave out lines whose line end alone changed (CRLF or LF). Such a diff has no buttons to \
+         stage, unstage or discard a part of it; whole files still can be. The Diff window shows \
+         them all.",
+    ),
+    setting(
+        SettingId::SummaryGuide,
+        SettingsSection::Changes,
+        Some("Commit"),
+        "Summary length",
+        "Counts the characters of a commit's summary as you type, and colours the count once it is \
+         over this. It never stops a commit.",
     ),
     setting(
         SettingId::KeepTab,

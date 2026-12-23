@@ -456,7 +456,7 @@ mod tests {
             old_path: None,
         };
         let folds = crate::diff_folds::DiffFolds::default();
-        let shape = crate::diff_view::Shape { focus: None, budget: 100, split, row: 20.0, folds: &folds, all: false };
+        let shape = crate::diff_view::Shape { focus: None, budget: 100, split, row: 20.0, folds: &folds, all: false, tab: 4 };
         crate::diff_view::layout(&[patch], &shape)
     }
 

@@ -1,5 +1,5 @@
 use super::{MergePreview, TidyOutcome, TidyPlan, TidyRange,
-    ActivityRecord, AppSettings, Blame, Branch, BranchDeletion, BranchRemoval, Commit, ConflictSide, DagNode, DomainError, FileDisposition, ForceGuard, FileHistoryCursor, Hunk, DiffSource, DiffTexts, LineCounts, LostStash, Patch,
+    ActivityRecord, AppSettings, Blame, Branch, BranchDeletion, BranchRemoval, Commit, ConflictSide, DagNode, DomainError, FileDisposition, ForceGuard, FileHistoryCursor, Hunk, DiffSource, DiffTexts, LineCounts, LineEnds, LostStash, Patch,
     PullMode, ReflogEntry, RemoteBranch, RemoteBranchDeletion, RemoteInfo, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
     MissingWorktree, NewWorktree, WorktreeChoices, WorktreeFault, WorktreeLosses, WorktreeRemoval,
 };
@@ -337,9 +337,17 @@ pub trait GitRepository {
     /// ([`RepoStatus::operation`]) and returns git's message.
     fn pull(&self, mode: PullMode) -> Result<(), DomainError>;
     /// Unified diff of `commit_id` against its first parent. An unknown id is an error.
-    fn commit_patch(&self, commit_id: &str) -> Result<Vec<Patch>, DomainError>;
+    fn commit_patch_as(&self, commit_id: &str, line_ends: LineEnds) -> Result<Vec<Patch>, DomainError>;
+    /// [`Self::commit_patch_as`] with every change in it.
+    fn commit_patch(&self, commit_id: &str) -> Result<Vec<Patch>, DomainError> {
+        self.commit_patch_as(commit_id, LineEnds::Show)
+    }
     /// Unified diff of one path. Untracked files are read from the worktree.
-    fn file_patch(&self, path: &str, place: FileDisposition) -> Result<Patch, DomainError>;
+    fn file_patch_as(&self, path: &str, place: FileDisposition, line_ends: LineEnds) -> Result<Patch, DomainError>;
+    /// [`Self::file_patch_as`] with every change in it: the only one whose hunks can be applied.
+    fn file_patch(&self, path: &str, place: FileDisposition) -> Result<Patch, DomainError> {
+        self.file_patch_as(path, place, LineEnds::Show)
+    }
     /// Both texts of one file version pair, for the diff window. Adapters that cannot read
     /// file versions keep the default.
     fn diff_texts(&self, _source: &DiffSource) -> Result<DiffTexts, DomainError> {
@@ -416,7 +424,11 @@ pub trait GitRepository {
     /// Diff of one path between two versions, both in working-tree form. `left` is a revision
     /// (branch, tag, commit, or `:2` / `:3` for the yours / theirs stage of a conflict);
     /// `right` is another, or `None` for the file on disk. A side without the file reads as empty.
-    fn compare_file(&self, path: &str, left: &str, right: Option<&str>) -> Result<Patch, DomainError>;
+    fn compare_file_as(&self, path: &str, left: &str, right: Option<&str>, line_ends: LineEnds) -> Result<Patch, DomainError>;
+    /// [`Self::compare_file_as`] with every change in it.
+    fn compare_file(&self, path: &str, left: &str, right: Option<&str>) -> Result<Patch, DomainError> {
+        self.compare_file_as(path, left, right, LineEnds::Show)
+    }
     /// The text `compare_file` reads for its `right` side. Adapters that cannot read file versions
     /// keep the default.
     fn compared_text(&self, _path: &str, _right: Option<&str>) -> Result<String, DomainError> {
