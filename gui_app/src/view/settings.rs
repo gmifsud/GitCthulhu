@@ -1,6 +1,6 @@
 use std::borrow::Borrow;
 
-use core_domain::{AppSettings, GitBehaviour, PullMode, WorktreeTabRetention};
+use core_domain::{AppSettings, ClockChoice, DateChoices, GitBehaviour, GraphDates, PullMode, WorktreeTabRetention, ZoneChoice};
 use iced::widget::{
     button, checkbox, column, container, mouse_area, opaque, pick_list, row, scrollable, slider, text,
     text_input, Column, PickList, Space,
@@ -71,6 +71,26 @@ impl std::fmt::Display for MarkChoice {
         f.write_str(super::wordmark::mark_label(self.0))
     }
 }
+
+/// A choice with the words the drop-down shows for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Named<T>(T, &'static str);
+
+impl<T> std::fmt::Display for Named<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.1)
+    }
+}
+
+/// The one of `choices` that is `value`.
+fn chosen<T: Copy + PartialEq>(choices: &[Named<T>], value: T) -> Option<Named<T>> {
+    choices.iter().copied().find(|choice| choice.0 == value)
+}
+
+const ZONES: [Named<ZoneChoice>; 2] = [Named(ZoneChoice::Computer, "This computer's time"), Named(ZoneChoice::Utc, "UTC")];
+const CLOCKS: [Named<ClockChoice>; 2] = [Named(ClockChoice::Hours24, "24 hours (15:18)"), Named(ClockChoice::AmPm, "AM and PM (3:18 PM)")];
+const GRAPH_DATES: [Named<GraphDates>; 2] =
+    [Named(GraphDates::DateAndTime, "Date and time"), Named(GraphDates::HowLongAgo, "How long ago (3 hours ago)")];
 
 /// Wraps [`PullMode`] so the pick list names each mode and its command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -364,6 +384,7 @@ enum Control<'a> {
 fn control<'a>(app: &'a GitApp, id: SettingId, tokens: DesignTokens, reading: Reading) -> Control<'a> {
     let settings = &app.settings;
     let git = settings.git;
+    let dates = settings.dates;
     let git_tick = |on: bool, set: fn(&mut GitBehaviour)| {
         let mut changed = git;
         set(&mut changed);
@@ -381,6 +402,17 @@ fn control<'a>(app: &'a GitApp, id: SettingId, tokens: DesignTokens, reading: Re
             Some(MarkChoice(settings.header_mark)),
             |choice: MarkChoice| Message::HeaderMarkChosen(choice.0),
         )),
+        SettingId::TimeZone => Control::Below(pick.list(ZONES, chosen(&ZONES, dates.zone), move |choice: Named<ZoneChoice>| {
+            Message::DatesChosen(DateChoices { zone: choice.0, ..dates })
+        })),
+        SettingId::Clock => Control::Below(pick.list(CLOCKS, chosen(&CLOCKS, dates.clock), move |choice: Named<ClockChoice>| {
+            Message::DatesChosen(DateChoices { clock: choice.0, ..dates })
+        })),
+        SettingId::GraphDates => {
+            Control::Below(pick.list(GRAPH_DATES, chosen(&GRAPH_DATES, dates.graph), move |choice: Named<GraphDates>| {
+                Message::DatesChosen(DateChoices { graph: choice.0, ..dates })
+            }))
+        }
         SettingId::DiffTextSize => Control::Below(size_control(
             app,
             id,

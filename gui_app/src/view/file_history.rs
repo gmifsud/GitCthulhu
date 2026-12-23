@@ -3,7 +3,6 @@
 use crate::app::{GitApp, HistoryColumn, Message};
 use crate::commit_graph::ROW_HEIGHT;
 use crate::context_menu::ContextTarget;
-use crate::dates::log_datetime;
 use crate::file_history::{FileHistory, FileHistoryMessage, HistoryOf, HistoryRow, FILE_HISTORY_SCROLL_ID};
 use crate::history_index::{ColumnFit, Columns};
 use crate::icons::Icon;
@@ -17,7 +16,7 @@ use iced::{Alignment, Background, Border, Element, Length, Shadow, Theme};
 
 use super::chrome::{glyph, hairline, Reading};
 use super::history::{
-    author_cell, commit_style, description_cell, divider, hash_cell, header_cell, hover_tip, plain_cell, subject_of,
+    author_cell, commit_style, description_cell, divider, hash_cell, header_cell, hover_tip, plain_cell, subject_of, widths_with_room,
     CELL_PAD, HEADER_HEIGHT, LIST_PAD_X, LIST_PAD_Y, OVERSCAN_PX,
 };
 use super::history_scrollbar::{HistoryScrollbar, ScrolledTo, BAR_WIDTH};
@@ -120,9 +119,9 @@ fn muted<'a>(note: String, tokens: DesignTokens, reading: Reading) -> Element<'a
 }
 
 /// The graph's columns without Refs and Graph; Description takes what the others leave.
-fn columns_for(app: &GitApp, space: f32) -> Columns {
+fn columns_for(app: &GitApp, space: f32, reading: Reading) -> Columns {
     let dragged =
-        HistoryColumnWidths { refs: None, graph: None, description: None, ..app.settings.history_columns };
+        HistoryColumnWidths { refs: None, graph: None, description: None, ..widths_with_room(&app.settings.history_columns, reading) };
     let mut columns = Columns::for_space(space, ColumnFit { refs: 0.0, graph: 0.0 }, &dragged);
     columns.refs = 0.0;
     columns.graph = 0.0;
@@ -137,12 +136,12 @@ fn table<'a>(
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
-    let columns = columns_for(app, (width - BAR_WIDTH - LIST_PAD_X * 2.0).max(0.0));
+    let columns = columns_for(app, (width - BAR_WIDTH - LIST_PAD_X * 2.0).max(0.0), reading);
     let titles = container(line(
-        header_cell(HistoryColumn::Description.title(), Length::Fixed(columns.description), tokens, reading),
-        header_cell(HistoryColumn::Date.title(), Length::Fixed(columns.when), tokens, reading),
-        header_cell(HistoryColumn::Author.title(), Length::Fixed(columns.author), tokens, reading),
-        header_cell(HistoryColumn::Commit.title(), Length::Fixed(columns.hash), tokens, reading),
+        header_cell(HistoryColumn::Description.title(reading.dates.zone), Length::Fixed(columns.description), tokens, reading),
+        header_cell(HistoryColumn::Date.title(reading.dates.zone), Length::Fixed(columns.when), tokens, reading),
+        header_cell(HistoryColumn::Author.title(reading.dates.zone), Length::Fixed(columns.author), tokens, reading),
+        header_cell(HistoryColumn::Commit.title(reading.dates.zone), Length::Fixed(columns.hash), tokens, reading),
         HEADER_HEIGHT,
         tokens,
     ))
@@ -248,7 +247,7 @@ fn commit_row<'a>(
     };
     let cells = line(
         about,
-        plain_cell(&log_datetime(when), columns.when, tokens, reading),
+        plain_cell(&reading.dates().log_datetime(when), columns.when, tokens, reading),
         author_cell(&commit.author, columns.author, tokens, reading),
         hash_cell(short_hash(&commit.id), unpushed, columns.hash, tokens, reading),
         ROW_HEIGHT,

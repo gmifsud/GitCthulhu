@@ -19,6 +19,8 @@ rfd = "0.17.2"
 # but is no longer maintained, and would read whatever a repository has in it.
 syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy"] }
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
+# Dates in this computer's time zone, summer time included. Already built in for gix.
+jiff = "1.1"
 # Only for `design_export` (the `design_sync` tool); the window itself never parses JSON.
 serde_json = { version = "1", optional = true, features = ["preserve_order"] }
 

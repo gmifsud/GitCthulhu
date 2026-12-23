@@ -1,7 +1,7 @@
 //! config_adapter
 //! Implements the ConfigStore port for persisting user-defined settings using confy.
 
-use core_domain::{AppSettings, ConfigStore, DomainError, GitBehaviour, HeaderMark, HistoryColumnWidths, WindowLayout, SidebarSettings, WindowPlacement, WorkspaceTabs, WorktreeTabRetention};
+use core_domain::{AppSettings, ConfigStore, DateChoices, DomainError, GitBehaviour, HeaderMark, HistoryColumnWidths, WindowLayout, SidebarSettings, WindowPlacement, WorkspaceTabs, WorktreeTabRetention};
 
 mod activity;
 pub use activity::JsonlActivityStore;
@@ -75,6 +75,9 @@ struct AppSettingsDto {
     /// the app did before.
     #[serde(default)]
     pub git: GitBehaviour,
+    /// Absent in settings written before the time zone and the clock could be chosen.
+    #[serde(default)]
+    pub dates: DateChoices,
     /// Absent in settings written before the Diff window's text size could be chosen.
     #[serde(default = "default_diff_window_font_size")]
     pub diff_window_font_size: u8,
@@ -143,6 +146,7 @@ impl Default for AppSettingsDto {
             inspector_open: default_inspector_open(),
             history_columns: HistoryColumnWidths::default(),
             git: GitBehaviour::default(),
+            dates: DateChoices::default(),
             diff_window_font_size: default_diff_window_font_size(),
             editor_command: String::new(),
             sidebar: SidebarSettings::default(),
@@ -179,6 +183,7 @@ impl From<AppSettingsDto> for AppSettings {
             inspector_open: dto.inspector_open,
             history_columns: dto.history_columns,
             git: dto.git,
+            dates: dto.dates,
             diff_window_font_size: dto.diff_window_font_size,
             editor_command: dto.editor_command,
             sidebar: dto.sidebar,
@@ -215,6 +220,7 @@ impl From<&AppSettings> for AppSettingsDto {
             inspector_open: domain.inspector_open,
             history_columns: domain.history_columns,
             git: domain.git,
+            dates: domain.dates,
             diff_window_font_size: domain.diff_window_font_size,
             editor_command: domain.editor_command.clone(),
             sidebar: domain.sidebar.clone(),
@@ -729,6 +735,25 @@ mod tests {
                     ..GitBehaviour::default()
                 }
             );
+        });
+    }
+
+    #[test]
+    fn date_choices_round_trip_and_an_old_file_keeps_the_clock_it_had() {
+        use core_domain::{ClockChoice, GraphDates, ZoneChoice};
+        with_store("dates", |store| {
+            let mut settings = store.load_settings().expect("default");
+            let first = DateChoices { zone: ZoneChoice::Computer, clock: ClockChoice::Hours24, graph: GraphDates::DateAndTime };
+            assert_eq!(settings.dates, first);
+            settings.dates = DateChoices { zone: ZoneChoice::Utc, clock: ClockChoice::AmPm, graph: GraphDates::HowLongAgo };
+            store.save_settings(&settings).expect("save");
+            assert_eq!(store.load_settings().expect("reload"), settings);
+
+            let old = "theme = \"DeepFocus\"\nrepository_shortcuts = []\n";
+            std::fs::write(store.path().expect("path"), old).expect("an old file");
+            assert_eq!(store.load_settings().expect("load").dates, first);
+            std::fs::write(store.path().expect("path"), format!("{old}\n[dates]\nclock = \"am_pm\"\n")).expect("half a table");
+            assert_eq!(store.load_settings().expect("load").dates, DateChoices { clock: ClockChoice::AmPm, ..first });
         });
     }
 

@@ -547,6 +547,56 @@ impl GitBehaviour {
     pub const AUTO_FETCH_CHOICES: [u16; 6] = [0, 1, 5, 10, 15, 30];
 }
 
+/// The clock dates are read by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ZoneChoice {
+    /// This computer's, with its summer time.
+    #[default]
+    Computer,
+    Utc,
+}
+
+impl ZoneChoice {
+    pub const ALL: [ZoneChoice; 2] = [ZoneChoice::Computer, ZoneChoice::Utc];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClockChoice {
+    #[default]
+    Hours24,
+    AmPm,
+}
+
+impl ClockChoice {
+    pub const ALL: [ClockChoice; 2] = [ClockChoice::Hours24, ClockChoice::AmPm];
+}
+
+/// What the graph's date column says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphDates {
+    #[default]
+    DateAndTime,
+    /// "3 hours ago".
+    HowLongAgo,
+}
+
+impl GraphDates {
+    pub const ALL: [GraphDates; 2] = [GraphDates::DateAndTime, GraphDates::HowLongAgo];
+}
+
+/// How dates read, under Settings → Appearance. A choice missing from the settings file has its
+/// default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DateChoices {
+    pub zone: ZoneChoice,
+    pub clock: ClockChoice,
+    pub graph: GraphDates,
+}
+
 /// The worktree tabs a repository had open, so the next launch can put them back.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct WorkspaceTabs {
@@ -711,6 +761,7 @@ pub struct AppSettings {
     pub history_columns: HistoryColumnWidths,
     /// Pull mode, merge, fetch and push choices under Settings → Git.
     pub git: GitBehaviour,
+    pub dates: DateChoices,
     /// The Diff window's text size, clamped to
     /// [`Self::MIN_DIFF_WINDOW_FONT_SIZE`]..=[`Self::MAX_DIFF_WINDOW_FONT_SIZE`]. Under Appearance,
     /// and changed in the window itself.
@@ -935,6 +986,7 @@ impl Default for AppSettings {
             inspector_open: true,
             history_columns: HistoryColumnWidths::default(),
             git: GitBehaviour::default(),
+            dates: DateChoices::default(),
             diff_window_font_size: Self::DEFAULT_DIFF_WINDOW_FONT_SIZE,
             editor_command: String::new(),
             sidebar: SidebarSettings::default(),

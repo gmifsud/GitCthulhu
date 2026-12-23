@@ -806,7 +806,7 @@ mod tests {
         let branch = format!("feature/{}", "long-branch-name-".repeat(8));
         assert!(branch.chars().count() >= 120);
         for size in [12.0, 14.0, 18.0] {
-            let reading = Reading { font: iced::Font::DEFAULT, mono: iced::Font::MONOSPACE, size, mono_size: size };
+            let reading = Reading { font: iced::Font::DEFAULT, mono: iced::Font::MONOSPACE, size, mono_size: size, dates: Default::default() };
             for (org, closable) in [(None, false), (None, true), (Some("QWK"), true), (Some("QISL.Platform.Integration"), true)] {
                 let cut = tab_label(&branch, org, closable, reading);
                 assert!(cut.ends_with('\u{2026}'), "{cut}");

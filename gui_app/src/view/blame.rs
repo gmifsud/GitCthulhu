@@ -4,7 +4,6 @@
 use crate::app::{GitApp, Message};
 use crate::blame::{blame_target, BlameMessage, BlameView, BlamedFile, BLAME_SCROLL_ID};
 use crate::context_menu::ContextTarget;
-use crate::dates::{calendar, full_date};
 use crate::blame::ROW_HEIGHT;
 use crate::icons::Icon;
 use crate::selection::short_hash;
@@ -254,7 +253,7 @@ fn who<'a>(
         return sensed.into();
     }
     let tip =
-        format!("{}\n{}, {}\n{}", commit.subject, commit.author, full_date(commit.timestamp), short_hash(&commit.id));
+        format!("{}\n{}, {}\n{}", commit.subject, commit.author, reading.dates().full_date(commit.timestamp), short_hash(&commit.id));
     hover_tip_at(sensed.into(), tip, Position::Right, tokens, reading)
 }
 
@@ -272,7 +271,7 @@ fn facts<'a>(commit: &BlameCommit, gutter: Gutter, tokens: DesignTokens, reading
     let author = crate::text_measure::ellipsize(&commit.author, reading.font, size, AUTHOR_WIDTH);
     row![
         container(ink(author, reading.font, size, tokens.text_secondary)).width(Length::Fixed(AUTHOR_WIDTH)),
-        container(ink(calendar(commit.timestamp), reading.font, size, tokens.text_muted)).width(Length::Fixed(gutter.day)),
+        container(ink(reading.dates().calendar(commit.timestamp), reading.font, size, tokens.text_muted)).width(Length::Fixed(gutter.day)),
         container(ink(short_hash(&commit.id).to_string(), reading.mono, small(reading.mono_size), tokens.text_muted)).width(Length::Fixed(gutter.id)),
     ]
     .spacing(GUTTER_GAP)

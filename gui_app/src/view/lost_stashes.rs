@@ -104,7 +104,7 @@ fn stash_row<'a>(
             .size(reading.size)
             .width(Length::Fill)
             .style(move |_| text::Style { color: Some(tokens.text_primary) }),
-        text(crate::dates::log_date(now, stash.timestamp))
+        text(reading.dates().log_date(now, stash.timestamp))
             .font(reading.font)
             .size(small)
             .style(move |_| text::Style { color: Some(tokens.text_secondary) }),

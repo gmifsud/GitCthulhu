@@ -205,6 +205,9 @@ pub(crate) enum SettingId {
     GraphFont,
     TerminalFont,
     HeaderMark,
+    TimeZone,
+    Clock,
+    GraphDates,
     DiffTextSize,
     PullMode,
     MergeNoFf,
@@ -302,6 +305,29 @@ pub(crate) const SETTINGS: &[Setting] = &[
         None,
         "Header mark",
         "How the header draws the app's name.",
+    ),
+    setting(
+        SettingId::TimeZone,
+        SettingsSection::Appearance,
+        Some("Dates"),
+        "Time zone",
+        "Which clock dates are read by. In this computer's time, each date has the summer or winter \
+         time that was in force then.",
+    ),
+    setting(
+        SettingId::Clock,
+        SettingsSection::Appearance,
+        Some("Dates"),
+        "Clock",
+        "How times of day are written.",
+    ),
+    setting(
+        SettingId::GraphDates,
+        SettingsSection::Appearance,
+        Some("Dates"),
+        "In the graph",
+        "The graph's date column: the date and time, or how long ago, with the full date when you \
+         point at it.",
     ),
     setting(
         SettingId::DiffTextSize,

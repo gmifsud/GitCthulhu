@@ -2,7 +2,8 @@ use crate::app::Message;
 use crate::appearance::{font, FontRole};
 use crate::icons::{self, Icon};
 use crate::theme::DesignTokens;
-use core_domain::AppSettings;
+use crate::dates::Dates;
+use core_domain::{AppSettings, DateChoices};
 use iced::widget::button::Status;
 use iced::widget::text::Wrapping;
 use iced::widget::{button, checkbox, column, container, pick_list, row, scrollable, slider, text};
@@ -20,6 +21,13 @@ pub(super) struct Reading {
     pub size: f32,
     /// The size of what is in `mono`.
     pub mono_size: f32,
+    pub dates: DateChoices,
+}
+
+impl Reading {
+    pub(super) fn dates(&self) -> Dates {
+        Dates::of(self.dates)
+    }
 }
 
 /// iced's default line height is 1.3 × the font size.
@@ -77,6 +85,7 @@ impl Reading {
             mono: own.unwrap_or(self.mono),
             size: size.unwrap_or(self.size),
             mono_size: size.unwrap_or(self.mono_size),
+            ..self
         }
     }
 }
@@ -124,6 +133,7 @@ pub(super) fn reading(settings: &AppSettings) -> Reading {
         mono: font(settings, FontRole::Text),
         size: FontRole::Ui.size(settings),
         mono_size: FontRole::Text.size(settings),
+        dates: settings.dates,
     }
 }
 

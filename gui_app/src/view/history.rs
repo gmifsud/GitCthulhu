@@ -15,8 +15,8 @@ use crate::selection::{short_hash, Selection};
 use crate::session::{same_path, WorktreeSession};
 use crate::wip::WipRow;
 use crate::theme::DesignTokens;
-use crate::history_index::{Columns, COL_GAP};
-use core_domain::{Commit, DagNode};
+use crate::history_index::{Columns, COL_GAP, WHEN_WIDTH};
+use core_domain::{Commit, DagNode, GraphDates, HistoryColumnWidths};
 use iced::widget::button::Status;
 use iced::widget::text::Wrapping;
 use iced::widget::scrollable::{Direction, Scrollbar};
@@ -27,7 +27,6 @@ use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Theme}
 use std::collections::HashMap;
 
 use super::chrome::{glyph, panel_style, Reading};
-use crate::dates::log_datetime;
 use crate::icons::Icon;
 
 /// The graph column fits its lanes; this is enough for one lane and the "Graph" heading.
@@ -125,8 +124,9 @@ pub(super) fn history_table<'a>(
         refs: fit.refs.max(wip_need).clamp(crate::history_index::MIN_REFS_WIDTH, crate::history_index::MAX_REFS_WIDTH),
     };
     let space = width - LIST_PAD_X * 2.0;
-    let columns = Columns::for_space(space, fit, &app.settings.history_columns);
+    let columns = Columns::for_space(space, fit, &widths_with_room(&app.settings.history_columns, reading));
     let graph_w = columns.graph;
+    let now = crate::activity::unix_now();
     // Half a pixel of slack, so rounding never calls for a scrollbar.
     let overflows = columns.total() > space + 0.5;
     let content_width = columns.total().max(space) + LIST_PAD_X * 2.0;
@@ -168,7 +168,7 @@ pub(super) fn history_table<'a>(
             graph_cell_empty(graph_w),
             wip_summary(wip, columns.description, tokens, reading),
             "",
-            "",
+            plain_cell("", columns.when, tokens, reading),
             "",
             false,
             false,
@@ -220,7 +220,6 @@ pub(super) fn history_table<'a>(
     }
     for row in &index.rows[first..last] {
         let selected = matches!(selection, Selection::Commit { id } if id == &row.commit_id);
-        let age = log_datetime(row.timestamp);
         let mark = node_mark_for(&row.pills);
         // Pills without a worktree of their own match the line their commit sits on.
         let line = row.inks.dot.unwrap_or_else(|| lane_colour(row.graph.lane));
@@ -233,7 +232,7 @@ pub(super) fn history_table<'a>(
                 .into(),
             description_cell(&row.subject, columns.description, tokens, reading),
             &row.author,
-            &age,
+            when_cell(row.timestamp, now, columns.when, tokens, reading),
             short_hash(&row.commit_id),
             row.unpushed,
             row.parents > 1,
@@ -549,6 +548,25 @@ pub(super) fn divider<'a>(tokens: DesignTokens) -> Element<'a, Message> {
 }
 
 /// A column's text: one line, ended with "…" when it does not fit `width`.
+/// When a commit was made: its date, or how long ago with the date in the tip.
+fn when_cell<'a>(then: i64, now: i64, width: f32, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let dates = reading.dates();
+    match reading.dates.graph {
+        GraphDates::DateAndTime => plain_cell(&dates.log_datetime(then), width, tokens, reading),
+        GraphDates::HowLongAgo => {
+            hover_tip(plain_cell(&dates.ago(now, then), width, tokens, reading), dates.full_date(then), tokens, reading)
+        }
+    }
+}
+
+/// The widths the user dragged, with a date column that has room for the longest date where they
+/// did not drag that one.
+pub(super) fn widths_with_room(dragged: &HistoryColumnWidths, reading: Reading) -> HistoryColumnWidths {
+    let room = crate::text_measure::room_for(&reading.dates().widest(), reading.font, reading.size) + CELL_PAD * 2.0;
+    let needed = (room > WHEN_WIDTH).then_some(room.ceil() as u16);
+    HistoryColumnWidths { date: dragged.date.or(needed), ..*dragged }
+}
+
 pub(super) fn plain_cell<'a>(value: &str, width: f32, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     container(
         text(crate::text_measure::ellipsize(value, reading.font, reading.size, width - CELL_PAD * 2.0))
@@ -634,7 +652,7 @@ fn history_row<'a>(
     graph: Element<'a, Message>,
     description: Element<'a, Message>,
     author: &str,
-    when: &str,
+    when: Element<'a, Message>,
     hash: &str,
     unpushed: bool,
     _muted: bool,
@@ -650,7 +668,7 @@ fn history_row<'a>(
         divider(tokens),
         description,
         divider(tokens),
-        plain_cell(when, columns.when, tokens, reading),
+        when,
         divider(tokens),
         author_cell(author, columns.author, tokens, reading),
         divider(tokens),
@@ -707,7 +725,7 @@ fn resizable_header<'a>(
     let grab = mouse_area(Space::new(Length::Fixed(grab_width), Length::Fixed(HEADER_HEIGHT)))
         .on_press(Message::HistoryColumnPressed { column, drawn })
         .interaction(iced::mouse::Interaction::ResizingHorizontally);
-    row![header_cell(column.title(), Length::Fixed(shown - grab_width), tokens, reading), grab]
+    row![header_cell(column.title(reading.dates.zone), Length::Fixed(shown - grab_width), tokens, reading), grab]
         .width(Length::Fixed(shown))
         .into()
 }
@@ -1159,10 +1177,25 @@ pub(super) fn commit_style(
 #[cfg(test)]
 mod measured_rows_tests {
     use super::*;
+    use crate::dates::Dates;
     use crate::ref_pills::RefPillKind;
 
     fn reading() -> Reading {
-        Reading { font: iced::Font::DEFAULT, mono: iced::Font::MONOSPACE, size: 13.0, mono_size: 13.0 }
+        Reading { font: iced::Font::DEFAULT, mono: iced::Font::MONOSPACE, size: 13.0, mono_size: 13.0, dates: Default::default() }
+    }
+
+    #[test]
+    fn the_date_column_makes_room_for_am_and_pm_unless_its_width_was_dragged() {
+        let widths = |clock, date| {
+            let dates = core_domain::DateChoices { clock, ..Default::default() };
+            widths_with_room(&HistoryColumnWidths { date, author: Some(90), ..Default::default() }, Reading { dates, ..reading() })
+        };
+        let twelve = widths(core_domain::ClockChoice::AmPm, None);
+        let shown = Dates::of(core_domain::DateChoices { clock: core_domain::ClockChoice::AmPm, ..Default::default() }).log_datetime(1_793_200_680);
+        let room = f32::from(twelve.date.expect("wider than the usual column")) - CELL_PAD * 2.0;
+        assert_eq!(crate::text_measure::ellipsize(&shown, reading().font, reading().size, room), shown, "never cut");
+        assert_eq!(twelve.author, Some(90));
+        assert_eq!(widths(core_domain::ClockChoice::AmPm, Some(60)).date, Some(60));
     }
 
     fn pill(name: &str) -> RefPill {

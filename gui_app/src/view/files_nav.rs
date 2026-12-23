@@ -6,7 +6,7 @@
 use crate::app::{GitApp, Message};
 use crate::changes::change_sections;
 use crate::context_menu::ContextTarget;
-use crate::dates::full_date;
+use crate::dates::Dates;
 use crate::ref_pills::refs_at;
 use crate::ref_tree::{path_rows, RefRow};
 use crate::selection::{short_hash, Selection};
@@ -199,7 +199,7 @@ fn details<'a>(app: &'a GitApp, selection: &Selection, tokens: DesignTokens, rea
             .into();
     };
     body = body.push(subject(&commit.message, tokens, reading));
-    for (label, value) in commit_fields(commit) {
+    for (label, value) in commit_fields(commit, reading.dates()) {
         body = body.push(field(label, value, tokens, reading));
     }
     let refs: Vec<String> = refs_at(&commit.id, &session.state.branches, &session.state.tags, &app.worktree_catalogue, &session.path)
@@ -213,11 +213,11 @@ fn details<'a>(app: &'a GitApp, selection: &Selection, tokens: DesignTokens, rea
 }
 
 /// The labelled lines of the details pane, in display order. Pure, for the tests.
-fn commit_fields(commit: &Commit) -> Vec<(&'static str, String)> {
+fn commit_fields(commit: &Commit, dates: Dates) -> Vec<(&'static str, String)> {
     let mut fields = vec![
         ("Commit", commit.id.clone()),
         ("Author", commit.author.clone()),
-        ("Date", full_date(commit.timestamp)),
+        ("Date", dates.full_date(commit.timestamp)),
     ];
     if !commit.parent_ids.is_empty() {
         let label = if commit.parent_ids.len() > 1 { "Parents" } else { "Parent" };
@@ -311,7 +311,7 @@ mod tests {
             timestamp: 1_793_200_680,
         };
         assert_eq!(
-            commit_fields(&commit),
+            commit_fields(&commit, Dates::of(core_domain::DateChoices { zone: core_domain::ZoneChoice::Utc, ..Default::default() })),
             vec![
                 ("Commit", "0123456789abcdef".to_string()),
                 ("Author", "Ada".to_string()),

@@ -15,6 +15,16 @@ use super::chrome::{glyph, Reading};
 /// Rows drawn at most; the log keeps more than anyone scrolls through.
 const MAX_ROWS: usize = 300;
 const TIME_WIDTH: f32 = 116.0;
+
+/// Room for when an entry began: AM and PM make it longer.
+fn time_width(reading: Reading) -> f32 {
+    let widest = reading.dates().widest_recent();
+    crate::text_measure::room_for(&widest, reading.mono, small_mono(reading)).max(TIME_WIDTH)
+}
+
+fn small_mono(reading: Reading) -> f32 {
+    crate::appearance::step_down(reading.mono_size, 1.0, 10.0)
+}
 const DURATION_WIDTH: f32 = 76.0;
 
 pub(super) fn activity_list<'a>(app: &'a GitApp, background: Color, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
@@ -59,7 +69,7 @@ pub(super) fn activity_list<'a>(app: &'a GitApp, background: Color, tokens: Desi
 }
 
 fn entry_row<'a>(entry: &'a Entry, now: i64, small: f32, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    let small_mono = crate::appearance::step_down(reading.mono_size, 1.0, 10.0);
+    let small_mono = small_mono(reading);
     let record = &entry.record;
     let (icon, ink) = match (&entry.running, &record.outcome) {
         (Some(_), _) => (Icon::Refresh, tokens.accent_primary),
@@ -74,12 +84,12 @@ fn entry_row<'a>(entry: &'a Entry, now: i64, small: f32, tokens: DesignTokens, r
     let mut headline = row![
         glyph(icon, reading.size, ink, &reading),
         container(
-            text(crate::dates::log_date(now, record.started))
+            text(reading.dates().log_date(now, record.started))
                 .font(reading.mono)
                 .size(small_mono)
                 .style(move |_| text::Style { color: Some(tokens.text_muted) }),
         )
-        .width(Length::Fixed(TIME_WIDTH)),
+        .width(Length::Fixed(time_width(reading))),
         text(record.title.clone())
             .font(crate::appearance::weighted(reading.font, iced::font::Weight::Semibold))
             .size(reading.size)
@@ -115,7 +125,7 @@ fn entry_row<'a>(entry: &'a Entry, now: i64, small: f32, tokens: DesignTokens, r
         .align_x(Alignment::End),
     );
 
-    let indent = reading.size + 10.0 + TIME_WIDTH + 10.0;
+    let indent = reading.size + 10.0 + time_width(reading) + 10.0;
     let mut block = column![headline].spacing(2);
     if !record.command.is_empty() {
         block = block.push(

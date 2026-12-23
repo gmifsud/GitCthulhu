@@ -438,12 +438,16 @@ impl HistoryColumn {
         HistoryColumn::Commit,
     ];
 
-    pub(crate) fn title(self) -> &'static str {
+    pub(crate) fn title(self, zone: core_domain::ZoneChoice) -> &'static str {
         match self {
             HistoryColumn::Refs => "Refs",
             HistoryColumn::Graph => "Graph",
             HistoryColumn::Description => "Description",
-            HistoryColumn::Date => "Date (UTC)",
+            // The computer's own zone needs no name.
+            HistoryColumn::Date => match zone {
+                core_domain::ZoneChoice::Computer => "Date",
+                core_domain::ZoneChoice::Utc => "Date (UTC)",
+            },
             HistoryColumn::Author => "Author",
             HistoryColumn::Commit => "Commit",
         }
@@ -894,6 +898,8 @@ pub(crate) enum Message {
     WorktreeRetentionChosen(WorktreeTabRetention),
     /// A choice under Settings → Git changed; the whole group as it now stands.
     GitBehaviourChanged(core_domain::GitBehaviour),
+    /// The zone, the clock or the graph's dates chosen under Settings → Appearance.
+    DatesChosen(core_domain::DateChoices),
     /// Typing in the Editor command box.
     EditorCommandChanged(String),
     /// A ready-made editor command picked from the list: it fills the box.
@@ -1273,6 +1279,8 @@ pub(crate) struct DiffFind {
 
 /// How close to a diff's top or bottom edge a drag starts it scrolling.
 const AUTOSCROLL_EDGE: f32 = 6.0;
+/// How often "3 hours ago" is written again.
+const AGO_EVERY_SECS: u64 = 30;
 /// How often a drag held at an edge scrolls one more line.
 const AUTOSCROLL_EVERY_MS: u64 = 50;
 
@@ -5360,6 +5368,11 @@ impl GitApp {
             Message::GitBehaviourChanged(git) => {
                 // Read when each command starts, so nothing running changes under the user.
                 self.settings.git = git;
+                self.apply_settings_to_sessions();
+                self.persist_settings(self.settings.clone())
+            }
+            Message::DatesChosen(dates) => {
+                self.settings.dates = dates;
                 self.apply_settings_to_sessions();
                 self.persist_settings(self.settings.clone())
             }
@@ -10194,6 +10207,9 @@ impl GitApp {
         }
         if let Some(shell) = &self.pty {
             subscriptions.push(iced::Subscription::run_with_id(shell.id, shell.subscription()).map(Message::Pty));
+        }
+        if self.settings.dates.graph == core_domain::GraphDates::HowLongAgo && !self.sessions.is_empty() {
+            subscriptions.push(iced::time::every(iced::time::Duration::from_secs(AGO_EVERY_SECS)).map(|_| Message::ActivityTick));
         }
         // Settings → Git → auto-fetch. A changed interval is a new subscription, so it restarts.
         if self.settings.git.auto_fetch_minutes > 0 && !self.sessions.is_empty() {
@@ -17534,6 +17550,17 @@ pub(crate) mod tests {
         let _ = app.update(Message::GitBehaviourChanged(chosen));
         assert_eq!(app.settings.git, chosen);
         assert_eq!(app.session().state.settings.git, chosen);
+    }
+
+    #[test]
+    fn a_date_choice_reaches_every_tab_and_names_utc_over_the_column() {
+        use core_domain::{DateChoices, ZoneChoice};
+        let mut app = app_diverged(0, 0);
+        assert_eq!(HistoryColumn::Date.title(app.settings.dates.zone), "Date", "this computer's own time needs no name");
+        let utc = DateChoices { zone: ZoneChoice::Utc, ..DateChoices::default() };
+        let _ = app.update(Message::DatesChosen(utc));
+        assert_eq!((app.settings.dates, app.session().state.settings.dates), (utc, utc));
+        assert_eq!(HistoryColumn::Date.title(app.settings.dates.zone), "Date (UTC)");
     }
 
     #[test]
