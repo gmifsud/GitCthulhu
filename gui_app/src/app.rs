@@ -9732,6 +9732,9 @@ impl GitApp {
             Kind::FileHistory { path, from } => {
                 self.update(Message::FileHistory(crate::file_history::FileHistoryMessage::Open { path, from }))
             }
+            Kind::Reflog { branch } => {
+                self.update(Message::FileHistory(crate::file_history::FileHistoryMessage::OpenReflog { branch: Some(branch) }))
+            }
             Kind::AskRef(question) => self.on_ref_message(RefMessage::Ask(question)),
             Kind::FetchAll => self.on_ref_message(RefMessage::FetchAll),
             Kind::MergeIntoCurrent { name } => {
@@ -10636,6 +10639,7 @@ impl GitApp {
         match id {
             ActionId::Fetch => Message::Fetch,
             ActionId::FetchAll => Message::Refs(crate::ref_admin::RefMessage::FetchAll),
+            ActionId::Reflog => Message::FileHistory(crate::file_history::FileHistoryMessage::OpenReflog { branch: None }),
             ActionId::Pull => Message::Pull,
             ActionId::Push => Message::Push,
             ActionId::Publish => Message::Publish(

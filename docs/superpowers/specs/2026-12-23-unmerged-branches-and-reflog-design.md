@@ -1,6 +1,6 @@
 # Deleting unmerged branches, and the reflog: design
 
-2026-12-23, for grego to approve. Step 4 of section 5 of `2026-12-21-git-operations-and-worktrees-design.md`. Nothing here is built.
+2026-12-23, approved by grego the same day ("yes please go ahead") and built. Step 4 of section 5 of `2026-12-21-git-operations-and-worktrees-design.md`.
 
 ## What you will be able to do
 
@@ -20,11 +20,11 @@
 
 ## The reflog
 
-- It opens in the history pane, as a file's history does. A chip reads "Reflog of main" with a cross; the cross or Escape brings the graph back.
+- It opens in the history pane, as a file's history does. A chip reads "Reflog of main", or "Reflog of this checkout", with a cross; the cross or Escape brings the graph back.
 - Opened from the command palette for the checkout in front, and from the right-click menu of a local branch for that branch.
 - Each row says what happened in plain words ("Commit", "Amend", "Reset", "Checkout from a to b"), the commit's message, when it happened, and its id. Newest first.
 - A commit that is on no branch or tag is marked "on no branch".
-- Clicking a row shows that commit's changes. Its right-click menu offers New branch here…, Reset current branch to here… and Copy hash, which work as they do in the graph.
+- Clicking a row shows that commit's changes. Its right-click menu offers New branch from here…, Reset current branch to here… and Copy hash, which work as they do in the graph.
 - Looking changes nothing in the repository.
 
 ## What it cannot do
@@ -65,6 +65,12 @@ A branch made again at its old commit had all its commits back.
 
 1. Deleting a branch, with Restore. 2. The reflog. Each is usable by itself and gets its own commit.
 
-## To decide
+## Decided
 
-Whether the two parts are right as described. The recommendation is to build both, in this order.
+Both parts as described, in this order.
+
+## Added while building
+
+- Deleting the branch that the history is filtered to clears the filter.
+- The reflog is read again after each load of the repository, so "on no branch" goes once a branch holds the commit.
+- The words for a clone, a pull or a fetch leave out the address, which may hold a password.

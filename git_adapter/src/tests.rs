@@ -11,6 +11,7 @@ mod lines;
 pub(crate) mod links;
 mod every_operation;
 mod operations;
+mod reflog;
 mod refs;
 #[cfg(windows)]
 mod packs;

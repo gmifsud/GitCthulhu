@@ -18,6 +18,7 @@ use iced::keyboard::{Key, Modifiers};
 pub(crate) enum ActionId {
     Fetch,
     FetchAll,
+    Reflog,
     Pull,
     Push,
     /// Push a branch that has no upstream and track it.
@@ -161,6 +162,7 @@ const fn spec(
 pub(crate) const ACTIONS: &[ActionSpec] = &[
     spec(ActionId::Fetch, "Fetch", "Git", bare(ChordKey::F5)),
     spec(ActionId::FetchAll, "Fetch every remote", "Git", None),
+    spec(ActionId::Reflog, "Reflog of this checkout", "Git", None),
     spec(ActionId::Pull, "Pull", "Git", None),
     spec(ActionId::Push, "Push", "Git", None),
     spec(ActionId::Publish, "Publish branch", "Git", None),

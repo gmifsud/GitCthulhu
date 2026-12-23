@@ -215,6 +215,8 @@ pub(crate) enum ContextActionKind {
     RemoveFromSet { set: u32, folder: String },
     /// Show the history of a file: from the commit `from`, or from the current branch.
     FileHistory { path: String, from: Option<String> },
+    /// Where a local branch has been.
+    Reflog { branch: String },
     /// Blame the file as it was before a commit; `None` when that commit made it.
     BlameBefore(Option<core_domain::FileVersion>),
     /// Reveal an absolute folder (a worktree) in the OS file manager.
@@ -431,6 +433,7 @@ pub(crate) fn context_actions(
                     idle && active_head != Some(tip.as_str()),
                     ContextActionKind::DetachHead { commit_id: tip.clone() },
                 ),
+                action("Reflog", idle, ContextActionKind::Reflog { branch: name.clone() }),
                 action("Rename…", idle, ContextActionKind::RenameBranch { name: name.clone() }),
                 action("Delete…", idle && !current, ContextActionKind::DeleteBranch { name: name.clone() }),
                 action("Copy name", true, ContextActionKind::CopyText { text: name.clone() }),

@@ -11,6 +11,7 @@ mod file_history;
 mod folder_links;
 mod glance;
 mod operation;
+mod reflog;
 mod remote;
 mod remote_admin;
 mod stash;
@@ -578,6 +579,11 @@ impl GitRepository for GitoxideAdapter {
             .spawn(move || walk_pages(&path, already_loaded, &ask_receiver, &page_sender))
             .map_err(unknown)?;
         Ok(Box::new(WalkCursor { asks, pages, ended: false }))
+    }
+
+    fn reflog(&self, branch: Option<&str>, skip: usize, count: usize) -> Result<Vec<core_domain::ReflogEntry>, DomainError> {
+        self.open_repo()?;
+        self.read_reflog(branch, skip, count)
     }
 
     fn file_history(&self, path: &str, from: Option<&str>) -> Result<Box<dyn core_domain::FileHistoryCursor>, DomainError> {

@@ -67,7 +67,7 @@ How this was checked: the code; the app's activity log; the app's exact git argu
 | Create | Faulty | Fault 14: may track a branch of another name |
 | Rename | Works | |
 | Delete a merged branch | Works | |
-| Delete an unmerged branch | Missing | git's refusal is shown |
+| Delete an unmerged branch | Works | since 2026-12-23: lists the commits only it holds, and can be restored |
 | Delete a remote branch | Missing | |
 | Set the upstream | Works | |
 | Copy the remote branch's URL | Works | |
@@ -110,7 +110,7 @@ How this was checked: the code; the app's activity log; the app's exact git argu
 | Reset: soft, mixed, hard | Works | |
 | Squash, reword or reorder older commits (interactive rebase) | Missing | |
 | History of one file, and blame | Missing | |
-| Reflog view | Missing | |
+| Reflog view | Works | since 2026-12-23 |
 | Bisect | Missing | |
 | Export and import patches | Missing | |
 

@@ -17,6 +17,9 @@ use std::sync::{Arc, Condvar, Mutex};
 pub struct FakeGitRepository {
     pub status_result: Result<RepoStatus, DomainError>,
     pub file_history_result: Result<Vec<core_domain::FileCommit>, DomainError>,
+    pub reflog_result: Result<Vec<core_domain::ReflogEntry>, DomainError>,
+    /// The branch, how many to skip, and how many to read.
+    pub reflog_asks: std::sync::Mutex<Vec<(Option<String>, usize, usize)>>,
     /// Every `(path, from)` `file_history` was called with, oldest first.
     pub file_history_asks: std::sync::Mutex<Vec<(String, Option<String>)>>,
     pub log_result: Result<Vec<Commit>, DomainError>,
@@ -131,6 +134,8 @@ impl FakeGitRepository {
                 conflicted_files: vec![],
                 rebase: None,
             }),
+            reflog_result: Ok(vec![]),
+            reflog_asks: std::sync::Mutex::default(),
             file_history_result: Ok(vec![]),
             file_history_asks: Default::default(),
             log_result: Ok(vec![]),
@@ -473,6 +478,11 @@ impl GitRepository for FakeGitRepository {
             .expect("unpoisoned")
             .push(expected_upstream.to_string());
         self.force_push_result.clone()
+    }
+
+    fn reflog(&self, branch: Option<&str>, skip: usize, count: usize) -> Result<Vec<core_domain::ReflogEntry>, DomainError> {
+        self.reflog_asks.lock().expect("unpoisoned").push((branch.map(str::to_string), skip, count));
+        self.reflog_result.clone()
     }
 
     fn file_history(&self, path: &str, from: Option<&str>) -> Result<Box<dyn core_domain::FileHistoryCursor>, DomainError> {

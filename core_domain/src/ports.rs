@@ -1,6 +1,6 @@
 use super::{MergePreview, 
     ActivityRecord, AppSettings, Blame, Branch, BranchDeletion, BranchRemoval, Commit, ConflictSide, DagNode, DomainError, FileDisposition, ForceGuard, FileHistoryCursor, Hunk, DiffSource, DiffTexts, LineCounts, LostStash, Patch,
-    PullMode, RemoteBranch, RemoteBranchDeletion, RemoteInfo, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
+    PullMode, ReflogEntry, RemoteBranch, RemoteBranchDeletion, RemoteInfo, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
     MissingWorktree, NewWorktree, WorktreeChoices, WorktreeFault, WorktreeLosses, WorktreeRemoval,
 };
 
@@ -51,6 +51,11 @@ pub trait GitRepository {
     /// from `HEAD`. Merges are left out. Empty when no commit changed it.
     fn file_history(&self, _path: &str, _from: Option<&str>) -> Result<Box<dyn FileHistoryCursor>, DomainError> {
         Err(DomainError::Unknown("this repository cannot list a file's history".to_string()))
+    }
+    /// Where the local branch `branch`, or this checkout, has pointed to: newest first, `count`
+    /// moves after the first `skip`. Fewer than asked means that these are the last.
+    fn reflog(&self, _branch: Option<&str>, _skip: usize, _count: usize) -> Result<Vec<ReflogEntry>, DomainError> {
+        Err(DomainError::Unknown("this repository keeps no reflog".to_string()))
     }
     /// Who last changed each line of `path`: as the commit `at` has it, or as it is on disk.
     /// Refused, with the reason, for what has no lines to show: a binary file, a link, one over
