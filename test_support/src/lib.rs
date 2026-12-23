@@ -4,7 +4,7 @@
 
 use core_domain::{
     Branch, Commit, DiffSource, DiffTexts, DiffWindowLauncher, DiffWindowReceiver, DiffWindowSender, FromWindow, ToWindow, DomainError, FileDisposition, ForceGuard, GitRepository, Hunk, LineCounts, LineEnds, LostStash, Patch,
-    PullMode, RemoteBranch, RepoStatus, Stash, Tag, Worktree, NewWorktree, WorktreeFault, WorktreeLosses, WorktreeRemoval,
+    PullMode, RemoteBranch, RepoStatus, RepositoryConfig, RepositoryKey, Stash, Tag, Worktree, NewWorktree, WorktreeFault, WorktreeLosses, WorktreeRemoval,
 };
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
@@ -122,6 +122,10 @@ pub struct FakeGitRepository {
     pub stash_drop_result: Result<(), DomainError>,
     pub lost_stashes_result: Result<Vec<LostStash>, DomainError>,
     pub apply_stash_commit_result: Result<(), DomainError>,
+    /// What `repository_config` says; `set_repository_config` changes it.
+    pub config: Mutex<RepositoryConfig>,
+    /// Why `set_repository_config` changes nothing.
+    pub config_refusal: Mutex<Option<String>>,
 }
 
 impl FakeGitRepository {
@@ -232,6 +236,8 @@ impl FakeGitRepository {
             stash_drop_result: Ok(()),
             lost_stashes_result: Ok(vec![]),
             apply_stash_commit_result: Ok(()),
+            config: Default::default(),
+            config_refusal: Default::default(),
         }
     }
 }
@@ -483,6 +489,18 @@ impl GitRepository for FakeGitRepository {
 
     fn publish(&self, _remote: &str) -> Result<(), DomainError> {
         self.publish_result.clone()
+    }
+
+    fn repository_config(&self) -> Result<RepositoryConfig, DomainError> {
+        Ok(self.config.lock().expect("unpoisoned").clone())
+    }
+
+    fn set_repository_config(&self, key: RepositoryKey, value: Option<&str>) -> Result<(), DomainError> {
+        if let Some(why) = self.config_refusal.lock().expect("unpoisoned").clone() {
+            return Err(DomainError::Unknown(why));
+        }
+        self.config.lock().expect("unpoisoned")[key].own = value.map(str::to_string);
+        Ok(())
     }
 
     fn set_upstream(&self, branch: &str, upstream: &str) -> Result<(), DomainError> {

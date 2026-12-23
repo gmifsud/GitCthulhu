@@ -1,6 +1,6 @@
 use super::{MergePreview, TidyOutcome, TidyPlan, TidyRange,
     ActivityRecord, AppSettings, Blame, Branch, BranchDeletion, BranchRemoval, Commit, ConflictSide, DagNode, DomainError, FileDisposition, ForceGuard, FileHistoryCursor, Hunk, DiffSource, DiffTexts, LineCounts, LineEnds, LostStash, Patch,
-    PullMode, ReflogEntry, RemoteBranch, RemoteBranchDeletion, RemoteInfo, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
+    PullMode, ReflogEntry, RepositoryConfig, RepositoryKey, RemoteBranch, RemoteBranchDeletion, RemoteInfo, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
     MissingWorktree, NewWorktree, WorktreeChoices, WorktreeFault, WorktreeLosses, WorktreeRemoval,
 };
 
@@ -296,6 +296,16 @@ pub trait GitRepository {
     fn remove_remote(&self, name: &str) -> Result<(), DomainError> {
         let _ = name;
         Err(DomainError::Unknown("this repository cannot remove a remote".to_string()))
+    }
+    /// What git's configuration says for this repository, and what holds without its own entries.
+    fn repository_config(&self) -> Result<RepositoryConfig, DomainError> {
+        Err(DomainError::Unknown("this repository cannot read git's configuration".to_string()))
+    }
+    /// Give the repository a `value` of its own, which all its worktrees share, or with `None`
+    /// take its own away. Nothing else changes: no file, and no other configuration.
+    fn set_repository_config(&self, key: RepositoryKey, value: Option<&str>) -> Result<(), DomainError> {
+        let _ = (key, value);
+        Err(DomainError::Unknown("this repository cannot change git's configuration".to_string()))
     }
     /// `git fetch [--prune] <remote>`.
     fn fetch_remote(&self, name: &str, prune: bool) -> Result<(), DomainError> {

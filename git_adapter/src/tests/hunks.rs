@@ -28,7 +28,7 @@ fn index_entry(repo: &TestRepo, path: &str) -> Option<String> {
     Some(entry.to_string())
 }
 
-fn git_text(repo: &TestRepo, args: &[&str]) -> String {
+pub(super) fn git_text(repo: &TestRepo, args: &[&str]) -> String {
     run_git_stdout(repo.workdir().to_str().expect("utf-8 path"), args).expect("git")
 }
 

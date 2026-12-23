@@ -157,6 +157,7 @@ pub(crate) enum SettingsSection {
     #[default]
     Appearance,
     Git,
+    Repository,
     Changes,
     WorktreeTabs,
     Agents,
@@ -164,9 +165,10 @@ pub(crate) enum SettingsSection {
 }
 
 impl SettingsSection {
-    pub(crate) const ALL: [SettingsSection; 6] = [
+    pub(crate) const ALL: [SettingsSection; 7] = [
         SettingsSection::Appearance,
         SettingsSection::Git,
+        SettingsSection::Repository,
         SettingsSection::Changes,
         SettingsSection::WorktreeTabs,
         SettingsSection::Agents,
@@ -177,6 +179,7 @@ impl SettingsSection {
         match self {
             SettingsSection::Appearance => "Appearance",
             SettingsSection::Git => "Git",
+            SettingsSection::Repository => "This repository",
             SettingsSection::Changes => "Changes",
             SettingsSection::WorktreeTabs => "Worktree tabs",
             SettingsSection::Agents => "Agents and models",
@@ -189,6 +192,7 @@ impl SettingsSection {
         match self {
             SettingsSection::Appearance => "settings-appearance",
             SettingsSection::Git => "settings-git",
+            SettingsSection::Repository => "settings-repository",
             SettingsSection::Changes => "settings-changes",
             SettingsSection::WorktreeTabs => "settings-worktree-tabs",
             SettingsSection::Agents => "settings-agents",
@@ -219,6 +223,13 @@ pub(crate) enum SettingId {
     EditorCommand,
     Terminal,
     CloneFolder,
+    OwnName,
+    OwnEmail,
+    OwnSigning,
+    OwnKey,
+    OwnLineEndings,
+    OwnPullMode,
+    OwnPrune,
     ShowUnversioned,
     LineEnds,
     SummaryGuide,
@@ -423,6 +434,44 @@ pub(crate) const SETTINGS: &[Setting] = &[
         "Clone folder",
         "The folder the Clone window starts with. Empty starts it where the last clone went.",
     ),
+    setting(SettingId::OwnName, SettingsSection::Repository, Some("Commits"), "Your name", "Who commits here are by. Empty is as everywhere."),
+    setting(SettingId::OwnEmail, SettingsSection::Repository, Some("Commits"), "Your email", "The address in commits here. Empty is as everywhere."),
+    setting(
+        SettingId::OwnSigning,
+        SettingsSection::Repository,
+        Some("Commits"),
+        "Sign",
+        "Sign commits made here. Git needs a key for it, and may ask for its password in a window of its own.",
+    ),
+    setting(
+        SettingId::OwnKey,
+        SettingsSection::Repository,
+        Some("Commits"),
+        "Signing key",
+        "The key's id, or its file when git signs with SSH. Empty is as everywhere.",
+    ),
+    setting(
+        SettingId::OwnLineEndings,
+        SettingsSection::Repository,
+        None,
+        "Line endings",
+        "What git does with CRLF and LF (core.autocrlf). Files that are there are not touched, so \
+         some may be listed as changed until they are checked out again.",
+    ),
+    setting(
+        SettingId::OwnPullMode,
+        SettingsSection::Repository,
+        None,
+        "Pull here",
+        "What Pull does in this repository when the branch is behind. Kept by GitCthulhu.",
+    ),
+    setting(
+        SettingId::OwnPrune,
+        SettingsSection::Repository,
+        None,
+        "Prune here",
+        "Whether Fetch drops remote branches that were deleted on the server. Kept by GitCthulhu.",
+    ),
     setting(
         SettingId::ShowUnversioned,
         SettingsSection::Changes,
@@ -557,7 +606,7 @@ mod tests {
     #[test]
     fn search_looks_everywhere_for_every_word() {
         assert_eq!(ids("pull mode"), [SettingId::PullMode]);
-        assert_eq!(ids("PRUNE"), [SettingId::FetchPrune]);
+        assert_eq!(ids("PRUNE"), [SettingId::FetchPrune, SettingId::OwnPrune]);
         assert_eq!(ids("agents"), [SettingId::KiloKey, SettingId::KiloModel], "by section");
         assert_eq!(ids("lease"), [SettingId::ForcePush], "by description");
         assert_eq!(ids("editor"), [SettingId::EditorCommand]);

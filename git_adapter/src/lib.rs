@@ -14,6 +14,7 @@ mod operation;
 mod reflog;
 mod remote;
 mod remote_admin;
+mod repository_config;
 mod stash;
 mod status;
 mod tidy;
@@ -29,7 +30,7 @@ use std::fmt::Display;
 use command::{run_git, run_git_patch, run_git_paths, run_git_stdin, run_git_stdout, BLANK_COMMIT_MESSAGE, LITERAL};
 use core_domain::{
     Blame, Branch, BranchDeletion, BranchRemoval, CloneRequest, Commit, ConflictSide, DiffSource, DiffTexts, DomainError, FileDisposition, ForceGuard, GitRepository, Hunk, HunkBase, LineCounts, LineEnds, LogCursor, LostStash, MergePreview,
-    Patch, PullMode, RemoteBranch, RemoteBranchDeletion, RemoteInfo, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
+    Patch, PullMode, RemoteBranch, RemoteBranchDeletion, RemoteInfo, RepoOperation, RepositoryConfig, RepositoryKey, RepoStatus, ResetMode, Stash, Tag, Worktree,
     MissingWorktree, NewWorktree, WorktreeChoices, WorktreeFault, WorktreeLosses, WorktreeRemoval,
 };
 use diff::{parse_patches, patch_from_worktree, render_hunk, single_patch, FileChange};
@@ -1151,6 +1152,14 @@ impl GitRepository for GitoxideAdapter {
         self.open_repo()?;
         require_remote_name(name)?;
         run_git(&self.repo_path, &["remote", "remove", "--", name])
+    }
+
+    fn repository_config(&self) -> Result<RepositoryConfig, DomainError> {
+        repository_config::read(&self.repo_path)
+    }
+
+    fn set_repository_config(&self, key: RepositoryKey, value: Option<&str>) -> Result<(), DomainError> {
+        repository_config::set(&self.repo_path, key, value)
     }
 
     fn fetch_remote(&self, name: &str, prune: bool) -> Result<(), DomainError> {

@@ -34,6 +34,7 @@ mod palette;
 mod perf;
 mod pointer;
 mod reachability;
+mod repository_settings;
 mod ref_tree;
 mod ref_admin;
 mod ref_pills;

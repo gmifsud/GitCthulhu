@@ -387,6 +387,8 @@ pub(crate) struct GitApp {
     pub(crate) error_expanded: bool,
     pub(crate) tokens: DesignTokens,
     pub(crate) settings_panel: crate::settings_panel::SettingsPanel,
+    /// The repository Settings shows, while it is open.
+    pub(crate) repository_settings: Option<crate::repository_settings::RepositorySettings>,
     /// Paths to discard after the confirm dialog (one file, or every match under a folder).
     pub(crate) confirm_discard: Option<Vec<MarkedFile>>,
     pub(crate) confirm_drop: Option<Stash>,
@@ -902,6 +904,22 @@ pub(crate) enum Message {
     GitBehaviourChanged(core_domain::GitBehaviour),
     /// The zone, the clock or the graph's dates chosen under Settings → Appearance.
     DatesChosen(core_domain::DateChoices),
+    /// What the repository in front does its own way in the app's settings.
+    RepositoryChoicesChosen(core_domain::RepositoryChoices),
+    /// A box of Settings → This repository was typed in; written with `RepositorySettingsDone`,
+    /// on the next press, or when Settings closes.
+    RepositorySettingTyped(core_domain::RepositoryKey, String),
+    RepositorySettingsDone,
+    /// `None` is as everywhere.
+    RepositorySettingChosen(core_domain::RepositoryKey, Option<String>),
+    RepositoryConfigRead {
+        root: String,
+        /// Why git did not write what was chosen.
+        refused: Option<String>,
+        config: Result<core_domain::RepositoryConfig, DomainError>,
+        /// Line endings were chosen, so which files count as changed is read again.
+        line_ends: bool,
+    },
     /// The tab width or what diffs do about line ends.
     DiffsChosen(core_domain::DiffChoices),
     /// The length a commit's summary should stay within; 0 is off.
@@ -1836,6 +1854,7 @@ impl GitApp {
             error_expanded: false,
             tokens: DesignTokens::deep_focus(),
             settings_panel,
+            repository_settings: None,
             confirm_discard: None,
             confirm_drop: None,
             confirm_forget: None,
@@ -2838,12 +2857,13 @@ impl GitApp {
     /// A press at `at`, with Settings open. The side it was not on may never hear of it, so the
     /// keyboard is taken from that side here: two fields must not both be typed in.
     fn press_at(&mut self, at: iced::Point) -> Task<Message> {
+        let typed = self.write_repository_drafts();
         let chosen = std::mem::take(&mut self.settings_panel.choice_press);
         // An open list is the panel's wherever it hangs.
         let list = chosen || self.settings_panel.menu.is_some();
         let on_panel = list || (self.settings_rect().contains(at) && !self.drawn_over_settings());
         self.settings_panel.has_keys = on_panel;
-        if on_panel {
+        let unfocused = if on_panel {
             // The diff's caret is the app's own, not a widget's.
             self.diff_focus = None;
             iced::advanced::widget::operate(crate::settings_panel::Unfocus::app())
@@ -2851,7 +2871,8 @@ impl GitApp {
             // A size half typed was not chosen; one that is allowed is in use already.
             self.settings_panel.size_draft = None;
             iced::advanced::widget::operate(crate::settings_panel::Unfocus::panel())
-        }
+        };
+        Task::batch([typed, unfocused])
     }
 
     /// A dialog, menu, popup, the palette or the loading card is up: each is drawn over Settings.
@@ -3137,12 +3158,13 @@ impl GitApp {
         }
         let loaded = self.load_activity_once();
         let reread = self.follow_head_in_file_history();
+        let configured = self.follow_repository_in_settings();
         let restored = if std::mem::take(&mut self.scroll_restore) {
             self.restore_scroll()
         } else {
             Task::none()
         };
-        Task::batch([saved, handled, followed, strip_followed, closed, remembered, previewed, shown, probes, loaded, reread, restored])
+        Task::batch([saved, handled, followed, strip_followed, closed, remembered, previewed, shown, probes, loaded, reread, configured, restored])
     }
 
     /// Scroll the tab strip to the tab in front when that is another tab than the one it was last
@@ -3757,7 +3779,7 @@ impl GitApp {
                 let repo = session.adapter.clone();
                 let key = session.key();
                 let path = key.path.clone();
-                let prune = self.settings.git.fetch_prune;
+                let prune = self.git_here().fetch_prune;
                 self.session_mut().state.loading = true;
                 self.error = None;
                 self.begin_activity(
@@ -3835,7 +3857,7 @@ impl GitApp {
                 let repo = session.adapter.clone();
                 let key = session.key();
                 let path = key.path.clone();
-                let mode = self.settings.git.pull_mode;
+                let mode = self.git_here().pull_mode;
                 self.session_mut().state.loading = true;
                 self.error = None;
                 let branch = crate::view::current_branch(&self.session().state.branches);
@@ -3965,13 +3987,14 @@ impl GitApp {
             }
             Message::WindowPlacementRead(placement) => {
                 // A system that cannot say keeps what was saved before.
+                let typed = self.write_repository_drafts();
                 if !self.must_save_on_close(placement) {
-                    return iced::exit();
+                    return typed.chain(iced::exit());
                 }
                 if placement.is_some() {
                     self.settings.window_placement = placement;
                 }
-                self.persist_settings(self.settings.clone()).chain(iced::exit())
+                Task::batch([typed, self.persist_settings(self.settings.clone())]).chain(iced::exit())
             }
             Message::SetLayout(preset) => {
                 if self.layout != preset {
@@ -5424,6 +5447,19 @@ impl GitApp {
             Message::SummaryGuideChosen(characters) => {
                 self.settings.summary_guide = characters;
                 self.persist_settings(self.settings.clone())
+            }
+            Message::RepositoryChoicesChosen(choices) => {
+                self.settings.set_repository_choices(choices);
+                self.persist_settings(self.settings.clone())
+            }
+            Message::RepositorySettingTyped(key, text) => {
+                self.type_repository_setting(key, text);
+                Task::none()
+            }
+            Message::RepositorySettingsDone => self.write_repository_drafts(),
+            Message::RepositorySettingChosen(key, value) => self.choose_repository_setting(key, value),
+            Message::RepositoryConfigRead { root, refused, config, line_ends } => {
+                self.repository_config_read(&root, refused, config, line_ends)
             }
             Message::DatesChosen(dates) => {
                 self.settings.dates = dates;
@@ -7725,7 +7761,7 @@ impl GitApp {
         let repo = session.adapter.clone();
         let key = session.key();
         let path = key.path.clone();
-        let prune = self.settings.git.fetch_prune;
+        let prune = self.git_here().fetch_prune;
         let session = self.session_mut();
         // Held like any git action, so nothing else starts under it; quiet, so not covered.
         session.state.loading = true;
@@ -7779,7 +7815,7 @@ impl GitApp {
     }
 
     /// Reload the active session. UI-triggered refresh only.
-    fn begin_refresh(&mut self, clear_error: bool) -> Task<Message> {
+    pub(crate) fn begin_refresh(&mut self, clear_error: bool) -> Task<Message> {
         let Some(key) = self.active_session().map(WorktreeSession::key) else {
             return Task::none();
         };
@@ -8337,6 +8373,7 @@ impl GitApp {
         let (sidebar_px, sidebar_drag) = (self.sidebar_px, self.sidebar_drag);
         // Settings is open beside the work: it stays, with what was typed in it.
         let settings_panel = std::mem::take(&mut self.settings_panel);
+        let repository_settings = self.repository_settings.take();
         let settings_unsaved = self.settings_unsaved;
         let agent_models = std::mem::take(&mut self.agent_models);
         let agent_models_loading = self.agent_models_loading;
@@ -8364,6 +8401,7 @@ impl GitApp {
         self.set_prompt = set_prompt;
         self.set_prompt_fault = set_prompt_fault;
         self.settings_panel = settings_panel;
+        self.repository_settings = repository_settings;
         self.settings_unsaved = settings_unsaved;
         self.agent_models = agent_models;
         self.agent_models_loading = agent_models_loading;

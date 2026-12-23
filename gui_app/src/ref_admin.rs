@@ -273,7 +273,7 @@ impl GitApp {
                     }
                 }
             }
-            RefMessage::FetchAll => self.run_ref(RefAction::FetchAll { prune: self.settings.git.fetch_prune }),
+            RefMessage::FetchAll => self.run_ref(RefAction::FetchAll { prune: self.git_here().fetch_prune }),
             RefMessage::AskDeleteTag { name } => self.ask_ref(RefPrompt::DeleteTag { name, everywhere: false }),
             RefMessage::PushTag { remote, name } => self.run_ref(RefAction::PushTag { remote, name }),
             RefMessage::NameChanged(typed) => {

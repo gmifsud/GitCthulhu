@@ -509,6 +509,63 @@ impl PullMode {
     pub const ALL: [PullMode; 3] = [PullMode::FastForwardOnly, PullMode::Merge, PullMode::Rebase];
 }
 
+/// What one repository can have of its own in git's configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepositoryKey {
+    Name,
+    Email,
+    SignCommits,
+    SigningKey,
+    LineEndings,
+}
+
+impl RepositoryKey {
+    pub const ALL: [RepositoryKey; 5] = [
+        RepositoryKey::Name,
+        RepositoryKey::Email,
+        RepositoryKey::SignCommits,
+        RepositoryKey::SigningKey,
+        RepositoryKey::LineEndings,
+    ];
+
+    /// Its name in git's configuration, in the lower case `git config --list` writes.
+    pub fn name(self) -> &'static str {
+        match self {
+            RepositoryKey::Name => "user.name",
+            RepositoryKey::Email => "user.email",
+            RepositoryKey::SignCommits => "commit.gpgsign",
+            RepositoryKey::SigningKey => "user.signingkey",
+            RepositoryKey::LineEndings => "core.autocrlf",
+        }
+    }
+}
+
+/// One entry of git's configuration as a repository sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ConfigValue {
+    /// What the repository's own file says.
+    pub own: Option<String>,
+    /// What holds without that: the user's configuration, else the computer's.
+    pub elsewhere: Option<String>,
+}
+
+/// The value of each [`RepositoryKey`] in one repository.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RepositoryConfig([ConfigValue; RepositoryKey::ALL.len()]);
+
+impl std::ops::Index<RepositoryKey> for RepositoryConfig {
+    type Output = ConfigValue;
+    fn index(&self, key: RepositoryKey) -> &ConfigValue {
+        &self.0[key as usize]
+    }
+}
+
+impl std::ops::IndexMut<RepositoryKey> for RepositoryConfig {
+    fn index_mut(&mut self, key: RepositoryKey) -> &mut ConfigValue {
+        &mut self.0[key as usize]
+    }
+}
+
 /// How the app runs git's branch, network and merge commands. A choice missing from the settings
 /// file has its default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -545,6 +602,18 @@ impl Default for GitBehaviour {
 impl GitBehaviour {
     /// The auto-fetch choices offered, in minutes; 0 is off.
     pub const AUTO_FETCH_CHOICES: [u16; 6] = [0, 1, 5, 10, 15, 30];
+}
+
+/// What one repository does its own way. `None` is as everywhere.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RepositoryChoices {
+    /// The repository's folder.
+    pub repository: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pull_mode: Option<PullMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fetch_prune: Option<bool>,
 }
 
 /// The clock dates are read by.
@@ -815,9 +884,36 @@ pub struct AppSettings {
     pub clone_folder: String,
     /// The sidebar's own order, pins and hidden worktrees, and which of its parts are folded.
     pub sidebar: SidebarSettings,
+    /// The repositories that pull or fetch their own way. Change it with
+    /// [`Self::set_repository_choices`].
+    pub repository_choices: Vec<RepositoryChoices>,
 }
 
 impl AppSettings {
+    /// What `repository` does its own way.
+    pub fn choices_of(&self, repository: &str) -> RepositoryChoices {
+        let own = self.repository_choices.iter().find(|choices| same_repository_path(&choices.repository, repository));
+        own.cloned().unwrap_or_else(|| RepositoryChoices { repository: repository.to_string(), ..Default::default() })
+    }
+
+    /// Nothing is kept for a repository that does all as everywhere.
+    pub fn set_repository_choices(&mut self, choices: RepositoryChoices) {
+        self.repository_choices.retain(|other| !same_repository_path(&other.repository, &choices.repository));
+        if choices.pull_mode.is_some() || choices.fetch_prune.is_some() {
+            self.repository_choices.push(choices);
+        }
+    }
+
+    /// How git is run in `repository`: its own choices, and the rest as everywhere.
+    pub fn git_in(&self, repository: &str) -> GitBehaviour {
+        let own = self.choices_of(repository);
+        GitBehaviour {
+            pull_mode: own.pull_mode.unwrap_or(self.git.pull_mode),
+            fetch_prune: own.fetch_prune.unwrap_or(self.git.fetch_prune),
+            ..self.git
+        }
+    }
+
     pub const DEFAULT_UI_FONT: &'static str = "Segoe UI";
     pub const DEFAULT_UI_SIZE: u8 = 14;
     pub const MIN_UI_SIZE: u8 = 6;
@@ -1040,6 +1136,7 @@ impl Default for AppSettings {
             terminal_command: String::new(),
             clone_folder: String::new(),
             sidebar: SidebarSettings::default(),
+            repository_choices: Vec::new(),
         }
     }
 }

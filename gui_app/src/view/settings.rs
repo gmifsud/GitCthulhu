@@ -1,6 +1,6 @@
 use std::borrow::Borrow;
 
-use core_domain::{AppSettings, ClockChoice, DateChoices, DiffChoices, GitBehaviour, GraphDates, LineEnds, PullMode, WorktreeTabRetention, ZoneChoice};
+use core_domain::{AppSettings, ClockChoice, DateChoices, DiffChoices, GitBehaviour, GraphDates, LineEnds, PullMode, RepositoryChoices, RepositoryKey, WorktreeTabRetention, ZoneChoice};
 use iced::widget::{
     button, checkbox, column, container, mouse_area, opaque, pick_list, row, scrollable, slider, text,
     text_input, Column, PickList, Space,
@@ -33,6 +33,10 @@ const VALUE_WIDTH: f32 = 52.0;
 const SCROLL_BAR: f32 = 6.0;
 const SCROLL_BAR_INSET: f32 = 4.0;
 const READY_MADE_WIDTH: f32 = 130.0;
+const REPOSITORY_NOTE: &str = "Shared by all its worktrees. Names, signing and line endings are kept in \
+    the repository's git config, so they hold in the terminal and in other programs too.";
+const READING: &str = "Reading git's configuration…";
+const NOT_SET: &str = "not set";
 const COLUMNS: &str = "columns";
 const CHARACTERS: &str = "characters";
 const FOLLOW_UI_SIZE: &str = "Follow the UI size";
@@ -81,6 +85,50 @@ struct Named<T>(T, &'static str);
 impl<T> std::fmt::Display for Named<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.1)
+    }
+}
+
+/// A choice for one repository; `None` is as everywhere, and says what that is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Own<T>(Option<T>, String);
+
+impl<T> std::fmt::Display for Own<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.1)
+    }
+}
+
+/// `choices` under "As everywhere", which names the one that is `everywhere`.
+fn own_choices<T: Copy + PartialEq>(choices: &[(T, &str)], everywhere: T) -> Vec<Own<T>> {
+    let there = choices.iter().find(|choice| choice.0 == everywhere).map_or("", |choice| choice.1);
+    let first = Own(None, as_everywhere(there));
+    std::iter::once(first).chain(choices.iter().map(|(value, name)| Own(Some(*value), (*name).to_string()))).collect()
+}
+
+fn as_everywhere(what: &str) -> String {
+    format!("As everywhere: {what}")
+}
+
+const ON_OR_OFF: [(bool, &str); 2] = [(true, "Yes"), (false, "No")];
+
+/// What git calls each way of `core.autocrlf`, and what it does.
+const LINE_ENDINGS: [(&str, &str); 3] = [
+    ("true", "CRLF in the folder, LF in commits (true)"),
+    ("input", "LF in commits, the folder as it is (input)"),
+    ("false", "Left as they are (false)"),
+];
+
+/// Git's spellings of yes and no.
+fn git_says_yes(value: &str) -> bool {
+    ["true", "yes", "on", "1"].iter().any(|yes| value.eq_ignore_ascii_case(yes))
+}
+
+/// The `core.autocrlf` that `value` is one spelling of.
+fn line_endings(value: &str) -> &'static str {
+    if value.eq_ignore_ascii_case(LINE_ENDINGS[1].0) {
+        LINE_ENDINGS[1].0
+    } else {
+        LINE_ENDINGS[if git_says_yes(value) { 0 } else { 2 }].0
     }
 }
 
@@ -326,6 +374,9 @@ fn page<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<
         if section != Some(setting.section) {
             section = Some(setting.section);
             entries.push(section_heading(setting.section, tokens, reading));
+            if setting.section == SettingsSection::Repository {
+                entries.extend(repository_note(app, tokens, reading));
+            }
         }
         entries.push(entry(app, setting, tokens, reading));
     }
@@ -363,6 +414,17 @@ fn section_heading<'a>(section: SettingsSection, tokens: DesignTokens, reading: 
         .id(container::Id::new(section.anchor()))
         .padding(Padding { top: HEADING_GAP, ..Padding::ZERO })
         .into()
+}
+
+/// Which repository the section is about, where its settings are kept, and why git would not.
+fn repository_note<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Option<Element<'a, Message>> {
+    let shown = app.repository_settings.as_ref()?;
+    let name = text(core_domain::folder_name(&shown.root))
+        .font(strong(reading.font))
+        .size(reading.size)
+        .style(move |_| text::Style { color: Some(tokens.accent_primary) });
+    let refused = shown.error.as_deref().map(|error| words(error, tokens.removed, reading));
+    Some(column![name, note(REPOSITORY_NOTE, tokens, reading)].push_maybe(refused).spacing(4).into())
 }
 
 fn strong(font: Font) -> Font {
@@ -409,6 +471,22 @@ fn control<'a>(app: &'a GitApp, id: SettingId, tokens: DesignTokens, reading: Re
     let git = settings.git;
     let dates = settings.dates;
     let diffs = settings.diffs;
+    let own = app.repository_settings.as_ref();
+    let own_config = |key: RepositoryKey| own.and_then(|shown| shown.config.as_ref()).map(|config| &config[key]);
+    let own_text = |key: RepositoryKey, unset: &str| {
+        let elsewhere = own_config(key).map(|value| as_everywhere(value.elsewhere.as_deref().unwrap_or(unset)));
+        let shown = own.map_or("", |shown| shown.text(key));
+        let control = field(elsewhere.as_deref().unwrap_or(READING), shown, tokens, reading);
+        // Nothing can be typed until it is known what is there.
+        Control::Below(match elsewhere {
+            Some(_) => control
+                .on_input(move |typed| Message::RepositorySettingTyped(key, typed))
+                .on_submit(Message::RepositorySettingsDone)
+                .into(),
+            None => control.into(),
+        })
+    };
+    let own_choices_of = |own: &crate::repository_settings::RepositorySettings| settings.choices_of(&own.root);
     let git_tick = |on: bool, set: fn(&mut GitBehaviour)| {
         let mut changed = git;
         set(&mut changed);
@@ -532,6 +610,46 @@ fn control<'a>(app: &'a GitApp, id: SettingId, tokens: DesignTokens, reading: Re
             .align_y(Alignment::Center)
             .into(),
         ),
+        SettingId::OwnName => own_text(RepositoryKey::Name, NOT_SET),
+        SettingId::OwnEmail => own_text(RepositoryKey::Email, NOT_SET),
+        SettingId::OwnKey => own_text(RepositoryKey::SigningKey, "the one for your email"),
+        SettingId::OwnSigning => {
+            let value = own_config(RepositoryKey::SignCommits);
+            let everywhere = value.and_then(|value| value.elsewhere.as_deref()).is_some_and(git_says_yes);
+            let choices = own_choices(&ON_OR_OFF, everywhere);
+            let now = value.map(|value| value.own.as_deref().map(git_says_yes));
+            let now = now.and_then(|now| choices.iter().find(|choice| choice.0 == now).cloned());
+            Control::Below(pick.list(choices, now, |choice: Own<bool>| {
+                Message::RepositorySettingChosen(RepositoryKey::SignCommits, choice.0.map(|on| on.to_string()))
+            }))
+        }
+        SettingId::OwnLineEndings => {
+            let value = own_config(RepositoryKey::LineEndings);
+            let everywhere = value.and_then(|value| value.elsewhere.as_deref()).map_or(LINE_ENDINGS[2].0, line_endings);
+            let choices = own_choices(&LINE_ENDINGS, everywhere);
+            let now = value.map(|value| value.own.as_deref().map(line_endings));
+            let now = now.and_then(|now| choices.iter().find(|choice| choice.0 == now).cloned());
+            Control::Below(pick.list(choices, now, |choice: Own<&'static str>| {
+                Message::RepositorySettingChosen(RepositoryKey::LineEndings, choice.0.map(str::to_string))
+            }))
+        }
+        SettingId::OwnPullMode => {
+            let mine = own.map(own_choices_of).unwrap_or_default();
+            let names = PULL_CHOICES.map(|choice| (choice.0, choice.to_string()));
+            let choices = own_choices(&names.each_ref().map(|(mode, name)| (*mode, name.as_str())), git.pull_mode);
+            let now = choices.iter().find(|choice| choice.0 == mine.pull_mode).cloned();
+            Control::Below(pick.list(choices, now, move |choice: Own<PullMode>| {
+                Message::RepositoryChoicesChosen(RepositoryChoices { pull_mode: choice.0, ..mine.clone() })
+            }))
+        }
+        SettingId::OwnPrune => {
+            let mine = own.map(own_choices_of).unwrap_or_default();
+            let choices = own_choices(&ON_OR_OFF, git.fetch_prune);
+            let now = choices.iter().find(|choice| choice.0 == mine.fetch_prune).cloned();
+            Control::Below(pick.list(choices, now, move |choice: Own<bool>| {
+                Message::RepositoryChoicesChosen(RepositoryChoices { fetch_prune: choice.0, ..mine.clone() })
+            }))
+        }
         SettingId::ShowUnversioned => {
             Control::Tick(settings.show_untracked, Box::new(Message::ShowUntrackedChanged(!settings.show_untracked)))
         },

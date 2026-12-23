@@ -13,6 +13,7 @@ mod every_operation;
 mod operations;
 mod reflog;
 mod refs;
+mod repository_config;
 mod tidy;
 #[cfg(windows)]
 mod packs;

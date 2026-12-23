@@ -1,7 +1,7 @@
 //! config_adapter
 //! Implements the ConfigStore port for persisting user-defined settings using confy.
 
-use core_domain::{AppSettings, ConfigStore, DateChoices, DiffChoices, DomainError, GitBehaviour, HeaderMark, HistoryColumnWidths, WindowLayout, SidebarSettings, WindowPlacement, WorkspaceTabs, WorktreeTabRetention};
+use core_domain::{AppSettings, ConfigStore, DateChoices, DiffChoices, DomainError, GitBehaviour, HeaderMark, HistoryColumnWidths, RepositoryChoices, WindowLayout, SidebarSettings, WindowPlacement, WorkspaceTabs, WorktreeTabRetention};
 
 mod activity;
 pub use activity::JsonlActivityStore;
@@ -97,6 +97,9 @@ struct AppSettingsDto {
     /// Absent in settings written before the sidebar kept its own order.
     #[serde(default)]
     pub sidebar: SidebarSettings,
+    /// Absent in settings written before a repository could have its own.
+    #[serde(default)]
+    pub repository_choices: Vec<RepositoryChoices>,
 }
 
 fn default_diff_window_font_size() -> u8 {
@@ -168,6 +171,7 @@ impl Default for AppSettingsDto {
             terminal_command: String::new(),
             clone_folder: String::new(),
             sidebar: SidebarSettings::default(),
+            repository_choices: Vec::new(),
         }
     }
 }
@@ -209,6 +213,7 @@ impl From<AppSettingsDto> for AppSettings {
             terminal_command: dto.terminal_command,
             clone_folder: dto.clone_folder,
             sidebar: dto.sidebar,
+            repository_choices: dto.repository_choices,
         }
     }
 }
@@ -250,6 +255,7 @@ impl From<&AppSettings> for AppSettingsDto {
             terminal_command: domain.terminal_command.clone(),
             clone_folder: domain.clone_folder.clone(),
             sidebar: domain.sidebar.clone(),
+            repository_choices: domain.repository_choices.clone(),
         }
     }
 }
@@ -337,7 +343,7 @@ impl ConfigStore for ConfyConfigStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_domain::{
+    use core_domain::{PullMode,
         KindChoice, ListSort, PinnedWorktree, RepoKind, SetColour, SetIcon, SidebarFolds, SidebarSettings, WorkingSet, WorkingSetItem,
         WorktreeArrangement,
     };
@@ -447,6 +453,27 @@ mod tests {
             settings.clone_folder = r"D:\Repos".to_string();
             store.save_settings(&settings).expect("save");
             assert_eq!(store.load_settings().expect("reload"), settings);
+        });
+    }
+
+    #[test]
+    fn a_repository_keeps_its_own_way_and_nothing_is_left_of_one_that_goes_back() {
+        with_store("repository-choices", |store| {
+            let mut settings = store.load_settings().expect("default");
+            let own = RepositoryChoices { repository: r"D:\Repos\a".into(), pull_mode: Some(PullMode::Rebase), fetch_prune: None };
+            settings.git.fetch_prune = true;
+            settings.set_repository_choices(own.clone());
+            store.save_settings(&settings).expect("save");
+            let mut settings = store.load_settings().expect("reload");
+            let git = settings.git_in("D:/Repos/a/");
+            assert_eq!((git.pull_mode, git.fetch_prune), (PullMode::Rebase, true), "its own, and the rest as everywhere");
+            assert_eq!(settings.git_in(r"D:\Repos\b"), settings.git);
+
+            settings.set_repository_choices(RepositoryChoices { fetch_prune: Some(false), ..own.clone() });
+            assert!(!settings.git_in(r"D:\Repos\a").fetch_prune);
+            assert_eq!(settings.repository_choices.len(), 1);
+            settings.set_repository_choices(RepositoryChoices { repository: own.repository, ..Default::default() });
+            assert_eq!(settings.repository_choices, []);
         });
     }
 
