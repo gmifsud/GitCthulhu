@@ -1,5 +1,5 @@
 use super::{MergePreview, 
-    ActivityRecord, AppSettings, Branch, Commit, ConflictSide, DagNode, DomainError, FileDisposition, ForceGuard, Hunk, DiffSource, DiffTexts, LineCounts, LostStash, Patch,
+    ActivityRecord, AppSettings, Branch, Commit, ConflictSide, DagNode, DomainError, FileDisposition, ForceGuard, FileHistoryCursor, Hunk, DiffSource, DiffTexts, LineCounts, LostStash, Patch,
     PullMode, RemoteBranch, RemoteBranchDeletion, RemoteInfo, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
     MissingWorktree, NewWorktree, WorktreeChoices, WorktreeFault, WorktreeLosses, WorktreeRemoval,
 };
@@ -46,6 +46,11 @@ pub trait GitRepository {
             .filter(|commit| !loaded.contains(&commit.id))
             .collect();
         Ok(Box::new(ListCursor { rest }))
+    }
+    /// The commits that changed `path`, through its renames, reachable from the commit `from`, or
+    /// from `HEAD`. Merges are left out. Empty when no commit changed it.
+    fn file_history(&self, _path: &str, _from: Option<&str>) -> Result<Box<dyn FileHistoryCursor>, DomainError> {
+        Err(DomainError::Unknown("this repository cannot list a file's history".to_string()))
     }
     fn branches(&self) -> Result<Vec<Branch>, DomainError>;
     /// Tags that peel to a commit, sorted by name. The section is empty when there are none.

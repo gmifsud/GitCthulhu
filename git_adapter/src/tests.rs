@@ -2,6 +2,7 @@ use super::command::{BLANK_COMMIT_MESSAGE, INVALID_PATH, NO_PATHS};
 use super::*;
 use core_domain::NewWorktree;
 
+mod file_history;
 mod glance;
 mod hunks;
 mod lines;

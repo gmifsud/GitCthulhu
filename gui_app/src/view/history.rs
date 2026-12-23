@@ -22,7 +22,7 @@ use iced::widget::text::Wrapping;
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::{button, canvas, column, container, mouse_area, row, scrollable, text, tooltip, Space};
 
-use super::history_scrollbar::{HistoryScrollbar, BAR_WIDTH};
+use super::history_scrollbar::{HistoryScrollbar, ScrolledTo, BAR_WIDTH};
 use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Theme};
 use std::collections::HashMap;
 
@@ -41,11 +41,11 @@ pub(crate) const MAX_DRAGGED_COLUMN: f32 = 1_600.0;
 /// How far left of a resizable column's edge the edge can be grabbed.
 const GRAB_WIDTH: f32 = 6.0;
 /// Inside every cell, left and right of its text.
-const CELL_PAD: f32 = 6.0;
+pub(super) const CELL_PAD: f32 = 6.0;
 const HEADER_SIZE: f32 = 11.0;
 /// iced 0.13 still wraps `Wrapping::None` text once a cell is squeezed, which grew the
 /// header row until it pushed every commit below the fold. Header cells are clamped.
-const HEADER_HEIGHT: f32 = 26.0;
+pub(super) const HEADER_HEIGHT: f32 = 26.0;
 const PILL_PAD_Y: f32 = 0.0;
 const PILL_PAD_X: f32 = 5.0;
 const PILL_GAP: f32 = 3.0;
@@ -57,9 +57,9 @@ const LEADER_MIN: f32 = 10.0;
 /// How strongly the dotted line shows: a quiet grey, as in Zed.
 const LEADER_ALPHA: f32 = 0.6;
 /// Left and right of the history list.
-const LIST_PAD_X: f32 = 8.0;
+pub(super) const LIST_PAD_X: f32 = 8.0;
 /// Rows built above and below the view, in px, so a fast scroll never shows a gap.
-const OVERSCAN_PX: f32 = 900.0;
+pub(super) const OVERSCAN_PX: f32 = 900.0;
 /// Most rows a history search draws.
 const MAX_SEARCH_ROWS: usize = 200;
 
@@ -331,10 +331,11 @@ pub(super) fn history_table<'a>(
     let x = app.history_x.min(content_width - width).max(0.0);
     let headings = container(column_headers(columns, x, tokens, reading)).padding([0.0, LIST_PAD_X]).clip(true);
     let table = column![headings, list].width(Length::Fill).height(Length::Fill);
+    let on_scroll = |to: ScrolledTo| Message::HistoryScrollTo { offset: to.offset, end: to.end, height: to.height, content: to.content };
     // Beside the rows only: level with the list, not with the headings or the sideways bar.
     let bar = column![
         Space::with_height(Length::Fixed(HEADER_HEIGHT)),
-        canvas(HistoryScrollbar { content, scroll, tokens }).width(Length::Fixed(BAR_WIDTH)).height(Length::Fill),
+        canvas(HistoryScrollbar { content, scroll, tokens, on_scroll }).width(Length::Fixed(BAR_WIDTH)).height(Length::Fill),
         Space::with_height(Length::Fixed(side_bar)),
     ]
     .width(Length::Fixed(BAR_WIDTH));
@@ -350,7 +351,7 @@ pub(super) fn history_table<'a>(
 const SIDE_BAR: f32 = 10.0;
 
 /// Padding above and below the list inside its scrollable.
-const LIST_PAD_Y: f32 = 2.0;
+pub(super) const LIST_PAD_Y: f32 = 2.0;
 
 /// Height of what sits above the commit rows in the list. Summaries and WIP rows add a little
 /// more, which the overscan margin covers. The headings are not in the list.
@@ -537,7 +538,7 @@ fn refs_need(pills: &[RefPill], reading: Reading) -> f32 {
 }
 
 /// A thin vertical line between two columns, as in Zed. Rows touch, so it runs unbroken.
-fn divider<'a>(tokens: DesignTokens) -> Element<'a, Message> {
+pub(super) fn divider<'a>(tokens: DesignTokens) -> Element<'a, Message> {
     container(Space::new(Length::Fixed(COL_GAP), Length::Fill))
         .height(Length::Fill)
         .style(move |_theme: &Theme| container::Style {
@@ -548,7 +549,7 @@ fn divider<'a>(tokens: DesignTokens) -> Element<'a, Message> {
 }
 
 /// A column's text: one line, ended with "…" when it does not fit `width`.
-fn plain_cell<'a>(value: &str, width: f32, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+pub(super) fn plain_cell<'a>(value: &str, width: f32, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     container(
         text(crate::text_measure::ellipsize(value, reading.font, reading.size, width - CELL_PAD * 2.0))
             .font(reading.font)
@@ -566,7 +567,7 @@ fn plain_cell<'a>(value: &str, width: f32, tokens: DesignTokens, reading: Readin
 
 /// The short hash, with an up arrow before it when the commit is on no remote yet. The cell
 /// is `width` wide either way: the arrow takes room from the hash's own.
-fn hash_cell<'a>(hash: &str, unpushed: bool, width: f32, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+pub(super) fn hash_cell<'a>(hash: &str, unpushed: bool, width: f32, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     if !unpushed {
         return plain_cell(hash, width, tokens, reading);
     }
@@ -599,7 +600,7 @@ fn hash_cell<'a>(hash: &str, unpushed: bool, width: f32, tokens: DesignTokens, r
 }
 
 /// The author with Zed's avatar mark before the name.
-fn author_cell<'a>(author: &str, width: f32, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+pub(super) fn author_cell<'a>(author: &str, width: f32, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let mark = crate::appearance::step_down(reading.size, 1.0, 10.0);
     let room = width - CELL_PAD * 2.0 - mark - AUTHOR_MARK_GAP;
     container(
@@ -711,7 +712,7 @@ fn resizable_header<'a>(
         .into()
 }
 
-fn header_cell<'a>(
+pub(super) fn header_cell<'a>(
     label: &'static str,
     width: Length,
     tokens: DesignTokens,
@@ -742,7 +743,7 @@ fn graph_cell_empty(graph_w: f32) -> Element<'static, Message> {
 }
 
 /// The subject, on one line, ended with "…" when it does not fit; whole in the Inspector.
-fn description_cell<'a>(subject: &str, width: f32, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+pub(super) fn description_cell<'a>(subject: &str, width: f32, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     container(
         text(crate::text_measure::ellipsize(subject, reading.font, reading.size, width - CELL_PAD * 2.0))
             .font(reading.font)
@@ -837,7 +838,7 @@ fn more_chip<'a>(others: usize, tokens: DesignTokens, reading: Reading) -> Eleme
 }
 
 /// The first line of a commit message.
-fn subject_of(message: &str) -> &str {
+pub(super) fn subject_of(message: &str) -> &str {
     message.lines().next().unwrap_or_default()
 }
 
@@ -987,7 +988,7 @@ fn wip_summary<'a>(wip: &WipRow, width: f32, tokens: DesignTokens, reading: Read
 }
 
 /// `content` with `tip` shown under it on hover, in the tab strip's tooltip style.
-fn hover_tip<'a>(
+pub(super) fn hover_tip<'a>(
     content: Element<'a, Message>,
     tip: String,
     tokens: DesignTokens,
@@ -1137,7 +1138,7 @@ fn node_mark_for(pills: &[RefPill]) -> NodeMark {
     }
 }
 
-fn commit_style(
+pub(super) fn commit_style(
     tokens: DesignTokens,
     status: Status,
     selected: bool,

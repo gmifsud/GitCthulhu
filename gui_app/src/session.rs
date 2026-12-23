@@ -241,6 +241,10 @@ pub(crate) struct WorktreeSession {
     /// to it rather than to a pixel offset that now shows something else.
     pub(crate) history_offset: f32,
     pub(crate) history_anchor: Option<String>,
+    /// The history of one file, shown in place of the graph while it is open.
+    pub(crate) file_history: Option<crate::file_history::FileHistory>,
+    /// Numbers the reads of file histories in this tab.
+    pub(crate) file_history_id: u64,
     /// How far below the anchor commit's top the view was.
     pub(crate) history_anchor_within: f32,
     /// Where each commit row sat the last time this tab's history was drawn. Rows are as tall
@@ -324,6 +328,8 @@ impl WorktreeSession {
             commit_branches: std::cell::RefCell::new(None),
             history_offset: 0.0,
             history_anchor: None,
+            file_history: None,
+            file_history_id: 0,
             history_anchor_within: 0.0,
             history_layout: std::cell::RefCell::new(HistoryLayout::default()),
             diff_offset: 0.0,
@@ -467,14 +473,7 @@ impl WorktreeSession {
         let Some(stored) = self.selection.clone() else {
             return;
         };
-        let visible = visible_selection(
-            Some(&stored),
-            &self.state.branches,
-            &self.state.commits,
-            &self.state.stashes,
-            &self.state.tags,
-            self.state.current_status.as_ref(),
-        );
+        let visible = self.shown_selection();
         if matches!(
             stored,
             Selection::File { .. }
@@ -553,6 +552,12 @@ impl WorktreeSession {
     }
 
     pub(crate) fn shown_selection(&self) -> Selection {
+        // A file's history reaches commits the graph has not loaded.
+        if let Some(Selection::Commit { id }) = &self.selection {
+            if self.file_history.as_ref().is_some_and(|history| history.commit(id).is_some()) {
+                return Selection::Commit { id: id.clone() };
+            }
+        }
         visible_selection(
             self.selection.as_ref(),
             &self.state.branches,
@@ -607,8 +612,17 @@ impl WorktreeSession {
             .find(|branch| branch.is_remote && branch.name == name)
     }
 
+    /// A commit the graph has loaded, or the file history that is open.
+    pub(crate) fn commit(&self, id: &str) -> Option<&core_domain::Commit> {
+        self.state
+            .commits
+            .iter()
+            .find(|commit| commit.id == id)
+            .or_else(|| self.file_history.as_ref()?.commit(id))
+    }
+
     pub(crate) fn commit_loaded(&self, id: &str) -> bool {
-        self.state.commits.iter().any(|commit| commit.id == id)
+        self.commit(id).is_some()
     }
 
     /// Flip the collapsed flag for one Explorer accordion section.

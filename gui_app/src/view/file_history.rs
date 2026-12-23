@@ -1,0 +1,277 @@
+//! The history of one file, drawn in the history pane in place of the filter bar and the graph.
+
+use crate::app::{GitApp, HistoryColumn, Message};
+use crate::commit_graph::ROW_HEIGHT;
+use crate::context_menu::ContextTarget;
+use crate::dates::log_datetime;
+use crate::file_history::{FileHistory, FileHistoryMessage, FILE_HISTORY_SCROLL_ID};
+use crate::history_index::{ColumnFit, Columns};
+use crate::icons::Icon;
+use crate::selection::{short_hash, Selection};
+use crate::theme::DesignTokens;
+use core_domain::{FileCommit, HistoryColumnWidths};
+use iced::widget::scrollable::{self, Direction, Scrollbar};
+use iced::widget::text::Wrapping;
+use iced::widget::{button, canvas, column, container, mouse_area, row, text, Space};
+use iced::{Alignment, Background, Border, Element, Length, Shadow, Theme};
+
+use super::chrome::{glyph, hairline, Reading};
+use super::history::{
+    author_cell, commit_style, description_cell, divider, hash_cell, header_cell, hover_tip, plain_cell, subject_of,
+    CELL_PAD, HEADER_HEIGHT, LIST_PAD_X, LIST_PAD_Y, OVERSCAN_PX,
+};
+use super::history_scrollbar::{HistoryScrollbar, ScrolledTo, BAR_WIDTH};
+
+/// The height assumed until the list has said how tall it is.
+const ASSUMED_HEIGHT: f32 = 1_200.0;
+/// Most of the Description column the note about a rename may take.
+const RENAME_SHARE: f32 = 0.5;
+const HEAD_PADDING: [f32; 2] = [4.0, 8.0];
+
+pub(super) fn file_history_pane<'a>(
+    app: &'a GitApp,
+    history: &'a FileHistory,
+    selection: &Selection,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
+    let selection = selection.clone();
+    let rows = iced::widget::responsive(move |size| {
+        table(app, history, &selection, size.width, tokens, reading.for_graph(&app.settings))
+    });
+    column![
+        container(head(history, tokens, reading)).padding(HEAD_PADDING).width(Length::Fill),
+        hairline(tokens),
+        rows,
+    ]
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
+}
+
+/// "History of Order.cs" with a cross, and how far the reading has got.
+fn head<'a>(history: &'a FileHistory, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let chip = button(
+        row![
+            text(format!("History of {}", file_name(&history.path)))
+                .font(reading.font)
+                .size(reading.size)
+                .wrapping(Wrapping::None),
+            glyph(Icon::Close, reading.size, tokens.text_secondary, &reading),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+    )
+    .padding([4, 10])
+    .on_press(Message::FileHistory(FileHistoryMessage::Close))
+    .style(move |_theme, status| {
+        let hot = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(Background::Color(if hot { tokens.border } else { tokens.bg_app })),
+            text_color: tokens.text_primary,
+            border: Border { color: tokens.chip_border, width: 1.0, radius: tokens.radius.control.into() },
+            shadow: Shadow::default(),
+        }
+    });
+    let tip = format!("{}\nBack to all commits (Esc)", history.path);
+    row![hover_tip(chip.into(), tip, tokens, reading), muted(status_note(history), tokens, reading)]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+/// What stands beside the file's name.
+fn status_note(history: &FileHistory) -> String {
+    let count = match history.rows.len() {
+        1 => "1 commit".to_string(),
+        count => format!("{count} commits"),
+    };
+    let since = history.from.as_deref().map(|from| format!(" up to {}", short_hash(from))).unwrap_or_default();
+    match (history.reading, history.rows.is_empty()) {
+        (true, true) => "Reading…".to_string(),
+        (true, false) => format!("{count}{since}, reading more…"),
+        (false, _) => format!("{count}{since}"),
+    }
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+fn muted<'a>(note: String, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    text(note)
+        .font(reading.font)
+        .size(reading.size)
+        .style(move |_| text::Style { color: Some(tokens.text_muted) })
+        .into()
+}
+
+/// The graph's columns without Refs and Graph; Description takes what the others leave.
+fn columns_for(app: &GitApp, space: f32) -> Columns {
+    let dragged =
+        HistoryColumnWidths { refs: None, graph: None, description: None, ..app.settings.history_columns };
+    let mut columns = Columns::for_space(space, ColumnFit { refs: 0.0, graph: 0.0 }, &dragged);
+    columns.refs = 0.0;
+    columns.graph = 0.0;
+    columns
+}
+
+fn table<'a>(
+    app: &'a GitApp,
+    history: &'a FileHistory,
+    selection: &Selection,
+    width: f32,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
+    let columns = columns_for(app, (width - BAR_WIDTH - LIST_PAD_X * 2.0).max(0.0));
+    let titles = container(line(
+        header_cell(HistoryColumn::Description.title(), Length::Fixed(columns.description), tokens, reading),
+        header_cell(HistoryColumn::Date.title(), Length::Fixed(columns.when), tokens, reading),
+        header_cell(HistoryColumn::Author.title(), Length::Fixed(columns.author), tokens, reading),
+        header_cell(HistoryColumn::Commit.title(), Length::Fixed(columns.hash), tokens, reading),
+        HEADER_HEIGHT,
+        tokens,
+    ))
+    .padding([0.0, LIST_PAD_X]);
+
+    let height = if history.height > 0.0 { history.height } else { ASSUMED_HEIGHT };
+    let (first, last) = history.window(OVERSCAN_PX, height);
+    let mut rows = column![Space::with_height(Length::Fixed(first as f32 * ROW_HEIGHT))].width(Length::Fill);
+    for (at, commit) in history.rows.iter().enumerate().take(last).skip(first) {
+        let selected = matches!(selection, Selection::Commit { id } if *id == commit.commit.id);
+        let unpushed = app.session().state.unpushed.contains(&commit.commit.id);
+        rows = rows.push(commit_row(at, commit, selected, unpushed, columns, tokens, reading));
+    }
+    rows = rows.push(Space::with_height(Length::Fixed((history.rows.len() - last) as f32 * ROW_HEIGHT)));
+    if let Some(error) = &history.error {
+        rows = rows.push(muted(format!("The history could not be read: {error}"), tokens, reading));
+    } else if history.rows.is_empty() && !history.reading {
+        rows = rows.push(muted("No commit changed this file under this name.".to_string(), tokens, reading));
+    }
+
+    let content = history.total() + LIST_PAD_Y * 2.0;
+    let list = scrollable::Scrollable::with_direction(
+        rows.padding([LIST_PAD_Y, LIST_PAD_X]),
+        Direction::Vertical(Scrollbar::new().width(0).scroller_width(0)),
+    )
+    .id(scrollable::Id::new(FILE_HISTORY_SCROLL_ID))
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .on_scroll(|viewport| {
+        Message::FileHistory(FileHistoryMessage::Scrolled {
+            offset: viewport.absolute_offset().y,
+            height: viewport.bounds().height,
+        })
+    });
+    let on_scroll =
+        |to: ScrolledTo| Message::FileHistory(FileHistoryMessage::ScrollTo { offset: to.offset, height: to.height });
+    let bar = column![
+        Space::with_height(Length::Fixed(HEADER_HEIGHT)),
+        canvas(HistoryScrollbar { content, scroll: history.offset, tokens, on_scroll })
+            .width(Length::Fixed(BAR_WIDTH))
+            .height(Length::Fill),
+    ]
+    .width(Length::Fixed(BAR_WIDTH));
+    container(row![column![titles, list].width(Length::Fill).height(Length::Fill), bar])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .clip(true)
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(Background::Color(tokens.bg_sidebar)),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+fn line<'a>(
+    description: Element<'a, Message>,
+    when: Element<'a, Message>,
+    author: Element<'a, Message>,
+    hash: Element<'a, Message>,
+    height: f32,
+    tokens: DesignTokens,
+) -> Element<'a, Message> {
+    row![description, divider(tokens), when, divider(tokens), author, divider(tokens), hash]
+        .height(Length::Fixed(height))
+        .align_y(Alignment::Center)
+        .into()
+}
+
+fn commit_row<'a>(
+    at: usize,
+    row: &FileCommit,
+    selected: bool,
+    unpushed: bool,
+    columns: Columns,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
+    let commit = &row.commit;
+    let subject = subject_of(&commit.message);
+    let cells = line(
+        description(subject, row.renamed_from.as_deref(), columns.description, tokens, reading),
+        plain_cell(&log_datetime(commit.timestamp), columns.when, tokens, reading),
+        author_cell(&commit.author, columns.author, tokens, reading),
+        hash_cell(short_hash(&commit.id), unpushed, columns.hash, tokens, reading),
+        ROW_HEIGHT,
+        tokens,
+    );
+    let target =
+        ContextTarget::Commit { id: commit.id.clone(), subject: subject.to_string(), parents: commit.parent_ids.len() };
+    let body = mouse_area(
+        button(cells)
+            .width(Length::Fill)
+            .padding(0)
+            .on_press(Message::FileHistory(FileHistoryMessage::Pick(at)))
+            .style(move |_theme, status| commit_style(tokens, status, selected)),
+    )
+    .on_right_press(Message::OpenContextMenu { target });
+    match &row.renamed_from {
+        Some(old) => hover_tip(body.into(), format!("{old}\nbecame {}", row.path), tokens, reading),
+        None => body.into(),
+    }
+}
+
+/// The subject, then "renamed from Orders.cs" on the commit that renamed the file.
+fn description<'a>(
+    subject: &str,
+    renamed_from: Option<&str>,
+    width: f32,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
+    let Some(old) = renamed_from else {
+        return description_cell(subject, width, tokens, reading);
+    };
+    let note = format!("renamed from {}", file_name(old));
+    let needed = crate::text_measure::room_for(&note, reading.font, reading.size) + CELL_PAD * 2.0;
+    let room = needed.min(width * RENAME_SHARE);
+    let shown = crate::text_measure::ellipsize(&note, reading.font, reading.size, room - CELL_PAD * 2.0);
+    row![
+        description_cell(subject, width - room, tokens, reading),
+        container(
+            text(shown)
+                .font(reading.font)
+                .size(reading.size)
+                .wrapping(Wrapping::None)
+                .style(move |_| text::Style { color: Some(tokens.accent_primary) }),
+        )
+        .width(Length::Fixed(room))
+        .padding([0.0, CELL_PAD])
+        .clip(true),
+    ]
+    .align_y(Alignment::Center)
+    .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_is_named_without_its_folders() {
+        assert_eq!(file_name("src/Orders/Order.cs"), "Order.cs");
+        assert_eq!(file_name("Order.cs"), "Order.cs");
+    }
+}

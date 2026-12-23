@@ -16,6 +16,9 @@ use std::sync::{Arc, Condvar, Mutex};
 /// for an all-success baseline and override individual fields for error paths.
 pub struct FakeGitRepository {
     pub status_result: Result<RepoStatus, DomainError>,
+    pub file_history_result: Result<Vec<core_domain::FileCommit>, DomainError>,
+    /// Every `(path, from)` `file_history` was called with, oldest first.
+    pub file_history_asks: std::sync::Mutex<Vec<(String, Option<String>)>>,
     pub log_result: Result<Vec<Commit>, DomainError>,
     pub branches_result: Result<Vec<Branch>, DomainError>,
     pub stashes_result: Result<Vec<Stash>, DomainError>,
@@ -127,6 +130,8 @@ impl FakeGitRepository {
                 conflicted_files: vec![],
                 rebase: None,
             }),
+            file_history_result: Ok(vec![]),
+            file_history_asks: Default::default(),
             log_result: Ok(vec![]),
             branches_result: Ok(vec![]),
             stashes_result: Ok(vec![]),
@@ -224,6 +229,16 @@ impl FakeGitRepository {
             return Err(DomainError::Unknown(format!("{method} refused")));
         }
         Ok(())
+    }
+}
+
+/// The rows `file_history` hands out, page by page.
+struct FakeFileHistory(Vec<core_domain::FileCommit>);
+
+impl core_domain::FileHistoryCursor for FakeFileHistory {
+    fn next_page(&mut self, count: usize) -> Result<Vec<core_domain::FileCommit>, DomainError> {
+        let taken = count.min(self.0.len());
+        Ok(self.0.drain(..taken).collect())
     }
 }
 
@@ -448,6 +463,11 @@ impl GitRepository for FakeGitRepository {
             .expect("unpoisoned")
             .push(expected_upstream.to_string());
         self.force_push_result.clone()
+    }
+
+    fn file_history(&self, path: &str, from: Option<&str>) -> Result<Box<dyn core_domain::FileHistoryCursor>, DomainError> {
+        self.file_history_asks.lock().expect("unpoisoned").push((path.to_string(), from.map(str::to_string)));
+        self.file_history_result.clone().map(|rows| Box::new(FakeFileHistory(rows)) as Box<dyn core_domain::FileHistoryCursor>)
     }
 
     fn commit_patch(&self, _commit_id: &str) -> Result<Vec<Patch>, DomainError> {

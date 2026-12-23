@@ -5,6 +5,7 @@ mod changes;
 mod chrome;
 mod compare;
 mod repositories;
+mod file_history;
 mod files_nav;
 mod clone;
 mod commands;
@@ -52,7 +53,6 @@ pub(crate) use palette::scroll_to_row as palette_scroll;
 pub(crate) use top_bar::HEADER_HEIGHT;
 
 use crate::app::{GitApp, Message};
-use crate::selection::visible_selection;
 use iced::widget::{column, container, opaque, row, stack, Space};
 use iced::{Background, Border, Element, Length, Rectangle, Shadow, Size, Theme};
 
@@ -96,14 +96,7 @@ impl GitApp {
             return stack![welcome(self, tokens, reading), layer].into();
         }
         let session = self.session();
-        let selection = visible_selection(
-            session.selection.as_ref(),
-            &session.state.branches,
-            &session.state.commits,
-            &session.state.stashes,
-            &session.state.tags,
-            session.state.current_status.as_ref(),
-        );
+        let selection = session.shown_selection();
         // The Repositories column runs the full height between the header and the status bar,
         // beside the tabs, the workspace and the terminal.
         let main = container(column![
@@ -346,14 +339,7 @@ mod perf_harness {
         let tokens = app.tokens;
         let reading = compact(reading(&app.settings));
         let session = app.session();
-        let selection = visible_selection(
-            session.selection.as_ref(),
-            &session.state.branches,
-            &session.state.commits,
-            &session.state.stashes,
-            &session.state.tags,
-            session.state.current_status.as_ref(),
-        );
+        let selection = session.shown_selection();
 
         let whole = per_run(|| app.view());
         let explorer_pane = per_run(|| explorer::explorer_pane(&app, tokens, reading));

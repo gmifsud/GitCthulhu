@@ -337,7 +337,7 @@ pub(crate) struct GitApp {
     /// that tab, and by any switch.
     warm_check: Option<(String, crate::session::SessionId)>,
     /// Scroll the history and diff back to where the active tab left them, after this update.
-    scroll_restore: bool,
+    pub(crate) scroll_restore: bool,
     /// The Activity tab lists failures only.
     pub(crate) activity_failures_only: bool,
     /// Last error line of the running terminal command, for its activity entry.
@@ -1004,6 +1004,8 @@ pub(crate) enum Message {
     BranchFinished(SessionKey, Result<(), DomainError>),
     /// Everything about tags.
     Refs(crate::ref_admin::RefMessage),
+    /// The history of one file, in place of the graph.
+    FileHistory(crate::file_history::FileHistoryMessage),
     AskCherryPick,
     AskRevert,
     AskReset,
@@ -1826,7 +1828,7 @@ impl GitApp {
         self.sessions.get(self.active)
     }
 
-    fn active_session_mut(&mut self) -> Option<&mut WorktreeSession> {
+    pub(crate) fn active_session_mut(&mut self) -> Option<&mut WorktreeSession> {
         self.sessions.get_mut(self.active)
     }
 
@@ -3024,12 +3026,13 @@ impl GitApp {
             self.held_since = Some(std::time::Instant::now());
         }
         let loaded = self.load_activity_once();
+        let reread = self.follow_head_in_file_history();
         let restored = if std::mem::take(&mut self.scroll_restore) {
             self.restore_scroll()
         } else {
             Task::none()
         };
-        Task::batch([saved, handled, followed, strip_followed, closed, remembered, previewed, shown, probes, loaded, restored])
+        Task::batch([saved, handled, followed, strip_followed, closed, remembered, previewed, shown, probes, loaded, reread, restored])
     }
 
     /// Scroll the tab strip to the tab in front when that is another tab than the one it was last
@@ -3435,7 +3438,10 @@ impl GitApp {
                     return Task::none();
                 }
                 self.palette = None;
+                // The search is the graph's.
+                let back = self.close_file_history();
                 Task::batch([
+                    back,
                     iced::widget::text_input::focus(HISTORY_SEARCH_ID),
                     iced::widget::text_input::select_all(HISTORY_SEARCH_ID),
                 ])
@@ -5558,6 +5564,7 @@ impl GitApp {
             }
             Message::ConfirmBranch => self.confirm_branch(),
             Message::Refs(message) => self.on_ref_message(message),
+            Message::FileHistory(message) => self.on_file_history(message),
             Message::BranchFinished(path, result) => {
                 // An unknown path (closed or foreign tab) is dropped whole: no checkout,
                 // no error, no refresh.
@@ -5900,11 +5907,12 @@ impl GitApp {
                 Task::none()
             }
             Message::ToggleFocusCurrentBranch => {
+                let back = self.close_file_history();
                 if let Some(session) = self.active_session_mut() {
                     session.focus_current_branch = !session.focus_current_branch;
                     session.branch_filter = None;
                 }
-                Task::none()
+                back
             }
             Message::OpenContextMenu { target } => {
                 let (x, y) = crate::pointer::position();
@@ -8380,6 +8388,9 @@ impl GitApp {
     }
 
     fn walk_graph(&mut self, step: i32) -> Task<Message> {
+        if let Some(walked) = self.walk_file_history(step) {
+            return walked;
+        }
         let Some(session) = self.active_session() else {
             return Task::none();
         };
@@ -8474,8 +8485,11 @@ impl GitApp {
         };
         let history = session.anchored_history_offset();
         let diff = session.diff_offset;
+        // The list is one widget for every tab.
+        let file = session.file_history.as_ref().map_or_else(Task::none, |file| crate::file_history::scroll_to(file.offset));
         self.history_scroll = history;
         Task::batch([
+            file,
             iced::widget::scrollable::scroll_to(
                 iced::widget::scrollable::Id::new(HISTORY_SCROLL_ID),
                 iced::widget::scrollable::AbsoluteOffset { x: self.history_x, y: history },
@@ -8682,7 +8696,7 @@ impl GitApp {
     }
 
     /// Close the Compare window, and the palette when it was picking for it.
-    fn close_compare(&mut self) {
+    pub(crate) fn close_compare(&mut self) {
         if self.palette.as_ref().is_some_and(|palette| palette.purpose.for_compare()) {
             self.palette = None;
         }
@@ -9590,6 +9604,9 @@ impl GitApp {
             .as_ref()
             .is_some_and(|(last, at)| *last == name && now.duration_since(*at) <= DOUBLE_CLICK);
         self.last_ref_click = Some((name.clone(), now));
+        // The log filtered to a branch is the graph's. What closing asks for is about the old
+        // selection, which this click replaces.
+        drop(self.close_file_history());
         let Some(session) = self.active_session_mut() else {
             return Task::none();
         };
@@ -9692,6 +9709,9 @@ impl GitApp {
             Kind::NewTag { commit_id } => self.on_ref_message(RefMessage::AskNewTag { commit_id }),
             Kind::DeleteTag { name } => self.on_ref_message(RefMessage::AskDeleteTag { name }),
             Kind::PushTag { remote, name } => self.on_ref_message(RefMessage::PushTag { remote, name }),
+            Kind::FileHistory { path, from } => {
+                self.update(Message::FileHistory(crate::file_history::FileHistoryMessage::Open { path, from }))
+            }
             Kind::AskRef(question) => self.on_ref_message(RefMessage::Ask(question)),
             Kind::FetchAll => self.on_ref_message(RefMessage::FetchAll),
             Kind::MergeIntoCurrent { name } => {
@@ -10188,6 +10208,10 @@ impl GitApp {
         if self.error.is_some() {
             return Some(self.update(Message::ClearError));
         }
+        // Before the diff's file: a row of the history chose that one.
+        if self.active_session().is_some_and(|session| session.file_history.is_some()) {
+            return Some(self.close_file_history());
+        }
         if self
             .active_session()
             .is_some_and(|session| session.focused_diff_path.is_some())
@@ -10333,7 +10357,7 @@ fn vertical_key(step: i32) -> ListKeyName {
 /// Where to scroll the history so the row at `top` (px in the scrolled content) is drawn: its
 /// own top when it is above the view, or far enough that it ends the view when it is below.
 /// `None` when it already shows. With no pane height known only the upward case scrolls.
-fn reveal_offset(top: f32, scroll: f32, viewport: f32) -> Option<f32> {
+pub(crate) fn reveal_offset(top: f32, scroll: f32, viewport: f32) -> Option<f32> {
     let row = crate::commit_graph::ROW_HEIGHT;
     if top < scroll {
         Some(top)

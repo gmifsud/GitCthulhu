@@ -51,6 +51,13 @@ pub(super) fn compare_window<'a>(
             tokens,
             reading,
         ),
+        command_button(
+            crate::context_menu::FILE_HISTORY_LABEL,
+            Message::FileHistory(crate::file_history::FileHistoryMessage::Open { path: state.path.clone(), from: None }),
+            !state.path.is_empty(),
+            tokens,
+            reading,
+        ),
         command_button("Close", Message::CloseCompare, true, tokens, reading),
     ]
     .spacing(8)

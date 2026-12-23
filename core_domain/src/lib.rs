@@ -3,6 +3,7 @@
 mod chosen_lines;
 mod diff_window;
 mod editor;
+mod file_history;
 mod graph_layout;
 mod kind;
 pub mod links;
@@ -17,6 +18,7 @@ mod working_set;
 pub use chosen_lines::{ChosenHunk, HunkBase, LineChoice};
 pub use diff_window::*;
 pub use editor::*;
+pub use file_history::*;
 pub use graph_layout::build_dag;
 pub use kind::*;
 pub use model::*;

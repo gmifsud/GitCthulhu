@@ -5,6 +5,7 @@ mod command;
 mod diff;
 mod diff_window;
 mod disk;
+mod file_history;
 mod folder_links;
 mod glance;
 mod operation;
@@ -575,6 +576,18 @@ impl GitRepository for GitoxideAdapter {
             .spawn(move || walk_pages(&path, already_loaded, &ask_receiver, &page_sender))
             .map_err(unknown)?;
         Ok(Box::new(WalkCursor { asks, pages, ended: false }))
+    }
+
+    fn file_history(&self, path: &str, from: Option<&str>) -> Result<Box<dyn core_domain::FileHistoryCursor>, DomainError> {
+        self.open_repo()?;
+        require_safe_path(path)?;
+        if let Some(from) = from {
+            require_hex_commit(from)?;
+        }
+        Ok(match file_history::open(&self.repo_path, path, from)? {
+            Some(reader) => Box::new(reader),
+            None => Box::new(file_history::NoHistory),
+        })
     }
 
     fn branches(&self) -> Result<Vec<Branch>, DomainError> {

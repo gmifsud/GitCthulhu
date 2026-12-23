@@ -102,6 +102,9 @@ fn graph<'a>(
     reading: Reading,
 ) -> Element<'a, Message> {
     let _ = layout;
+    if let Some(history) = &app.session().file_history {
+        return super::file_history::file_history_pane(app, history, selection, tokens, reading);
+    }
     // JetBrains keeps the log head for filters; the selection's commands sit on the
     // Inspector head and on each row's right-click menu.
     column![filter_bar(app, tokens, reading), history_pane(app, selection, tokens, reading)]

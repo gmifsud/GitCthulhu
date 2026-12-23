@@ -5,6 +5,7 @@
 
 use crate::app::{GitApp, Message};
 use crate::changes::change_sections;
+use crate::context_menu::ContextTarget;
 use crate::dates::full_date;
 use crate::ref_pills::refs_at;
 use crate::ref_tree::{path_rows, RefRow};
@@ -46,7 +47,7 @@ pub(crate) fn files_navigator<'a>(
 ) -> Element<'a, Message> {
     if shows_object(selection) {
         return column![
-            container(scrollable(changed_files_tree(app, tokens, reading)))
+            container(scrollable(changed_files_tree(app, selection, tokens, reading)))
                 .width(Length::Fill)
                 .height(Length::FillPortion(FILES_PORTION)),
             hairline(tokens),
@@ -74,7 +75,7 @@ fn muted_note<'a>(note: &str, tokens: DesignTokens, reading: Reading) -> Element
 }
 
 /// "N files  +a −r", then the files folded into folders, each with its line counts.
-fn changed_files_tree<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+fn changed_files_tree<'a>(app: &'a GitApp, selection: &Selection, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let session = app.session();
     if session.patch_pending {
         return muted_note("Loading files…", tokens, reading);
@@ -93,6 +94,11 @@ fn changed_files_tree<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Readin
         (a + added, r + removed)
     });
     let count = session.patches.len();
+    let commit = match selection {
+        Selection::Commit { id } => Some(id.as_str()),
+        Selection::Tag { commit_id, .. } | Selection::Stash { commit_id, .. } => Some(commit_id.as_str()),
+        _ => None,
+    };
     let heading = row![
         label_text(
             &format!("{count} {}", if count == 1 { "file" } else { "files" }),
@@ -153,7 +159,8 @@ fn changed_files_tree<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Readin
                         line = line.push(label_text(&format!("−{removed}"), tokens.removed, reading));
                     }
                 }
-                tree_row(depth, None, None, line.into(), focused, Message::FocusDiffPath(name), None, tokens, reading)
+                let menu = commit.map(|commit| ContextTarget::CommitFile { commit: commit.to_string(), path: name.clone() });
+                tree_row(depth, None, None, line.into(), focused, Message::FocusDiffPath(name), menu, tokens, reading)
             }
         });
     }
@@ -168,7 +175,7 @@ fn details<'a>(app: &'a GitApp, selection: &Selection, tokens: DesignTokens, rea
         Selection::Tag { commit_id, .. } => Some(commit_id.as_str()),
         _ => None,
     };
-    let commit = commit_id.and_then(|id| session.state.commits.iter().find(|commit| commit.id == id));
+    let commit = commit_id.and_then(|id| session.commit(id));
     let mut body = column![].spacing(4).padding([8, 12]).width(Length::Fill);
 
     match selection {

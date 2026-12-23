@@ -12,6 +12,8 @@ use crate::session::same_path;
 /// What the user right-clicked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ContextTarget {
+    /// A file of a commit, a tag or a stash.
+    CommitFile { commit: String, path: String },
     /// A commit row in the graph, with its subject line for copying.
     /// `parents` is how many parents the commit has: a merge has more than one.
     Commit { id: String, subject: String, parents: usize },
@@ -209,6 +211,8 @@ pub(crate) enum ContextActionKind {
     RenameInSet { set: u32, folder: String },
     /// Take a row out of a workspace and nothing else.
     RemoveFromSet { set: u32, folder: String },
+    /// Show the history of a file: from the commit `from`, or from the current branch.
+    FileHistory { path: String, from: Option<String> },
     /// Reveal an absolute folder (a worktree) in the OS file manager.
     OpenFolder { path: String },
     StashApply(core_domain::Stash),
@@ -676,6 +680,10 @@ pub(crate) fn context_actions(
             is_dir,
         } => change_path_actions(path, *place, *is_dir, loading),
         ContextTarget::Changes { files } => selection_actions(files, loading),
+        ContextTarget::CommitFile { commit, path } => vec![
+            file_history(path, Some(commit), true),
+            action("Copy path", true, ContextActionKind::CopyText { text: path.clone() }),
+        ],
         ContextTarget::Conflict { path, rebase } => conflict_actions(path, rebase.as_ref(), loading),
     }
 }
@@ -766,6 +774,12 @@ fn selection_actions(files: &[crate::changes::MarkedFile], loading: bool) -> Vec
     ]
 }
 
+pub(crate) const FILE_HISTORY_LABEL: &str = "History of this file";
+
+fn file_history(path: &str, from: Option<&String>, enabled: bool) -> ContextAction {
+    action(FILE_HISTORY_LABEL, enabled, ContextActionKind::FileHistory { path: path.to_string(), from: from.cloned() })
+}
+
 fn conflict_actions(path: &str, rebase: Option<&core_domain::RebaseSides>, loading: bool) -> Vec<ContextAction> {
     let idle = !loading;
     let side = |side| ContextActionKind::ResolveConflict { path: path.to_string(), side };
@@ -780,6 +794,7 @@ fn conflict_actions(path: &str, rebase: Option<&core_domain::RebaseSides>, loadi
         action(yours, idle, side(core_domain::ConflictSide::Yours)),
         action(theirs, idle, side(core_domain::ConflictSide::Theirs)),
         action("Mark resolved (I edited the file)", idle, ContextActionKind::MarkResolved(path.to_string())),
+        file_history(path, None, true),
         action("Copy path", true, ContextActionKind::CopyText { text: path.to_string() }),
     ]
 }
@@ -821,7 +836,7 @@ fn change_path_actions(
     let stash_label = if is_dir { "Stash folder" } else { "Stash file" };
     let open_label = if is_dir { "Open folder" } else { "Open containing folder" };
 
-    vec![
+    let mut actions = vec![
         ContextAction {
             label: stage_label.into(),
             enabled: idle,
@@ -881,7 +896,12 @@ fn change_path_actions(
                 is_dir,
             },
         },
-    ]
+    ];
+    if !is_dir {
+        // Before the folder, which stays last. An unversioned file has no history yet.
+        actions.insert(actions.len() - 1, file_history(path, None, place != FileDisposition::Untracked));
+    }
+    actions
 }
 
 /// While a changes filter is active, a folder row's Stage, Unstage, Discard, Stash and Untrack
@@ -1692,6 +1712,24 @@ mod tests {
         ));
         let unversioned = untrack(context_actions(&row(FileDisposition::Untracked), &[], &[], None, false, false, false));
         assert!(unversioned.iter().all(|action| !action.enabled));
+    }
+
+    #[test]
+    fn a_file_offers_its_history_and_a_folder_does_not() {
+        let offered = |target: ContextTarget| {
+            context_actions(&target, &[], &[], None, false, false, false)
+                .into_iter()
+                .find(|action| action.label == FILE_HISTORY_LABEL)
+                .map(|action| (action.enabled, action.kind))
+        };
+        let change = |place, is_dir| ContextTarget::ChangePath { path: "a.rs".into(), place, is_dir };
+        let kind = |from: Option<&str>| ContextActionKind::FileHistory { path: "a.rs".into(), from: from.map(str::to_string) };
+        assert_eq!(offered(change(FileDisposition::Unstaged, false)), Some((true, kind(None))));
+        assert_eq!(offered(change(FileDisposition::Untracked, false)), Some((false, kind(None))));
+        assert_eq!(offered(change(FileDisposition::Unstaged, true)), None);
+        assert_eq!(offered(ContextTarget::Conflict { path: "a.rs".into(), rebase: None }), Some((true, kind(None))));
+        let commit = ContextTarget::CommitFile { commit: "abc1234".into(), path: "a.rs".into() };
+        assert_eq!(offered(commit), Some((true, kind(Some("abc1234")))));
     }
 
     #[test]

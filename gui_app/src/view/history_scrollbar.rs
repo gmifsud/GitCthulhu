@@ -58,6 +58,18 @@ pub(crate) struct HistoryScrollbar {
     pub content: f32,
     pub scroll: f32,
     pub tokens: DesignTokens,
+    /// Dragged to this offset.
+    pub on_scroll: fn(ScrolledTo) -> Message,
+}
+
+/// Where the bar was dragged to.
+pub(crate) struct ScrolledTo {
+    pub offset: f32,
+    /// The very end of the list.
+    pub end: bool,
+    /// Heights of the view and of everything in the list.
+    pub height: f32,
+    pub content: f32,
 }
 
 /// Held by the pointer: how far below the thumb's top it was grabbed.
@@ -67,12 +79,7 @@ pub(crate) struct Grab(Option<f32>);
 impl HistoryScrollbar {
     fn scroll_to(&self, top: f32, thumb_height: f32, bounds: Rectangle) -> Message {
         let (offset, end) = offset_at(top, thumb_height, bounds.height, bounds.height, self.content);
-        Message::HistoryScrollTo {
-            offset,
-            end,
-            height: bounds.height,
-            content: self.content,
-        }
+        (self.on_scroll)(ScrolledTo { offset, end, height: bounds.height, content: self.content })
     }
 }
 
