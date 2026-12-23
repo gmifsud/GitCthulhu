@@ -3583,6 +3583,9 @@ impl GitApp {
                 // No palette: ask what has focus. The terminal's line recalls commands, another
                 // field keeps its arrows, and with nothing focused the list walks
                 // (`ShellHistory { focus: Nothing }`). A prompt or modal owns the keys.
+                if self.tidy_list_open() {
+                    return self.step_tidy(step, false);
+                }
                 if self.modal_open() {
                     return Task::none();
                 }
@@ -4465,6 +4468,9 @@ impl GitApp {
                 Task::none()
             }
             Message::PointerReleased => {
+                if let Some(dialog) = &mut self.tidy {
+                    dialog.dragging = None;
+                }
                 self.terminal_drag = None;
                 self.sidebar_drag = None;
                 self.diff_autoscroll = None;
@@ -10354,6 +10360,8 @@ fn shortcut_message(
 
     match key {
         Key::Named(Named::Escape) => Some(Message::Escape),
+        Key::Named(Named::ArrowDown) if modifiers.alt() => Some(Message::Tidy(crate::tidy::TidyMessage::Carry(1))),
+        Key::Named(Named::ArrowUp) if modifiers.alt() => Some(Message::Tidy(crate::tidy::TidyMessage::Carry(-1))),
         Key::Named(Named::ArrowDown) => Some(Message::PaletteMove(1)),
         Key::Named(Named::ArrowUp) => Some(Message::PaletteMove(-1)),
         Key::Named(Named::ArrowLeft | Named::ArrowRight) if !modifiers.command() && !modifiers.alt() => {

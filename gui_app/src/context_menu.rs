@@ -260,6 +260,7 @@ fn tidy_actions(id: &str, reach: TidyReach, idle: bool) -> Vec<ContextAction> {
         entry(format!("Change message…{why}"), free, TidyAsk::Reword),
         entry("Combine with the one before…".to_string(), has_older, TidyAsk::Combine),
         entry("Remove this commit…".to_string(), free, TidyAsk::Remove),
+        entry("Tidy up from here…".to_string(), free, TidyAsk::List),
     ]
 }
 
@@ -1528,13 +1529,13 @@ mod tests {
                 .map(|action| (action.label, action.enabled))
                 .collect()
         };
-        let rows = |first: &str, enabled: [bool; 3]| -> Vec<(String, bool)> {
-            [first, "Combine with the one before…", "Remove this commit…"].into_iter().map(str::to_string).zip(enabled).collect()
+        let rows = |first: &str, enabled: [bool; 4]| -> Vec<(String, bool)> {
+            [first, "Combine with the one before…", "Remove this commit…", "Tidy up from here…"].into_iter().map(str::to_string).zip(enabled).collect()
         };
-        assert_eq!(offered(TidyReach::Free { has_older: true }, false), rows("Change message…", [true; 3]));
-        assert_eq!(offered(TidyReach::Free { has_older: false }, false), rows("Change message…", [true, false, true]));
-        assert_eq!(offered(TidyReach::Free { has_older: true }, true), rows("Change message…", [false; 3]));
-        assert_eq!(offered(TidyReach::Merge, false), rows("Change message… (not across a merge)", [false; 3]));
+        assert_eq!(offered(TidyReach::Free { has_older: true }, false), rows("Change message…", [true; 4]));
+        assert_eq!(offered(TidyReach::Free { has_older: false }, false), rows("Change message…", [true, false, true, true]));
+        assert_eq!(offered(TidyReach::Free { has_older: true }, true), rows("Change message…", [false; 4]));
+        assert_eq!(offered(TidyReach::Merge, false), rows("Change message… (not across a merge)", [false; 4]));
         assert_eq!(offered(TidyReach::NotHere, false), []);
     }
 

@@ -416,10 +416,22 @@ fn scrim(tokens: DesignTokens) -> container::Style {
 const SCRIM_ALPHA: f32 = 0.72;
 const FORM_WIDTH: f32 = 460.0;
 
+/// How far under the top of the window a tall dialog hangs.
+const HUNG_FROM: f32 = 56.0;
+
 /// A card centred on the scrim.
 pub(super) fn modal<'a>(card: iced::widget::Column<'a, Message>, tokens: DesignTokens) -> Element<'a, Message> {
+    scrimmed(FORM_WIDTH, card, tokens).center_y(Length::Fill).into()
+}
+
+/// The same, hung from the top: what grows below leaves the rows under the pointer where they are.
+pub(super) fn hung_modal<'a>(width: f32, card: iced::widget::Column<'a, Message>, tokens: DesignTokens) -> Element<'a, Message> {
+    scrimmed(width, card, tokens).padding(iced::Padding { top: HUNG_FROM, ..iced::Padding::ZERO }).into()
+}
+
+fn scrimmed<'a>(width: f32, card: iced::widget::Column<'a, Message>, tokens: DesignTokens) -> container::Container<'a, Message> {
     container(
-        container(card.spacing(12).padding(tokens.space.dialog_inset).width(Length::Fixed(FORM_WIDTH))).style(move |_theme: &Theme| {
+        container(card.spacing(12).padding(tokens.space.dialog_inset).width(Length::Fixed(width))).style(move |_theme: &Theme| {
             container::Style {
                 background: Some(Background::Color(tokens.bg_sidebar)),
                 text_color: Some(tokens.text_primary),
@@ -431,9 +443,7 @@ pub(super) fn modal<'a>(card: iced::widget::Column<'a, Message>, tokens: DesignT
     .width(Length::Fill)
     .height(Length::Fill)
     .center_x(Length::Fill)
-    .center_y(Length::Fill)
     .style(move |_theme: &Theme| scrim(tokens))
-    .into()
 }
 
 pub(super) fn heading<'a>(value: String, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {

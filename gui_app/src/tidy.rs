@@ -65,6 +65,24 @@ pub(crate) enum TidyAsk {
     Reword,
     Combine,
     Remove,
+    /// All the commits down to that one, in a list.
+    List,
+}
+
+/// One commit in the dialog, and what becomes of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TidyRow {
+    pub id: String,
+    pub choice: TidyChoice,
+    edited: Option<Edited>,
+}
+
+/// A message the user wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Edited {
+    text: String,
+    /// The commits that were combined there when it was written. Those that join later add theirs.
+    covers: Vec<String>,
 }
 
 /// An open dialog that changes commits.
@@ -76,46 +94,179 @@ pub(crate) struct TidyDialog {
     pub found: TidyRange,
     /// It was asked before, and the branch had moved by the time of the answer.
     pub moved: bool,
-    /// What becomes of each commit, newest first.
-    pub rows: Vec<TidyStep>,
-    /// The row whose message is in the editor.
-    pub editing: Option<usize>,
+    /// Newest first.
+    pub rows: Vec<TidyRow>,
+    /// The commit whose message is in the editor.
+    pub editing: Option<String>,
     pub message: text_editor::Content,
+    /// The row the arrow keys act on, in the list.
+    pub selected: String,
+    /// The row held by the pointer.
+    pub dragging: Option<String>,
 }
 
 impl TidyDialog {
     pub(crate) fn new(ask: TidyAsk, id: String, found: TidyRange, moved: bool) -> Result<Self, DomainError> {
         let missing = || DomainError::Unknown("This commit is no longer on the branch.".to_string());
         let at = found.commits.iter().position(|commit| commit.id == id).ok_or_else(missing)?;
-        let mut rows: Vec<TidyStep> = found
-            .commits
-            .iter()
-            .map(|commit| TidyStep { id: commit.id.clone(), choice: TidyChoice::Keep, message: None })
-            .collect();
-        let own = &found.commits[at].message;
-        let (editing, message) = match ask {
-            TidyAsk::Reword => (Some(at), own.clone()),
+        let row = |commit: &TidyCommit| TidyRow { id: commit.id.clone(), choice: TidyChoice::Keep, edited: None };
+        let mut rows: Vec<TidyRow> = found.commits.iter().map(row).collect();
+        let edited = match ask {
+            TidyAsk::Reword => Some(id.clone()),
             TidyAsk::Combine => {
-                let older = found.commits.get(at + 1).ok_or_else(missing)?;
                 rows[at].choice = TidyChoice::Combine;
-                (Some(at + 1), format!("{}\n\n{own}", older.message))
+                Some(found.commits.get(at + 1).ok_or_else(missing)?.id.clone())
             }
             TidyAsk::Remove => {
                 rows[at].choice = TidyChoice::Remove;
-                (None, String::new())
+                None
             }
+            TidyAsk::List => None,
         };
-        Ok(Self { ask, id, moved, rows, editing, message: text_editor::Content::with_text(&message), found })
+        let selected = found.head.clone();
+        let mut dialog =
+            Self { ask, id, found, moved, rows, editing: None, message: text_editor::Content::new(), selected, dragging: None };
+        if let Some(edited) = edited {
+            dialog.open_editor(&edited);
+        }
+        Ok(dialog)
     }
 
-    /// The rows, with the message being edited in its place when it is another one.
-    fn steps(&self) -> Vec<TidyStep> {
-        let mut steps = self.rows.clone();
-        if let Some(at) = self.editing {
-            let typed = self.message.text().trim().to_string();
-            steps[at].message = (typed != self.found.commits[at].message.trim()).then_some(typed);
+    /// What was chosen and typed in `before`, for the commits that are still there. New ones stay
+    /// on top.
+    fn take_over(&mut self, mut before: Self) {
+        if self.ask != TidyAsk::List {
+            self.message = before.message;
+            return;
         }
-        steps
+        before.put_down();
+        let (kept, new): (Vec<_>, Vec<_>) = std::mem::take(&mut self.rows).into_iter().partition(|row| before.at(&row.id).is_some());
+        let still_there = |row: &TidyRow| kept.iter().any(|other| other.id == row.id);
+        self.rows = new.into_iter().chain(before.rows.into_iter().filter(still_there)).collect();
+        if let Some(open) = before.editing {
+            self.open_editor(&open);
+        }
+    }
+
+    fn at(&self, id: &str) -> Option<usize> {
+        self.rows.iter().position(|row| row.id == id)
+    }
+
+    pub(crate) fn own_message(&self, id: &str) -> &str {
+        self.found.commits.iter().find(|commit| commit.id == id).map_or("", |commit| commit.message.trim())
+    }
+
+    /// The commits that end up in the kept one at `at`, itself first, then as they were made.
+    fn group(&self, at: usize) -> Vec<String> {
+        let newer = self.rows[..at].iter().rev().take_while(|row| row.choice != TidyChoice::Keep);
+        let combined = newer.filter(|row| row.choice == TidyChoice::Combine);
+        std::iter::once(&self.rows[at]).chain(combined).map(|row| row.id.clone()).collect()
+    }
+
+    /// The message the kept commit at `at` gets, as put down: not what is still in the editor.
+    pub(crate) fn message_at(&self, at: usize) -> String {
+        let group = self.group(at);
+        let (start, covers) = match &self.rows[at].edited {
+            Some(edited) => (Some(edited.text.as_str()), edited.covers.as_slice()),
+            None => (None, [].as_slice()),
+        };
+        let joined = group.iter().filter(|id| !covers.contains(id)).map(|id| self.own_message(id));
+        start.into_iter().chain(joined).collect::<Vec<_>>().join("\n\n")
+    }
+
+    /// How many others are combined into the commit at `at`.
+    pub(crate) fn combined_into(&self, at: usize) -> usize {
+        self.group(at).len() - 1
+    }
+
+    /// There is an older commit left for the one at `at` to go into.
+    pub(crate) fn can_combine(&self, at: usize) -> bool {
+        self.rows[at + 1..].iter().any(|row| row.choice != TidyChoice::Remove)
+    }
+
+    fn open_editor(&mut self, id: &str) {
+        if let Some(at) = self.at(id).filter(|at| self.rows[*at].choice == TidyChoice::Keep) {
+            self.message = text_editor::Content::with_text(&self.message_at(at));
+            self.editing = Some(id.to_string());
+        }
+    }
+
+    /// Take what is in the editor over into its row.
+    fn put_down(&mut self) {
+        let Some(at) = self.editing.as_deref().and_then(|id| self.at(id)) else {
+            return;
+        };
+        let text = self.message.text().trim().to_string();
+        if text != self.message_at(at) {
+            let covers = self.group(at);
+            self.rows[at].edited = Some(Edited { text, covers });
+        }
+    }
+
+    /// Open the message of `id` for editing, or put it down when it is open.
+    fn toggle_editor(&mut self, id: &str) {
+        self.put_down();
+        self.selected = id.to_string();
+        if self.editing.take().as_deref() != Some(id) {
+            self.open_editor(id);
+        }
+    }
+
+    pub(crate) fn choose(&mut self, id: &str, choice: TidyChoice) {
+        self.put_down();
+        self.selected = id.to_string();
+        if let Some(at) = self.at(id) {
+            self.rows[at].choice = choice;
+        }
+        // Its message may have grown or shrunk by this, or be no longer wanted.
+        if let Some(open) = self.editing.take() {
+            self.open_editor(&open);
+        }
+    }
+
+    /// The held row goes where the pointer is, over the row of `id`.
+    fn drag_over(&mut self, id: &str) {
+        let Some(held) = self.dragging.clone().filter(|held| held != id) else {
+            return;
+        };
+        // Rows of one height, or the one under the pointer could change back and forth.
+        self.put_down();
+        self.editing = None;
+        if let (Some(from), Some(to)) = (self.at(&held), self.at(id)) {
+            let row = self.rows.remove(from);
+            self.rows.insert(to, row);
+        }
+    }
+
+    /// The row the arrow keys act on `step` places further, taking the selected one along or not.
+    fn step(&mut self, step: i32, carry: bool) -> Option<usize> {
+        let from = self.at(&self.selected)?;
+        let to = from.checked_add_signed(isize::try_from(step).ok()?).filter(|to| *to < self.rows.len())?;
+        if carry {
+            self.put_down();
+            self.rows.swap(from, to);
+            if let Some(open) = self.editing.take() {
+                self.open_editor(&open);
+            }
+        } else {
+            self.selected = self.rows[to].id.clone();
+        }
+        Some(to)
+    }
+
+    /// What becomes of each commit, newest first, with what is still in the editor.
+    fn steps(&self) -> Vec<TidyStep> {
+        let step = |(at, row): (usize, &TidyRow)| {
+            let message = (row.choice == TidyChoice::Keep).then(|| {
+                if self.editing.as_deref() == Some(row.id.as_str()) {
+                    self.message.text().trim().to_string()
+                } else {
+                    self.message_at(at)
+                }
+            });
+            TidyStep { id: row.id.clone(), choice: row.choice, message: message.filter(|text| text != self.own_message(&row.id)) }
+        };
+        self.rows.iter().enumerate().map(step).collect()
     }
 
     pub(crate) fn plan(&self) -> TidyPlan {
@@ -152,6 +303,7 @@ impl TidyDialog {
             TidyAsk::Reword => "Change message",
             TidyAsk::Combine => "Combine commits",
             TidyAsk::Remove => "Remove commit",
+            TidyAsk::List => "Tidy up commits",
         };
         let onto = self.found.base.as_deref().map_or("--root", short_hash);
         Action::new(title, format!("{}, {}", short_hash(&self.id), commits(self.touched().len())), format!("git rebase -i {onto}"))
@@ -204,6 +356,14 @@ pub(crate) enum TidyMessage {
     Ask { ask: TidyAsk, id: String },
     Read { key: SessionKey, ask: TidyAsk, id: String, moved: bool, result: Result<TidyRange, DomainError> },
     Edited(text_editor::Action),
+    /// Open or put down the message of a row of the list.
+    EditMessage(String),
+    Choose(String, TidyChoice),
+    /// A row was pressed: it is selected, and held until the button is let go.
+    Press(String),
+    DragOver(String),
+    /// Alt+Up and Alt+Down.
+    Carry(i32),
     Confirm,
     Cancel,
     /// Close the dialog and open the one that stashes.
@@ -246,18 +406,16 @@ impl GitApp {
                 if !front || (self.modal_open() && self.tidy.is_none()) {
                     return Task::none();
                 }
-                let typed = self.tidy.take().filter(|_| moved).map(|open| open.message);
+                let typed = self.tidy.take().filter(|_| moved);
                 match result.and_then(|found| TidyDialog::new(ask, id, found, moved)) {
                     Ok(mut dialog) => {
                         if let Some(typed) = typed {
-                            dialog.message = typed;
+                            dialog.take_over(typed);
                         }
+                        let writes = dialog.editing.is_some();
                         self.tidy = Some(dialog);
                         self.error = None;
-                        // The editor has no id to ask for: with the keyboard nowhere, the last
-                        // field of the window is the dialog's.
-                        iced::widget::text_input::focus(iced::widget::text_input::Id::new(NO_FIELD))
-                            .chain(iced::widget::focus_previous())
+                        give_the_keyboard(writes)
                     }
                     Err(error) => {
                         self.error = Some(error_message(&error));
@@ -271,6 +429,22 @@ impl GitApp {
                 }
                 Task::none()
             }
+            TidyMessage::EditMessage(id) => {
+                let Some(dialog) = &mut self.tidy else {
+                    return Task::none();
+                };
+                dialog.toggle_editor(&id);
+                give_the_keyboard(dialog.editing.is_some())
+            }
+            TidyMessage::Choose(id, choice) => self.in_tidy(|dialog| dialog.choose(&id, choice)),
+            TidyMessage::Press(id) => self.in_tidy(|dialog| {
+                dialog.selected.clone_from(&id);
+                dialog.dragging = Some(id);
+            }),
+            TidyMessage::DragOver(id) => self.in_tidy(|dialog| dialog.drag_over(&id)),
+            TidyMessage::Carry(step) if self.tidy_list_open() => self.step_tidy(step, true),
+            // As the arrows do without Alt.
+            TidyMessage::Carry(step) => self.update(Message::PaletteMove(step)),
             TidyMessage::Confirm => self.run_tidy(),
             TidyMessage::Cancel => {
                 self.tidy = None;
@@ -319,6 +493,27 @@ impl GitApp {
         }
     }
 
+    fn in_tidy(&mut self, change: impl FnOnce(&mut TidyDialog)) -> Task<Message> {
+        // Not under git's hands.
+        let busy = self.active_session().is_some_and(|session| session.state.loading);
+        if let Some(dialog) = self.tidy.as_mut().filter(|_| !busy) {
+            change(dialog);
+        }
+        Task::none()
+    }
+
+    pub(crate) fn tidy_list_open(&self) -> bool {
+        self.tidy.as_ref().is_some_and(|dialog| dialog.ask == TidyAsk::List)
+    }
+
+    /// Up and Down in the list, and with Alt.
+    pub(crate) fn step_tidy(&mut self, step: i32, carry: bool) -> Task<Message> {
+        let mut reached = None;
+        let _ = self.in_tidy(|dialog| reached = dialog.step(step, carry));
+        let last = self.tidy.as_ref().map_or(0, |dialog| dialog.rows.len().saturating_sub(1)).max(1);
+        reached.map_or_else(Task::none, |at| crate::view::show_tidy_row(at as f32 / last as f32))
+    }
+
     fn ask_tidy(&mut self, ask: TidyAsk, id: String) -> Task<Message> {
         let Some(session) = self.active_session() else {
             return Task::none();
@@ -342,7 +537,7 @@ impl GitApp {
         let from = match ask {
             // The commit before it changes too.
             TidyAsk::Combine => session.commit(&id).and_then(|commit| commit.parent_ids.first().cloned()).unwrap_or_else(|| id.clone()),
-            TidyAsk::Reword | TidyAsk::Remove => id,
+            TidyAsk::Reword | TidyAsk::Remove | TidyAsk::List => id,
         };
         let job = in_background(
             move || repo.commits_to_tidy(&from),
@@ -457,6 +652,14 @@ impl GitApp {
         );
         Task::perform(job, move |result| Message::Tidy(ended(key.clone(), result)))
     }
+}
+
+/// The editor has no id to ask for: with the keyboard nowhere, the last field of the window is the
+/// dialog's.
+/// Without one, no field behind the dialog keeps it either.
+fn give_the_keyboard(to_the_editor: bool) -> Task<Message> {
+    let nowhere = iced::widget::text_input::focus(iced::widget::text_input::Id::new(NO_FIELD));
+    if to_the_editor { nowhere.chain(iced::widget::focus_previous()) } else { nowhere }
 }
 
 fn current_branch(session: &WorktreeSession) -> Option<String> {
@@ -579,6 +782,105 @@ mod tests {
             conflicted_files: vec![],
             rebase: None,
         }
+    }
+
+    fn order(dialog: &TidyDialog) -> Vec<&str> {
+        dialog.rows.iter().map(|row| row.id.as_str()).collect()
+    }
+
+    #[test]
+    fn the_list_starts_with_nothing_changed_and_counts_from_the_oldest_change() {
+        let mut dialog = dialog(TidyAsk::List, "c1");
+        assert_eq!((order(&dialog), dialog.selected.as_str(), dialog.ready()), (vec!["c3", "c2", "c1"], "c3", false));
+        dialog.choose("c2", TidyChoice::Remove);
+        assert_eq!((dialog.ready(), dialog.touched().len()), (true, 2));
+        dialog.choose("c2", TidyChoice::Keep);
+        assert!(!dialog.ready(), "all as it was");
+        dialog.selected = "c3".into();
+        assert_eq!(dialog.step(1, true), Some(1));
+        assert_eq!((order(&dialog), dialog.touched().len()), (vec!["c2", "c3", "c1"], 2));
+        assert_eq!((dialog.step(1, false), dialog.selected.as_str()), (Some(2), "c1"));
+        assert_eq!(dialog.step(1, true), None, "it is the last");
+    }
+
+    #[test]
+    fn a_dragged_row_lands_where_the_pointer_is() {
+        let mut dialog = dialog(TidyAsk::List, "c1");
+        dialog.drag_over("c1");
+        assert_eq!(order(&dialog), ["c3", "c2", "c1"], "nothing is held");
+        dialog.dragging = Some("c3".into());
+        dialog.drag_over("c2");
+        dialog.drag_over("c1");
+        assert_eq!(order(&dialog), ["c2", "c1", "c3"]);
+        dialog.drag_over("c3");
+        dialog.drag_over("c2");
+        assert_eq!(order(&dialog), ["c3", "c2", "c1"]);
+    }
+
+    #[test]
+    fn a_combined_message_follows_the_rows() {
+        let mut dialog = dialog(TidyAsk::List, "c1");
+        let message = |dialog: &TidyDialog, id: &str| {
+            dialog.steps().into_iter().find(|step| step.id == id).and_then(|step| step.message)
+        };
+        dialog.choose("c2", TidyChoice::Combine);
+        assert_eq!(message(&dialog, "c1").as_deref(), Some("One\n\nTwo\n\nbody"));
+        assert_eq!(dialog.combined_into(2), 1);
+        dialog.toggle_editor("c2");
+        assert_eq!(dialog.editing, None, "its message goes into the other");
+        dialog.toggle_editor("c1");
+        type_all(&mut dialog, "Mine\n");
+        assert_eq!(message(&dialog, "c1").as_deref(), Some("Mine"), "before it is put down");
+        dialog.choose("c3", TidyChoice::Combine);
+        assert_eq!(dialog.message.text().trim(), "Mine\n\nThree", "one that joins adds its own");
+        dialog.choose("c3", TidyChoice::Remove);
+        assert_eq!(dialog.message.text().trim(), "Mine", "and takes it along when it goes");
+        dialog.choose("c3", TidyChoice::Combine);
+        type_all(&mut dialog, "Mine and three");
+        dialog.choose("c3", TidyChoice::Remove);
+        assert_eq!(dialog.message.text().trim(), "Mine and three", "what was typed stays");
+        dialog.choose("c1", TidyChoice::Remove);
+        assert_eq!((dialog.editing.as_deref(), dialog.ready()), (None, false));
+        assert!(dialog.fault().is_some(), "the second has nothing to go into");
+        assert!(!dialog.can_combine(1) && dialog.can_combine(0));
+    }
+
+    #[test]
+    fn a_list_read_again_keeps_what_was_chosen() {
+        let mut dialog = dialog(TidyAsk::List, "c1");
+        dialog.choose("c2", TidyChoice::Remove);
+        dialog.selected = "c3".into();
+        dialog.step(1, true);
+        dialog.toggle_editor("c1");
+        type_all(&mut dialog, "Mine");
+        let mut later = found();
+        later.head = "c4".into();
+        later.commits.insert(0, TidyCommit { id: "c4".into(), message: "Four".into(), on_a_remote: false });
+        let mut again = TidyDialog::new(TidyAsk::List, "c1".into(), later, true).expect("opens");
+        again.take_over(dialog);
+        assert_eq!(order(&again), ["c4", "c2", "c3", "c1"]);
+        assert_eq!(again.rows[1].choice, TidyChoice::Remove);
+        assert_eq!((again.editing.as_deref(), again.message.text().trim()), (Some("c1"), "Mine"));
+        assert_eq!(again.steps()[3].message.as_deref(), Some("Mine"));
+    }
+
+    #[test]
+    fn the_arrow_keys_move_in_the_list_and_with_alt_take_the_row_along() {
+        let mut app = app();
+        read(&mut app, TidyAsk::List, "c1", false, Ok(found()));
+        let _ = app.update(Message::PaletteMove(1));
+        assert_eq!(app.tidy.as_ref().expect("open").selected, "c2");
+        send(&mut app, TidyMessage::Carry(-1));
+        assert_eq!(order(app.tidy.as_ref().expect("open")), ["c2", "c3", "c1"]);
+        send(&mut app, TidyMessage::Press("c1".into()));
+        send(&mut app, TidyMessage::DragOver("c3".into()));
+        let _ = app.update(Message::PointerReleased);
+        send(&mut app, TidyMessage::DragOver("c2".into()));
+        assert_eq!(order(app.tidy.as_ref().expect("open")), ["c2", "c1", "c3"], "let go");
+        send(&mut app, TidyMessage::Confirm);
+        assert_eq!(app.activity.running().expect("runs").record.title, "Tidy up commits");
+        send(&mut app, TidyMessage::Choose("c2".into(), TidyChoice::Remove));
+        assert_eq!(app.tidy.as_ref().expect("open").rows[0].choice, TidyChoice::Keep, "git is at work");
     }
 
     fn status(head: &str, operation: Option<RepoOperation>) -> RepoStatus {
