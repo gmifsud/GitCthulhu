@@ -71,6 +71,10 @@ pub fn merge_window_settings(stored: &mut AppSettings, incoming: AppSettings) {
     stored.graph_font = incoming.graph_font;
     stored.terminal_font = incoming.terminal_font;
     stored.ui_size = incoming.ui_size;
+    stored.text_size = incoming.text_size;
+    stored.code_size = incoming.code_size;
+    stored.graph_size = incoming.graph_size;
+    stored.terminal_size = incoming.terminal_size;
     stored.agent_token = incoming.agent_token;
     stored.agent_model = incoming.agent_model;
     stored.worktree_tab_retention = incoming.worktree_tab_retention;
@@ -165,6 +169,10 @@ mod tests {
             graph_font: String::new(),
             terminal_font: String::new(),
             ui_size: AppSettings::DEFAULT_UI_SIZE,
+            text_size: None,
+            code_size: None,
+            graph_size: None,
+            terminal_size: None,
             agent_token: String::new(),
             agent_model: AppSettings::DEFAULT_AGENT_MODEL.to_string(),
             worktree_tab_retention: Default::default(),
@@ -211,6 +219,8 @@ mod tests {
         incoming.graph_font = "Verdana".to_string();
         incoming.terminal_font = "Cascadia Code".to_string();
         incoming.editor_command = "zed {file}:{line}".to_string();
+        (incoming.text_size, incoming.code_size) = (Some(9), Some(11));
+        (incoming.graph_size, incoming.terminal_size) = (Some(13), Some(15));
 
         merge_window_settings(&mut stored, incoming);
 
@@ -220,6 +230,8 @@ mod tests {
         let fonts = (stored.ui_font.as_str(), stored.text_font.as_str(), stored.terminal_font.as_str());
         assert_eq!(fonts, ("Arial", "Zed Mono", "Cascadia Code"), "each font survives a restart");
         assert_eq!((stored.code_font.as_str(), stored.graph_font.as_str()), ("Fira Code", "Verdana"), "these too");
+        let sizes = [stored.text_size, stored.code_size, stored.graph_size, stored.terminal_size];
+        assert_eq!(sizes, [Some(9), Some(11), Some(13), Some(15)], "and each size");
         assert_eq!(stored.header_mark, core_domain::HeaderMark::Prompt);
         assert!(!stored.repositories_pinned);
         assert_eq!(stored.history_columns.date, Some(90));

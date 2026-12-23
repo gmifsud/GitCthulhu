@@ -33,6 +33,7 @@ const VALUE_WIDTH: f32 = 52.0;
 const SCROLL_BAR: f32 = 6.0;
 const SCROLL_BAR_INSET: f32 = 4.0;
 const READY_MADE_WIDTH: f32 = 130.0;
+const FOLLOW_UI_SIZE: &str = "Follow the UI size";
 
 /// Wraps [`WorktreeTabRetention`] so the Settings pick list can show friendly labels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -370,20 +371,11 @@ fn control<'a>(app: &'a GitApp, id: SettingId, tokens: DesignTokens, reading: Re
     };
     let pick = Pick { app, id, tokens, reading };
     match id {
-        SettingId::UiFont => Control::Below(font_control(app, FontRole::Ui, tokens, reading)),
-        SettingId::TextFont => Control::Below(font_control(app, FontRole::Text, tokens, reading)),
-        SettingId::CodeFont => Control::Below(font_control(app, FontRole::Code, tokens, reading)),
-        SettingId::GraphFont => Control::Below(font_control(app, FontRole::Graph, tokens, reading)),
-        SettingId::TerminalFont => Control::Below(font_control(app, FontRole::Terminal, tokens, reading)),
-        SettingId::TextSize => Control::Below(size_control(
-            app,
-            id,
-            AppSettings::MIN_UI_SIZE..=AppSettings::MAX_UI_SIZE,
-            settings.ui_size,
-            Message::UiSizeChosen,
-            tokens,
-            reading,
-        )),
+        SettingId::UiFont => Control::Below(font_entry(app, id, FontRole::Ui, tokens, reading)),
+        SettingId::TextFont => Control::Below(font_entry(app, id, FontRole::Text, tokens, reading)),
+        SettingId::CodeFont => Control::Below(font_entry(app, id, FontRole::Code, tokens, reading)),
+        SettingId::GraphFont => Control::Below(font_entry(app, id, FontRole::Graph, tokens, reading)),
+        SettingId::TerminalFont => Control::Below(font_entry(app, id, FontRole::Terminal, tokens, reading)),
         SettingId::HeaderMark => Control::Below(pick.list(
             MARK_CHOICES,
             Some(MarkChoice(settings.header_mark)),
@@ -460,7 +452,7 @@ fn control<'a>(app: &'a GitApp, id: SettingId, tokens: DesignTokens, reading: Re
             let error = app.agent_models_error.as_ref().map(|error| words(error.as_str(), tokens.accent_primary, reading));
             Control::Below(column![models].push_maybe(error).spacing(6).into())
         }
-        SettingId::Version => Control::Below(words(version(), tokens.text_primary, Reading { font: reading.mono, ..reading })),
+        SettingId::Version => Control::Below(words(version(), tokens.text_primary, Reading { font: reading.mono, size: reading.mono_size, ..reading })),
     }
 }
 
@@ -474,6 +466,21 @@ fn tick<'a>(on: bool, flip: Message, about: &'static str, tokens: DesignTokens, 
 
 fn field<'a>(placeholder: &str, value: &str, tokens: DesignTokens, reading: Reading) -> iced::widget::TextInput<'a, Message> {
     text_input(placeholder, value).font(reading.font).size(reading.size).padding([6.0, 8.0]).width(Length::Fill).style(field_style(tokens))
+}
+
+/// A font and its size. Every font but the UI's can follow the UI size instead of having its own.
+fn font_entry<'a>(app: &'a GitApp, id: SettingId, role: FontRole, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let size = role.size(&app.settings).round() as u8;
+    let range = AppSettings::MIN_UI_SIZE..=AppSettings::MAX_UI_SIZE;
+    let choose = move |size| Message::FontSizeChosen { role, size: Some(size) };
+    let sizer = container(size_control(app, id, range, size, choose, tokens, reading)).width(Length::Fill);
+    let follow = (role != FontRole::Ui).then(|| {
+        let follows = role.own_size(&app.settings).is_none();
+        let flip = Message::FontSizeChosen { role, size: follows.then_some(size) };
+        container(tick(follows, flip, FOLLOW_UI_SIZE, tokens, reading)).width(Length::Shrink)
+    });
+    let sizes = row![sizer].push_maybe(follow).spacing(tokens.space.bar_inset).align_y(Alignment::Center);
+    column![font_control(app, role, tokens, reading), sizes].spacing(6).into()
 }
 
 /// The font in use, drawn in itself. A press looks another up among all that are installed.
@@ -514,7 +521,7 @@ fn size_control<'a>(
     id: SettingId,
     range: std::ops::RangeInclusive<u8>,
     value: u8,
-    on_change: fn(u8) -> Message,
+    on_change: impl Fn(u8) -> Message + 'a,
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
@@ -523,7 +530,7 @@ fn size_control<'a>(
         .on_input(move |typed| Message::SettingsSizeTyped(id, typed))
         .on_submit(Message::SettingsSizeSubmitted)
         .font(reading.mono)
-        .size(reading.size)
+        .size(reading.mono_size)
         .padding([4.0, 8.0])
         .width(Length::Fixed(VALUE_WIDTH))
         .style(field_style(tokens));

@@ -124,11 +124,11 @@ struct Gutter {
 
 impl Gutter {
     fn of(file: &BlamedFile, reading: Reading) -> Self {
-        let room = |sample: &str, font| crate::text_measure::room_for(sample, font, small(reading));
+        let room = |sample: &str, font, size| crate::text_measure::room_for(sample, font, size);
         Self {
-            day: room(WIDEST_DAY, reading.font),
-            id: room(WIDEST_ID, reading.mono),
-            number: room(&file.blame.lines.len().to_string(), reading.mono),
+            day: room(WIDEST_DAY, reading.font, small(reading.size)),
+            id: room(WIDEST_ID, reading.mono, small(reading.mono_size)),
+            number: room(&file.blame.lines.len().to_string(), reading.mono, small(reading.mono_size)),
         }
     }
 
@@ -142,8 +142,8 @@ impl Gutter {
     }
 }
 
-fn small(reading: Reading) -> f32 {
-    crate::appearance::step_down(reading.size, 1.0, 11.0)
+fn small(size: f32) -> f32 {
+    crate::appearance::step_down(size, 1.0, 11.0)
 }
 
 fn lines<'a>(
@@ -155,7 +155,7 @@ fn lines<'a>(
     reading: Reading,
 ) -> Element<'a, Message> {
     let gutter = Gutter::of(file, reading);
-    let longest = crate::text_measure::room_for(&file.blame.lines[file.longest].text, reading.mono, reading.size);
+    let longest = crate::text_measure::room_for(&file.blame.lines[file.longest].text, reading.mono, reading.mono_size);
     let content = (gutter.all() + longest + END_ROOM).max(size.width - BAR_WIDTH);
     let (first, last) = view.window(OVERSCAN_PX, size.height);
     let count = file.blame.lines.len();
@@ -199,14 +199,14 @@ fn line<'a>(
     reading: Reading,
 ) -> Element<'a, Message> {
     let blamed = &file.blame.lines[at];
-    let number = container(ink((at + 1).to_string(), reading.mono, small(reading), tokens.text_muted))
+    let number = container(ink((at + 1).to_string(), reading.mono, small(reading.mono_size), tokens.text_muted))
         .width(Length::Fixed(gutter.number + GUTTER_GAP * 2.0))
         .align_x(Alignment::End)
         .padding([0.0, GUTTER_GAP]);
     row![
         who(file, at, named, tips, gutter, tokens, reading),
         number,
-        ink(blamed.text.as_str(), reading.mono, reading.size, tokens.text_primary),
+        ink(blamed.text.as_str(), reading.mono, reading.mono_size, tokens.text_primary),
     ]
     .height(Length::Fixed(ROW_HEIGHT))
     .align_y(Alignment::Center)
@@ -228,7 +228,7 @@ fn who<'a>(
     let place = file.blame.lines[at].commit;
     let Some((place, commit)) = place.and_then(|place| Some((place, file.blame.commits.get(place)?))) else {
         let label = if named { NOT_COMMITTED } else { "" };
-        return cell(ink(label, reading.font, small(reading), tokens.accent_primary), gutter.commit())
+        return cell(ink(label, reading.font, small(reading.size), tokens.accent_primary), gutter.commit())
             .style(move |_theme: &Theme| container::Style {
                 background: Some(Background::Color(shade)),
                 ..container::Style::default()
@@ -268,12 +268,12 @@ fn cell<'a>(content: Element<'a, Message>, width: f32) -> iced::widget::Containe
 }
 
 fn facts<'a>(commit: &BlameCommit, gutter: Gutter, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    let size = small(reading);
+    let size = small(reading.size);
     let author = crate::text_measure::ellipsize(&commit.author, reading.font, size, AUTHOR_WIDTH);
     row![
         container(ink(author, reading.font, size, tokens.text_secondary)).width(Length::Fixed(AUTHOR_WIDTH)),
         container(ink(calendar(commit.timestamp), reading.font, size, tokens.text_muted)).width(Length::Fixed(gutter.day)),
-        container(ink(short_hash(&commit.id).to_string(), reading.mono, size, tokens.text_muted)).width(Length::Fixed(gutter.id)),
+        container(ink(short_hash(&commit.id).to_string(), reading.mono, small(reading.mono_size), tokens.text_muted)).width(Length::Fixed(gutter.id)),
     ]
     .spacing(GUTTER_GAP)
     .into()

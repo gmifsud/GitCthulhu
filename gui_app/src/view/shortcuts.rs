@@ -63,7 +63,7 @@ pub(super) fn shortcuts_overlay<'a>(
                         }),
                     text(chord.unwrap_or_else(|| NO_CHORD.to_string()))
                         .font(reading.mono)
-                        .size(small)
+                        .size(crate::appearance::step_down(reading.mono_size, 2.0, 10.0))
                         .style(move |_| text::Style {
                             color: Some(if bound {
                                 tokens.text_secondary

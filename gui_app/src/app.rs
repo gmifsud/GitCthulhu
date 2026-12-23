@@ -7,7 +7,6 @@ use core_domain::{
 use iced::widget::{pane_grid, text_editor};
 use iced::Task;
 
-use crate::appearance::font_size;
 use crate::changes::{filtered_marked_paths, matching_change_paths, ChangeChip, MarkedFile};
 use crate::context_menu::{gitignore_pattern, ContextTarget, PageLink};
 use crate::new_worktree::{CreatePrompt, Read, Upkeep};
@@ -883,7 +882,8 @@ pub(crate) enum Message {
     SettingsSizeTyped(crate::settings_panel::SettingId, String),
     /// Enter in that box.
     SettingsSizeSubmitted,
-    UiSizeChosen(u8),
+    /// A font's own size, or `None` to follow the UI size.
+    FontSizeChosen { role: crate::appearance::FontRole, size: Option<u8> },
     /// The Diff window's text size, chosen under Appearance.
     DiffWindowFontSizeChosen(u8),
     /// The user picked a worktree tab retention mode in Settings.
@@ -2849,14 +2849,14 @@ impl GitApp {
         self.persist_settings(self.settings.clone())
     }
 
-    /// How the terminal is drawn: in its own font, a step smaller than the rest.
+    /// How the terminal is drawn: in its own font and size.
     fn terminal_font(&self) -> terminal_widget::settings::FontSettings {
-        use crate::appearance::{eased_down, font, installed, FontRole};
+        use crate::appearance::{font, installed, FontRole};
         use iced::font::{Style, Weight};
         let regular = font(&self.settings, FontRole::Terminal);
         let styled = |weight, style| installed().styled(regular, weight, style);
         terminal_widget::settings::FontSettings {
-            size: eased_down(f32::from(font_size(self.settings.ui_size)), 1.0),
+            size: FontRole::Terminal.size(&self.settings),
             font_type: regular,
             bold: styled(Weight::Bold, Style::Normal),
             italic: styled(regular.weight, Style::Italic),
@@ -2865,11 +2865,11 @@ impl GitApp {
         }
     }
 
-    /// Change one of the two text sizes, as its slider does.
+    /// Change one of the text sizes, as its slider does.
     fn set_size(&mut self, id: crate::settings_panel::SettingId, size: u8) -> Task<Message> {
-        match id {
-            crate::settings_panel::SettingId::TextSize => self.update(Message::UiSizeChosen(size)),
-            crate::settings_panel::SettingId::DiffTextSize => self.update(Message::DiffWindowFontSizeChosen(size)),
+        match (id, id.font_role()) {
+            (_, Some(role)) => self.update(Message::FontSizeChosen { role, size: Some(size) }),
+            (crate::settings_panel::SettingId::DiffTextSize, None) => self.update(Message::DiffWindowFontSizeChosen(size)),
             _ => Task::none(),
         }
     }
@@ -5267,13 +5267,13 @@ impl GitApp {
                 applied
             }
             Message::SettingsSizeSubmitted => self.finish_typed_size(),
-            Message::UiSizeChosen(size) => {
+            Message::FontSizeChosen { role, size } => {
                 self.settings_panel.size_draft = None;
-                let size = font_size(size);
-                if size == self.settings.ui_size {
+                let before = role.own_size(&self.settings);
+                role.choose_size(&mut self.settings, size);
+                if role.own_size(&self.settings) == before {
                     return Task::none();
                 }
-                self.settings.ui_size = size;
                 self.appearance_changed()
             }
             Message::DiffWindowFontSizeChosen(size) => {
@@ -12159,22 +12159,22 @@ pub(crate) mod tests {
 
     #[test]
     fn a_size_can_be_typed() {
-        use crate::settings_panel::SettingId::{DiffTextSize, TextSize};
+        use crate::settings_panel::SettingId::{DiffTextSize, UiFont};
         let mut app = app_with_settings();
         let typed = |app: &mut GitApp, id, text: &str| drop(app.update(Message::SettingsSizeTyped(id, text.into())));
-        typed(&mut app, TextSize, "1");
+        typed(&mut app, UiFont, "1");
         assert_eq!(app.settings.ui_size, 14, "not yet a size that is allowed");
-        assert_eq!(app.settings_panel.size_shown(TextSize, 14), "1", "what is typed stays in the box");
-        typed(&mut app, TextSize, "10px");
+        assert_eq!(app.settings_panel.size_shown(UiFont, 14), "1", "what is typed stays in the box");
+        typed(&mut app, UiFont, "10px");
         assert_eq!(app.settings.ui_size, 10);
-        assert_eq!(app.settings_panel.size_shown(TextSize, 10), "10");
+        assert_eq!(app.settings_panel.size_shown(UiFont, 10), "10");
         assert_eq!(app.settings_panel.size_shown(DiffTextSize, 12), "12", "the other box is its own");
 
-        typed(&mut app, TextSize, "99");
+        typed(&mut app, UiFont, "99");
         assert_eq!(app.settings.ui_size, 10);
         let _ = app.update(Message::SettingsSizeSubmitted);
         assert_eq!(app.settings.ui_size, AppSettings::MAX_UI_SIZE, "Enter takes the nearest allowed");
-        assert_eq!(app.settings_panel.size_shown(TextSize, 18), "18");
+        assert_eq!(app.settings_panel.size_shown(UiFont, 18), "18");
 
         typed(&mut app, DiffTextSize, "3");
         let _ = app.press_at(app.settings_rect().center());
@@ -12186,13 +12186,13 @@ pub(crate) mod tests {
 
     #[test]
     fn escape_drops_a_half_typed_size() {
-        use crate::settings_panel::SettingId::TextSize;
+        use crate::settings_panel::SettingId::UiFont;
         let mut app = app_with_settings();
-        let _ = app.update(Message::SettingsSizeTyped(TextSize, "1".into()));
+        let _ = app.update(Message::SettingsSizeTyped(UiFont, "1".into()));
         let _ = app.update(Message::EscapeWhileTyping);
         assert_eq!((app.settings.ui_size, app.settings_panel.open), (14, true));
-        assert_eq!(app.settings_panel.size_shown(TextSize, 14), "14");
-        let _ = app.update(Message::SettingsSizeTyped(TextSize, "1".into()));
+        assert_eq!(app.settings_panel.size_shown(UiFont, 14), "14");
+        let _ = app.update(Message::SettingsSizeTyped(UiFont, "1".into()));
         let _ = app.update(Message::CloseSettings);
         assert_eq!(app.settings.ui_size, 14, "nor does closing choose it");
     }
@@ -12212,10 +12212,10 @@ pub(crate) mod tests {
 
     #[test]
     fn the_slider_drops_what_was_typed() {
-        use crate::settings_panel::SettingId::TextSize;
+        use crate::settings_panel::SettingId::UiFont;
         let mut app = app_with_settings();
-        let _ = app.update(Message::SettingsSizeTyped(TextSize, "99".into()));
-        let _ = app.update(Message::UiSizeChosen(8));
+        let _ = app.update(Message::SettingsSizeTyped(UiFont, "99".into()));
+        let _ = app.update(Message::FontSizeChosen { role: crate::appearance::FontRole::Ui, size: Some(8) });
         let _ = app.press_at(app.settings_rect().center());
         assert_eq!(app.settings.ui_size, 8);
     }
@@ -12227,9 +12227,37 @@ pub(crate) mod tests {
         assert_eq!((app.terminal_font().font_type, app.terminal_font().size), (iced::Font::MONOSPACE, 13.0));
         let wanted = installed().fonts().last().expect("a font").name;
         let _ = app.update(Message::FontChosen { role: FontRole::Terminal, name: wanted.to_string() });
-        let _ = app.update(Message::UiSizeChosen(6));
+        let _ = app.update(Message::FontSizeChosen { role: crate::appearance::FontRole::Ui, size: Some(6) });
         assert_eq!(app.terminal_font().font_type.family, iced::font::Family::Name(wanted));
         assert_eq!(app.terminal_font().size, 6.0);
+    }
+
+    #[test]
+    fn each_font_keeps_its_own_size_and_can_follow_the_ui_size_again() {
+        use crate::appearance::FontRole::{Code, Graph, Terminal, Text, Ui};
+        let mut app = app_with_settings();
+        for (role, size) in [(Ui, 9), (Text, 10), (Code, 11), (Graph, 12), (Terminal, 13)] {
+            let _ = app.update(Message::FontSizeChosen { role, size: Some(size) });
+        }
+        let sizes = |app: &GitApp| [Ui, Text, Code, Graph, Terminal].map(|role| role.size(&app.settings));
+        assert_eq!(sizes(&app), [9.0, 10.0, 11.0, 12.0, 13.0]);
+        assert_eq!(app.session().state.settings.code_size, Some(11), "every tab is told");
+        assert_eq!(app.terminal_font().size, 13.0);
+        let _ = app.update(Message::FontSizeChosen { role: Code, size: None });
+        let _ = app.update(Message::FontSizeChosen { role: Graph, size: Some(99) });
+        assert_eq!(sizes(&app), [9.0, 10.0, 9.0, 18.0, 13.0], "one too big is the biggest allowed");
+    }
+
+    #[test]
+    fn a_fonts_size_can_be_typed_beside_it() {
+        use crate::settings_panel::SettingId::{CodeFont, GraphFont};
+        let mut app = app_with_settings();
+        let _ = app.update(Message::SettingsSizeTyped(CodeFont, "11".into()));
+        assert_eq!((app.settings.code_size, app.settings.graph_size, app.settings.ui_size), (Some(11), None, 14));
+        let _ = app.update(Message::SettingsSizeTyped(GraphFont, "99".into()));
+        assert_eq!(app.settings.graph_size, None, "not a size that is allowed");
+        let _ = app.update(Message::SettingsSizeSubmitted);
+        assert_eq!(app.settings.graph_size, Some(18), "Enter takes the nearest allowed");
     }
 
     #[test]

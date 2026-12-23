@@ -87,7 +87,7 @@ pub(super) fn palette_overlay<'a>(
             container(
                 text(item.kind.badge())
                     .font(reading.mono)
-                    .size(small)
+                    .size(crate::appearance::step_down(reading.mono_size, 2.0, 10.0))
                     .style(move |_| text::Style {
                         color: Some(tokens.text_muted),
                     }),
@@ -107,7 +107,7 @@ pub(super) fn palette_overlay<'a>(
             container(
                 text(item.detail.clone())
                     .font(reading.mono)
-                    .size(small)
+                    .size(crate::appearance::step_down(reading.mono_size, 2.0, 10.0))
                     .wrapping(Wrapping::None)
                     .style(move |_| text::Style {
                         color: Some(tokens.text_secondary),

@@ -45,6 +45,40 @@ impl FontRole {
         *setting = name.to_string();
     }
 
+    /// The size the user gave this font, when it has one of its own.
+    pub(crate) fn own_size(self, settings: &AppSettings) -> Option<u8> {
+        let own = match self {
+            FontRole::Ui => Some(settings.ui_size),
+            FontRole::Text => settings.text_size,
+            FontRole::Code => settings.code_size,
+            FontRole::Graph => settings.graph_size,
+            FontRole::Terminal => settings.terminal_size,
+        };
+        own.map(font_size)
+    }
+
+    /// Give this font its own size, or let it follow the UI size again.
+    pub(crate) fn choose_size(self, settings: &mut AppSettings, size: Option<u8>) {
+        let size = size.map(font_size);
+        match self {
+            FontRole::Ui => settings.ui_size = size.unwrap_or(AppSettings::DEFAULT_UI_SIZE),
+            FontRole::Text => settings.text_size = size,
+            FontRole::Code => settings.code_size = size,
+            FontRole::Graph => settings.graph_size = size,
+            FontRole::Terminal => settings.terminal_size = size,
+        }
+    }
+
+    /// The size it is drawn at.
+    pub(crate) fn size(self, settings: &AppSettings) -> f32 {
+        let ui = f32::from(font_size(settings.ui_size));
+        match (self, self.own_size(settings)) {
+            (_, Some(own)) => f32::from(own),
+            (FontRole::Terminal, None) => eased_down(ui, 1.0),
+            (_, None) => ui,
+        }
+    }
+
     /// The default, as its row in the lookup and the setting's button name it.
     pub(crate) fn default_label(self) -> &'static str {
         match self {
@@ -287,6 +321,7 @@ pub(crate) fn step_down(size: f32, by: f32, floor: f32) -> f32 {
 mod tests {
     use super::*;
 
+    const ALL_ROLES: [FontRole; 5] = [FontRole::Ui, FontRole::Text, FontRole::Code, FontRole::Graph, FontRole::Terminal];
     const REGULAR: FontFace = FontFace { weight: Weight::Normal, style: Style::Normal, stretch: Stretch::Normal };
 
     fn machine() -> Catalogue {
@@ -419,6 +454,28 @@ mod tests {
         assert_eq!(machine().font(&own, FontRole::Code), named("Arial"));
         assert_eq!(machine().font(&own, FontRole::Text), named("Zed Mono"));
         assert_eq!(machine().font(&own, FontRole::Terminal), named("Zed Mono"));
+    }
+
+    #[test]
+    fn each_font_follows_the_ui_size_until_it_has_its_own() {
+        let mut settings = AppSettings { ui_size: 16, ..AppSettings::default() };
+        let sizes = |settings: &AppSettings| ALL_ROLES.map(|role| role.size(settings));
+        assert_eq!(sizes(&settings), [16.0, 16.0, 16.0, 16.0, 15.0], "the terminal a step under, as before");
+        for (role, size) in ALL_ROLES.into_iter().zip([8, 9, 10, 11, 12]) {
+            role.choose_size(&mut settings, Some(size));
+            assert_eq!(role.own_size(&settings), Some(size));
+        }
+        assert_eq!(sizes(&settings), [8.0, 9.0, 10.0, 11.0, 12.0]);
+        FontRole::Code.choose_size(&mut settings, None);
+        FontRole::Terminal.choose_size(&mut settings, None);
+        assert_eq!(sizes(&settings), [8.0, 9.0, 8.0, 11.0, eased_down(8.0, 1.0)]);
+    }
+
+    #[test]
+    fn a_size_from_the_file_is_held_to_what_is_allowed() {
+        let settings = AppSettings { code_size: Some(200), terminal_size: Some(1), ..AppSettings::default() };
+        assert_eq!(FontRole::Code.size(&settings), f32::from(AppSettings::MAX_UI_SIZE));
+        assert_eq!(FontRole::Terminal.size(&settings), f32::from(AppSettings::MIN_UI_SIZE));
     }
 
     #[test]

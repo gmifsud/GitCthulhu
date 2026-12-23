@@ -49,7 +49,7 @@ pub(super) fn branch_prompt<'a>(
             }),
         text(detail.to_string())
             .font(reading.mono)
-            .size(reading.size)
+            .size(reading.mono_size)
             .style(move |_| text::Style {
                 color: Some(tokens.accent_primary),
             }),

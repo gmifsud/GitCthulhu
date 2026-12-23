@@ -310,11 +310,11 @@ fn remove_card<'a>(
 ) -> iced::widget::Column<'a, Message> {
     let branch = if prompt.branch.is_empty() { DETACHED } else { &prompt.branch };
     let room = REMOVE_WIDTH - tokens.space.dialog_inset * 2.0;
-    let path = crate::text_measure::break_at_folders(&crate::session::shown_path(&prompt.path), reading.mono, reading.size, room);
+    let path = crate::text_measure::break_at_folders(&crate::session::shown_path(&prompt.path), reading.mono, reading.mono_size, room);
     let left = prompt.check == RemovalCheck::FolderLeft;
     let mut card = column![
         heading(if left { "The folder is still there" } else { "Remove this worktree?" }, tokens, reading),
-        text(path).font(reading.mono).size(reading.size).style(move |_| text::Style { color: Some(tokens.accent_primary) }),
+        text(path).font(reading.mono).size(reading.mono_size).style(move |_| text::Style { color: Some(tokens.accent_primary) }),
     ]
     .spacing(12)
     .padding(tokens.space.dialog_inset)
@@ -426,7 +426,7 @@ fn loss_list<'a>(sections: Vec<(String, Vec<String>)>, tokens: DesignTokens, rea
         list = list.push(
             column![
                 text(title).font(reading.font).size(reading.size).style(move |_| text::Style { color: Some(tokens.text_primary) }),
-                text(lines.join("\n")).font(reading.mono).size(reading.size).style(move |_| text::Style { color: Some(tokens.text_secondary) }),
+                text(lines.join("\n")).font(reading.mono).size(reading.mono_size).style(move |_| text::Style { color: Some(tokens.text_secondary) }),
             ]
             .spacing(2),
         );

@@ -150,7 +150,7 @@ fn words<'a>(value: String, ink: Color, reading: Reading) -> Element<'a, Message
 }
 
 fn in_mono<'a>(value: &str, ink: Color, reading: Reading) -> Element<'a, Message> {
-    text(value.to_string()).font(reading.mono).size(reading.size).style(move |_| text::Style { color: Some(ink) }).into()
+    text(value.to_string()).font(reading.mono).size(reading.mono_size).style(move |_| text::Style { color: Some(ink) }).into()
 }
 
 fn tick<'a>(label: String, on: bool, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {

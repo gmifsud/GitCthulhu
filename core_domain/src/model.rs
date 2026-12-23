@@ -662,6 +662,12 @@ pub struct AppSettings {
     pub terminal_font: String,
     /// Point size chosen under Appearance, clamped to [`Self::MIN_UI_SIZE`]..=[`Self::MAX_UI_SIZE`].
     pub ui_size: u8,
+    /// The text font's own point size, like the three under it. `None` follows [`Self::ui_size`].
+    pub text_size: Option<u8>,
+    pub code_size: Option<u8>,
+    pub graph_size: Option<u8>,
+    /// `None` is a step under [`Self::ui_size`].
+    pub terminal_size: Option<u8>,
     /// Kilo gateway token. Empty until the user saves one under Agents and Models.
     pub agent_token: String,
     /// Model id sent to the Kilo gateway, such as `kilo-auto/free`.
@@ -898,6 +904,10 @@ impl Default for AppSettings {
             graph_font: String::new(),
             terminal_font: String::new(),
             ui_size: Self::DEFAULT_UI_SIZE,
+            text_size: None,
+            code_size: None,
+            graph_size: None,
+            terminal_size: None,
             agent_token: String::new(),
             agent_model: Self::DEFAULT_AGENT_MODEL.to_string(),
             recent_repositories: Vec::new(),

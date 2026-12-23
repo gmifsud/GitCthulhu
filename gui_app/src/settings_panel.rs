@@ -9,6 +9,7 @@ use iced::{Rectangle, Size, Vector};
 
 use core_domain::PanelPlace;
 
+use crate::appearance::FontRole;
 use crate::view::HEADER_HEIGHT;
 
 /// The panel's size in a window with room for it.
@@ -203,7 +204,6 @@ pub(crate) enum SettingId {
     CodeFont,
     GraphFont,
     TerminalFont,
-    TextSize,
     HeaderMark,
     DiffTextSize,
     PullMode,
@@ -219,6 +219,20 @@ pub(crate) enum SettingId {
     KiloModel,
     /// Shown, not set.
     Version,
+}
+
+impl SettingId {
+    /// The font this setting chooses, with its size.
+    pub(crate) fn font_role(self) -> Option<FontRole> {
+        match self {
+            SettingId::UiFont => Some(FontRole::Ui),
+            SettingId::TextFont => Some(FontRole::Text),
+            SettingId::CodeFont => Some(FontRole::Code),
+            SettingId::GraphFont => Some(FontRole::Graph),
+            SettingId::TerminalFont => Some(FontRole::Terminal),
+            _ => None,
+        }
+    }
 }
 
 /// One setting, in words. Its title reads "Group: Name", or the name alone.
@@ -248,14 +262,15 @@ pub(crate) const SETTINGS: &[Setting] = &[
         SettingsSection::Appearance,
         None,
         "UI font",
-        "Menus, lists, buttons and messages. Any font installed on this computer.",
+        "Menus, lists, buttons and messages. Any font installed on this computer. Sizes go from 6 to \
+         18: drag one or type it.",
     ),
     setting(
         SettingId::TextFont,
         SettingsSection::Appearance,
         None,
         "Text font",
-        "Hashes, paths and branch names. Any installed font.",
+        "Hashes, paths and branch names. Any installed font, at its own size or the UI font's.",
     ),
     setting(
         SettingId::CodeFont,
@@ -263,7 +278,7 @@ pub(crate) const SETTINGS: &[Setting] = &[
         None,
         "Code font",
         "Diffs, in this window and in the Diff window. Any installed font; only a monospaced one \
-         keeps columns in line.",
+         keeps columns in line. The size is for this window; the Diff window has its own, below.",
     ),
     setting(
         SettingId::GraphFont,
@@ -271,21 +286,15 @@ pub(crate) const SETTINGS: &[Setting] = &[
         None,
         "Graph font",
         "The commit graph's table: branch labels, descriptions, dates, authors and hashes. Any \
-         installed font.",
+         installed font, at its own size.",
     ),
     setting(
         SettingId::TerminalFont,
         SettingsSection::Appearance,
         None,
         "Terminal font",
-        "The terminal. Any installed font; a monospaced one, or its columns will not line up.",
-    ),
-    setting(
-        SettingId::TextSize,
-        SettingsSection::Appearance,
-        None,
-        "Text size",
-        "The size of text across the window, 6 to 18. Drag it or type it.",
+        "The terminal. Any installed font; a monospaced one, or its columns will not line up. It has \
+         its own size too.",
     ),
     setting(
         SettingId::HeaderMark,

@@ -157,7 +157,7 @@ pub(super) fn selectable<'a>(
         tops: crate::diff_select::tops(layout),
         text_rows: layout.lines.iter().map(|line| matches!(line, Line::Split { .. } | Line::Unified { .. })).collect(),
         columns,
-        char_width: crate::text_measure::width(CHAR_SAMPLE, reading.mono, reading.size) / CHAR_SAMPLE.len() as f32,
+        char_width: crate::text_measure::width(CHAR_SAMPLE, reading.mono, reading.mono_size) / CHAR_SAMPLE.len() as f32,
         widths: (!crate::appearance::is_monospaced(reading.mono)).then(|| line_widths(layout, reading)),
         // A selection made in the other mode names columns this one does not have.
         selection: selection.filter(|held| mode(held.pane)),
@@ -179,7 +179,7 @@ fn line_widths(layout: &diff_view::Layout, reading: Reading) -> Vec<[Vec<f32>; 2
             .map(|c| {
                 *known
                     .entry(c)
-                    .or_insert_with(|| crate::text_measure::width(c.encode_utf8(&mut [0; 4]), reading.mono, reading.size))
+                    .or_insert_with(|| crate::text_measure::width(c.encode_utf8(&mut [0; 4]), reading.mono, reading.mono_size))
             })
             .collect()
     };
@@ -263,7 +263,7 @@ fn file_row<'a>(path: &str, tokens: DesignTokens, reading: Reading) -> Element<'
             glyph(Icon::File, reading.size, tokens.text_muted, &reading),
             text(path.to_string())
                 .font(reading.mono)
-                .size(reading.size)
+                .size(reading.mono_size)
                 .style(move |_| text::Style { color: Some(tokens.accent_primary) }),
         ]
         .spacing(6)
@@ -291,7 +291,7 @@ fn hunk_row<'a>(
     let mut line = row![
         text(header.to_string())
             .font(reading.mono)
-            .size(crate::appearance::step_down(reading.size, 1.0, 11.0))
+            .size(crate::appearance::step_down(reading.mono_size, 1.0, 11.0))
             .style(move |_| text::Style { color: Some(tokens.text_muted) }),
         horizontal_space(),
     ]
@@ -366,7 +366,7 @@ fn line_number<'a>(number: Option<u32>, tokens: DesignTokens, reading: Reading) 
     container(
         text(number.map(|n| n.to_string()).unwrap_or_default())
             .font(reading.mono)
-            .size(crate::appearance::step_down(reading.size, 1.0, 11.0))
+            .size(crate::appearance::step_down(reading.mono_size, 1.0, 11.0))
             .style(move |_| text::Style { color: Some(tokens.text_muted) }),
     )
     .width(Length::Fixed(LINE_NO_WIDTH))
@@ -415,7 +415,7 @@ fn side_cell<'a>(side: &Side, first_col: usize, tokens: DesignTokens, reading: R
     for piece in &from_column(&side.pieces, first_col) {
         let words = text(piece.text.clone())
             .font(reading.mono)
-            .size(reading.size)
+            .size(reading.mono_size)
             .wrapping(iced::widget::text::Wrapping::None)
             .style(move |_| text::Style { color: Some(ink) });
         pieces = pieces.push(if piece.changed {
@@ -474,14 +474,14 @@ fn unified_row<'a>(
             container(
                 text(mark)
                     .font(reading.mono)
-                    .size(reading.size)
+                    .size(reading.mono_size)
                     .style(move |_| text::Style { color: Some(ink) }),
             )
             .width(Length::Fixed(MARK_WIDTH)),
             container(
                 text(value.chars().skip(first_col).collect::<String>())
                     .font(reading.mono)
-                    .size(reading.size)
+                    .size(reading.mono_size)
                     .wrapping(iced::widget::text::Wrapping::None)
                     .style(move |_| text::Style {
                         color: Some(if kind == DiffLineKind::Context { tokens.text_secondary } else { tokens.text_primary }),

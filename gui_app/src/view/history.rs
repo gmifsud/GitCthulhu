@@ -367,7 +367,7 @@ fn index_key(app: &GitApp, session: &WorktreeSession, reading: Reading) -> crate
         .map(|branch| session.branch_counts(branch));
     crate::history_index::IndexKey {
         generation: session.history_generation,
-        size_tenths: (reading.size * 10.0) as u32,
+        size_tenths: ((reading.size * 10.0) as u32, (reading.mono_size * 10.0) as u32),
         fonts: (reading.font, reading.mono),
         query: app.history_query.trim().to_string(),
         author: session.author_filter.clone(),
@@ -808,7 +808,7 @@ fn refs_cell<'a>(
 
 /// The font size inside pills.
 fn pill_size(reading: Reading) -> f32 {
-    crate::appearance::step_down(reading.size, 2.0, 10.0)
+    crate::appearance::step_down(reading.mono_size, 2.0, 10.0)
 }
 
 /// How wide the "+n" chip is.
@@ -1007,7 +1007,7 @@ pub(super) fn hover_tip_at<'a>(
 ) -> Element<'a, Message> {
     tooltip(
         content,
-        container(text(tip).font(reading.mono).size(crate::appearance::step_down(reading.size, 1.0, 10.0)))
+        container(text(tip).font(reading.mono).size(crate::appearance::step_down(reading.mono_size, 1.0, 10.0)))
             .padding([4, 8])
             .style(move |_theme: &Theme| container::Style {
                 background: Some(Background::Color(tokens.bg_app)),
@@ -1031,7 +1031,7 @@ pub(super) const WHOLE_TIP_MAX: f32 = 720.0;
 /// The width of a tip that shows all of `tip`: what the text takes, with some to spare, never more
 /// than [`WHOLE_TIP_MAX`]. A longer one wraps inside it.
 pub(super) fn whole_tip_width(tip: &str, reading: Reading) -> f32 {
-    let size = crate::appearance::step_down(reading.size, 1.0, 10.0);
+    let size = crate::appearance::step_down(reading.mono_size, 1.0, 10.0);
     (crate::text_measure::width(tip, reading.mono, size) * 1.05 + 16.0 + 16.0).min(WHOLE_TIP_MAX)
 }
 
@@ -1050,7 +1050,7 @@ pub(super) fn hover_tip_whole<'a>(
         container(
             text(tip)
                 .font(reading.mono)
-                .size(crate::appearance::step_down(reading.size, 1.0, 10.0))
+                .size(crate::appearance::step_down(reading.mono_size, 1.0, 10.0))
                 .wrapping(iced::widget::text::Wrapping::Word),
         )
         .padding([4, 8])
@@ -1162,7 +1162,7 @@ mod measured_rows_tests {
     use crate::ref_pills::RefPillKind;
 
     fn reading() -> Reading {
-        Reading { font: iced::Font::DEFAULT, mono: iced::Font::MONOSPACE, size: 13.0 }
+        Reading { font: iced::Font::DEFAULT, mono: iced::Font::MONOSPACE, size: 13.0, mono_size: 13.0 }
     }
 
     fn pill(name: &str) -> RefPill {

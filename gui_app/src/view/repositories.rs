@@ -679,7 +679,7 @@ fn repository_row<'a>(
     let second_line = if missing {
         cut_line("missing", reading.font, small, tokens.text_muted, room)
     } else {
-        cut_line(&repository.second_line, reading.mono, small, tokens.text_muted, room - count_room)
+        cut_line(&repository.second_line, reading.mono, crate::appearance::step_down(reading.mono_size, 2.0, 10.0), tokens.text_muted, room - count_room)
     };
     let mut second =
         row![tipped(app, second_line, path.clone(), tokens, reading)].spacing(4).align_y(Alignment::Center);
@@ -844,7 +844,7 @@ pub(super) fn over_text<'a>(
     reading: Reading,
 ) -> Element<'a, Message> {
     let name = one_line_height(reading.size);
-    let second = one_line_height(crate::appearance::step_down(reading.size, 2.0, 10.0));
+    let second = one_line_height(crate::appearance::step_down(reading.mono_size, 2.0, 10.0));
     // The two lines are centred in the row, so what is over the first is also under the second.
     let edge = ((ROW_HEIGHT - name - second) / 2.0).max(0.0);
     let patch = container(content).padding(iced::Padding { left: 4.0, ..iced::Padding::ZERO }).style(

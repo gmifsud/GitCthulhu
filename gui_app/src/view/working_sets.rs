@@ -601,7 +601,7 @@ mod tests {
 
     #[test]
     fn a_chips_tip_has_room_for_the_whole_name() {
-        let reading = Reading { font: iced::Font::DEFAULT, mono: iced::Font::MONOSPACE, size: 18.0 };
+        let reading = Reading { font: iced::Font::DEFAULT, mono: iced::Font::MONOSPACE, size: 18.0, mono_size: 18.0 };
         let size = crate::appearance::step_down(reading.size, 1.0, 10.0);
         let short = "Switch to workspace: CIM";
         let natural = crate::text_measure::width(short, reading.mono, size);
@@ -627,7 +627,7 @@ mod tests {
 
     #[test]
     fn a_long_name_never_pushes_the_buttons_out() {
-        let reading = Reading { font: iced::Font::DEFAULT, mono: iced::Font::MONOSPACE, size: 14.0 };
+        let reading = Reading { font: iced::Font::DEFAULT, mono: iced::Font::MONOSPACE, size: 14.0, mono_size: 14.0 };
         let long = "A workspace named at far too great a length".repeat(2);
         assert!(long.chars().count() >= 40);
         for size in [12.0, 14.0, 18.0] {

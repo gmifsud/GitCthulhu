@@ -114,7 +114,7 @@ fn search_field<'a>(
             container(one_line(
                 text(SEARCH_SHORTCUT)
                     .font(reading.mono)
-                    .size(crate::appearance::step_down(reading.size, 2.0, 10.0))
+                    .size(crate::appearance::step_down(reading.mono_size, 2.0, 10.0))
                     .style(move |_| text::Style {
                         color: Some(tokens.text_muted),
                     }),

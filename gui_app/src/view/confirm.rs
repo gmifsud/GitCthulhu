@@ -269,7 +269,7 @@ fn reset_dialog<'a>(id: &str, tokens: DesignTokens, reading: Reading) -> Element
             }),
         text(id.to_string())
             .font(reading.mono)
-            .size(reading.size)
+            .size(reading.mono_size)
             .style(move |_| text::Style {
                 color: Some(tokens.accent_primary),
             }),
@@ -342,15 +342,11 @@ fn dialog<'a>(
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
-    let detail_font = if detail_mono {
-        reading.mono
-    } else {
-        reading.font
-    };
+    let (detail_font, detail_size) = if detail_mono { (reading.mono, reading.mono_size) } else { (reading.font, reading.size) };
     // A detail in mono is a path or a hash: a path breaks between its folders.
     let detail = if detail_mono {
         let room = DIALOG_WIDTH - tokens.space.dialog_inset * 2.0;
-        crate::text_measure::break_at_folders(detail, detail_font, reading.size, room)
+        crate::text_measure::break_at_folders(detail, detail_font, detail_size, room)
     } else {
         detail.to_string()
     };
@@ -362,7 +358,7 @@ fn dialog<'a>(
         })];
     // A question with nothing to point at (a workspace) has no detail line.
     if !detail.is_empty() {
-        card = card.push(text(detail).font(detail_font).size(reading.size).style(move |_| text::Style {
+        card = card.push(text(detail).font(detail_font).size(detail_size).style(move |_| text::Style {
             color: Some(tokens.accent_primary),
         }));
     }
@@ -514,7 +510,7 @@ fn merge_dialog<'a>(
             previewed = previewed.push(
                 text(name)
                     .font(reading.mono)
-                    .size(crate::appearance::step_down(reading.size, 1.0, 11.0))
+                    .size(crate::appearance::step_down(reading.mono_size, 1.0, 11.0))
                     .style(move |_| text::Style { color: Some(tokens.text_secondary) }),
             );
         }

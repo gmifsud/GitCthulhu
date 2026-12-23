@@ -1,5 +1,5 @@
 use crate::app::Message;
-use crate::appearance::{font, font_size, FontRole};
+use crate::appearance::{font, FontRole};
 use crate::icons::{self, Icon};
 use crate::theme::DesignTokens;
 use core_domain::AppSettings;
@@ -18,6 +18,8 @@ pub(super) struct Reading {
     pub font: Font,
     pub mono: Font,
     pub size: f32,
+    /// The size of what is in `mono`.
+    pub mono_size: f32,
 }
 
 /// iced's default line height is 1.3 × the font size.
@@ -62,14 +64,19 @@ pub(super) fn full_text<'a>(value: String, font: Font, size: f32, colour: Color)
 impl Reading {
     /// For the text of a diff.
     pub(super) fn for_code(self, settings: &AppSettings) -> Self {
-        Self { mono: font(settings, FontRole::Code), ..self }
+        Self { mono: font(settings, FontRole::Code), mono_size: FontRole::Code.size(settings), ..self }
     }
 
-    /// For the commit graph's table, which keeps the window's two fonts until it is given its own.
+    /// For the commit graph's table, which keeps the window's two fonts and sizes until it is given
+    /// its own.
     pub(super) fn for_graph(self, settings: &AppSettings) -> Self {
-        match crate::appearance::installed().find(&settings.graph_font) {
-            Some(own) => Self { font: own.regular(), mono: own.regular(), ..self },
-            None => self,
+        let own = crate::appearance::installed().find(&settings.graph_font).map(|own| own.regular());
+        let size = FontRole::Graph.own_size(settings).map(f32::from);
+        Self {
+            font: own.unwrap_or(self.font),
+            mono: own.unwrap_or(self.mono),
+            size: size.unwrap_or(self.size),
+            mono_size: size.unwrap_or(self.mono_size),
         }
     }
 }
@@ -95,13 +102,28 @@ mod reading_tests {
         assert_eq!(faces(window.for_graph(&own)), (graph, graph));
         assert_eq!(window.mono, reading(&AppSettings::default()).mono, "hashes elsewhere stay as they were");
     }
+
+    #[test]
+    fn diffs_and_the_graph_take_their_own_sizes() {
+        let sizes = |reading: Reading| (reading.size, reading.mono_size);
+        let text = AppSettings { ui_size: 14, text_size: Some(11), ..AppSettings::default() };
+        let window = reading(&text);
+        assert_eq!(sizes(window), (14.0, 11.0));
+        assert_eq!(sizes(window.for_graph(&text)), (14.0, 11.0), "its hashes and labels are in the text font");
+        assert_eq!(sizes(window.for_code(&text)), (14.0, 14.0), "a diff follows the UI size, not the text size");
+        let own = AppSettings { code_size: Some(9), graph_size: Some(8), ..text };
+        assert_eq!(sizes(window.for_code(&own)), (14.0, 9.0), "its notes and buttons stay at the UI size");
+        assert_eq!(sizes(window.for_graph(&own)), (8.0, 8.0));
+        assert_eq!(sizes(compact(window)), (compact(window).size, crate::appearance::eased_down(11.0, 2.0)));
+    }
 }
 
 pub(super) fn reading(settings: &AppSettings) -> Reading {
     Reading {
         font: font(settings, FontRole::Ui),
         mono: font(settings, FontRole::Text),
-        size: f32::from(font_size(settings.ui_size)),
+        size: FontRole::Ui.size(settings),
+        mono_size: FontRole::Text.size(settings),
     }
 }
 
@@ -227,6 +249,7 @@ pub(super) fn hairline(tokens: DesignTokens) -> Element<'static, Message> {
 pub(super) fn compact(reading: Reading) -> Reading {
     Reading {
         size: crate::appearance::eased_down(reading.size, 2.0),
+        mono_size: crate::appearance::eased_down(reading.mono_size, 2.0),
         ..reading
     }
 }
@@ -423,7 +446,7 @@ pub(super) fn kind_badge<'a>(kind: core_domain::ChangeKind, tokens: DesignTokens
     iced::widget::container(
         iced::widget::text(crate::changes::kind_mark(kind).0)
             .font(reading.mono)
-            .size(reading.size - 1.0)
+            .size(reading.mono_size - 1.0)
             .style(move |_| iced::widget::text::Style { color: Some(ink) }),
     )
     .width(Length::Fixed(reading.size))

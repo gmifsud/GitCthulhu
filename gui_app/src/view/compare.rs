@@ -67,7 +67,7 @@ pub(super) fn compare_window<'a>(
         label("File", tokens, reading),
         text_input("path/to/file", &state.path)
             .font(reading.mono)
-            .size(reading.size)
+            .size(reading.mono_size)
             .padding([4, 8])
             .on_input(Message::ComparePathChanged)
             .on_submit(Message::ComparePathSubmitted)
@@ -177,7 +177,7 @@ fn side_picker<'a>(
     let picker = finder(current, PalettePurpose::CompareSide { left }, tokens, reading);
     let typed = text_input("or type a commit, branch or tag ↵", draft)
         .font(reading.mono)
-        .size(reading.size)
+        .size(reading.mono_size)
         .padding([4, 8])
         .on_input(move |text| Message::CompareDraftChanged { left, text })
         .on_submit(Message::CompareDraftSubmitted { left })
@@ -311,7 +311,7 @@ fn column_titles<'a>(state: &CompareState, rebase: Option<&core_domain::RebaseSi
         container(
             text(side.title(rebase))
                 .font(reading.mono)
-                .size(reading.size)
+                .size(reading.mono_size)
                 .style(move |_| text::Style {
                     color: Some(if removed { tokens.removed } else { tokens.added }),
                 }),

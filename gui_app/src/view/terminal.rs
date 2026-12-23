@@ -103,7 +103,7 @@ fn grip<'a>(open: bool, tokens: DesignTokens) -> Element<'a, Message> {
 }
 
 fn header<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    let small = crate::appearance::step_down(reading.size, 1.0, 10.0);
+    let small = crate::appearance::step_down(reading.mono_size, 1.0, 10.0);
     let on_activity = app.bottom_tab == BottomTab::Activity;
     let failures = app
         .repository_root()

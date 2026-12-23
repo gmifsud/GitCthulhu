@@ -27,6 +27,15 @@ struct AppSettingsDto {
     pub terminal_font: String,
     #[serde(default = "default_ui_size")]
     pub ui_size: u8,
+    /// Absent, like the three under it, while the font follows the UI size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_size: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_size: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graph_size: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_size: Option<u8>,
     /// Absent until the user saves a Kilo token.
     #[serde(default)]
     pub agent_token: String,
@@ -117,6 +126,10 @@ impl Default for AppSettingsDto {
             graph_font: String::new(),
             terminal_font: String::new(),
             ui_size: default_ui_size(),
+            text_size: None,
+            code_size: None,
+            graph_size: None,
+            terminal_size: None,
             agent_token: String::new(),
             agent_model: default_agent_model(),
             worktree_tab_retention: WorktreeTabRetention::default(),
@@ -149,6 +162,10 @@ impl From<AppSettingsDto> for AppSettings {
             graph_font: dto.graph_font,
             terminal_font: dto.terminal_font,
             ui_size: dto.ui_size,
+            text_size: dto.text_size,
+            code_size: dto.code_size,
+            graph_size: dto.graph_size,
+            terminal_size: dto.terminal_size,
             agent_token: dto.agent_token,
             agent_model: dto.agent_model,
             worktree_tab_retention: dto.worktree_tab_retention,
@@ -181,6 +198,10 @@ impl From<&AppSettings> for AppSettingsDto {
             graph_font: domain.graph_font.clone(),
             terminal_font: domain.terminal_font.clone(),
             ui_size: domain.ui_size,
+            text_size: domain.text_size,
+            code_size: domain.code_size,
+            graph_size: domain.graph_size,
+            terminal_size: domain.terminal_size,
             agent_token: domain.agent_token.clone(),
             agent_model: domain.agent_model.clone(),
             worktree_tab_retention: domain.worktree_tab_retention,
@@ -347,6 +368,8 @@ mod tests {
             assert_eq!(settings.last_repo_path, None);
             assert_eq!(settings.ui_font, AppSettings::DEFAULT_UI_FONT);
             assert_eq!(settings.ui_size, AppSettings::DEFAULT_UI_SIZE);
+            let sizes = [settings.text_size, settings.code_size, settings.graph_size, settings.terminal_size];
+            assert_eq!(sizes, [None; 4], "every font follows the UI size as before");
             assert_eq!(settings.agent_token, "");
             assert_eq!(settings.agent_model, AppSettings::DEFAULT_AGENT_MODEL);
             assert_eq!(settings.worktree_tab_retention, WorktreeTabRetention::Full);
@@ -583,6 +606,8 @@ mod tests {
         with_store("sets_whole", |store| {
             let mut settings = store.load_settings().expect("default");
             settings.ui_size = 6;
+            (settings.text_size, settings.code_size) = (Some(9), Some(11));
+            (settings.graph_size, settings.terminal_size) = (Some(13), Some(15));
             settings.sidebar.pin(r"D:\Repos\a", r"D:\Repos\wt\x");
             settings.sidebar.picked = Some(2);
             settings.sidebar.sets = vec![

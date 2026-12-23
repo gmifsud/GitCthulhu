@@ -59,6 +59,7 @@ pub(super) fn activity_list<'a>(app: &'a GitApp, background: Color, tokens: Desi
 }
 
 fn entry_row<'a>(entry: &'a Entry, now: i64, small: f32, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let small_mono = crate::appearance::step_down(reading.mono_size, 1.0, 10.0);
     let record = &entry.record;
     let (icon, ink) = match (&entry.running, &record.outcome) {
         (Some(_), _) => (Icon::Refresh, tokens.accent_primary),
@@ -75,7 +76,7 @@ fn entry_row<'a>(entry: &'a Entry, now: i64, small: f32, tokens: DesignTokens, r
         container(
             text(crate::dates::log_date(now, record.started))
                 .font(reading.mono)
-                .size(small)
+                .size(small_mono)
                 .style(move |_| text::Style { color: Some(tokens.text_muted) }),
         )
         .width(Length::Fixed(TIME_WIDTH)),
@@ -107,7 +108,7 @@ fn entry_row<'a>(entry: &'a Entry, now: i64, small: f32, tokens: DesignTokens, r
         container(
             text(duration)
                 .font(reading.mono)
-                .size(small)
+                .size(small_mono)
                 .style(move |_| text::Style { color: Some(tokens.text_muted) }),
         )
         .width(Length::Fixed(DURATION_WIDTH))
@@ -121,7 +122,7 @@ fn entry_row<'a>(entry: &'a Entry, now: i64, small: f32, tokens: DesignTokens, r
             container(
                 text(record.command.clone())
                     .font(reading.mono)
-                    .size(small)
+                    .size(small_mono)
                     .wrapping(Wrapping::None)
                     .style(move |_| text::Style { color: Some(tokens.text_muted) }),
             )
@@ -134,7 +135,7 @@ fn entry_row<'a>(entry: &'a Entry, now: i64, small: f32, tokens: DesignTokens, r
             container(
                 text(message.clone())
                     .font(reading.mono)
-                    .size(small)
+                    .size(small_mono)
                     .style(move |_| text::Style { color: Some(tokens.removed) }),
             )
             .padding(iced::Padding::ZERO.left(indent)),

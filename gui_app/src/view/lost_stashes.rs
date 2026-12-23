@@ -110,7 +110,7 @@ fn stash_row<'a>(
             .style(move |_| text::Style { color: Some(tokens.text_secondary) }),
         text(short_hash(&stash.commit_id))
             .font(reading.mono)
-            .size(small)
+            .size(crate::appearance::step_down(reading.mono_size, 2.0, 10.0))
             .style(move |_| text::Style { color: Some(tokens.text_muted) }),
         action,
     ]

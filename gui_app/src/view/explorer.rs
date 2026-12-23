@@ -702,7 +702,7 @@ pub(super) fn tracking_badges<'a>(
     if ahead == 0 && behind == 0 {
         return Space::with_width(0).into();
     }
-    let size = crate::appearance::step_down(reading.size, 1.0, 11.0);
+    let size = crate::appearance::step_down(reading.mono_size, 1.0, 11.0);
     let badge = |value: String, colour: Color| -> Element<'a, Message> {
         one_line(
             text(value)

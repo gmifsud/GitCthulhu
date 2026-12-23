@@ -50,7 +50,7 @@ pub(super) fn wordmark<'a>(mark: HeaderMark, tokens: DesignTokens, reading: Read
             .into(),
         HeaderMark::Prompt => row![
             glyph(Icon::ChevronRight, reading.size, tokens.accent_primary, &reading),
-            text("gitcthulhu").font(reading.mono).size(reading.size).style(ink(tokens.text_primary)),
+            text("gitcthulhu").font(reading.mono).size(reading.mono_size).style(ink(tokens.text_primary)),
         ]
         .spacing(4)
         .align_y(Alignment::Center)

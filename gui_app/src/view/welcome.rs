@@ -100,7 +100,7 @@ fn recent_list<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> E
             container(
                 text(crate::session::shown_path(path))
                     .font(reading.mono)
-                    .size(crate::appearance::step_down(reading.size, 2.0, 10.0))
+                    .size(crate::appearance::step_down(reading.mono_size, 2.0, 10.0))
                     .wrapping(Wrapping::None)
                     .style(move |_| text::Style {
                         color: Some(tokens.text_muted),

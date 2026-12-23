@@ -30,7 +30,8 @@ const REFS_SHARE: f32 = 1.0 / 3.0;
 pub(crate) struct IndexKey {
     /// Bumped whenever the tab's commits, branches, tags or status change.
     pub(crate) generation: u64,
-    pub(crate) size_tenths: u32,
+    /// The sizes the rows were measured at, in tenths of a point, in the order of `fonts`.
+    pub(crate) size_tenths: (u32, u32),
     /// The fonts the rows were measured in: the UI font and the text font.
     pub(crate) fonts: (iced::Font, iced::Font),
     pub(crate) query: String,
@@ -188,7 +189,7 @@ pub(crate) fn index_of(ids: &[&str]) -> HistoryIndex {
     HistoryIndex {
         key: IndexKey {
             generation: 0,
-            size_tenths: 0,
+            size_tenths: (0, 0),
             fonts: (iced::Font::DEFAULT, iced::Font::MONOSPACE),
             query: String::new(),
             author: None,
@@ -232,7 +233,7 @@ mod tests {
         let index = HistoryIndex {
             key: IndexKey {
                 generation: 0,
-                size_tenths: 0,
+                size_tenths: (0, 0),
                 fonts: (iced::Font::DEFAULT, iced::Font::MONOSPACE),
                 query: String::new(),
                 author: None,
