@@ -231,15 +231,30 @@ impl GitApp {
             _ => None,
         };
         let at = current.map_or(0, |at| (at as i64 + i64::from(step)).clamp(0, last as i64) as usize);
+        Some(self.pick_and_reveal(at))
+    }
+
+    /// Select the commit `id` in the file's history and scroll to it. `None` when no file's
+    /// history is open, or it does not have the commit.
+    pub(crate) fn reveal_in_file_history(&mut self, id: &str) -> Option<Task<Message>> {
+        let history = self.active_session()?.file_history.as_ref()?;
+        let at = history.rows.iter().position(|row| row.commit.id == id)?;
+        Some(self.pick_and_reveal(at))
+    }
+
+    fn pick_and_reveal(&mut self, at: usize) -> Task<Message> {
+        let Some(history) = self.active_session().and_then(|session| session.file_history.as_ref()) else {
+            return Task::none();
+        };
         let revealed = crate::app::reveal_offset(at as f32 * ROW_HEIGHT, history.offset, history.height);
         let picked = self.pick_file_commit(at);
         let Some(y) = revealed else {
-            return Some(picked);
+            return picked;
         };
         if let Some(history) = self.active_session_mut().and_then(|session| session.file_history.as_mut()) {
             history.offset = y;
         }
-        Some(Task::batch([picked, scroll_to(y)]))
+        Task::batch([picked, scroll_to(y)])
     }
 
     pub(crate) fn close_file_history(&mut self) -> Task<Message> {

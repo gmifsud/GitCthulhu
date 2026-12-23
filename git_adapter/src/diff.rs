@@ -353,7 +353,7 @@ const ESCAPES: [(u8, u8); 9] = [
 
 /// Decode the C-quoted name `text` starts with, and give what follows its closing quote.
 /// `None` when `text` does not start with a whole quoted name.
-fn unquoted(text: &str) -> Option<(String, &str)> {
+pub(crate) fn unquoted(text: &str) -> Option<(String, &str)> {
     let body = text.strip_prefix('"')?;
     let bytes = body.as_bytes();
     // Octal escapes are single bytes of the name's UTF-8, so it is decoded as a whole.

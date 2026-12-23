@@ -1,6 +1,6 @@
 # File history and blame: design
 
-2026-12-23, for grego to approve. Step 3 of section 5 of `2026-12-21-git-operations-and-worktrees-design.md`. Nothing here is built.
+2026-12-23, approved by grego the same day and built. Step 3 of section 5 of `2026-12-21-git-operations-and-worktrees-design.md`.
 
 ## What you will be able to do
 
@@ -23,11 +23,11 @@ The two lead to each other: a commit in the file's history opens the file's chan
 ## Blame
 
 - "Blame" is a switch above the diff in the main window. Pressing it again brings the diff back.
-- Each block shows author, date and short id once, at its first line. Hovering shows the commit's message.
+- Each block shows author, date and short id at its first line, and again at the top of the view when that line is scrolled away. Blame opens at the lines the diff was showing. Hovering shows the commit's message.
 - Clicking a block selects that commit in the history. If the commit is not loaded yet, it is loaded first.
 - "Blame before this commit", in the block's right-click menu, shows the file as it was just before that change, so you can walk past a reformatting. A Back button undoes each step.
 - A working-tree file is blamed as it is on disk, and lines not committed yet say "Not committed". A file in a commit is blamed as of that commit.
-- Binary files, links, conflicted files and files over 4 MiB have no Blame button that works; its tip says why.
+- Binary, deleted and conflicted files have no Blame button that works; its tip says why. A link or a file over 4 MiB is found out only when read, so there the pane says why.
 - If the file changes on disk while blame is open, it is read again.
 
 ## Speed

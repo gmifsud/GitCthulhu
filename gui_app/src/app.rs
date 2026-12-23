@@ -63,6 +63,8 @@ impl std::fmt::Debug for OpenedRepository {
 pub(crate) const HISTORY_SEARCH_ID: &str = "history-search";
 /// Scrollable id of the Diff pane, for jumping between differences.
 pub(crate) const DIFF_SCROLL_ID: &str = "diff-scroll";
+/// The rows a graph never scrolled yet is taken to show.
+const UNSCROLLED_ROWS: f32 = 10.0;
 /// Scrollable id of the history list, for putting it back where a tab left it.
 pub(crate) const HISTORY_SCROLL_ID: &str = "history-scroll";
 pub(crate) const COMPARE_DIFF_SCROLL_ID: &str = "compare-diff-scroll";
@@ -1006,6 +1008,7 @@ pub(crate) enum Message {
     Refs(crate::ref_admin::RefMessage),
     /// The history of one file, in place of the graph.
     FileHistory(crate::file_history::FileHistoryMessage),
+    Blame(crate::blame::BlameMessage),
     AskCherryPick,
     AskRevert,
     AskReset,
@@ -2431,7 +2434,7 @@ impl GitApp {
     }
 
     /// A diff's lines, as it draws them.
-    fn diff_layout(&self, surface: crate::diff_select::Surface) -> crate::diff_view::Layout {
+    pub(crate) fn diff_layout(&self, surface: crate::diff_select::Surface) -> crate::diff_view::Layout {
         use crate::diff_select::Surface;
         match surface {
             Surface::Pane => {
@@ -2616,7 +2619,7 @@ impl GitApp {
     /// pane is drawn with.
     fn step_diff_change(&mut self, forward: bool) -> Task<Message> {
         let split = self.diff_split;
-        let Some(session) = self.active_session_mut() else {
+        let Some(session) = self.active_session_mut().filter(|session| session.blame.is_none()) else {
             return Task::none();
         };
         let layout = crate::diff_view::layout(
@@ -2636,7 +2639,7 @@ impl GitApp {
         )
     }
 
-    fn start_patch(&mut self) -> Task<Message> {
+    pub(crate) fn start_patch(&mut self) -> Task<Message> {
         // A Diff window text read still on its way is for the selection being left.
         self.diff_texts_generation = self.diff_texts_generation.wrapping_add(1);
         let Some(session) = self.active_session_mut() else {
@@ -2644,6 +2647,7 @@ impl GitApp {
         };
         session.diff_lines_limit = DIFF_LINES_PER_PAGE;
         session.diff_change = None;
+        let blame = session.follow_patch_in_blame();
         let Some(query) = session.patch_query() else {
             session.patches.clear();
             session.patch_error = None;
@@ -2658,13 +2662,14 @@ impl GitApp {
         session.patches.clear();
         session.patch_error = None;
         session.patch_pending = true;
-        Task::perform(load_patch_in_background(repo, query), move |result| {
+        let patch = Task::perform(load_patch_in_background(repo, query), move |result| {
             Message::PatchLoaded {
                 session: key.clone(),
                 generation,
                 result,
             }
-        })
+        });
+        Task::batch([blame, patch])
     }
 
     /// Fan the authoritative settings into every open session's `AppState`.
@@ -3327,11 +3332,13 @@ impl GitApp {
                 if let Some(session) = self.active_session_mut() {
                     session.focused_diff_path = Some(path);
                     session.diff_change = None;
+                    session.blame = None;
                 }
                 self.follow_selection()
             }
             Message::ClearDiffFocus => {
                 if let Some(session) = self.active_session_mut() {
+                    session.blame = None;
                     session.focused_diff_path = None;
                     session.diff_change = None;
                 }
@@ -4187,6 +4194,7 @@ impl GitApp {
                 if let Some(session) = self.active_session_mut() {
                     session.selection = Some(selection);
                     session.focused_diff_path = None;
+                    session.blame = None;
                 }
                 self.start_patch()
             }
@@ -5134,7 +5142,9 @@ impl GitApp {
                             session.reconcile_selection();
                         }
                         let urgent = std::mem::take(&mut session.history_urgent);
-                        let next = self.stream_history(&key, urgent);
+                        let found = self.settle_blame_seek(&key);
+                        let urgent = urgent || self.blame_seeks(&key);
+                        let next = Task::batch([found, self.stream_history(&key, urgent)]);
                         // A tab behind the one in front keeps its walk only while it is filling.
                         let front = self.active_session().map(|session| session.id);
                         if let Some(session) = self.session_mut_for(&key).filter(|session| Some(session.id) != front) {
@@ -5565,6 +5575,7 @@ impl GitApp {
             Message::ConfirmBranch => self.confirm_branch(),
             Message::Refs(message) => self.on_ref_message(message),
             Message::FileHistory(message) => self.on_file_history(message),
+            Message::Blame(message) => self.on_blame(message),
             Message::BranchFinished(path, result) => {
                 // An unknown path (closed or foreign tab) is dropped whole: no checkout,
                 // no error, no refresh.
@@ -8002,7 +8013,7 @@ impl GitApp {
     /// older commits may exist. Streaming goes on by itself up to `STREAM_CAP`; past it,
     /// `asked` (the user scrolled to the end) is what reads more. `asked` also means the user
     /// is waiting, so the chunk is bigger.
-    fn stream_history(&mut self, key: &SessionKey, asked: bool) -> Task<Message> {
+    pub(crate) fn stream_history(&mut self, key: &SessionKey, asked: bool) -> Task<Message> {
         use crate::jobs::{STREAM_CAP, STREAM_CHUNK, STREAM_CHUNK_URGENT};
         let Some(session) = self.session_mut_for(key) else {
             return Task::none();
@@ -8406,19 +8417,34 @@ impl GitApp {
         let Some(id) = target else {
             return Task::none();
         };
+        let selected = self.update(Message::Select(Selection::Commit { id: id.clone() }));
+        Task::batch([selected, self.reveal_commit(&id)])
+    }
+
+    /// Scroll the graph so that the commit `id` is in view.
+    pub(crate) fn reveal_commit(&mut self, id: &str) -> Task<Message> {
+        let Some(session) = self.active_session() else {
+            return Task::none();
+        };
+        let row_height = crate::commit_graph::ROW_HEIGHT;
         let layout = session.history_layout.borrow();
-        let top = layout.top_of(&id);
-        let content = layout.rows.last().map_or(0.0, |(_, last)| last + crate::commit_graph::ROW_HEIGHT);
+        // Just loaded and not drawn yet: its place in whole rows, which only an unfiltered graph has.
+        let unfiltered = session.branch_filter.is_none() && session.author_filter.is_none() && self.history_query.trim().is_empty();
+        let nodes = &session.state.dag_nodes;
+        let undrawn = || nodes.iter().position(|node| node.commit_id == id).filter(|_| unfiltered).map(|at| at as f32 * row_height);
+        let top = layout.top_of(id).or_else(undrawn);
+        let drawn = layout.rows.last().map_or(0.0, |(_, last)| last + row_height);
+        let content = if unfiltered { drawn.max(nodes.len() as f32 * row_height) } else { drawn };
         drop(layout);
-        let selected = self.update(Message::Select(Selection::Commit { id }));
-        let Some(y) = top.and_then(|top| reveal_offset(top, self.history_scroll, self.history_viewport)) else {
-            return selected;
+        // The graph says how tall it is once it is scrolled: until then it is taken to be short.
+        let height = if self.history_viewport > 0.0 { self.history_viewport } else { UNSCROLLED_ROWS * row_height };
+        let Some(y) = top.and_then(|top| reveal_offset(top, self.history_scroll, height)) else {
+            return Task::none();
         };
         // The same bookkeeping as a wheel scroll, then move the list itself. The index and its
         // generation are untouched: this is a scroll, not a change.
         let scrolled = self.handle(Message::HistoryScrolled { x: self.history_x, offset: y, height: self.history_viewport, content });
         Task::batch([
-            selected,
             scrolled,
             iced::widget::scrollable::scroll_to(
                 iced::widget::scrollable::Id::new(HISTORY_SCROLL_ID),
@@ -8487,9 +8513,11 @@ impl GitApp {
         let diff = session.diff_offset;
         // The list is one widget for every tab.
         let file = session.file_history.as_ref().map_or_else(Task::none, |file| crate::file_history::scroll_to(file.offset));
+        let blame = session.blame.as_ref().map_or_else(Task::none, |blame| crate::blame::scroll_to(blame.x, blame.offset));
         self.history_scroll = history;
         Task::batch([
             file,
+            blame,
             iced::widget::scrollable::scroll_to(
                 iced::widget::scrollable::Id::new(HISTORY_SCROLL_ID),
                 iced::widget::scrollable::AbsoluteOffset { x: self.history_x, y: history },
@@ -9709,6 +9737,9 @@ impl GitApp {
             Kind::NewTag { commit_id } => self.on_ref_message(RefMessage::AskNewTag { commit_id }),
             Kind::DeleteTag { name } => self.on_ref_message(RefMessage::AskDeleteTag { name }),
             Kind::PushTag { remote, name } => self.on_ref_message(RefMessage::PushTag { remote, name }),
+            Kind::BlameBefore(version) => version.map_or_else(Task::none, |version| {
+                self.update(Message::Blame(crate::blame::BlameMessage::Before(version)))
+            }),
             Kind::FileHistory { path, from } => {
                 self.update(Message::FileHistory(crate::file_history::FileHistoryMessage::Open { path, from }))
             }
@@ -10207,6 +10238,9 @@ impl GitApp {
         }
         if self.error.is_some() {
             return Some(self.update(Message::ClearError));
+        }
+        if self.active_session().is_some_and(|session| session.blame.is_some()) {
+            return Some(self.close_blame());
         }
         // Before the diff's file: a row of the history chose that one.
         if self.active_session().is_some_and(|session| session.file_history.is_some()) {

@@ -73,6 +73,7 @@ const ROWS: &[Row] = &[
     Row("log", Read, |a, _| done(a.log(Some(10)))),
     Row("log_cursor", Read, |a, _| done(a.log_cursor(vec![]).and_then(|mut cursor| cursor.next_page(5)))),
     Row("file_history", Read, |a, _| done(a.file_history(NAMED, None).and_then(|mut history| history.next_page(5)))),
+    Row("blame", Read, |a, _| done(a.blame(NAMED, None))),
     Row("branches", Read, |a, _| done(a.branches())),
     Row("tags", Read, |a, _| done(a.tags())),
     Row("stashes", Read, |a, _| done(a.stashes())),

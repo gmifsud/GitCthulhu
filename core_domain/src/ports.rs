@@ -1,5 +1,5 @@
 use super::{MergePreview, 
-    ActivityRecord, AppSettings, Branch, Commit, ConflictSide, DagNode, DomainError, FileDisposition, ForceGuard, FileHistoryCursor, Hunk, DiffSource, DiffTexts, LineCounts, LostStash, Patch,
+    ActivityRecord, AppSettings, Blame, Branch, Commit, ConflictSide, DagNode, DomainError, FileDisposition, ForceGuard, FileHistoryCursor, Hunk, DiffSource, DiffTexts, LineCounts, LostStash, Patch,
     PullMode, RemoteBranch, RemoteBranchDeletion, RemoteInfo, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
     MissingWorktree, NewWorktree, WorktreeChoices, WorktreeFault, WorktreeLosses, WorktreeRemoval,
 };
@@ -51,6 +51,12 @@ pub trait GitRepository {
     /// from `HEAD`. Merges are left out. Empty when no commit changed it.
     fn file_history(&self, _path: &str, _from: Option<&str>) -> Result<Box<dyn FileHistoryCursor>, DomainError> {
         Err(DomainError::Unknown("this repository cannot list a file's history".to_string()))
+    }
+    /// Who last changed each line of `path`: as the commit `at` has it, or as it is on disk.
+    /// Refused, with the reason, for what has no lines to show: a binary file, a link, one over
+    /// the size a diff is read at, one that is not there.
+    fn blame(&self, _path: &str, _at: Option<&str>) -> Result<Blame, DomainError> {
+        Err(DomainError::Unknown("this repository cannot blame a file".to_string()))
     }
     fn branches(&self) -> Result<Vec<Branch>, DomainError>;
     /// Tags that peel to a commit, sorted by name. The section is empty when there are none.

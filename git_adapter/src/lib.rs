@@ -1,6 +1,7 @@
 //! Implements the `GitRepository` port using `gix` (gitoxide).
 //! Porcelain that gix cannot do safely goes through [`command`].
 
+mod blame;
 mod command;
 mod diff;
 mod diff_window;
@@ -24,7 +25,7 @@ use std::fmt::Display;
 
 use command::{run_git, run_git_patch, run_git_paths, run_git_stdin, run_git_stdout, BLANK_COMMIT_MESSAGE, LITERAL};
 use core_domain::{
-    Branch, CloneRequest, Commit, ConflictSide, DiffSource, DiffTexts, DomainError, FileDisposition, ForceGuard, GitRepository, Hunk, HunkBase, LineCounts, LogCursor, LostStash, MergePreview,
+    Blame, Branch, CloneRequest, Commit, ConflictSide, DiffSource, DiffTexts, DomainError, FileDisposition, ForceGuard, GitRepository, Hunk, HunkBase, LineCounts, LogCursor, LostStash, MergePreview,
     Patch, PullMode, RemoteBranch, RemoteBranchDeletion, RemoteInfo, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
     MissingWorktree, NewWorktree, WorktreeChoices, WorktreeFault, WorktreeLosses, WorktreeRemoval,
 };
@@ -588,6 +589,34 @@ impl GitRepository for GitoxideAdapter {
             Some(reader) => Box::new(reader),
             None => Box::new(file_history::NoHistory),
         })
+    }
+
+    fn blame(&self, path: &str, at: Option<&str>) -> Result<Blame, DomainError> {
+        self.open_repo()?;
+        require_safe_path(path)?;
+        if let Some(at) = at {
+            require_hex_commit(at)?;
+        }
+        let text = match at {
+            Some(at) => self.committed_text(path, at)?,
+            None => match self.on_disk(path, MAX_DIFF_SIDE as u64)? {
+                OnDisk::File(bytes) => bytes,
+                OnDisk::Link(_) => return Err(no_lines(path, "is a link")),
+                OnDisk::TooLarge => return Err(no_lines(path, OVER_THE_LIMIT)),
+                OnDisk::Missing | OnDisk::Outside => return Err(no_lines(path, "is not there")),
+            },
+        };
+        if text.contains(&0) {
+            return Err(no_lines(path, "is a binary file"));
+        }
+        // git blames no file HEAD does not have: all of it is still to be committed.
+        let in_head = |path: &str| {
+            command::git_output(&self.repo_path, &["cat-file", "-e", &format!("HEAD:{path}")]).map(|output| output.status.success())
+        };
+        if at.is_none() && !in_head(path)? {
+            return Ok(blame::uncommitted(&text));
+        }
+        blame::read(&self.repo_path, path, at)
     }
 
     fn branches(&self) -> Result<Vec<Branch>, DomainError> {
@@ -1839,6 +1868,13 @@ impl Side {
 
 /// The most bytes of one side a diff window will take.
 const MAX_DIFF_SIDE: usize = 4 * 1024 * 1024;
+/// [`MAX_DIFF_SIDE`], as it is told.
+const OVER_THE_LIMIT: &str = "is over 4 MB";
+
+/// Why a file cannot be blamed.
+fn no_lines(path: &str, why: &str) -> DomainError {
+    DomainError::Unknown(format!("Blame cannot show {path}: it {why}."))
+}
 /// A NUL within this many leading bytes marks a side as binary.
 const BINARY_SNIFF: usize = 8_000;
 
@@ -1890,6 +1926,27 @@ impl GitoxideAdapter {
         let output = command::git_output(&self.repo_path, &["cat-file", "--filters", &spec])?;
         require_listing(&output, "cat-file")?;
         Ok(Side::Read(output.stdout))
+    }
+
+    /// The bytes `path` has in the commit `at`, refused when it is no file there or too large.
+    fn committed_text(&self, path: &str, at: &str) -> Result<Vec<u8>, DomainError> {
+        // `<mode> <type> <id> <size>`, a tab, the name.
+        let listing = command::git_output(&self.repo_path, &[command::LITERAL, "ls-tree", "-l", "-z", at, "--", path])?;
+        require_listing(&listing, "ls-tree")?;
+        let listing = String::from_utf8_lossy(&listing.stdout).into_owned();
+        let facts: Vec<&str> = listing.split('\t').next().unwrap_or_default().split_whitespace().collect();
+        let [mode, "blob", id, size] = facts[..] else {
+            return Err(no_lines(path, "is not there"));
+        };
+        if mode == LINK_MODE {
+            return Err(no_lines(path, "is a link"));
+        }
+        if size.parse::<u64>().map_or(true, |size| size > MAX_DIFF_SIDE as u64) {
+            return Err(no_lines(path, OVER_THE_LIMIT));
+        }
+        let output = command::git_output(&self.repo_path, &["cat-file", "blob", id])?;
+        require_listing(&output, "cat-file")?;
+        Ok(output.stdout)
     }
 
     /// The file on disk, a link as its text. A missing file is absent, and so is a tracked one

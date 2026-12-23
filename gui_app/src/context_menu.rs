@@ -14,6 +14,8 @@ use crate::session::same_path;
 pub(crate) enum ContextTarget {
     /// A file of a commit, a tag or a stash.
     CommitFile { commit: String, path: String },
+    /// Lines of a blamed file: the commit that wrote them.
+    Blamed(core_domain::BlameCommit),
     /// A commit row in the graph, with its subject line for copying.
     /// `parents` is how many parents the commit has: a merge has more than one.
     Commit { id: String, subject: String, parents: usize },
@@ -213,6 +215,8 @@ pub(crate) enum ContextActionKind {
     RemoveFromSet { set: u32, folder: String },
     /// Show the history of a file: from the commit `from`, or from the current branch.
     FileHistory { path: String, from: Option<String> },
+    /// Blame the file as it was before a commit; `None` when that commit made it.
+    BlameBefore(Option<core_domain::FileVersion>),
     /// Reveal an absolute folder (a worktree) in the OS file manager.
     OpenFolder { path: String },
     StashApply(core_domain::Stash),
@@ -683,6 +687,10 @@ pub(crate) fn context_actions(
         ContextTarget::CommitFile { commit, path } => vec![
             file_history(path, Some(commit), true),
             action("Copy path", true, ContextActionKind::CopyText { text: path.clone() }),
+        ],
+        ContextTarget::Blamed(commit) => vec![
+            action("Blame before this commit", commit.before.is_some(), ContextActionKind::BlameBefore(commit.before.clone())),
+            action("Copy hash", true, ContextActionKind::CopyText { text: commit.id.clone() }),
         ],
         ContextTarget::Conflict { path, rebase } => conflict_actions(path, rebase.as_ref(), loading),
     }
@@ -1730,6 +1738,27 @@ mod tests {
         assert_eq!(offered(ContextTarget::Conflict { path: "a.rs".into(), rebase: None }), Some((true, kind(None))));
         let commit = ContextTarget::CommitFile { commit: "abc1234".into(), path: "a.rs".into() };
         assert_eq!(offered(commit), Some((true, kind(Some("abc1234")))));
+    }
+
+    #[test]
+    fn blamed_lines_offer_the_file_before_their_commit() {
+        let before = core_domain::FileVersion { commit: "0ld0000".into(), path: "older.rs".into() };
+        let mut commit = core_domain::BlameCommit {
+            id: "abc1234".into(),
+            author: "A".into(),
+            timestamp: 0,
+            subject: "s".into(),
+            path: "a.rs".into(),
+            before: Some(before.clone()),
+        };
+        let first = |commit: &core_domain::BlameCommit| {
+            context_actions(&ContextTarget::Blamed(commit.clone()), &[], &[], None, false, false, false).remove(0)
+        };
+        let action = first(&commit);
+        assert_eq!((action.label.as_str(), action.enabled), ("Blame before this commit", true));
+        assert_eq!(action.kind, ContextActionKind::BlameBefore(Some(before)));
+        commit.before = None;
+        assert!(!first(&commit).enabled, "the commit made the file");
     }
 
     #[test]

@@ -1,3 +1,4 @@
+mod blame;
 mod branch;
 mod activity;
 mod branch_popup;

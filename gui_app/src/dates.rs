@@ -27,7 +27,8 @@ fn clock(secs: i64) -> String {
     format!("{:02}:{:02}", in_day / 3_600, (in_day % 3_600) / 60)
 }
 
-fn calendar(secs: i64) -> String {
+/// The day alone: "7 Nov 2026".
+pub(crate) fn calendar(secs: i64) -> String {
     let (year, month, day) = civil_from_days(secs.div_euclid(SECS_PER_DAY));
     format!("{day} {} {year}", MONTHS[month - 1])
 }

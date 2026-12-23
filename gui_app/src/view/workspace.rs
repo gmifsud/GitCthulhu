@@ -14,6 +14,7 @@ use super::explorer::explorer_pane;
 use super::files_nav::files_navigator;
 use super::history::history_pane;
 use super::inspect::inspected_worktree;
+use super::blame::{blame_controls, blame_pane, blame_switch, blame_title};
 use super::patch::patch_pane;
 
 const PANE_SPACING: f32 = 4.0;
@@ -149,6 +150,17 @@ fn diff<'a>(
         format!("{DIFF_TITLE} · {}", app.session().patches.len())
     };
     let session = app.session();
+    if let Some(view) = &session.blame {
+        let head = row![
+            pane_title(blame_title(view), tokens, reading),
+            iced::widget::horizontal_space(),
+            blame_controls(view, tokens, reading),
+            blame_switch(app, tokens, reading),
+        ]
+        .spacing(COMMAND_SPACING)
+        .align_y(Alignment::Center);
+        return diff_frame(head.into(), blame_pane(app, view, tokens, reading), tokens);
+    }
     // Laid out once per frame: the head counts differences, the pane draws the same lines.
     let layout = crate::diff_view::layout(
         &session.patches,
@@ -194,6 +206,7 @@ fn diff<'a>(
         }
     }
     if !session.patches.is_empty() {
+        head = head.push(blame_switch(app, tokens, reading));
         head = head.push(icon_button(
             Icon::SplitView,
             if app.diff_split { "Show unified" } else { "Show side by side" },
@@ -206,6 +219,11 @@ fn diff<'a>(
             reading,
         ));
     }
+    diff_frame(head.into(), patch_pane(app, &layout, tokens, reading), tokens)
+}
+
+/// The Diff pane: its head over what it shows.
+fn diff_frame<'a>(head: Element<'a, Message>, body: Element<'a, Message>, tokens: DesignTokens) -> Element<'a, Message> {
     column![
         column![
             container(head)
@@ -213,7 +231,7 @@ fn diff<'a>(
                 .width(Length::Fill),
             hairline(tokens),
         ],
-        patch_pane(app, &layout, tokens, reading),
+        body,
     ]
     .width(Length::Fill)
     .height(Length::Fill)

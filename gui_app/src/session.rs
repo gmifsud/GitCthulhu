@@ -243,6 +243,10 @@ pub(crate) struct WorktreeSession {
     pub(crate) history_anchor: Option<String>,
     /// The history of one file, shown in place of the graph while it is open.
     pub(crate) file_history: Option<crate::file_history::FileHistory>,
+    /// Who wrote each line of the file on show, in place of its diff while it is on.
+    pub(crate) blame: Option<crate::blame::BlameView>,
+    /// Numbers the blame reads of this tab.
+    pub(crate) blame_id: u64,
     /// Numbers the reads of file histories in this tab.
     pub(crate) file_history_id: u64,
     /// How far below the anchor commit's top the view was.
@@ -328,6 +332,8 @@ impl WorktreeSession {
             commit_branches: std::cell::RefCell::new(None),
             history_offset: 0.0,
             history_anchor: None,
+            blame: None,
+            blame_id: 0,
             file_history: None,
             file_history_id: 0,
             history_anchor_within: 0.0,
