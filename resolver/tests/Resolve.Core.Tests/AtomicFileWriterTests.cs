@@ -75,6 +75,104 @@ public sealed class AtomicFileWriterTests : IDisposable
         Assert.Equal("new\n", File.ReadAllText(Target));
     }
 
+    /// <summary>Runs an action when the save is about to replace the target.</summary>
+    private sealed class BeforeReplace(Action action) : ISaveFaults
+    {
+        public void At(SaveStep reached)
+        {
+            if (reached == SaveStep.BeforeReplace)
+            {
+                action();
+            }
+        }
+    }
+
+    /// <summary>Opens the target as a virus scanner or an indexer does on Windows: until it is closed, nobody can replace it.</summary>
+    private FileStream Hold() => new(Target, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+
+    [Fact]
+    public async Task A_target_held_open_for_a_moment_is_still_saved()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return; // rename(2) does not mind who has the file open.
+        }
+        File.WriteAllText(Target, "old\n");
+        var released = Task.CompletedTask;
+        var writer = new AtomicFileWriter(new BeforeReplace(() =>
+        {
+            var held = Hold();
+            released = Task.Run(async () =>
+            {
+                await Task.Delay(100);
+                held.Dispose();
+            });
+        }));
+        var outcome = writer.Save(Target, "new\n"u8, FileFingerprint.Capture(Target), null);
+        await released;
+        Assert.IsType<SaveOutcome.Saved>(outcome);
+        Assert.Equal("new\n", File.ReadAllText(Target));
+        Assert.Equal(["Service.cs"], Directory.GetFiles(_directory).Select(Path.GetFileName));
+    }
+
+    [Fact]
+    public void A_target_that_stays_held_open_is_a_failed_save()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+        File.WriteAllText(Target, "old\n");
+        using (Hold())
+        {
+            Assert.IsType<SaveOutcome.Failed>(new AtomicFileWriter().Save(Target, "new\n"u8, FileFingerprint.Capture(Target), null));
+        }
+        Assert.Equal("old\n", File.ReadAllText(Target));
+        Assert.Equal(["Service.cs"], Directory.GetFiles(_directory).Select(Path.GetFileName));
+    }
+
+    [Fact]
+    public async Task What_the_holder_wrote_is_not_overwritten()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+        File.WriteAllText(Target, "old\n");
+        var released = Task.CompletedTask;
+        var writer = new AtomicFileWriter(new BeforeReplace(() =>
+        {
+            var held = Hold();
+            held.Write("their work\n"u8);
+            held.Flush();
+            released = Task.Run(async () =>
+            {
+                await Task.Delay(100);
+                held.Dispose();
+            });
+        }));
+        var outcome = writer.Save(Target, "ours\n"u8, FileFingerprint.Capture(Target), null);
+        await released;
+        Assert.IsType<SaveOutcome.ExternallyModified>(outcome);
+        Assert.Equal("their work\n", File.ReadAllText(Target));
+        Assert.Equal(["Service.cs"], Directory.GetFiles(_directory).Select(Path.GetFileName));
+    }
+
+    [Fact]
+    public void When_the_target_is_gone_the_new_text_is_kept_and_named()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+        File.WriteAllText(Target, "old\n");
+        var writer = new AtomicFileWriter(new BeforeReplace(() => File.Delete(Target)));
+        var failed = Assert.IsType<SaveOutcome.Failed>(writer.Save(Target, "new\n"u8, FileFingerprint.Capture(Target), null));
+        var kept = Assert.Single(Directory.GetFiles(_directory));
+        Assert.Equal("new\n", File.ReadAllText(kept));
+        Assert.Contains(kept, failed.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Unix_mode_bits_survive_the_replace()
     {

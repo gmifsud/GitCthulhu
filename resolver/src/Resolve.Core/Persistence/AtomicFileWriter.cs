@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 
@@ -67,6 +68,11 @@ public sealed partial class AtomicFileWriter
     /// <summary>Prefix of our temp files; start-up cleanup removes only names that match it.</summary>
     public const string TempMarker = ".cthulhu-";
 
+    /// <summary>How long a save waits for another program to let go of the target. Seen on Windows: under 20 ms.</summary>
+    private static readonly TimeSpan HeldTimeout = TimeSpan.FromSeconds(1);
+
+    private static readonly TimeSpan HeldPause = TimeSpan.FromMilliseconds(10);
+
     private readonly ISaveFaults? _faults;
 
     public AtomicFileWriter(ISaveFaults? faults = null) => _faults = faults;
@@ -116,8 +122,11 @@ public sealed partial class AtomicFileWriter
             _faults?.At(SaveStep.BeforeReplace);
             if (actual is not null && OperatingSystem.IsWindows())
             {
-                // ReplaceFile keeps the target's ACL and attributes.
-                File.Replace(temp, target, destinationBackupFileName: null, ignoreMetadataErrors: false);
+                if (ReplaceOnceFree(temp, target, actual) is { } changed)
+                {
+                    TryDelete(temp);
+                    return changed;
+                }
             }
             else
             {
@@ -128,11 +137,48 @@ public sealed partial class AtomicFileWriter
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
+            // ReplaceFile can fail with the target already removed: the temp file is then the only copy on disk.
+            if (actual is not null && !File.Exists(target) && File.Exists(temp))
+            {
+                return new SaveOutcome.Failed(Classify(error), $"{error.Message} The new text is in '{temp}'.");
+            }
             TryDelete(temp);
             return new SaveOutcome.Failed(Classify(error), error.Message);
         }
         return new SaveOutcome.Saved(FileFingerprint.Capture(target)!, backup);
     }
+
+    /// <summary>
+    /// ReplaceFile, which keeps the target's ACL and attributes. It fails at once while anything has the target open, as
+    /// a virus scanner or an indexer does for a few milliseconds after a write, so this waits up to
+    /// <see cref="HeldTimeout"/> for it to be let go. Whoever held it may have written it: that is returned, and nothing
+    /// is replaced. Null once replaced.
+    /// </summary>
+    private static SaveOutcome.ExternallyModified? ReplaceOnceFree(string temp, string target, FileFingerprint loaded)
+    {
+        var waited = Stopwatch.StartNew();
+        var retry = false;
+        while (true)
+        {
+            try
+            {
+                if (retry && FileFingerprint.Capture(target) is var now && !loaded.SameContent(now))
+                {
+                    return new SaveOutcome.ExternallyModified(loaded, now);
+                }
+                File.Replace(temp, target, destinationBackupFileName: null, ignoreMetadataErrors: false);
+                return null;
+            }
+            catch (IOException error) when (IsHeld(error) && waited.Elapsed < HeldTimeout)
+            {
+                retry = true;
+                Thread.Sleep(HeldPause);
+            }
+        }
+    }
+
+    /// <summary>ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION and ERROR_UNABLE_TO_REMOVE_REPLACED: another program has the file open, and nothing was changed.</summary>
+    private static bool IsHeld(IOException error) => (error.HResult & 0xFFFF) is 0x20 or 0x21 or 0x497;
 
     /// <summary>Removes temp files of ours older than <paramref name="age"/> left by a crash. Never touches other names.</summary>
     public static int CleanOrphans(string directory, TimeSpan age)
