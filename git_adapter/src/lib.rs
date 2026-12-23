@@ -9,6 +9,7 @@ mod diff_window;
 mod disk;
 mod file_history;
 mod folder_links;
+mod git_programs;
 mod glance;
 mod operation;
 mod reflog;
@@ -281,6 +282,8 @@ pub(crate) fn bundled_resolver() -> Option<std::path::PathBuf> {
 pub fn diff_window_launcher() -> impl core_domain::DiffWindowLauncher {
     diff_window::launcher_for(bundled_resolver())
 }
+
+pub use git_programs::{use_git_at_start, ChosenGit};
 
 /// Reads the branch and linked worktrees of repositories that are not open, from files alone.
 pub fn repository_glancer() -> impl core_domain::RepositoryGlancer {

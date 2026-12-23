@@ -51,6 +51,10 @@ impl DiffWindowLauncher for ProcessLauncher {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
+        // It finds git by itself, and should run the same one.
+        if let Some(path) = crate::git_programs::path_with_chosen() {
+            command.env("PATH", path);
+        }
         #[cfg(test)]
         command.envs(self.env.iter().map(|(key, value)| (key, value)));
         #[cfg(windows)]

@@ -365,6 +365,9 @@ pub(crate) struct GitApp {
     pub(crate) editor: crate::EditorKeeper,
     /// Reads the branch and worktrees of repositories that are not open, from their files.
     pub(crate) glancer: crate::GlanceKeeper,
+    pub(crate) git_programs: crate::GitProgramKeeper,
+    /// `None` until Settings has looked.
+    pub(crate) gits: Option<crate::git_choice::GitsHere>,
     /// What was last read of each listed repository, by `repository_key`. `None` is "asked,
     /// nothing readable". A later answer for the same repository replaces the earlier one.
     pub(crate) glances: Vec<(String, Option<RepositoryGlance>)>,
@@ -934,6 +937,12 @@ pub(crate) enum Message {
     /// The folder every clone starts in was typed; saved when Settings closes. Empty: remembered.
     CloneFolderChanged(String),
     CloneFolderBrowse,
+    GitsRead(crate::git_choice::GitsHere),
+    GitProgramBrowse,
+    /// Empty is the first on PATH; `None` is a dialog that was closed.
+    GitProgramPicked(Option<String>),
+    /// What was picked, and what it said it is.
+    GitProgramChosen(String, Result<core_domain::GitProgram, DomainError>),
     CloneFolderChosen(Option<String>),
     PatchLoaded {
         session: SessionKey,
@@ -1844,6 +1853,8 @@ impl GitApp {
             diff_window: crate::diff_window::DiffWindowState::Off,
             editor: Arc::new(crate::diff_window::NoEditor),
             glancer: Arc::new(crate::sidebar::NoGlancer),
+            git_programs: Arc::new(crate::git_choice::NoGits),
+            gits: None,
             glances: Vec::new(),
             glance_in_flight: false,
             glance_again: false,
@@ -2891,7 +2902,7 @@ impl GitApp {
         self.settings_unsaved || (placement.is_some() && placement != self.settings.window_placement)
     }
 
-    fn persist_settings(&self, settings: AppSettings) -> Task<Message> {
+    pub(crate) fn persist_settings(&self, settings: AppSettings) -> Task<Message> {
         let save = Arc::clone(&self.save_settings);
         Task::perform(save_settings_in_background(save, settings), |_| {
             Message::SettingsSaved
@@ -3713,6 +3724,9 @@ impl GitApp {
                 };
                 let key = session.key();
                 if !session.state.loading && self.switch_would_carry_changes(&branch) {
+                    if self.settings.git.stash_on_switch {
+                        return self.stash_and_checkout_for(&key, branch);
+                    }
                     self.confirm_discard = None;
                     self.confirm_drop = None;
                     self.history_prompt = None;
@@ -4385,7 +4399,7 @@ impl GitApp {
                 let shown = if std::mem::replace(&mut self.settings_panel.open, true) {
                     Task::none()
                 } else {
-                    self.show_settings_section(self.settings_panel.section)
+                    Task::batch([self.read_gits(), self.show_settings_section(self.settings_panel.section)])
                 };
                 // A tip the panel covers would be drawn over it until the pointer next moved.
                 self.tip_hover = None;
@@ -5491,6 +5505,16 @@ impl GitApp {
                 Message::CloneFolderChosen,
             ),
             Message::CloneFolderChosen(None) => Task::none(),
+            Message::GitsRead(gits) => {
+                self.gits = Some(gits);
+                Task::none()
+            }
+            Message::GitProgramBrowse => {
+                Task::perform(crate::jobs::choose_program("Choose git"), Message::GitProgramPicked)
+            }
+            Message::GitProgramPicked(None) => Task::none(),
+            Message::GitProgramPicked(Some(path)) => self.choose_git(path),
+            Message::GitProgramChosen(path, result) => self.git_chosen(path, result),
             Message::CloneFolderChosen(Some(folder)) => {
                 self.settings.clone_folder = folder;
                 self.persist_settings(self.settings.clone())
@@ -7962,7 +7986,8 @@ impl GitApp {
         self.start_checkout(key, branch, false)
     }
 
-    /// Stash the changes (untracked included), check out `branch`, and pop the stash back.
+    /// Stash the changes (untracked included) and check out `branch`. They stay in the stash,
+    /// unless the checkout is refused.
     fn stash_and_checkout_for(&mut self, key: &SessionKey, branch: String) -> Task<Message> {
         self.start_checkout(key, branch, true)
     }
@@ -7990,7 +8015,7 @@ impl GitApp {
                     "Stash and switch",
                     branch.clone(),
                     format!(
-                        "git stash push --include-untracked -m \"Switching to {branch}\" && git checkout {branch} && git stash pop"
+                        "git stash push --include-untracked -m \"Switching to {branch}\" && git checkout {branch}"
                     ),
                 ),
             );
@@ -8333,6 +8358,8 @@ impl GitApp {
         let diff_window_handoff = Arc::clone(&self.diff_window_handoff);
         let editor = Arc::clone(&self.editor);
         let glancer = Arc::clone(&self.glancer);
+        let git_programs = Arc::clone(&self.git_programs);
+        let gits = self.gits.take();
         let glances = std::mem::take(&mut self.glances);
         // A read still running answers after the switch.
         let (glance_in_flight, glance_again) = (self.glance_in_flight, self.glance_again);
@@ -8411,6 +8438,8 @@ impl GitApp {
         self.diff_window_handoff = diff_window_handoff;
         self.editor = editor;
         self.glancer = glancer;
+        self.git_programs = git_programs;
+        self.gits = gits;
         self.glances = glances;
         self.glance_in_flight = glance_in_flight;
         self.glance_again = glance_again;
@@ -13239,8 +13268,23 @@ pub(crate) mod tests {
         assert_eq!((record.title.as_str(), record.detail.as_str()), ("Stash and switch", "feature"));
         assert_eq!(
             record.command,
-            "git stash push --include-untracked -m \"Switching to feature\" && git checkout feature && git stash pop"
+            "git stash push --include-untracked -m \"Switching to feature\" && git checkout feature",
+            "the changes stay in the stash"
         );
+    }
+
+    #[test]
+    fn switching_stashes_without_asking_when_settings_says_so() {
+        let mut app = app_on_main_with(status_with(&[], &["a.rs"], &[], &[]));
+        app.settings.git.stash_on_switch = true;
+        let _ = app.update(Message::CheckoutBranch("feature".to_string()));
+        assert_eq!(app.branch_prompt, None);
+        assert_eq!(app.activity.running().expect("logged").record.title, "Stash and switch");
+
+        let mut app = app_on_main_with(status_with(&[], &[], &[], &[]));
+        app.settings.git.stash_on_switch = true;
+        let _ = app.update(Message::CheckoutBranch("feature".to_string()));
+        assert_eq!(app.activity.running().expect("logged").record.title, "Checkout", "nothing to stash");
     }
 
     #[test]

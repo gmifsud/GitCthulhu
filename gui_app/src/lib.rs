@@ -16,6 +16,7 @@ mod branch_removal;
 mod tidy;
 mod file_history;
 mod history_index;
+mod git_choice;
 mod git_error;
 mod icons;
 mod dates;
@@ -107,6 +108,9 @@ pub type EditorKeeper = Arc<dyn core_domain::EditorLauncher>;
 /// Reads the branch and worktrees of repositories that are not open. Built by the composition root.
 pub type GlanceKeeper = Arc<dyn core_domain::RepositoryGlancer>;
 
+/// The git that is run, and the others here. Built by the composition root.
+pub type GitProgramKeeper = Arc<dyn core_domain::GitPrograms>;
+
 /// Model ids from the gateway, with the reply that produced them.
 /// The argument is the saved token, which may be empty.
 pub type ModelLister = Arc<dyn Fn(String) -> ModelList + Send + Sync>;
@@ -133,6 +137,7 @@ pub fn run(
     diff_window: DiffWindowKeeper,
     editor: EditorKeeper,
     glancer: GlanceKeeper,
+    git_programs: GitProgramKeeper,
 ) -> iced::Result {
     perf::mark("startup", format_args!("run {repository_path}"));
     iced::application(GitApp::window_title, perf::update, perf::view)
@@ -159,6 +164,7 @@ pub fn run(
             app.activity_store = Arc::clone(&activity);
             app.editor = Arc::clone(&editor);
             app.glancer = Arc::clone(&glancer);
+            app.git_programs = Arc::clone(&git_programs);
             app.set_diff_window_launcher(Arc::clone(&diff_window));
             let diff_window = app.start_saved_diff_window();
             (app, Task::batch([Task::done(Message::LaunchLoad), diff_window, Task::done(Message::GlanceSidebar)]))
@@ -181,6 +187,7 @@ pub fn run_welcome(
     diff_window: DiffWindowKeeper,
     editor: EditorKeeper,
     glancer: GlanceKeeper,
+    git_programs: GitProgramKeeper,
 ) -> iced::Result {
     perf::mark("startup", "welcome");
     iced::application(GitApp::window_title, perf::update, perf::view)
@@ -205,6 +212,7 @@ pub fn run_welcome(
             app.activity_store = activity;
             app.editor = editor;
             app.glancer = glancer;
+            app.git_programs = git_programs;
             // A saved window waits for the first repository: see `start_saved_diff_window`.
             app.set_diff_window_launcher(diff_window);
             (app, Task::done(Message::GlanceSidebar))

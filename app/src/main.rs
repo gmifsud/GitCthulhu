@@ -80,11 +80,14 @@ fn main() -> iced::Result {
     let diff_window: gui_app::DiffWindowKeeper = Arc::new(git_adapter::diff_window_launcher());
     let editor: gui_app::EditorKeeper = Arc::new(editor::ProcessEditor);
     let glancer: gui_app::GlanceKeeper = Arc::new(git_adapter::repository_glancer());
+    let git_programs: gui_app::GitProgramKeeper = Arc::new(git_adapter::ChosenGit);
     let argument = std::env::args().nth(1);
     if let Some(path) = argument.as_deref() {
         remember(store.as_ref(), path);
     }
     let settings = store.load_settings().unwrap_or_default();
+    // Before any repository is opened: opening one may run git.
+    git_adapter::use_git_at_start(&settings.git_program);
     match launch_path(argument.as_deref(), &settings, repository_exists) {
         Some(path) => gui_app::run(
             Box::new(GitoxideAdapter::new(&path)),
@@ -102,6 +105,7 @@ fn main() -> iced::Result {
             diff_window,
             editor,
             glancer,
+            git_programs,
         ),
         None => gui_app::run_welcome(
             open,
@@ -117,6 +121,7 @@ fn main() -> iced::Result {
             diff_window,
             editor,
             glancer,
+            git_programs,
         ),
     }
 }

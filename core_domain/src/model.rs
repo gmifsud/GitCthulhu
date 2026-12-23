@@ -584,6 +584,8 @@ pub struct GitBehaviour {
     pub push_rewritten_without_asking: bool,
     /// A new branch from a remote one is offered that one's name, and follows it under that name.
     pub branch_from_remote_follows: bool,
+    /// Switching branch with uncommitted changes stashes them first, without asking.
+    pub stash_on_switch: bool,
 }
 
 impl Default for GitBehaviour {
@@ -595,6 +597,7 @@ impl Default for GitBehaviour {
             auto_fetch_minutes: 0,
             push_rewritten_without_asking: false,
             branch_from_remote_follows: true,
+            stash_on_switch: false,
         }
     }
 }
@@ -882,6 +885,8 @@ pub struct AppSettings {
     pub terminal_command: String,
     /// The folder the Clone window always starts with. Empty: where the last clone went.
     pub clone_folder: String,
+    /// The git to run; empty is the first on PATH.
+    pub git_program: String,
     /// The sidebar's own order, pins and hidden worktrees, and which of its parts are folded.
     pub sidebar: SidebarSettings,
     /// The repositories that pull or fetch their own way. Change it with
@@ -1135,6 +1140,7 @@ impl Default for AppSettings {
             editor_command: String::new(),
             terminal_command: String::new(),
             clone_folder: String::new(),
+            git_program: String::new(),
             sidebar: SidebarSettings::default(),
             repository_choices: Vec::new(),
         }

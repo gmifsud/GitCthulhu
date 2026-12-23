@@ -223,6 +223,8 @@ pub(crate) enum SettingId {
     EditorCommand,
     Terminal,
     CloneFolder,
+    GitProgram,
+    StashOnSwitch,
     OwnName,
     OwnEmail,
     OwnSigning,
@@ -408,6 +410,22 @@ pub(crate) const SETTINGS: &[Setting] = &[
         "A new branch from origin/feature starts out named feature, with origin/feature as its \
          upstream. Under another name it has no upstream until you publish it. When off, the name \
          starts empty and no upstream is set.",
+    ),
+    setting(
+        SettingId::StashOnSwitch,
+        SettingsSection::Git,
+        Some("Switch branch"),
+        "Stash uncommitted changes without asking",
+        "They wait in Stashes until you pop them. When off, you are asked each time whether to \
+         bring them along or stash them.",
+    ),
+    setting(
+        SettingId::GitProgram,
+        SettingsSection::Git,
+        None,
+        "Git program",
+        "The git that runs every command here. The terminal keeps the one on its PATH, and a Diff \
+         window that is open changes over when it is next started.",
     ),
     setting(
         SettingId::EditorCommand,

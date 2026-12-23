@@ -1287,6 +1287,20 @@ pub(crate) fn choose_folder_in(title: &'static str, start: Option<String>) -> im
     )
 }
 
+/// Pick a program's file.
+pub(crate) fn choose_program(title: &'static str) -> impl Future<Output = Option<String>> {
+    in_background(
+        move || {
+            let mut dialog = rfd::FileDialog::new().set_title(title);
+            if cfg!(windows) {
+                dialog = dialog.add_filter("Programs", &["exe"]);
+            }
+            dialog.pick_file().map(|path| path.to_string_lossy().into_owned())
+        },
+        || None,
+    )
+}
+
 pub(crate) fn load_patch(
     repo: &dyn GitRepository,
     query: PatchQuery,

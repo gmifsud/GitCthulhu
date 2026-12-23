@@ -1,6 +1,6 @@
 use core_domain::DomainError;
 
-/// The git executable, used only for porcelain operations gix can't perform safely.
+/// What the program is called when it could not be run; [`crate::git_programs`] says which it is.
 const GIT_EXECUTABLE: &str = "git";
 
 pub(crate) const NO_PATHS: &str = "no paths to update";
@@ -46,7 +46,7 @@ pub(crate) fn git_output(repo_path: &str, args: &[&str]) -> Result<std::process:
 }
 
 pub(crate) fn git_program(repo_path: &str, args: &[&str]) -> std::process::Command {
-    let mut command = std::process::Command::new(GIT_EXECUTABLE);
+    let mut command = std::process::Command::new(crate::git_programs::program());
     // With its file cache on, as it is installed, git for Windows follows a `.gitignore` that is a
     // link, which may lead to a server; without, it refuses as git does elsewhere. `diff-files`
     // never reads ignore files, runs on every refresh and takes twice as long without the cache.

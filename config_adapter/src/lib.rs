@@ -94,6 +94,8 @@ struct AppSettingsDto {
     pub terminal_command: String,
     #[serde(default)]
     pub clone_folder: String,
+    #[serde(default)]
+    pub git_program: String,
     /// Absent in settings written before the sidebar kept its own order.
     #[serde(default)]
     pub sidebar: SidebarSettings,
@@ -170,6 +172,7 @@ impl Default for AppSettingsDto {
             editor_command: String::new(),
             terminal_command: String::new(),
             clone_folder: String::new(),
+            git_program: String::new(),
             sidebar: SidebarSettings::default(),
             repository_choices: Vec::new(),
         }
@@ -212,6 +215,7 @@ impl From<AppSettingsDto> for AppSettings {
             editor_command: dto.editor_command,
             terminal_command: dto.terminal_command,
             clone_folder: dto.clone_folder,
+            git_program: dto.git_program,
             sidebar: dto.sidebar,
             repository_choices: dto.repository_choices,
         }
@@ -254,6 +258,7 @@ impl From<&AppSettings> for AppSettingsDto {
             editor_command: domain.editor_command.clone(),
             terminal_command: domain.terminal_command.clone(),
             clone_folder: domain.clone_folder.clone(),
+            git_program: domain.git_program.clone(),
             sidebar: domain.sidebar.clone(),
             repository_choices: domain.repository_choices.clone(),
         }
@@ -343,8 +348,8 @@ impl ConfigStore for ConfyConfigStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_domain::{PullMode,
-        KindChoice, ListSort, PinnedWorktree, RepoKind, SetColour, SetIcon, SidebarFolds, SidebarSettings, WorkingSet, WorkingSetItem,
+    use core_domain::{
+        KindChoice, ListSort, PinnedWorktree, PullMode, RepoKind, SetColour, SetIcon, SidebarFolds, SidebarSettings, WorkingSet, WorkingSetItem,
         WorktreeArrangement,
     };
 
@@ -451,6 +456,7 @@ mod tests {
             settings.editor_command = r#""C:\Program Files\X\x.exe" --line {line} "{file}""#.to_string();
             settings.terminal_command = r#""C:\Program Files\Git\bin\bash.exe" --login -i"#.to_string();
             settings.clone_folder = r"D:\Repos".to_string();
+            settings.git_program = r"D:\Git\cmd\git.exe".to_string();
             store.save_settings(&settings).expect("save");
             assert_eq!(store.load_settings().expect("reload"), settings);
         });
@@ -763,6 +769,7 @@ mod tests {
                 auto_fetch_minutes: 10,
                 push_rewritten_without_asking: true,
                 branch_from_remote_follows: false,
+                stash_on_switch: true,
             };
             // Written as a table beside the others: none may swallow another.
             settings.history_columns.refs = Some(200);

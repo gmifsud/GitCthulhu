@@ -8,7 +8,7 @@
 
 use super::operations::{conflicting_edits, git_text};
 use super::*;
-use core_domain::{ConflictSide, NewWorktree, TidyChoice, TidyPlan, TidyStep, WorktreeBranch};
+use core_domain::{ConflictSide, LineEnds, NewWorktree, RepositoryKey, TidyChoice, TidyPlan, TidyStep, WorktreeBranch};
 
 /// The file every command that takes names is given. As a pattern it also matches `a.txt`.
 const NAMED: &str = "[ab].txt";
@@ -136,13 +136,17 @@ const ROWS: &[Row] = &[
     Row("add_remote", Write, |a, given| a.add_remote("made", &given.folder)),
     Row("edit_remote", Write, |a, given| a.edit_remote("origin", "renamed", Some(&given.folder))),
     Row("remove_remote", Write, |a, _| a.remove_remote("origin")),
+    Row("repository_config", Read, |a, _| done(a.repository_config())),
+    Row("set_repository_config", Write, |a, _| a.set_repository_config(RepositoryKey::Name, Some("Made"))),
     Row("fetch_remote", Write, |a, _| a.fetch_remote("origin", false)),
     Row("fetch_all", Write, |a, _| a.fetch_all(false)),
     Row("publish", Write, |a, _| a.publish("origin")),
     Row("set_upstream", Write, |a, _| a.set_upstream("other", "origin/other")),
     Row("force_push", Write, |a, _| done(a.force_push("origin/other"))),
     Row("pull", MayStop, |a, _| a.pull(PullMode::Merge)),
+    Row("commit_patch_as", Read, |a, given| done(a.commit_patch_as(&given.head, LineEnds::Ignore))),
     Row("commit_patch", Read, |a, given| done(a.commit_patch(&given.head))),
+    Row("file_patch_as", Read, |a, _| done(a.file_patch_as(NAMED, FileDisposition::Unstaged, LineEnds::Ignore))),
     Row("file_patch", Read, |a, _| done(a.file_patch(NAMED, FileDisposition::Unstaged))),
     Row("diff_texts", Read, |a, _| {
         done(a.diff_texts(&DiffSource::File { path: NAMED.into(), place: FileDisposition::Unstaged }))
@@ -165,6 +169,7 @@ const ROWS: &[Row] = &[
     Row("merge_preview", Read, |a, _| done(a.merge_preview("other"))),
     Row("merge_tool", Read, |a, _| done(a.merge_tool())),
     Row("run_merge_tool", Elsewhere("it opens a window"), |_, _| Ok(())),
+    Row("compare_file_as", Read, |a, _| done(a.compare_file_as(NAMED, "HEAD", None, LineEnds::Ignore))),
     Row("compare_file", Read, |a, _| done(a.compare_file(NAMED, "HEAD", None))),
     Row("compared_text", Read, |a, _| done(a.compared_text(NAMED, None))),
 ];

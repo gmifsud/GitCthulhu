@@ -132,6 +132,16 @@ fn line_endings(value: &str) -> &'static str {
     }
 }
 
+/// A git by its path; empty is the first on PATH.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GitChoice(String);
+
+impl std::fmt::Display for GitChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_empty() { "The first on PATH" } else { &self.0 })
+    }
+}
+
 /// A number and what it counts; 0 is off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Count(u16, &'static str);
@@ -599,6 +609,35 @@ fn control<'a>(app: &'a GitApp, id: SettingId, tokens: DesignTokens, reading: Re
                 .spacing(tokens.space.cluster_gap)
                 .align_y(Alignment::Center)
                 .into(),
+            )
+        }
+        SettingId::StashOnSwitch => git_tick(git.stash_on_switch, |git| git.stash_on_switch = !git.stash_on_switch),
+        SettingId::GitProgram => {
+            let gits = app.gits.as_ref();
+            let mut choices = vec![GitChoice(String::new())];
+            choices.extend(gits.into_iter().flat_map(|gits| gits.here.iter().cloned().map(GitChoice)));
+            let now = GitChoice(settings.git_program.clone());
+            if !choices.contains(&now) {
+                choices.push(now.clone());
+            }
+            let list = pick.list(choices, Some(now), |choice: GitChoice| Message::GitProgramPicked(Some(choice.0)));
+            let browse = command_button("Browse…", Message::GitProgramBrowse, true, tokens, reading);
+            let in_use = gits.map(|gits| match &gits.in_use {
+                Ok(git) => words(format!("In use: {}, version {}", git.path, git.version), tokens.text_muted, reading),
+                Err(why) => words(why.as_str(), tokens.removed, reading),
+            });
+            let gone = gits.and_then(|gits| gits.in_use.as_ref().ok()).is_some_and(|git| {
+                !settings.git_program.is_empty() && !git.path.eq_ignore_ascii_case(&settings.git_program)
+            });
+            let gone = gone.then(|| words("The chosen git is not there any more.", tokens.removed, reading));
+            let refused = gits.and_then(|gits| gits.refused.as_deref()).map(|why| words(why, tokens.removed, reading));
+            Control::Below(
+                column![row![list, browse].spacing(tokens.space.cluster_gap).align_y(Alignment::Center)]
+                    .push_maybe(in_use)
+                    .push_maybe(gone)
+                    .push_maybe(refused)
+                    .spacing(4)
+                    .into(),
             )
         }
         SettingId::CloneFolder => Control::Below(

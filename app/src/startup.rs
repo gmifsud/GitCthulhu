@@ -95,6 +95,7 @@ pub fn merge_window_settings(stored: &mut AppSettings, incoming: AppSettings) {
     stored.summary_guide = incoming.summary_guide;
     stored.terminal_command = incoming.terminal_command;
     stored.clone_folder = incoming.clone_folder;
+    stored.git_program = incoming.git_program;
     stored.repository_choices = incoming.repository_choices;
     stored.sidebar = incoming.sidebar;
 }
@@ -199,6 +200,7 @@ mod tests {
             summary_guide: AppSettings::default().summary_guide,
             terminal_command: String::new(),
             clone_folder: String::new(),
+            git_program: String::new(),
             repository_choices: Vec::new(),
             sidebar: Default::default(),
         }
@@ -268,6 +270,7 @@ mod tests {
         incoming.diffs.tab_width = 2;
         incoming.summary_guide = 0;
         incoming.terminal_command = "cmd".to_string();
+        incoming.git_program = "git".to_string();
         incoming.clone_folder = r"D:\clones".to_string();
         incoming.set_repository_choices(core_domain::RepositoryChoices {
             repository: r"D:\last".to_string(),
