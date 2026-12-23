@@ -139,7 +139,8 @@ fn filter_row<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> El
             .padding(4)
             .width(Length::Fill)
             .style(field_style(tokens)),
-        scrollable(chips).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(4).scroller_width(4))),
+        // On as many lines as they need: never a bar to scroll them sideways.
+        chips.wrap(),
     ]
     .spacing(4)
     .padding([4.0, 0.0])
