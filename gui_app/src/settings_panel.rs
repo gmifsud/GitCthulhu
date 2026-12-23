@@ -217,6 +217,8 @@ pub(crate) enum SettingId {
     ForcePush,
     BranchFromRemote,
     EditorCommand,
+    Terminal,
+    CloneFolder,
     ShowUnversioned,
     LineEnds,
     SummaryGuide,
@@ -404,6 +406,22 @@ pub(crate) const SETTINGS: &[Setting] = &[
         "What the Diff window's Jump to Source (F4) runs: {file} is the file's full path, \
          {line} its line. Put a program's path in double quotes when it has spaces. Empty opens \
          plain text and source in their default program, without the line; other files need a command here.",
+    ),
+    setting(
+        SettingId::Terminal,
+        SettingsSection::Git,
+        None,
+        "Terminal",
+        "The program the terminal starts, with its arguments. Put its path in double quotes when it \
+         has spaces. Empty finds PowerShell by itself. A terminal that is open keeps its program: \
+         type exit in it to start the new one.",
+    ),
+    setting(
+        SettingId::CloneFolder,
+        SettingsSection::Git,
+        None,
+        "Clone folder",
+        "The folder the Clone window starts with. Empty starts it where the last clone went.",
     ),
     setting(
         SettingId::ShowUnversioned,

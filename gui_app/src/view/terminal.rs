@@ -123,7 +123,7 @@ fn header<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Elemen
             row![
                 glyph(Icon::Terminal, reading.size, if on_activity { tokens.text_muted } else { tokens.accent_primary }, &reading),
                 text("Terminal").font(reading.font).size(reading.size),
-                text(crate::jobs::shell_name())
+                text(app.shell_name())
                     .font(reading.mono)
                     .size(small)
                     .style(move |_| text::Style { color: Some(tokens.text_muted) }),

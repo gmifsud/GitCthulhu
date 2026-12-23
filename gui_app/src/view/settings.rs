@@ -502,6 +502,36 @@ fn control<'a>(app: &'a GitApp, id: SettingId, tokens: DesignTokens, reading: Re
                 .into(),
             )
         }
+        SettingId::Terminal => {
+            let shells = crate::jobs::shells_here();
+            let ready_made = pick
+                .unplaced(
+                    shells,
+                    shells.iter().find(|shell| shell.command == settings.terminal_command).cloned(),
+                    |choice: crate::jobs::ShellChoice| Message::TerminalCommandChosen(choice.command),
+                )
+                .placeholder("Found here")
+                .width(Length::Fixed(READY_MADE_WIDTH));
+            Control::Below(
+                row![
+                    field("Found by itself", &settings.terminal_command, tokens, reading)
+                        .on_input(Message::TerminalCommandChanged),
+                    pick.gated(ready_made),
+                ]
+                .spacing(tokens.space.cluster_gap)
+                .align_y(Alignment::Center)
+                .into(),
+            )
+        }
+        SettingId::CloneFolder => Control::Below(
+            row![
+                field("Where the last clone went", &settings.clone_folder, tokens, reading).on_input(Message::CloneFolderChanged),
+                command_button("Browse…", Message::CloneFolderBrowse, true, tokens, reading),
+            ]
+            .spacing(tokens.space.cluster_gap)
+            .align_y(Alignment::Center)
+            .into(),
+        ),
         SettingId::ShowUnversioned => {
             Control::Tick(settings.show_untracked, Box::new(Message::ShowUntrackedChanged(!settings.show_untracked)))
         },

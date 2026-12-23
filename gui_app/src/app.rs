@@ -314,6 +314,8 @@ pub(crate) struct GitApp {
     pub(crate) pty: Option<terminal_widget::Terminal>,
     /// Why there is no shell: it could not start, or it exited.
     pub(crate) pty_error: Option<String>,
+    /// The program `pty` runs, which is not the one in Settings if that was chosen since.
+    pty_program: String,
     pty_next_id: u64,
     /// What every repository opened in this window has done, and what is running now.
     pub(crate) activity: crate::activity::ActivityLog,
@@ -908,6 +910,13 @@ pub(crate) enum Message {
     EditorCommandChanged(String),
     /// A ready-made editor command picked from the list: it fills the box.
     EditorCommandChosen(String),
+    /// The terminal's program was typed; saved when Settings closes.
+    TerminalCommandChanged(String),
+    TerminalCommandChosen(String),
+    /// The folder every clone starts in was typed; saved when Settings closes. Empty: remembered.
+    CloneFolderChanged(String),
+    CloneFolderBrowse,
+    CloneFolderChosen(Option<String>),
     PatchLoaded {
         session: SessionKey,
         generation: u64,
@@ -1532,6 +1541,7 @@ fn finished_outcome(message: &Message) -> Option<(crate::activity::Lane, core_do
 struct KeptTerminal {
     pty: Option<terminal_widget::Terminal>,
     pty_error: Option<String>,
+    pty_program: String,
     pty_next_id: u64,
     console: crate::terminal::Console,
     log: text_editor::Content,
@@ -1792,6 +1802,7 @@ impl GitApp {
             compare_generation: 0,
             pty: None,
             pty_error: None,
+            pty_program: String::new(),
             pty_next_id: 1,
             activity: crate::activity::ActivityLog::default(),
             activity_store: Arc::new(NoActivityStore),
@@ -5425,6 +5436,29 @@ impl GitApp {
                 self.settings_unsaved = true;
                 Task::none()
             }
+            Message::TerminalCommandChanged(command) => {
+                self.settings.terminal_command = command;
+                self.settings_unsaved = true;
+                Task::none()
+            }
+            Message::TerminalCommandChosen(command) => {
+                self.settings.terminal_command = command;
+                self.persist_settings(self.settings.clone())
+            }
+            Message::CloneFolderChanged(folder) => {
+                self.settings.clone_folder = folder;
+                self.settings_unsaved = true;
+                Task::none()
+            }
+            Message::CloneFolderBrowse => Task::perform(
+                crate::jobs::choose_folder_in("Clone into", Some(self.default_clone_parent())),
+                Message::CloneFolderChosen,
+            ),
+            Message::CloneFolderChosen(None) => Task::none(),
+            Message::CloneFolderChosen(Some(folder)) => {
+                self.settings.clone_folder = folder;
+                self.persist_settings(self.settings.clone())
+            }
             Message::EditorCommandChosen(command) => {
                 self.settings.editor_command = command;
                 self.persist_settings(self.settings.clone())
@@ -8181,7 +8215,7 @@ impl GitApp {
     pub(crate) fn open_shell(&mut self) -> Task<Message> {
         if self.pty.is_none() {
             let folder = self.shell_folder().unwrap_or_else(|| ".".to_string());
-            let (program, args) = crate::jobs::shell_launch();
+            let (program, args) = crate::jobs::shell_launch(&self.settings.terminal_command);
             let settings = terminal_widget::settings::Settings {
                 font: self.terminal_font(),
                 theme: terminal_widget::settings::ThemeSettings::new(Box::new(terminal_widget::ColorPalette {
@@ -8199,6 +8233,7 @@ impl GitApp {
             match terminal_widget::Terminal::new(id, settings) {
                 Ok(shell) => {
                     self.pty = Some(shell);
+                    self.pty_program = program;
                     self.pty_error = None;
                 }
                 Err(error) => {
@@ -8210,6 +8245,14 @@ impl GitApp {
         match &self.pty {
             Some(shell) => terminal_widget::TerminalView::focus(shell.widget_id()),
             None => Task::none(),
+        }
+    }
+
+    /// The shell that runs, else the one that would start, for the terminal's header.
+    pub(crate) fn shell_name(&self) -> String {
+        match &self.pty {
+            Some(_) => crate::jobs::shell_name(&self.pty_program),
+            None => crate::jobs::shell_name(&crate::jobs::shell_launch(&self.settings.terminal_command).0),
         }
     }
 
@@ -8672,6 +8715,7 @@ impl GitApp {
         KeptTerminal {
             pty: self.pty.take(),
             pty_error: self.pty_error.take(),
+            pty_program: std::mem::take(&mut self.pty_program),
             pty_next_id: self.pty_next_id,
             console: std::mem::replace(&mut self.console, crate::terminal::Console::new()),
             log: std::mem::take(&mut self.terminal_log),
@@ -8689,6 +8733,7 @@ impl GitApp {
     fn restore_terminal(&mut self, kept: KeptTerminal) {
         self.pty = kept.pty;
         self.pty_error = kept.pty_error;
+        self.pty_program = kept.pty_program;
         self.pty_next_id = kept.pty_next_id;
         self.console = kept.console;
         self.terminal_log = kept.log;
@@ -9000,12 +9045,14 @@ impl GitApp {
         Some((self.holding_label()?, elapsed.as_secs()))
     }
 
-    /// Where the Clone window starts: where the last clone went, else beside the repository on
+    /// Where the Clone window starts: the folder in Settings, else where the last clone went, else beside the repository on
     /// screen, else beside a known one, else the home folder.
     fn default_clone_parent(&self) -> String {
         let beside = |path: &str| std::path::Path::new(path).parent().map(|parent| parent.to_string_lossy().into_owned());
-        self.last_clone_parent
-            .clone()
+        let chosen = self.settings.clone_folder.trim();
+        Some(chosen.to_string())
+            .filter(|chosen| !chosen.is_empty())
+            .or_else(|| self.last_clone_parent.clone())
             .or_else(|| self.workspace_path.as_deref().and_then(beside))
             .or_else(|| self.settings.recent_repositories.first().and_then(|path| beside(path)))
             .or_else(|| std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).ok())
@@ -13580,6 +13627,20 @@ pub(crate) mod tests {
         let _ = app.update(Message::OpenClone);
         let _ = app.update(Message::CloneParentChanged(parent.to_string_lossy().into_owned()));
         app
+    }
+
+    #[test]
+    fn the_clone_window_starts_in_the_folder_from_settings_else_where_the_last_clone_went() {
+        let mut app = GitApp::welcome();
+        app.last_clone_parent = Some("last".to_string());
+        let mut starts_in = |folder: &str| {
+            let _ = app.update(Message::CloneFolderChanged(folder.to_string()));
+            let _ = app.update(Message::OpenClone);
+            app.clone_dialog.take().expect("open").parent
+        };
+        assert_eq!(starts_in(""), "last");
+        assert_eq!(starts_in("  "), "last");
+        assert_eq!(starts_in(r"D:\Clones "), r"D:\Clones");
     }
 
     #[test]

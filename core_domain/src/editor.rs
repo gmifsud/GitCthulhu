@@ -42,6 +42,13 @@ pub fn editor_invocation(command: &str, file: &Path, line: u32) -> Option<(Strin
     Some((program, arguments))
 }
 
+/// The program `command` names and its arguments, split as [`editor_invocation`] splits them.
+/// `None` when it is empty.
+pub fn program_and_arguments(command: &str) -> Option<(String, Vec<String>)> {
+    let mut words = split_command(command).into_iter();
+    Some((words.next()?, words.collect()))
+}
+
 /// The words of `command`: split at whitespace outside double quotes, the quotes removed.
 /// Backslashes mean themselves, as in a Windows path. An unclosed quote runs to the end.
 fn split_command(command: &str) -> Vec<String> {
@@ -76,6 +83,14 @@ mod tests {
 
     fn strings(words: &[&str]) -> Vec<String> {
         words.iter().map(|word| (*word).to_string()).collect()
+    }
+
+    #[test]
+    fn a_program_in_quotes_is_one_word_and_nothing_is_no_program() {
+        let bash = r"C:\Program Files\Git\bin\bash.exe";
+        let command = format!("\"{bash}\" --login  -i");
+        assert_eq!(program_and_arguments(&command), Some((bash.into(), strings(&["--login", "-i"]))));
+        assert_eq!(program_and_arguments("  "), None);
     }
 
     #[test]

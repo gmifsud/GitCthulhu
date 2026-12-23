@@ -808,6 +808,11 @@ pub struct AppSettings {
     /// [`crate::editor_invocation`]). Empty: the system's default program, for plain text and
     /// source files only. Under Settings → Git.
     pub editor_command: String,
+    /// The program the terminal starts, with its arguments (see [`crate::program_and_arguments`]).
+    /// Empty: PowerShell 7 or Windows PowerShell, or `$SHELL` elsewhere.
+    pub terminal_command: String,
+    /// The folder the Clone window always starts with. Empty: where the last clone went.
+    pub clone_folder: String,
     /// The sidebar's own order, pins and hidden worktrees, and which of its parts are folded.
     pub sidebar: SidebarSettings,
 }
@@ -1032,6 +1037,8 @@ impl Default for AppSettings {
             summary_guide: Self::DEFAULT_SUMMARY_GUIDE,
             diff_window_font_size: Self::DEFAULT_DIFF_WINDOW_FONT_SIZE,
             editor_command: String::new(),
+            terminal_command: String::new(),
+            clone_folder: String::new(),
             sidebar: SidebarSettings::default(),
         }
     }

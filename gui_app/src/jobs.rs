@@ -419,7 +419,11 @@ fn shell_command(cwd: &str, command: &str) -> std::process::Command {
 /// The program and arguments for the interactive shell. PowerShell 7 (`pwsh`) when
 /// installed, else Windows PowerShell; the user's `$SHELL` (a login shell) elsewhere.
 /// The profile loads as in any terminal: no `-NoProfile`. The folder is set by the caller.
-pub(crate) fn shell_launch() -> (String, Vec<String>) {
+/// `command` is the user's own choice of program, empty for none.
+pub(crate) fn shell_launch(command: &str) -> (String, Vec<String>) {
+    if let Some(chosen) = core_domain::program_and_arguments(command) {
+        return chosen;
+    }
     #[cfg(windows)]
     {
         (powershell_program().to_string(), vec!["-NoLogo".to_string()])
@@ -431,16 +435,59 @@ pub(crate) fn shell_launch() -> (String, Vec<String>) {
     }
 }
 
-/// The shell commands run in, for the terminal's header.
-pub(crate) fn shell_name() -> &'static str {
-    #[cfg(windows)]
-    {
-        powershell_program()
+/// `program` as the terminal's header names it: its file's name, without the folder or `.exe`.
+pub(crate) fn shell_name(program: &str) -> String {
+    let name = std::path::Path::new(program).file_stem();
+    name.map_or_else(|| program.to_string(), |name| name.to_string_lossy().into_owned())
+}
+
+/// A shell this computer has, and the command that starts it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ShellChoice {
+    pub name: &'static str,
+    pub command: String,
+}
+
+impl std::fmt::Display for ShellChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name)
     }
-    #[cfg(not(windows))]
-    {
-        "sh"
+}
+
+/// The shells found on PATH, and Git's own bash beside git. Looked for once.
+pub(crate) fn shells_here() -> &'static [ShellChoice] {
+    use std::sync::OnceLock;
+    static SHELLS: OnceLock<Vec<ShellChoice>> = OnceLock::new();
+    SHELLS.get_or_init(|| {
+        let folders: Vec<_> = std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect()).unwrap_or_default();
+        shells_in(&folders)
+    })
+}
+
+fn shells_in(folders: &[std::path::PathBuf]) -> Vec<ShellChoice> {
+    /// A shell's name, its program, and the arguments it needs.
+    const SHELLS: [(&str, &str, &str); 3] = [
+        ("PowerShell 7", "pwsh", " -NoLogo"),
+        ("Windows PowerShell", "powershell", " -NoLogo"),
+        ("Command Prompt", "cmd", ""),
+    ];
+    let there = |program: &str| folders.iter().find(|folder| folder.join(program).is_file());
+    let mut found: Vec<ShellChoice> = SHELLS
+        .into_iter()
+        .filter(|(_, program, _)| there(&format!("{program}.exe")).is_some())
+        .map(|(name, program, arguments)| ShellChoice { name, command: format!("{program}{arguments}") })
+        .collect();
+    // Git puts only its `cmd` folder on PATH; its bash is next door. Inside Git Bash itself git is
+    // found in `mingw64\bin`, one folder deeper.
+    let bash = there("git.exe")
+        .into_iter()
+        .flat_map(|folder| folder.ancestors().skip(1).take(2))
+        .map(|git| git.join("bin").join("bash.exe"))
+        .find(|bash| bash.is_file());
+    if let Some(bash) = bash {
+        found.push(ShellChoice { name: "Git Bash", command: format!("\"{}\" --login -i", bash.display()) });
     }
+    found
 }
 
 /// `pwsh` when it is on PATH, checked once.
@@ -1564,6 +1611,34 @@ pub(crate) fn error_message(error: &DomainError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_terminal_starts_the_program_it_was_given_or_finds_one() {
+        let (program, args) = shell_launch(r#""C:\Program Files\Git\bin\bash.exe" --login -i"#);
+        assert_eq!((program.as_str(), args), (r"C:\Program Files\Git\bin\bash.exe", vec!["--login".to_string(), "-i".to_string()]));
+        assert_eq!(shell_launch(" "), shell_launch(""), "blanks are no program");
+        assert!(!shell_launch("").0.is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_the_shells_this_computer_has_are_offered() {
+        let disk = tempfile::tempdir().expect("disk");
+        let (system, git) = (disk.path().join("system"), disk.path().join("Git"));
+        for file in [system.join("cmd.exe"), git.join("cmd").join("git.exe"), git.join("mingw64").join("bin").join("git.exe"), git.join("bin").join("bash.exe")] {
+            std::fs::create_dir_all(file.parent().expect("folder")).expect("folder");
+            std::fs::write(file, "").expect("file");
+        }
+        let names = |folders: &[std::path::PathBuf]| shells_in(folders).iter().map(|shell| shell.name).collect::<Vec<_>>();
+        assert_eq!(names(std::slice::from_ref(&system)), ["Command Prompt"]);
+        let inside_git_bash = [git.join("mingw64").join("bin"), system.clone()];
+        assert_eq!(names(&inside_git_bash), ["Command Prompt", "Git Bash"], "its PATH has git a folder deeper");
+        let folders = [system, git.join("cmd")];
+        assert_eq!(names(&folders), ["Command Prompt", "Git Bash"]);
+        let bash = shells_in(&folders).pop().expect("bash").command;
+        assert_eq!(shell_launch(&bash).0, git.join("bin").join("bash.exe").to_string_lossy());
+        assert_eq!(shell_name(&shell_launch(&bash).0), "bash");
+    }
     use core_domain::{Branch, Commit, DomainError, LineCounts};
     use test_support::FakeGitRepository;
 

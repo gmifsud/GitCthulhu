@@ -89,6 +89,11 @@ struct AppSettingsDto {
     /// Absent in settings written before an editor could be chosen.
     #[serde(default)]
     pub editor_command: String,
+    /// Absent, like the next, in settings written before these could be chosen.
+    #[serde(default)]
+    pub terminal_command: String,
+    #[serde(default)]
+    pub clone_folder: String,
     /// Absent in settings written before the sidebar kept its own order.
     #[serde(default)]
     pub sidebar: SidebarSettings,
@@ -160,6 +165,8 @@ impl Default for AppSettingsDto {
             summary_guide: default_summary_guide(),
             diff_window_font_size: default_diff_window_font_size(),
             editor_command: String::new(),
+            terminal_command: String::new(),
+            clone_folder: String::new(),
             sidebar: SidebarSettings::default(),
         }
     }
@@ -199,6 +206,8 @@ impl From<AppSettingsDto> for AppSettings {
             summary_guide: dto.summary_guide,
             diff_window_font_size: dto.diff_window_font_size,
             editor_command: dto.editor_command,
+            terminal_command: dto.terminal_command,
+            clone_folder: dto.clone_folder,
             sidebar: dto.sidebar,
         }
     }
@@ -238,6 +247,8 @@ impl From<&AppSettings> for AppSettingsDto {
             summary_guide: domain.summary_guide,
             diff_window_font_size: domain.diff_window_font_size,
             editor_command: domain.editor_command.clone(),
+            terminal_command: domain.terminal_command.clone(),
+            clone_folder: domain.clone_folder.clone(),
             sidebar: domain.sidebar.clone(),
         }
     }
@@ -429,8 +440,11 @@ mod tests {
             std::fs::write(&path, "theme = \"DeepFocus\"\nrepository_shortcuts = []\n").expect("write old settings");
             let mut settings = store.load_settings().expect("load old settings");
             assert_eq!(settings.editor_command, "", "an old file uses the default program");
+            assert_eq!((settings.terminal_command.as_str(), settings.clone_folder.as_str()), ("", ""));
 
             settings.editor_command = r#""C:\Program Files\X\x.exe" --line {line} "{file}""#.to_string();
+            settings.terminal_command = r#""C:\Program Files\Git\bin\bash.exe" --login -i"#.to_string();
+            settings.clone_folder = r"D:\Repos".to_string();
             store.save_settings(&settings).expect("save");
             assert_eq!(store.load_settings().expect("reload"), settings);
         });
