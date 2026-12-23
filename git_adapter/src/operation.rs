@@ -28,7 +28,8 @@ pub(crate) fn skip(repo_path: &str, git_dir: &std::path::Path, operation: RepoOp
 
 fn keeping_the_message(repo_path: &str, git_dir: &std::path::Path, args: &[&str]) -> Result<(), DomainError> {
     // A rebase reads its own copy. Bytes, not text: a message need not be UTF-8.
-    let files = [git_dir.join("MERGE_MSG"), git_dir.join("rebase-merge").join("message")];
+    let rebase = git_dir.join("rebase-merge");
+    let files = [git_dir.join("MERGE_MSG"), rebase.join("message"), rebase.join("message-squash")];
     let rewrite = |change: &dyn Fn(&[u8]) -> Vec<u8>| -> Result<(), DomainError> {
         for file in &files {
             let Ok(message) = std::fs::read(file) else { continue };
@@ -39,7 +40,7 @@ fn keeping_the_message(repo_path: &str, git_dir: &std::path::Path, args: &[&str]
         }
         Ok(())
     };
-    rewrite(&|message| without_conflict_list(message).to_vec())?;
+    rewrite(&|message| marked_as_comments(without_conflict_list(message)))?;
     // `true` as the editor keeps git's prepared message without opening anything.
     let mark = format!("core.commentChar={COMMENT_MARK}");
     let mut all = vec!["-c", "core.editor=true", "-c", "sequence.editor=true", "-c", &mark];
@@ -71,6 +72,33 @@ fn without_conflict_list(message: &[u8]) -> &[u8] {
         }
     }
     message
+}
+
+/// `message` with [`COMMENT_MARK`] on the lines git adds while it combines commits: what each part
+/// is, and the messages it leaves out. A `#` line of the user's own keeps its `#`.
+fn marked_as_comments(message: &[u8]) -> Vec<u8> {
+    const COMBINATION: &[u8] = b"# This is a combination of ";
+    if !message.starts_with(COMBINATION) {
+        return message.to_vec();
+    }
+    let mut marked = Vec::with_capacity(message.len());
+    let mut left_out = false;
+    for line in message.split_inclusive(|byte| *byte == b'\n') {
+        let words = line.trim_ascii_end();
+        let part = words.starts_with(b"# This is the ") && words.ends_with(b":");
+        let skipped = words.starts_with(b"# The ") && words.ends_with(b" will be skipped:");
+        let heading = part || skipped || words.starts_with(COMBINATION);
+        if heading {
+            left_out = skipped;
+        }
+        if (heading || left_out) && line.starts_with(b"#") {
+            marked.extend_from_slice(COMMENT_MARK.as_bytes());
+            marked.extend_from_slice(&line[1..]);
+        } else {
+            marked.extend_from_slice(line);
+        }
+    }
+    marked
 }
 
 /// Which sides of a conflicted `path` still have the file.
@@ -143,7 +171,21 @@ pub(crate) fn tracks_any(repo_path: &str, paths: &[String]) -> Result<bool, Doma
 
 #[cfg(test)]
 mod tests {
-    use super::without_conflict_list;
+    use super::{marked_as_comments, without_conflict_list};
+
+    #[test]
+    fn only_gits_own_words_about_combining_become_comments() {
+        let marked = |text: &str| String::from_utf8(marked_as_comments(text.as_bytes())).unwrap().replace('\u{1}', "~");
+        let combined = "# This is a combination of 3 commits.\n# This is the 1st commit message:\n\none\n\n#1 mine\n\n\
+            # This is the commit message #2:\n\n#2 mine\n\n# The commit message #3 will be skipped:\n\n# three\n# #3\n";
+        assert_eq!(
+            marked(combined),
+            "~ This is a combination of 3 commits.\n~ This is the 1st commit message:\n\none\n\n#1 mine\n\n\
+            ~ This is the commit message #2:\n\n#2 mine\n\n~ The commit message #3 will be skipped:\n\n~ three\n~ #3\n"
+        );
+        let own = "s\n\n# This is the plan:\n#12\n";
+        assert_eq!(marked(own), own);
+    }
 
     #[test]
     fn only_gits_own_list_at_the_end_is_dropped() {

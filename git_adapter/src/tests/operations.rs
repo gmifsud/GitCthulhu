@@ -865,6 +865,54 @@ fn a_rebase_that_stops_again_leaves_a_message_the_terminal_can_finish() {
     assert_eq!(message.trim_end(), "second\n\n# Conflicts:\n#\ta.txt");
 }
 
+/// Commits to `a.txt` that all conflict when moved, and a rebase from a terminal that combines the
+/// last one or two into the first and stops there. The first one's message is `NUMBERED`.
+fn stopped_while_combining(steps: &[(&str, &str)]) -> TestRepo {
+    let repo = TestRepo::new();
+    for (text, message) in [("base", "base"), ("one", NUMBERED), ("two", "two"), ("three", "#8 three"), ("four", "four")] {
+        repo.write_file("a.txt", &format!("{text}\n"));
+        commit_all(&repo, message);
+    }
+    let plan: String = steps.iter().map(|(verb, at)| format!("{verb} {}\n", tip(&repo, at))).collect();
+    repo.write_file(".git/plan", &plan);
+    let rebase = fixture_git(repo.workdir(), &["rebase", "-i", "HEAD~4"])
+        .env("GIT_SEQUENCE_EDITOR", "cp .git/plan")
+        .output()
+        .expect("rebase");
+    assert!(!rebase.status.success(), "it conflicts");
+    repo
+}
+
+/// Resolve and continue until the rebase is over.
+fn resolve_all(repo: &TestRepo) {
+    for step in 0..5 {
+        if operation(repo).is_none() {
+            return;
+        }
+        repo.write_file("a.txt", &format!("resolved {step}\n"));
+        repo.adapter().stage_paths(&paths(&["a.txt"])).expect("resolve");
+        let _ = repo.adapter().continue_operation(RepoOperation::Rebase);
+    }
+    panic!("the rebase does not end");
+}
+
+#[test]
+fn continuing_while_commits_are_combined_leaves_gits_own_words_out_of_the_message() {
+    let messages = |steps: &[(&str, &str)]| {
+        let repo = stopped_while_combining(steps);
+        resolve_all(&repo);
+        let all = git_text(&repo, &["log", "--format=%B%x00"]);
+        all.split('\0').map(|message| message.trim().to_string()).filter(|message| !message.is_empty()).collect::<Vec<_>>()
+    };
+    let one = [("pick", "HEAD~3"), ("fixup", "HEAD~1"), ("pick", "HEAD~2")];
+    assert_eq!(messages(&one), ["two", NUMBERED, "base"]);
+    let two = [("pick", "HEAD~3"), ("fixup", "HEAD~1"), ("fixup", "HEAD"), ("pick", "HEAD~2")];
+    assert_eq!(messages(&two), ["two", NUMBERED, "base"]);
+    let both = format!("{NUMBERED}\n\n#8 three\n\nfour");
+    let squash = [("pick", "HEAD~3"), ("squash", "HEAD~1"), ("squash", "HEAD"), ("pick", "HEAD~2")];
+    assert_eq!(messages(&squash), ["two", both.as_str(), "base"]);
+}
+
 #[test]
 fn a_cherry_pick_with_nothing_left_can_be_skipped() {
     let repo = about_to_conflict(Some("yours\n"), Some("theirs\n"));
