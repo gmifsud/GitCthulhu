@@ -42,6 +42,27 @@ pub(super) fn ref_prompt<'a>(app: &GitApp, prompt: &RefPrompt, tokens: DesignTok
             .push_maybe(remote.map(|remote| tick(format!("Also delete it on {remote}"), *everywhere, tokens, reading)));
             (card, "Delete")
         }
+        RefPrompt::DeleteBranch { found, moved } => {
+            let card = column![heading("Delete this branch?".to_string(), tokens, reading), named(&found.name)]
+                .push_maybe(moved.then(|| {
+                    plain("It moved while you were asked, so nothing was deleted. This is what it holds now.".to_string())
+                }))
+                .push_maybe(found.upstream_gone.then(|| {
+                    plain("The branch it followed is gone from the remote. Often that means it was merged there.".to_string())
+                }));
+            let card = match found.only_here_count {
+                0 => card.push(plain("Every commit on it is also on another branch or a tag.".to_string())),
+                count => {
+                    let title = if count == 1 {
+                        "1 commit is on no other branch or tag:".to_string()
+                    } else {
+                        format!("{count} commits are on no other branch or tag:")
+                    };
+                    card.push(words(title, tokens.removed, reading)).push(commits(&found.only_here, count, tokens, reading))
+                }
+            };
+            (card, if found.only_here_count == 0 { "Delete" } else { "Delete anyway" })
+        }
         RefPrompt::DeleteRemoteBranch { found, local_too } => {
             let mut card = column![
                 heading(format!("Delete this branch on {}?", found.remote), tokens, reading),
@@ -55,13 +76,7 @@ pub(super) fn ref_prompt<'a>(app: &GitApp, prompt: &RefPrompt, tokens: DesignTok
                     } else {
                         format!("{count} commits are on no other branch here:")
                     };
-                    let mut list = column![].spacing(4);
-                    for line in &found.only_there {
-                        list = list.push(in_mono(line, tokens.text_primary, reading));
-                    }
-                    let more = count.saturating_sub(found.only_there.len());
-                    let list = list.push_maybe((more > 0).then(|| plain(format!("and {more} more"))));
-                    card.push(words(title, tokens.removed, reading)).push(list)
+                    card.push(words(title, tokens.removed, reading)).push(commits(&found.only_there, count, tokens, reading))
                 }
             };
             card = if found.local_can_go {
@@ -119,6 +134,15 @@ pub(super) fn ref_prompt<'a>(app: &GitApp, prompt: &RefPrompt, tokens: DesignTok
     .spacing(8)
     .align_y(Alignment::Center);
     modal(card.push(buttons), tokens)
+}
+
+/// The first of `count` commits, a line each.
+fn commits<'a>(listed: &[String], count: usize, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let list = listed.iter().fold(column![].spacing(4), |list, line| {
+        list.push(in_mono(line, tokens.text_primary, reading))
+    });
+    let more = count.saturating_sub(listed.len());
+    list.push_maybe((more > 0).then(|| words(format!("and {more} more"), tokens.text_secondary, reading))).into()
 }
 
 fn words<'a>(value: String, ink: Color, reading: Reading) -> Element<'a, Message> {

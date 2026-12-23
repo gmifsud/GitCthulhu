@@ -11,6 +11,7 @@ mod clone_source;
 mod compare;
 mod context_menu;
 mod blame;
+mod branch_removal;
 mod file_history;
 mod history_index;
 mod git_error;

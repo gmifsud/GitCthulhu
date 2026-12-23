@@ -8,7 +8,7 @@ use crate::jobs::{error_message, in_background};
 use crate::opening::redact;
 use crate::selection::short_hash;
 use crate::session::SessionKey;
-use core_domain::{DomainError, GitRepository, RemoteBranchDeletion, RemoteInfo};
+use core_domain::{BranchDeletion, DomainError, GitRepository, RemoteBranchDeletion, RemoteInfo};
 use iced::Task;
 
 /// The name field of these dialogs, which has the keyboard when one opens.
@@ -24,6 +24,8 @@ pub(crate) enum RefPrompt {
     NewTag { commit_id: String, name: String, message: String, push: bool },
     /// `everywhere` deletes it on that remote too.
     DeleteTag { name: String, everywhere: bool },
+    /// `moved`: it was asked before, and the branch had moved by the time of the answer.
+    DeleteBranch { found: BranchDeletion, moved: bool },
     /// `local_too` deletes the branch of that name here as well.
     DeleteRemoteBranch { found: RemoteBranchDeletion, local_too: bool },
     AddRemote { name: String, address: String },
@@ -35,6 +37,8 @@ pub(crate) enum RefPrompt {
 /// A dialog that git is asked about before it opens.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RefQuestion {
+    /// A local branch.
+    DeleteBranch { name: String, moved: bool },
     /// A remote branch, such as `origin/feature/x`.
     DeleteRemoteBranch(String),
     EditRemote(String),
@@ -42,8 +46,15 @@ pub(crate) enum RefQuestion {
 }
 
 impl RefQuestion {
-    fn read(&self, repo: &dyn GitRepository) -> Result<RefPrompt, DomainError> {
+    pub(crate) fn read(&self, repo: &dyn GitRepository) -> Result<RefPrompt, DomainError> {
         match self {
+            Self::DeleteBranch { name, moved } => {
+                let found = repo.branch_deletion(name)?;
+                if let Some(folder) = &found.worktree {
+                    return Err(DomainError::Unknown(format!("{name} is checked out in {folder}, so it is not deleted.")));
+                }
+                Ok(RefPrompt::DeleteBranch { found, moved: *moved })
+            }
             Self::DeleteRemoteBranch(name) => {
                 let found = repo.remote_branch_deletion(name)?;
                 if found.is_default {
@@ -90,6 +101,8 @@ pub(crate) enum RefAction {
     DeleteTag { name: String, remote: Option<String> },
     PushTag { remote: String, name: String },
     DeleteRemoteBranch { remote: String, branch: String, tip: String, local_too: bool },
+    /// Make a deleted branch again at the commit it was at.
+    RestoreBranch { name: String, tip: String, upstream: Option<String> },
     AddRemote { name: String, address: String },
     EditRemote { name: String, new_name: String, address: Option<String> },
     RemoveRemote { name: String },
@@ -99,7 +112,7 @@ pub(crate) enum RefAction {
 impl RefAction {
     /// `Ok` carries what the user should know although it worked. No password or token of a
     /// remote's address is in what comes back.
-    fn run(&self, repo: &dyn GitRepository) -> Result<Option<String>, DomainError> {
+    pub(crate) fn run(&self, repo: &dyn GitRepository) -> Result<Option<String>, DomainError> {
         self.run_plain(repo).map_err(|error| match error {
             DomainError::Unknown(text) => DomainError::Unknown(redact(&text)),
             other => other,
@@ -134,6 +147,16 @@ impl RefAction {
                     repo.delete_branch(branch).map_err(|error| {
                         let reason = error_message(&error);
                         DomainError::Unknown(format!("{branch} was deleted on {remote}, but not here.\n{reason}"))
+                    })?;
+                }
+                Ok(None)
+            }
+            Self::RestoreBranch { name, tip, upstream } => {
+                repo.create_branch(name, tip, false)?;
+                if let Some(upstream) = upstream {
+                    repo.set_upstream(name, upstream).map_err(|error| {
+                        let reason = error_message(&error);
+                        DomainError::Unknown(format!("{name} is back, but does not follow {upstream}.\n{reason}"))
                     })?;
                 }
                 Ok(None)
@@ -188,6 +211,15 @@ impl RefAction {
                     (format!("{remote}/{branch}"), push)
                 };
                 Action::new(DELETE_REMOTE_BRANCH, detail, command)
+            }
+            Self::RestoreBranch { name, tip, upstream } => {
+                let at = short_hash(tip);
+                let make = format!("git branch {name} {at}");
+                let command = match upstream {
+                    Some(upstream) => format!("{make} && git branch --set-upstream-to={upstream} {name}"),
+                    None => make,
+                };
+                Action::new("Restore branch", format!("{name} at {at}"), command)
             }
             Self::AddRemote { name, address } => {
                 let address = redact(address);
@@ -297,7 +329,7 @@ impl GitApp {
         }
     }
 
-    fn read_for(&mut self, question: RefQuestion) -> Task<Message> {
+    pub(crate) fn read_for(&mut self, question: RefQuestion) -> Task<Message> {
         let Some(session) = self.active_session() else {
             return Task::none();
         };
@@ -341,6 +373,7 @@ impl GitApp {
                 }
                 self.run_ref(RefAction::DeleteTag { name, remote: remote.filter(|_| everywhere) })
             }
+            RefPrompt::DeleteBranch { found, .. } => self.run_branch_removal(found),
             RefPrompt::DeleteRemoteBranch { found, local_too } => self.run_ref(RefAction::DeleteRemoteBranch {
                 local_too: local_too && found.local_can_go,
                 remote: found.remote,
@@ -416,7 +449,12 @@ impl GitApp {
                 let changed = name.trim() != was.name || address.trim() != redact(&was.address);
                 filled(name) && filled(address) && changed
             }
-            Some(RefPrompt::DeleteTag { .. } | RefPrompt::DeleteRemoteBranch { .. } | RefPrompt::RemoveRemote(_)) => true,
+            Some(
+                RefPrompt::DeleteTag { .. }
+                | RefPrompt::DeleteBranch { .. }
+                | RefPrompt::DeleteRemoteBranch { .. }
+                | RefPrompt::RemoveRemote(_),
+            ) => true,
         };
         complete && self.ref_prompt_fault().is_none()
     }

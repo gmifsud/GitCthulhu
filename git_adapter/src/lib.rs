@@ -2,6 +2,7 @@
 //! Porcelain that gix cannot do safely goes through [`command`].
 
 mod blame;
+mod branch_removal;
 mod command;
 mod diff;
 mod diff_window;
@@ -25,7 +26,7 @@ use std::fmt::Display;
 
 use command::{run_git, run_git_patch, run_git_paths, run_git_stdin, run_git_stdout, BLANK_COMMIT_MESSAGE, LITERAL};
 use core_domain::{
-    Blame, Branch, CloneRequest, Commit, ConflictSide, DiffSource, DiffTexts, DomainError, FileDisposition, ForceGuard, GitRepository, Hunk, HunkBase, LineCounts, LogCursor, LostStash, MergePreview,
+    Blame, Branch, BranchDeletion, BranchRemoval, CloneRequest, Commit, ConflictSide, DiffSource, DiffTexts, DomainError, FileDisposition, ForceGuard, GitRepository, Hunk, HunkBase, LineCounts, LogCursor, LostStash, MergePreview,
     Patch, PullMode, RemoteBranch, RemoteBranchDeletion, RemoteInfo, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
     MissingWorktree, NewWorktree, WorktreeChoices, WorktreeFault, WorktreeLosses, WorktreeRemoval,
 };
@@ -822,6 +823,16 @@ impl GitRepository for GitoxideAdapter {
         self.open_repo()?;
         require_branch_name(name)?;
         run_git(&self.repo_path, &["branch", "-d", "--", name])
+    }
+
+    fn branch_deletion(&self, name: &str) -> Result<BranchDeletion, DomainError> {
+        self.open_repo()?;
+        self.read_branch_deletion(name)
+    }
+
+    fn remove_branch(&self, name: &str, expected_tip: &str) -> Result<BranchRemoval, DomainError> {
+        self.open_repo()?;
+        self.remove_branch_at(name, expected_tip)
     }
 
     fn create_tag(&self, name: &str, commit_id: &str, message: &str) -> Result<(), DomainError> {

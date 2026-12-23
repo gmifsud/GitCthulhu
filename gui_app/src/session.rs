@@ -245,6 +245,8 @@ pub(crate) struct WorktreeSession {
     pub(crate) file_history: Option<crate::file_history::FileHistory>,
     /// Who wrote each line of the file on show, in place of its diff while it is on.
     pub(crate) blame: Option<crate::blame::BlameView>,
+    /// The branch deleted last here, to be offered back.
+    pub(crate) deleted_branch: Option<core_domain::BranchDeletion>,
     /// Numbers the blame reads of this tab.
     pub(crate) blame_id: u64,
     /// Numbers the reads of file histories in this tab.
@@ -333,6 +335,7 @@ impl WorktreeSession {
             history_offset: 0.0,
             history_anchor: None,
             blame: None,
+            deleted_branch: None,
             blame_id: 0,
             file_history: None,
             file_history_id: 0,

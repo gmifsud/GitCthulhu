@@ -49,6 +49,7 @@ pub struct FakeGitRepository {
     pub remote_has_tag: bool,
     pub remote_branch_deletion: core_domain::RemoteBranchDeletion,
     pub remote_info: core_domain::RemoteInfo,
+    pub branch_deletion: core_domain::BranchDeletion,
     pub checkout_result: Result<(), DomainError>,
     pub create_branch_result: Result<(), DomainError>,
     pub rename_branch_result: Result<(), DomainError>,
@@ -154,6 +155,7 @@ impl FakeGitRepository {
             remote_has_tag: true,
             remote_branch_deletion: core_domain::RemoteBranchDeletion::default(),
             remote_info: core_domain::RemoteInfo::default(),
+            branch_deletion: core_domain::BranchDeletion::default(),
             checkout_result: Ok(()),
             create_branch_result: Ok(()),
             rename_branch_result: Ok(()),
@@ -320,6 +322,14 @@ impl GitRepository for FakeGitRepository {
 
     fn delete_branch(&self, _name: &str) -> Result<(), DomainError> {
         self.delete_branch_result.clone()
+    }
+
+    fn branch_deletion(&self, _name: &str) -> Result<core_domain::BranchDeletion, DomainError> {
+        Ok(self.branch_deletion.clone())
+    }
+
+    fn remove_branch(&self, name: &str, expected_tip: &str) -> Result<core_domain::BranchRemoval, DomainError> {
+        self.ref_call("remove_branch", &[name, expected_tip]).map(|()| core_domain::BranchRemoval::Removed)
     }
 
     fn create_tag(&self, name: &str, commit_id: &str, message: &str) -> Result<(), DomainError> {

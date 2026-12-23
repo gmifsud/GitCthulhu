@@ -1,5 +1,6 @@
 mod blame;
 mod branch;
+mod branch_notice;
 mod activity;
 mod branch_popup;
 mod changes;
@@ -109,6 +110,7 @@ impl GitApp {
                 column![
                     tab_strip(self, tokens, reading),
                     operation::operation_banner(self, tokens, reading),
+                    branch_notice::deleted_branch_notice(self, tokens, reading),
                     opening::open_banner(self, tokens, reading),
                     workspace(self, &selection, tokens, reading),
                     terminal_pane(self, tokens, reading),

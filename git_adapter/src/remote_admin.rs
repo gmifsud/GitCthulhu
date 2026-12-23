@@ -2,7 +2,7 @@
 //! Design: `docs/superpowers/specs/2026-12-22-tags-and-remotes-design.md`.
 
 use crate::command::{self, run_git, run_git_stdout};
-use crate::{require_ref_name, require_remote_name, unknown, worktree_creation, GitoxideAdapter};
+use crate::{require_ref_name, require_remote_name, unknown, GitoxideAdapter};
 use core_domain::{DomainError, RemoteBranchDeletion, RemoteInfo};
 
 /// git's word for a lease that no longer holds.
@@ -27,18 +27,14 @@ impl GitoxideAdapter {
 
         let elsewhere = format!("--exclude={name}");
         // `--exclude` is for the next of these only, so for the remote branches.
-        let only_there = [tip.as_str(), "--not", "--branches", elsewhere.as_str(), "--remotes"];
-        let listed = format!("--max-count={}", RemoteBranchDeletion::LISTED);
-        let mut log = vec!["log", "--format=%h %s", listed.as_str()];
-        log.extend(only_there);
-        let mut count = vec!["rev-list", "--count"];
-        count.extend(only_there);
+        let (only_there, only_there_count) =
+            self.commits_only_at(&tip, &["--branches", &elsewhere, "--remotes"], RemoteBranchDeletion::LISTED)?;
         Ok(RemoteBranchDeletion {
             remote: remote.to_string(),
             branch: branch.to_string(),
             is_default: self.is_default_branch(remote, branch),
-            only_there: run_git_stdout(&self.repo_path, &log)?.lines().map(str::to_string).collect(),
-            only_there_count: run_git_stdout(&self.repo_path, &count)?.parse().map_err(unknown)?,
+            only_there,
+            only_there_count,
             local_can_go: self.is_merged_and_free(branch)?,
             tip,
         })
@@ -140,7 +136,7 @@ impl GitoxideAdapter {
         core_domain::GitRepository::remotes(self)
     }
 
-    fn commit_at(&self, reference: &str) -> Option<String> {
+    pub(crate) fn commit_at(&self, reference: &str) -> Option<String> {
         run_git_stdout(&self.repo_path, &["rev-parse", "--verify", "--quiet", &format!("{reference}^{{commit}}")]).ok()
     }
 
@@ -156,8 +152,7 @@ impl GitoxideAdapter {
         if self.commit_at(&full).is_none() || run_git(&self.repo_path, &["merge-base", "--is-ancestor", &full, "HEAD"]).is_err() {
             return Ok(false);
         }
-        let worktrees = worktree_creation::records(&self.repo_path)?;
-        Ok(!worktrees.into_iter().any(|record| record.into_worktree().branch == branch))
+        Ok(self.worktree_on(branch)?.is_none())
     }
 }
 

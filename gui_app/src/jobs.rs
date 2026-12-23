@@ -1290,13 +1290,12 @@ pub(crate) enum StashAction {
     Drop(core_domain::Stash),
 }
 
-/// Create, rename, or delete one local branch, or set the upstream it tracks.
+/// Create or rename one local branch, or set the upstream it tracks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum BranchAction {
     /// `follow` makes a remote `start` its upstream, when `name` is that branch's own.
     Create { name: String, start: String, follow: bool },
     Rename { from: String, to: String },
-    Delete { name: String },
     /// `git branch --set-upstream-to=<upstream> -- <branch>`.
     SetUpstream { branch: String, upstream: String },
 }
@@ -1405,7 +1404,6 @@ pub(crate) fn branch_in_background(
         move || match action {
             BranchAction::Create { name, start, follow } => repo.create_branch(&name, &start, follow),
             BranchAction::Rename { from, to } => repo.rename_branch(&from, &to),
-            BranchAction::Delete { name } => repo.delete_branch(&name),
             BranchAction::SetUpstream { branch, upstream } => repo.set_upstream(&branch, &upstream),
         },
         || {

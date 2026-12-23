@@ -95,6 +95,8 @@ const ROWS: &[Row] = &[
     Row("create_branch", Write, |a, _| a.create_branch("made", "HEAD", true)),
     Row("rename_branch", Write, |a, _| a.rename_branch("other", "renamed")),
     Row("delete_branch", Write, |a, _| a.delete_branch("other")),
+    Row("branch_deletion", Read, |a, _| done(a.branch_deletion("other"))),
+    Row("remove_branch", Write, |a, given| done(a.remove_branch("other", &given.other))),
     Row("create_tag", Write, |a, given| a.create_tag("made", &given.head, "")),
     Row("delete_tag", Write, |a, _| a.delete_tag("made")),
     Row("push_tag", Write, |a, _| a.push_tag("origin", "made")),

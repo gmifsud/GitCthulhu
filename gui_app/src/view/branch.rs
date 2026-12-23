@@ -30,14 +30,6 @@ pub(super) fn branch_prompt<'a>(
             from.as_str(),
             Some(to.as_str()),
         ),
-        BranchPrompt::Delete { name } => (
-            "Delete this branch?",
-            "A merged branch is deleted. The current branch is left as it is.".to_string(),
-            "Delete",
-            true,
-            name.as_str(),
-            None,
-        ),
         BranchPrompt::Switch { name } => (
             "Switch branch",
             format!("You have changes on {current}."),

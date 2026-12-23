@@ -1,5 +1,5 @@
 use super::{MergePreview, 
-    ActivityRecord, AppSettings, Blame, Branch, Commit, ConflictSide, DagNode, DomainError, FileDisposition, ForceGuard, FileHistoryCursor, Hunk, DiffSource, DiffTexts, LineCounts, LostStash, Patch,
+    ActivityRecord, AppSettings, Blame, Branch, BranchDeletion, BranchRemoval, Commit, ConflictSide, DagNode, DomainError, FileDisposition, ForceGuard, FileHistoryCursor, Hunk, DiffSource, DiffTexts, LineCounts, LostStash, Patch,
     PullMode, RemoteBranch, RemoteBranchDeletion, RemoteInfo, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
     MissingWorktree, NewWorktree, WorktreeChoices, WorktreeFault, WorktreeLosses, WorktreeRemoval,
 };
@@ -133,6 +133,17 @@ pub trait GitRepository {
     fn rename_branch(&self, from: &str, to: &str) -> Result<(), DomainError>;
     /// `git branch -d -- <name>`. Refuses the current branch and a branch that is not merged.
     fn delete_branch(&self, name: &str) -> Result<(), DomainError>;
+    /// What deleting the local branch `name` would do, whatever it is merged into.
+    fn branch_deletion(&self, name: &str) -> Result<BranchDeletion, DomainError> {
+        let _ = name;
+        Err(DomainError::Unknown("this repository cannot look up a branch".to_string()))
+    }
+    /// `git branch -D -- <name>`, merged or not, as long as it is still at `expected_tip`.
+    /// Refuses a branch that a worktree is on.
+    fn remove_branch(&self, name: &str, expected_tip: &str) -> Result<BranchRemoval, DomainError> {
+        let _ = (name, expected_tip);
+        Err(DomainError::Unknown("this repository cannot delete a branch".to_string()))
+    }
     /// `git tag <name> <commit>`; annotated when `message` is not blank. Refuses a name that is
     /// taken: a tag is never moved. `commit_id` is a hex object id.
     fn create_tag(&self, name: &str, commit_id: &str, message: &str) -> Result<(), DomainError> {

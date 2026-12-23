@@ -1009,6 +1009,7 @@ pub(crate) enum Message {
     /// The history of one file, in place of the graph.
     FileHistory(crate::file_history::FileHistoryMessage),
     Blame(crate::blame::BlameMessage),
+    BranchRemoval(crate::branch_removal::BranchRemovalMessage),
     AskCherryPick,
     AskRevert,
     AskReset,
@@ -1450,6 +1451,9 @@ fn finished_outcome(message: &Message) -> Option<(crate::activity::Lane, core_do
         };
         return Some((Lane::Worktree(path.path.clone()), outcome));
     }
+    if let Message::BranchRemoval(ended) = message {
+        return ended.outcome().map(|(key, outcome)| (Lane::Worktree(key.path.clone()), outcome));
+    }
     if let Message::ForcePushFinished(path, result) = message {
         let outcome = match result {
             Ok(_) => core_domain::ActivityOutcome::Succeeded,
@@ -1601,7 +1605,6 @@ pub(crate) enum BranchPrompt {
         publish: bool,
     },
     Rename { from: String, to: String },
-    Delete { name: String },
     /// A checkout waiting on what to do with staged or unstaged changes.
     Switch { name: String },
 }
@@ -1609,7 +1612,6 @@ pub(crate) enum BranchPrompt {
 enum BranchAsk {
     Create,
     Rename,
-    Delete,
 }
 
 #[derive(Clone, Copy)]
@@ -5532,7 +5534,12 @@ impl GitApp {
             Message::StashFinished(path, result) => self.finish_reload(&path, result),
             Message::AskCreateBranch => self.ask_branch(BranchAsk::Create),
             Message::AskRenameBranch => self.ask_branch(BranchAsk::Rename),
-            Message::AskDeleteBranch => self.ask_branch(BranchAsk::Delete),
+            Message::AskDeleteBranch => match self.branch_to_delete() {
+                Some(name) if !self.session().state.loading => {
+                    self.read_for(crate::ref_admin::RefQuestion::DeleteBranch { name, moved: false })
+                }
+                _ => Task::none(),
+            },
             Message::AskCreateBranchFrom(start) => {
                 self.branch_list_open = false;
                 if self.active_session().is_none_or(|session| session.state.loading) {
@@ -5576,6 +5583,7 @@ impl GitApp {
             Message::Refs(message) => self.on_ref_message(message),
             Message::FileHistory(message) => self.on_file_history(message),
             Message::Blame(message) => self.on_blame(message),
+            Message::BranchRemoval(message) => self.on_branch_removal(message),
             Message::BranchFinished(path, result) => {
                 // An unknown path (closed or foreign tab) is dropped whole: no checkout,
                 // no error, no refresh.
@@ -7825,15 +7833,6 @@ impl GitApp {
                     from: name,
                 }
             }
-            BranchAsk::Delete => {
-                let Selection::Branch { name, current } = visible else {
-                    return Task::none();
-                };
-                if current || session.local_branch(&name).is_none() {
-                    return Task::none();
-                }
-                BranchPrompt::Delete { name }
-            }
         };
         self.confirm_discard = None;
         self.confirm_drop = None;
@@ -8922,15 +8921,6 @@ impl GitApp {
                 }
                 BranchAction::Rename { from, to }
             }
-            BranchPrompt::Delete { name } => match self.local_branch_is_head(&name) {
-                Some(true) => {
-                    self.branch_prompt = None;
-                    self.error = Some("The current branch cannot be deleted.".to_string());
-                    return Task::none();
-                }
-                Some(false) => BranchAction::Delete { name },
-                None => return self.branch_is_gone(),
-            },
             // Enter on the prompt takes the default: bring the changes along.
             BranchPrompt::Switch { .. } => return self.update(Message::SwitchBringingChanges),
         };
@@ -9077,7 +9067,6 @@ impl GitApp {
             BranchAction::Create { name, .. } if checkout => Some(name.clone()),
             BranchAction::Create { .. }
             | BranchAction::Rename { .. }
-            | BranchAction::Delete { .. }
             | BranchAction::SetUpstream { .. } => None,
         };
         // A create that publishes sets this again after; nothing else publishes.
@@ -13702,49 +13691,6 @@ pub(crate) mod tests {
         let _ = app.update(Message::ConfirmBranch);
         assert!(app.session_mut().state.loading);
         assert!(app.branch_prompt.is_none());
-    }
-
-    #[test]
-    fn deleting_the_current_branch_does_not_open() {
-        let mut app = on_branch("main", true);
-        let _ = app.update(Message::AskDeleteBranch);
-        assert!(app.branch_prompt.is_none());
-        assert!(!app.session_mut().state.loading);
-    }
-
-    #[test]
-    fn deleting_another_branch_waits_for_confirm() {
-        let mut app = GitApp::with_repo(std::sync::Arc::new(FakeGitRepository::ok()));
-        app.session_mut().state.branches = vec![branch("main", true), branch("feature", false)];
-        app.session_mut().selection = Some(Selection::Branch {
-            name: "feature".to_string(),
-            current: false,
-        });
-        let _ = app.update(Message::AskDeleteBranch);
-        assert_eq!(
-            app.branch_prompt,
-            Some(BranchPrompt::Delete {
-                name: "feature".to_string(),
-            })
-        );
-        let _ = app.update(Message::ConfirmBranch);
-        assert!(app.session_mut().state.loading);
-        assert!(app.branch_prompt.is_none());
-    }
-
-    #[test]
-    fn delete_refuses_a_branch_that_became_current() {
-        let mut app = on_branch("main", true);
-        app.branch_prompt = Some(BranchPrompt::Delete {
-            name: "main".to_string(),
-        });
-        let _ = app.update(Message::ConfirmBranch);
-        assert!(!app.session_mut().state.loading);
-        assert!(app.branch_prompt.is_none());
-        assert_eq!(
-            app.error.as_deref(),
-            Some("The current branch cannot be deleted.")
-        );
     }
 
     #[test]
