@@ -1,5 +1,7 @@
 using Avalonia.Controls;
 using Avalonia.Media;
+using Avalonia.Styling;
+using Resolve.App.Diff;
 using Resolve.App.Editor;
 
 namespace Resolve.App.Shell;
@@ -96,14 +98,14 @@ public sealed partial class DiffWindow
         "ToggleSwitchStrokeOnPressed",
     ];
 
-    /// <summary>The accent as a line on the dark background: a focused box's border, a focus ring.</summary>
+    /// <summary>The accent as a line on the background: a focused box's border, a focus ring.</summary>
     private static readonly string[] FocusBorderKeys =
     [
         "SystemControlRevealFocusVisualBrush",
         "TextControlBorderBrushFocused",
     ];
 
-    /// <summary>The accent as text on the dark background: links, a text box button under the pointer.</summary>
+    /// <summary>The accent as text on the background: links, a text box button under the pointer.</summary>
     private static readonly string[] AccentTextKeys =
     [
         "HyperlinkButtonForeground",
@@ -118,7 +120,7 @@ public sealed partial class DiffWindow
     /// The accent colour and its shades, for a template that takes the colour itself: the palette's blues, from the
     /// pressed fill (dark) to accent text (light).
     /// </summary>
-    private static readonly (string Key, IBrush Shade)[] AccentColours =
+    private static (string Key, IBrush Shade)[] AccentColours =>
     [
         ("SystemAccentColor", DiffPalette.Accent),
         ("SystemAccentColorDark1", DiffPalette.AccentPressed),
@@ -146,6 +148,32 @@ public sealed partial class DiffWindow
         resources["MenuFlyoutItemBackgroundPressed"] = DiffPalette.Pressed;
     }
 
+    /// <summary>GitCthulhu's theme, or null for the dark colours: what is on show changes at once and keeps its place.</summary>
+    private void SetColours(IReadOnlyDictionary<string, string>? colours)
+    {
+        if (!DiffPalette.Use(colours))
+        {
+            return;
+        }
+        LayPalette();
+        if (_show is { } show && Document is { } document)
+        {
+            _colours = RowHighlighter.For(show.Path, document);
+            ShowRows();
+        }
+    }
+
+    /// <summary>Lays the palette, as it is now, wherever this window's controls look for a colour.</summary>
+    private void LayPalette()
+    {
+        // What the palette does not colour is the theme's: its light one on a light background.
+        var background = DiffPalette.Colour(DiffPalette.EditorBackground).ToHsl();
+        RequestedThemeVariant = background.L > 0.5 ? ThemeVariant.Light : ThemeVariant.Dark;
+        DiffPalette.LayInto(Resources);
+        LayPaletteOverAccent();
+        LayPaletteOverMenu(SettingsButton.Resources);
+    }
+
     /// <summary>Lays the palette over the theme's accent in this window's resources.</summary>
     private void LayPaletteOverAccent()
     {
@@ -165,7 +193,7 @@ public sealed partial class DiffWindow
         }
         foreach (var (key, shade) in AccentColours)
         {
-            Resources[key] = ((ISolidColorBrush)shade).Color;
+            Resources[key] = DiffPalette.Colour(shade);
         }
     }
 }

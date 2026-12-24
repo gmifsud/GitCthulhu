@@ -27,8 +27,8 @@ public interface IRowColours
 /// </summary>
 public sealed class RowHighlighter : IRowColours
 {
-    /// <summary>Highlighting definitions are shared singletons: each is retuned to the diff palette once, ever.</summary>
-    private static readonly HashSet<IHighlightingDefinition> Retuned = [];
+    /// <summary>Highlighting definitions are shared singletons: each is retuned once for each version of the diff palette.</summary>
+    private static readonly Dictionary<IHighlightingDefinition, int> Retuned = [];
 
     private readonly SideHighlight _old;
     private readonly SideHighlight _new;
@@ -62,7 +62,7 @@ public sealed class RowHighlighter : IRowColours
 
     /// <summary>
     /// Recolours every colour the definition can paint with (its named colours, and every colour its rule sets reach,
-    /// embedded languages' included) for the dark background: the palette's colour where its name has one, otherwise
+    /// embedded languages' included) for the diff window's background: the palette's colour where its name has one, otherwise
     /// the text colour; never a background, and never bold (JetBrains uses none). Style stays. False when the definition cannot load:
     /// AvaloniaEdit 12.0.0's own TeX definition has no main rule set.
     /// </summary>
@@ -70,7 +70,7 @@ public sealed class RowHighlighter : IRowColours
     {
         lock (Retuned)
         {
-            if (Retuned.Contains(definition))
+            if (Retuned.TryGetValue(definition, out var version) && version == DiffPalette.Version)
             {
                 return true;
             }
@@ -89,7 +89,7 @@ public sealed class RowHighlighter : IRowColours
                 colour.Background = null;
                 colour.FontWeight = null;
             }
-            Retuned.Add(definition);
+            Retuned[definition] = DiffPalette.Version;
             return true;
         }
     }

@@ -162,6 +162,14 @@ public class DiffWindowProtocolTests
     }
 
     [Fact]
+    public void AThemesColoursComeWithTheSettings()
+    {
+        var themed = Protocol.Parse("{\"type\":\"settings\",\"font_size\":14,\"colours\":{\"gutter\":\"#f2f3f5\"}}");
+        Assert.Equal("#f2f3f5", Assert.IsType<ToWindow.Settings>(themed).Colours!["gutter"]);
+        Assert.Null(Assert.IsType<ToWindow.Settings>(Protocol.Parse("{\"type\":\"settings\",\"font_size\":14}")).Colours);
+    }
+
+    [Fact]
     public void UnknownTypeIsNull()
     {
         Assert.Null(Protocol.Parse("{\"type\":\"surprise\",\"seq\":1}"));

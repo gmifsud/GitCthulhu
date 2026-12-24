@@ -13,6 +13,7 @@ using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Media;
+using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Avalonia.Controls.Presenters;
@@ -115,6 +116,57 @@ public sealed class DiffWindowTests : IDisposable
         new { OldStart = oldStart, OldLines = oldLines, NewStart = newStart, NewLines = newLines, Actions = actions };
 
     private static string StatusMessage(long seq, string text) => JsonSerializer.Serialize(new { Type = "status", Seq = seq, Text = text }, Snake);
+
+    /// <summary>The names GitCthulhu sends a theme's colours under (<c>window_colours</c> in gui_app/src/themes.rs).</summary>
+    [AvaloniaFact]
+    public void EveryColourOfThePaletteHasTheNameGitCthulhuSends()
+    {
+        string[] sent =
+        [
+            "accent", "accent_hover", "accent_pressed", "accent_text", "added_line", "added_mark", "added_word", "attribute_name",
+            "changed_line", "changed_line_number", "changed_mark", "changed_word", "comment", "current_row", "current_row_outline",
+            "dim_text", "disabled_icon", "editor_background", "field_name", "file_list", "filler", "find_current", "find_match", "focus_border",
+            "fold_row", "gutter", "hover", "keyword", "line_number", "method_call", "number", "on_accent", "preprocessor", "pressed",
+            "removed_line", "removed_mark", "removed_word", "selection", "separator", "string_literal", "tag_name", "text",
+        ];
+        Assert.Equal(sent, DiffPalette.Names.Order(StringComparer.Ordinal));
+    }
+
+    [AvaloniaFact]
+    public void AThemesColoursAreShownAtOnceAndGoWithIt()
+    {
+        static string Settings(object? colours) => JsonSerializer.Serialize(new { Type = "settings", FontSize = 12, Colours = colours }, Snake);
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, ShowLine());
+        using (input)
+        {
+            var dark = (ColourOf(window.Background), ColourOf(window.FilesText.Foreground), ColourOf(window.NextChangeButton.Foreground));
+
+            try
+            {
+                input.Feed(Settings(new { editor_background = "#ffffff", file_list = "#f2f3f5", accent_text = "#0a56b8", text = "#1b1c1f", keyword = "#0033b3", accent = "#2b5fb8" }));
+                Pump(() => ColourOf(window.Background) == Colors.White);
+                window.UpdateLayout();
+                Assert.Equal(ThemeVariant.Light, window.ActualThemeVariant);
+                Assert.Equal(Color.Parse("#f2f3f5"), ColourOf(window.FileList.Background));
+                Assert.Equal(Color.Parse("#0a56b8"), ColourOf(window.FilesText.Foreground));
+                Assert.Equal(Color.Parse("#1b1c1f"), ColourOf(window.NextChangeButton.Foreground));
+                Assert.Equal(Color.Parse("#2b5fb8"), ColourOf((IBrush?)window.FindResource("ToggleButtonBackgroundChecked")));
+                Assert.Equal(Color.Parse("#0033b3"), DiffPalette.SyntaxColourFor("Keywords"));
+                Assert.Contains(window.LeftHeader.Children.OfType<TextBlock>(), part => ColourOf(part.Foreground) == Color.Parse("#0a56b8"));
+
+                input.Feed(Settings(null));
+                Pump(() => ColourOf(window.Background) == dark.Item1);
+                window.UpdateLayout();
+                Assert.Equal(dark, (ColourOf(window.Background), ColourOf(window.FilesText.Foreground), ColourOf(window.NextChangeButton.Foreground)));
+                Assert.Equal(ThemeVariant.Dark, window.ActualThemeVariant);
+            }
+            finally
+            {
+                DiffPalette.Use(null);
+            }
+        }
+    }
 
     [AvaloniaFact]
     public void TheWindowCarriesGitCthulhusIcon()

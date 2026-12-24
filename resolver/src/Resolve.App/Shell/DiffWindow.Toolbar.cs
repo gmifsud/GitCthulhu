@@ -115,9 +115,9 @@ public sealed partial class DiffWindow
         }
     }
 
-    private static TextBlock ToolbarText(IBrush colour) => new()
+    private static TextBlock ToolbarText(string colour) => new()
     {
-        Foreground = colour,
+        [!TextBlock.ForegroundProperty] = DiffPalette.Shown(colour),
         FontSize = 12,
         VerticalAlignment = VerticalAlignment.Center,
         Margin = new Thickness(4, 0),
@@ -127,7 +127,7 @@ public sealed partial class DiffWindow
     {
         Width = 1,
         Height = 16,
-        Background = DiffPalette.Separator,
+        [!Border.BackgroundProperty] = DiffPalette.Shown(nameof(DiffPalette.Separator)),
         VerticalAlignment = VerticalAlignment.Center,
         Margin = new Thickness(4, 0),
     };
@@ -156,7 +156,7 @@ public sealed partial class DiffWindow
     private MenuFlyout CreateSettingsMenu()
     {
         var menu = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedRight };
-        foreach (var item in new Control[] { WrapItem, new Separator { Background = DiffPalette.Separator }, SmallerTextItem, LargerTextItem, ResetTextSizeItem })
+        foreach (var item in new Control[] { WrapItem, new Separator { [!BackgroundProperty] = DiffPalette.Shown(nameof(DiffPalette.Separator)) }, SmallerTextItem, LargerTextItem, ResetTextSizeItem })
         {
             menu.Items.Add(item);
         }
@@ -190,7 +190,7 @@ public sealed partial class DiffWindow
         DockPanel.SetDock(steps, Dock.Left);
         var viewSwitch = new Border
         {
-            BorderBrush = DiffPalette.Separator,
+            [!Border.BorderBrushProperty] = DiffPalette.Shown(nameof(DiffPalette.Separator)),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(4),
             Child = new StackPanel { Orientation = Orientation.Horizontal, Children = { SideBySideButton, UnifiedSwitchButton } },
@@ -214,28 +214,28 @@ public sealed partial class DiffWindow
     /// <summary>Flat at rest; a quiet surface under the pointer; the palette's blue while on. Later styles win.</summary>
     private static void StyleToolbarButtons(Styles styles)
     {
-        void Paint(Func<Selector, Selector> state, IBrush background, IBrush foreground) =>
+        void Paint(Func<Selector, Selector> state, object background, string foreground) =>
             styles.Add(new Style(x => state(x.Is<Button>()).Template().OfType<ContentPresenter>().Name("PART_ContentPresenter"))
             {
                 Setters =
                 {
                     new Setter(ContentPresenter.BackgroundProperty, background),
-                    new Setter(ContentPresenter.ForegroundProperty, foreground),
+                    new Setter(ContentPresenter.ForegroundProperty, DiffPalette.Shown(foreground)),
                 },
             });
 
         // At rest on the button itself, whose template takes them from it.
         styles.Add(new Style(x => x.Is<Button>())
         {
-            Setters = { new Setter(BackgroundProperty, Brushes.Transparent), new Setter(ForegroundProperty, DiffPalette.Text) },
+            Setters = { new Setter(BackgroundProperty, Brushes.Transparent), new Setter(ForegroundProperty, DiffPalette.Shown(nameof(DiffPalette.Text))) },
         });
-        Paint(button => button.Class(":pointerover"), DiffPalette.Hover, DiffPalette.Text);
-        Paint(button => button.Class(":pressed"), DiffPalette.Pressed, DiffPalette.Text);
-        Paint(button => button.Class(":disabled"), Brushes.Transparent, DiffPalette.DisabledIcon);
-        Paint(button => button.Class(":checked"), DiffPalette.Accent, DiffPalette.OnAccent);
-        Paint(button => button.Class(":checked").Class(":pointerover"), DiffPalette.AccentHover, DiffPalette.OnAccent);
-        Paint(button => button.Class(":checked").Class(":pressed"), DiffPalette.AccentPressed, DiffPalette.OnAccent);
-        Paint(button => button.Class(":checked").Class(":disabled"), DiffPalette.Hover, DiffPalette.DisabledIcon);
+        Paint(button => button.Class(":pointerover"), DiffPalette.Shown(nameof(DiffPalette.Hover)), nameof(DiffPalette.Text));
+        Paint(button => button.Class(":pressed"), DiffPalette.Shown(nameof(DiffPalette.Pressed)), nameof(DiffPalette.Text));
+        Paint(button => button.Class(":disabled"), Brushes.Transparent, nameof(DiffPalette.DisabledIcon));
+        Paint(button => button.Class(":checked"), DiffPalette.Shown(nameof(DiffPalette.Accent)), nameof(DiffPalette.OnAccent));
+        Paint(button => button.Class(":checked").Class(":pointerover"), DiffPalette.Shown(nameof(DiffPalette.AccentHover)), nameof(DiffPalette.OnAccent));
+        Paint(button => button.Class(":checked").Class(":pressed"), DiffPalette.Shown(nameof(DiffPalette.AccentPressed)), nameof(DiffPalette.OnAccent));
+        Paint(button => button.Class(":checked").Class(":disabled"), DiffPalette.Shown(nameof(DiffPalette.Hover)), nameof(DiffPalette.DisabledIcon));
     }
 
     /// <summary>The toolbar's counts, and which buttons can act or why not, for the diff on show (none for a placeholder).</summary>

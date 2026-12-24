@@ -22,7 +22,7 @@ internal sealed class FileListRow : DockPanel
         StatusText = new TextBlock
         {
             Text = Letter(file.Status),
-            Foreground = Ink(file.Status),
+            [!TextBlock.ForegroundProperty] = DiffPalette.Shown(Ink(file.Status)),
             FontWeight = FontWeight.Bold,
             Width = 14,
             // A bold "M" fills the letter's width: without a gap it runs into the name.
@@ -32,14 +32,14 @@ internal sealed class FileListRow : DockPanel
         NameText = new TextBlock
         {
             Text = name,
-            Foreground = DiffPalette.Text,
+            [!TextBlock.ForegroundProperty] = DiffPalette.Shown(nameof(DiffPalette.Text)),
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
         };
         FolderText = new TextBlock
         {
             Text = folder,
-            Foreground = DiffPalette.Text,
+            [!TextBlock.ForegroundProperty] = DiffPalette.Shown(nameof(DiffPalette.Text)),
             Opacity = FolderOpacity,
             Margin = new Thickness(6, 0, 0, 0),
             // Leading, not Prefix: Prefix keeps the start and cuts the end, the part next to the name.
@@ -80,11 +80,11 @@ internal sealed class FileListRow : DockPanel
     };
 
     /// <summary>The change marks' inks: new files green, changed ones blue, deleted ones grey; a conflict in the text colour.</summary>
-    private static IBrush Ink(FileStatus status) => status switch
+    private static string Ink(FileStatus status) => status switch
     {
-        FileStatus.Added or FileStatus.Untracked => DiffPalette.AddedMark,
-        FileStatus.Modified or FileStatus.Renamed => DiffPalette.ChangedMark,
-        FileStatus.Deleted => DiffPalette.RemovedMark,
-        _ => DiffPalette.Text,
+        FileStatus.Added or FileStatus.Untracked => nameof(DiffPalette.AddedMark),
+        FileStatus.Modified or FileStatus.Renamed => nameof(DiffPalette.ChangedMark),
+        FileStatus.Deleted => nameof(DiffPalette.RemovedMark),
+        _ => nameof(DiffPalette.Text),
     };
 }

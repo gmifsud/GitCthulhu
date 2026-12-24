@@ -31,7 +31,7 @@ public sealed class FindBar : Border
     {
         ArgumentNullException.ThrowIfNull(clock);
         _clock = clock;
-        Background = DiffPalette.Gutter;
+        this[!BackgroundProperty] = DiffPalette.Shown(nameof(DiffPalette.Gutter));
         Padding = new Thickness(8, 4);
         IsVisible = false;
 
@@ -39,7 +39,7 @@ public sealed class FindBar : Border
         Box.TextChanged += (_, _) => ScheduleSearch();
         MatchCaseBox = new CheckBox { Content = "Match case", VerticalAlignment = VerticalAlignment.Center };
         MatchCaseBox.IsCheckedChanged += (_, _) => SearchNow();
-        CountText = new TextBlock { Foreground = DiffPalette.Text, VerticalAlignment = VerticalAlignment.Center, MinWidth = 80 };
+        CountText = new TextBlock { [!TextBlock.ForegroundProperty] = DiffPalette.Shown(nameof(DiffPalette.Text)), VerticalAlignment = VerticalAlignment.Center, MinWidth = 80 };
         PreviousButton = BarButton("↑", "Previous match (Shift+F3, Shift+Enter)", () => StepRequested?.Invoke(false));
         NextButton = BarButton("↓", "Next match (F3, Enter)", () => StepRequested?.Invoke(true));
         CloseButton = BarButton("✕", "Close (Esc)", () => CloseRequested?.Invoke());

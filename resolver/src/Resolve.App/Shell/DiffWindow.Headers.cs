@@ -82,7 +82,7 @@ public sealed partial class DiffWindow
             Background = Brushes.Transparent;
             // With less room than the lock and the revisions need, they end at the pane's edge, not over the other header.
             ClipToBounds = true;
-            TextElement.SetForeground(this, DiffPalette.Text);
+            this[!TextElement.ForegroundProperty] = DiffPalette.Shown(nameof(DiffPalette.Text));
             TextElement.SetFontSize(this, FontSize);
             AutomationProperties.SetAccessibilityView(this, AccessibilityView.Content);
             AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Text);
@@ -126,11 +126,11 @@ public sealed partial class DiffWindow
                     branch.TextTrimming = TextTrimming.CharacterEllipsis;
                     _branches.Add((branch, Add(BranchSeparator)));
                 }
-                Add(sides[at].Revision).Foreground = DiffPalette.AccentText;
+                Add(sides[at].Revision)[!TextBlock.ForegroundProperty] = DiffPalette.Shown(nameof(DiffPalette.AccentText));
             }
             var named = string.Concat(Children.OfType<TextBlock>().Select(part => part.Text));
             _path = Add(path);
-            _path.Foreground = DiffPalette.DimText;
+            _path[!TextBlock.ForegroundProperty] = DiffPalette.Shown(nameof(DiffPalette.DimText));
             _path.Margin = new Thickness(PartGap, 0, 0, 0);
             _path.TextTrimming = TextTrimming.LeadingCharacterEllipsis;
             Text = $"{named}  {path}";

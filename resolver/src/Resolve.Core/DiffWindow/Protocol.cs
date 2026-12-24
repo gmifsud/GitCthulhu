@@ -73,7 +73,8 @@ public abstract record ToWindow
     /// <summary>The user's choices for the window, sent after it starts and whenever one changes; no <c>seq</c>, as it is not about the diff on show.</summary>
     /// <param name="FontSize">The size of the text.</param>
     /// <param name="FontFamily">An installed font for the text; null or empty for the window's own.</param>
-    public sealed record Settings(int FontSize, string? FontFamily = null) : ToWindow;
+    /// <param name="Colours">The theme's colours as #rrggbb by name; null for the window's own dark ones.</param>
+    public sealed record Settings(int FontSize, string? FontFamily = null, IReadOnlyDictionary<string, string>? Colours = null) : ToWindow;
 
     public sealed record Close : ToWindow;
 }

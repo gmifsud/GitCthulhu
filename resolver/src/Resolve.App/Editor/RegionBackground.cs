@@ -24,9 +24,6 @@ internal sealed class RegionBackground : IBackgroundRenderer
         new ImmutableSolidColorBrush(Color.FromArgb(50, 168, 85, 247)),  // Both
         new ImmutableSolidColorBrush(Color.FromArgb(60, 245, 158, 11)),  // Manual
         new ImmutableSolidColorBrush(Color.FromArgb(30, 148, 163, 184)), // Applied
-        DiffPalette.AddedLine,
-        DiffPalette.ChangedLine,
-        DiffPalette.RemovedLine,
     ];
 
     private static readonly IBrush[] Inks =
@@ -37,10 +34,6 @@ internal sealed class RegionBackground : IBackgroundRenderer
         new ImmutableSolidColorBrush(Color.FromRgb(168, 85, 247)),
         new ImmutableSolidColorBrush(Color.FromRgb(245, 158, 11)),
         new ImmutableSolidColorBrush(Color.FromRgb(148, 163, 184)),
-        // The diff tints' bands are outlined in their own fill colour: no visible edge, as in JetBrains.
-        DiffPalette.AddedLine,
-        DiffPalette.ChangedLine,
-        DiffPalette.RemovedLine,
     ];
 
     private Decoration[] _decorations = [];
@@ -48,10 +41,22 @@ internal sealed class RegionBackground : IBackgroundRenderer
     public KnownLayer Layer => KnownLayer.Background;
 
     /// <summary>The wash brush for a tint, shared with the connector bands so the panes and bands match.</summary>
-    internal static IBrush WashFor(RegionTint tint) => Washes[(int)tint];
+    internal static IBrush WashFor(RegionTint tint) => DiffTint(tint) ?? Washes[(int)tint];
 
     /// <summary>The solid ink for a tint, used for band outlines.</summary>
-    internal static IBrush InkFor(RegionTint tint) => Inks[(int)tint];
+    internal static IBrush InkFor(RegionTint tint) => DiffTint(tint) ?? Inks[(int)tint];
+
+    /// <summary>
+    /// The diff window's own tints, which change with its theme; null for the merge window's. Their bands are outlined
+    /// in their own fill colour: no visible edge, as in JetBrains.
+    /// </summary>
+    private static IBrush? DiffTint(RegionTint tint) => tint switch
+    {
+        RegionTint.Added => DiffPalette.AddedLine,
+        RegionTint.Changed => DiffPalette.ChangedLine,
+        RegionTint.Removed => DiffPalette.RemovedLine,
+        _ => null,
+    };
 
     public void Set(IReadOnlyList<Decoration> decorations)
     {

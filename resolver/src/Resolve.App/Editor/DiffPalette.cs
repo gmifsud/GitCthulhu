@@ -1,67 +1,173 @@
+using System.Runtime.CompilerServices;
+using System.Text.Json;
+using Avalonia.Controls;
+using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
 
 namespace Resolve.App.Editor;
 
 /// <summary>
-/// The diff window's JetBrains-like dark colours. Only the diff window uses them: the merge window keeps its own look.
-/// Brushes are created once and immutable (spike S1 finding 5).
+/// The diff window's colours: JetBrains-like dark ones, or those of the theme GitCthulhu sends (<see cref="Use"/>). Only
+/// the diff window uses them: the merge window keeps its own look. Brushes are immutable (spike S1 finding 5), so a
+/// theme brings new ones: drawing asks here each time, and a control takes one by <see cref="Shown"/>, which follows.
 /// </summary>
 internal static class DiffPalette
 {
-    internal static readonly IBrush EditorBackground = Brush("#1E1F22");
-    internal static readonly IBrush Gutter = Brush("#2B2D30");
-    internal static readonly IBrush Text = Brush("#BCBEC4");
+    /// <summary>What a colour not sent is, and every colour until a theme is.</summary>
+    private static readonly Dictionary<string, IBrush> Dark = new()
+    {
+        [nameof(EditorBackground)] = Brush("#1E1F22"),
+        [nameof(Gutter)] = Brush("#2B2D30"),
+        [nameof(FileList)] = Brush("#2B2B2B"),
+        [nameof(Text)] = Brush("#BCBEC4"),
+        [nameof(DimText)] = Brush("#9DA0A8"),
+        [nameof(LineNumber)] = Brush("#4B5059"),
+        [nameof(ChangedLineNumber)] = Brush("#A1A3AB"),
+        [nameof(AddedLine)] = Brush("#294436"),
+        [nameof(ChangedLine)] = Brush("#2A3A55"),
+        [nameof(RemovedLine)] = Brush("#3A3D41"),
+        [nameof(AddedWord)] = Brush("#3E6B4B"),
+        [nameof(ChangedWord)] = Brush("#3D5A8A"),
+        [nameof(RemovedWord)] = Brush("#55595F"),
+        [nameof(AddedMark)] = Brush("#5FB865"),
+        [nameof(ChangedMark)] = Brush("#5A8DD6"),
+        [nameof(RemovedMark)] = Brush("#868A91"),
+        [nameof(Filler)] = Brush("#25262A"),
+        [nameof(FoldRow)] = Brush("#2B2D30"),
+        [nameof(CurrentRow)] = Brush("#26282E"),
+        [nameof(CurrentRowOutline)] = Brush("#45484F"),
+        [nameof(Selection)] = Brush("#214283"),
+        [nameof(FindMatch)] = Brush("#32593D"),
+        [nameof(FindCurrent)] = Brush("#5E4A16"),
+        [nameof(Accent)] = Brush("#214283"),
+        [nameof(AccentHover)] = Brush("#2A53A3"),
+        [nameof(AccentPressed)] = Brush("#1A356B"),
+        [nameof(FocusBorder)] = Brush("#3574F0"),
+        [nameof(AccentText)] = Brush("#589DF6"),
+        [nameof(OnAccent)] = Brush("#FFFFFF"),
+        [nameof(Hover)] = Brush("#393B40"),
+        [nameof(Pressed)] = Brush("#45484F"),
+        [nameof(Separator)] = Brush("#45484F"),
+        [nameof(DisabledIcon)] = Brush("#868A91"),
+        [nameof(Keyword)] = Brush("#CF8E6D"),
+        [nameof(StringLiteral)] = Brush("#6AAB73"),
+        [nameof(Comment)] = Brush("#7A7E85"),
+        [nameof(Number)] = Brush("#2AACB8"),
+        [nameof(Preprocessor)] = Brush("#B3AE60"),
+        [nameof(MethodCall)] = Brush("#56A8F5"),
+        [nameof(FieldName)] = Brush("#C77DBB"),
+        [nameof(TagName)] = Brush("#D5B778"),
+        [nameof(AttributeName)] = Brush("#BABABA"),
+    };
+
+    /// <summary>Each colour's name on the wire, such as "editor_background", to its name here.</summary>
+    private static readonly Dictionary<string, string> Sent =
+        Dark.Keys.ToDictionary(JsonNamingPolicy.SnakeCaseLower.ConvertName, name => name, StringComparer.Ordinal);
+
+    private static Dictionary<string, IBrush> _now = Dark;
+
+    internal static IBrush EditorBackground => Of();
+    internal static IBrush Gutter => Of();
+    internal static IBrush FileList => Of();
+    internal static IBrush Text => Of();
     // Text beside what matters more: a header's path. Above 4.5:1 on the gutter, which the headers lie on.
-    internal static readonly IBrush DimText = Brush("#9DA0A8");
-    internal static readonly IBrush LineNumber = Brush("#4B5059");
-    internal static readonly IBrush ChangedLineNumber = Brush("#A1A3AB");
-    internal static readonly IBrush AddedLine = Brush("#294436");
-    internal static readonly IBrush ChangedLine = Brush("#2A3A55");
-    internal static readonly IBrush RemovedLine = Brush("#3A3D41");
-    internal static readonly IBrush AddedWord = Brush("#3E6B4B");
-    internal static readonly IBrush ChangedWord = Brush("#3D5A8A");
-    internal static readonly IBrush RemovedWord = Brush("#55595F");
+    internal static IBrush DimText => Of();
+    internal static IBrush LineNumber => Of();
+    internal static IBrush ChangedLineNumber => Of();
+    internal static IBrush AddedLine => Of();
+    internal static IBrush ChangedLine => Of();
+    internal static IBrush RemovedLine => Of();
+    internal static IBrush AddedWord => Of();
+    internal static IBrush ChangedWord => Of();
+    internal static IBrush RemovedWord => Of();
     // The change-mark bar's marks: the line washes are too dark to see at two pixels on the editor background.
-    internal static readonly IBrush AddedMark = Brush("#5FB865");
-    internal static readonly IBrush ChangedMark = Brush("#5A8DD6");
-    internal static readonly IBrush RemovedMark = Brush("#868A91");
+    internal static IBrush AddedMark => Of();
+    internal static IBrush ChangedMark => Of();
+    internal static IBrush RemovedMark => Of();
     // The row view's surfaces: a side with no line on that row, a fold row, the current row, selected text and find matches.
-    internal static readonly IBrush Filler = Brush("#25262A");
-    internal static readonly IBrush FoldRow = Brush("#2B2D30");
-    internal static readonly IBrush CurrentRow = Brush("#26282E");
+    internal static IBrush Filler => Of();
+    internal static IBrush FoldRow => Of();
+    internal static IBrush CurrentRow => Of();
     // The current row's outline, drawn over the tints so a tinted current row still shows.
-    internal static readonly IBrush CurrentRowOutline = Brush("#45484F");
-    internal static readonly IBrush Selection = Brush("#214283");
-    internal static readonly IBrush FindMatch = Brush("#32593D");
+    internal static IBrush CurrentRowOutline => Of();
+    internal static IBrush Selection => Of();
+    internal static IBrush FindMatch => Of();
     // The match find went to: another hue than the others, no lighter, so every syntax colour reads on it as well.
-    internal static readonly IBrush FindCurrent = Brush("#5E4A16");
+    internal static IBrush FindCurrent => Of();
     // In place of the system accent (DiffWindow.Theme.cs): a checked toggle's or box's fill, at rest, under the pointer
     // and pressed (the selection's blue; white text on each is above 4.5:1), a focused box's border, and accent text.
-    internal static readonly IBrush Accent = Selection;
-    internal static readonly IBrush AccentHover = Brush("#2A53A3");
-    internal static readonly IBrush AccentPressed = Brush("#1A356B");
-    internal static readonly IBrush FocusBorder = Brush("#3574F0");
-    internal static readonly IBrush AccentText = Brush("#589DF6");
+    internal static IBrush Accent => Of();
+    internal static IBrush AccentHover => Of();
+    internal static IBrush AccentPressed => Of();
+    internal static IBrush FocusBorder => Of();
+    internal static IBrush AccentText => Of();
     // An icon on the accent, at rest, under the pointer or pressed.
-    internal static readonly IBrush OnAccent = Brush("#FFFFFF");
+    internal static IBrush OnAccent => Of();
     // A quiet surface under the pointer (the file list's splitter, a toolbar button, a menu item), and pressed.
-    internal static readonly IBrush Hover = Brush("#393B40");
-    internal static readonly IBrush Pressed = Brush("#45484F");
+    internal static IBrush Hover => Of();
+    internal static IBrush Pressed => Of();
     // A thin line between things: the toolbar's groups, the switch's and the menu's border.
-    internal static readonly IBrush Separator = Brush("#45484F");
+    internal static IBrush Separator => Of();
     // An icon that cannot be pressed now: dimmer than the text, and still above 3:1 on every surface it lies on.
-    internal static readonly IBrush DisabledIcon = Brush("#868A91");
+    internal static IBrush DisabledIcon => Of();
 
-    private static readonly Color Keyword = Color.Parse("#CF8E6D");
-    private static readonly Color StringLiteral = Color.Parse("#6AAB73");
-    private static readonly Color Comment = Color.Parse("#7A7E85");
-    private static readonly Color Number = Color.Parse("#2AACB8");
-    private static readonly Color Preprocessor = Color.Parse("#B3AE60");
-    private static readonly Color MethodCall = Color.Parse("#56A8F5");
-    private static readonly Color FieldName = Color.Parse("#C77DBB");
-    private static readonly Color TagName = Color.Parse("#D5B778");
-    private static readonly Color AttributeName = Color.Parse("#BABABA");
+    private static IBrush Keyword => Of();
+    private static IBrush StringLiteral => Of();
+    private static IBrush Comment => Of();
+    private static IBrush Number => Of();
+    private static IBrush Preprocessor => Of();
+    private static IBrush MethodCall => Of();
+    private static IBrush FieldName => Of();
+    private static IBrush TagName => Of();
+    private static IBrush AttributeName => Of();
+
+    /// <summary>Goes up with every change of the colours, for what keeps them.</summary>
+    internal static int Version { get; private set; }
+
+    /// <summary>The names <see cref="Use"/> knows.</summary>
+    internal static IReadOnlyCollection<string> Names => Sent.Keys;
+
+    /// <summary>
+    /// Takes a theme's colours by their wire names, or the dark ones for null. A name not known, or a colour that is
+    /// none, is passed over. False when nothing changed.
+    /// </summary>
+    internal static bool Use(IReadOnlyDictionary<string, string>? colours)
+    {
+        var next = new Dictionary<string, IBrush>(Dark);
+        foreach (var (sent, value) in colours ?? new Dictionary<string, string>())
+        {
+            if (Sent.TryGetValue(sent, out var name) && Color.TryParse(value, out var colour))
+            {
+                next[name] = new ImmutableSolidColorBrush(colour);
+            }
+        }
+        if (next.All(entry => Colour(entry.Value) == Colour(_now[entry.Key])))
+        {
+            return false;
+        }
+        _now = next;
+        Version++;
+        return true;
+    }
+
+    /// <summary>The colour <paramref name="name"/> (<c>nameof</c> one of the above) for a control: it follows the theme.</summary>
+    internal static DynamicResourceExtension Shown(string name) => new(ResourceKey(name));
+
+    /// <summary>Puts every colour where <see cref="Shown"/> finds it.</summary>
+    internal static void LayInto(IResourceDictionary resources)
+    {
+        foreach (var (name, brush) in _now)
+        {
+            resources[ResourceKey(name)] = brush;
+        }
+    }
+
+    internal static Color Colour(IBrush brush) => ((ISolidColorBrush)brush).Color;
+
+    private static string ResourceKey(string name) => "Diff" + name;
+
+    private static IBrush Of([CallerMemberName] string name = "") => _now[name];
 
     /// <summary>
     /// The syntax colour for a highlighting colour's name, or null for none: the text then takes the editor's own
@@ -74,17 +180,17 @@ internal static class DiffPalette
     internal static Color? SyntaxColourFor(string? name) => name switch
     {
         null => null,
-        "String" or "Char" or "Character" or "Regex" or "AttributeValue" => StringLiteral,
-        "Number" or "NumberLiteral" or "Digits" => Number,
-        "Preprocessor" => Preprocessor,
-        "MethodCall" or "MethodName" => MethodCall,
-        "Visibility" or "Modifiers" or "ParameterModifiers" or "ThisOrBaseReference" or "TrueFalse" or "GetSetAddRemove" or "Null" or "Bool" => Keyword,
-        "FieldName" => FieldName,
-        "XmlTag" => TagName,
-        "AttributeName" => AttributeName,
-        _ when name.Contains("Comment", StringComparison.OrdinalIgnoreCase) => Comment,
-        _ when name.StartsWith("Heading", StringComparison.Ordinal) => Keyword,
-        _ when name.Contains("Keyword", StringComparison.OrdinalIgnoreCase) => Keyword,
+        "String" or "Char" or "Character" or "Regex" or "AttributeValue" => Colour(StringLiteral),
+        "Number" or "NumberLiteral" or "Digits" => Colour(Number),
+        "Preprocessor" => Colour(Preprocessor),
+        "MethodCall" or "MethodName" => Colour(MethodCall),
+        "Visibility" or "Modifiers" or "ParameterModifiers" or "ThisOrBaseReference" or "TrueFalse" or "GetSetAddRemove" or "Null" or "Bool" => Colour(Keyword),
+        "FieldName" => Colour(FieldName),
+        "XmlTag" => Colour(TagName),
+        "AttributeName" => Colour(AttributeName),
+        _ when name.Contains("Comment", StringComparison.OrdinalIgnoreCase) => Colour(Comment),
+        _ when name.StartsWith("Heading", StringComparison.Ordinal) => Colour(Keyword),
+        _ when name.Contains("Keyword", StringComparison.OrdinalIgnoreCase) => Colour(Keyword),
         _ => null,
     };
 

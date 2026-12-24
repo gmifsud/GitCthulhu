@@ -108,11 +108,11 @@ public sealed partial class DiffWindow : Window
         MinWidth = DiffWindowState.MinWidth;
         MinHeight = DiffWindowState.MinHeight;
         ApplyPlace();
-        LayPaletteOverAccent();
 
         FileList = new ListBox
         {
             Margin = new Thickness(0, 0, Gap - SplitterWidth, 0),
+            [!BackgroundProperty] = DiffPalette.Shown(nameof(DiffPalette.FileList)),
             IsVisible = false,
             ItemTemplate = new FuncDataTemplate<WindowFile>((file, _) => file is null ? null : new FileListRow(file)),
         };
@@ -123,7 +123,7 @@ public sealed partial class DiffWindow : Window
         // Over the theme's accent, in every state of a selected row (pointer over, pressed, focused).
         FileList.Styles.Add(new Style(x => x.OfType<ListBoxItem>().Class(":selected").Template().OfType<ContentPresenter>().Name("PART_ContentPresenter"))
         {
-            Setters = { new Setter(ContentPresenter.BackgroundProperty, DiffPalette.Selection) },
+            Setters = { new Setter(ContentPresenter.BackgroundProperty, DiffPalette.Shown(nameof(DiffPalette.Selection))) },
         });
         FileList.SelectionChanged += OnFileSelected;
         FileListSplitter = new GridSplitter
@@ -142,7 +142,7 @@ public sealed partial class DiffWindow : Window
         });
         FileListSplitter.Styles.Add(new Style(x => x.OfType<GridSplitter>().Class(":pointerover"))
         {
-            Setters = { new Setter(GridSplitter.BackgroundProperty, DiffPalette.Hover) },
+            Setters = { new Setter(GridSplitter.BackgroundProperty, DiffPalette.Shown(nameof(DiffPalette.Hover))) },
         });
         FileListSplitter.DragCompleted += (_, _) => OnFileListResized();
         PlaceholderText = new TextBlock
@@ -189,8 +189,8 @@ public sealed partial class DiffWindow : Window
         JumpToSourceButton = ToolbarButton(Icons.Pencil, "Jump to Source", "Open the working copy in your editor (F4)", JumpToSource);
         PreviousFileButton = ToolbarButton(Icons.ArrowLeft, "Previous file", "Previous file (Shift+F8)", () => StepFile(forward: false));
         NextFileButton = ToolbarButton(Icons.ArrowRight, "Next file", "Next file (F8)", () => StepFile(forward: true));
-        FilesText = ToolbarText(DiffPalette.AccentText);
-        DifferencesText = ToolbarText(DiffPalette.Text);
+        FilesText = ToolbarText(nameof(DiffPalette.AccentText));
+        DifferencesText = ToolbarText(nameof(DiffPalette.Text));
         DifferencesText.Margin = new Thickness(Gap, 0);
         CollapseButton = ToolbarControl(new ToggleButton { IsChecked = _state.CollapseUnchanged }, Icons.Collapse, "Collapse unchanged");
         CollapseButton.IsCheckedChanged += (_, _) => OnViewChoiceChanged();
@@ -214,13 +214,13 @@ public sealed partial class DiffWindow : Window
         ResetTextSizeItem = TextSizeItem("Reset text size", null, () => RequestFontSize(DiffView.DefaultFontSize));
         SettingsMenu = CreateSettingsMenu();
         SettingsButton = ToolbarControl(new Button { Flyout = SettingsMenu }, Icons.Gear, "Settings");
-        LayPaletteOverMenu(SettingsButton.Resources);
         Toolbar = LayOutToolbar();
         var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
         Grid.SetRow(_body, 1);
         root.Children.Add(Toolbar);
         root.Children.Add(_body);
-        Background = DiffPalette.EditorBackground;
+        this[!BackgroundProperty] = DiffPalette.Shown(nameof(DiffPalette.EditorBackground));
+        LayPalette();
         UpdateToolbar();
         Content = root;
 
@@ -294,6 +294,7 @@ public sealed partial class DiffWindow : Window
             case ToWindow.Settings settings:
                 SetFontSize(settings.FontSize);
                 SetTextFont(settings.FontFamily);
+                SetColours(settings.Colours);
                 break;
             case ToWindow.Close:
                 CloseFromLink();
@@ -386,7 +387,7 @@ public sealed partial class DiffWindow : Window
         view.ScrollInvalidated += (_, _) => PlaceHeaders();
         var scroller = new ScrollViewer { Content = view, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto };
         ChangeMarks = new RowChangeMarks(view);
-        var headerBar = new Border { Background = DiffPalette.Gutter };
+        var headerBar = new Border { [!Border.BackgroundProperty] = DiffPalette.Shown(nameof(DiffPalette.Gutter)) };
         _pane = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*"), ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         Grid.SetColumnSpan(FindBar, 2);
         Grid.SetRow(headerBar, 1);
