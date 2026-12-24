@@ -134,7 +134,7 @@ pub(super) fn patch_pane<'a>(
                 text(format!("{} more lines", layout.hidden))
                     .font(reading.font)
                     .size(reading.size)
-                    .style(move |_| text::Style { color: Some(tokens.text_muted) }),
+                    .style(move |_| text::Style { color: Some(tokens.code_note()) }),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -186,7 +186,7 @@ fn sides_head<'a>(
         if let Some(branch) = &branch {
             said = said.push(part(branch.clone(), tokens.diff_quiet));
         }
-        said = said.push(part(version, tokens.text_primary));
+        said = said.push(part(version, tokens.code_strong()));
         if !several {
             said = said.push(part(path.to_string(), tokens.diff_quiet));
         }
@@ -453,7 +453,7 @@ fn note_row<'a>(value: &str, height: f32, tokens: DesignTokens, reading: Reading
         text(value.to_string())
             .font(reading.font)
             .size(reading.size)
-            .style(move |_| text::Style { color: Some(tokens.text_muted) }),
+            .style(move |_| text::Style { color: Some(tokens.code_note()) }),
     )
     .height(Length::Fixed(height))
     .align_y(Alignment::Center)
@@ -518,7 +518,7 @@ fn fold_row<'a>(
             let hot = matches!(status, button::Status::Hovered | button::Status::Pressed);
             button::Style {
                 background: Some(Background::Color(if hot { tokens.removed_line_bg } else { tokens.diff_gutter })),
-                text_color: if hot { tokens.text_primary } else { tokens.diff_quiet },
+                text_color: if hot { tokens.diff_text } else { tokens.diff_quiet },
                 border: Border::default(),
                 shadow: Shadow::default(),
             }

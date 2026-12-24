@@ -29,6 +29,37 @@ pub enum AccentChoice {
     Own,
 }
 
+/// The colours of code in the Diff pane and of the whole Diff window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CodeTheme {
+    /// Those of the window's theme.
+    #[default]
+    AsWindow,
+    VsDark,
+    VsLight,
+    Monokai,
+    Dracula,
+    NightOwl,
+    Nord,
+    GithubDark,
+    SolarizedLight,
+}
+
+impl CodeTheme {
+    pub const ALL: [Self; 9] = [
+        Self::AsWindow,
+        Self::VsDark,
+        Self::VsLight,
+        Self::Monokai,
+        Self::Dracula,
+        Self::NightOwl,
+        Self::Nord,
+        Self::GithubDark,
+        Self::SolarizedLight,
+    ];
+}
+
 /// A choice missing from the settings file has its default.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -37,6 +68,7 @@ pub struct LookChoices {
     pub accent: AccentChoice,
     /// As typed, so it may be half a colour. Read it through [`Self::own_accent_rgb`].
     pub own_accent: String,
+    pub code_theme: CodeTheme,
 }
 
 impl LookChoices {

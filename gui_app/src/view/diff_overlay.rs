@@ -298,7 +298,7 @@ impl canvas::Program<Message> for DiffOverlay {
                     frame.fill_rectangle(
                         Point::new(x_of(held.caret), *top + 2.0),
                         Size::new(CARET_WIDTH, self.row - 4.0),
-                        self.tokens.text_primary,
+                        self.tokens.code_strong(),
                     );
                 }
             }

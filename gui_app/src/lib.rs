@@ -9,6 +9,7 @@ mod appearance;
 mod changes;
 mod commit_graph;
 mod clone_source;
+mod code_themes;
 mod compare;
 mod context_menu;
 mod blame;

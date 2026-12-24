@@ -20,12 +20,18 @@ const CONSOLE_SHADE: f32 = 0.72;
 /// Shadows are fainter on a light theme, where black shows more.
 const LIGHT_SHADOW: f32 = 0.2;
 
+/// With a code theme, how far towards its text the Diff window's current row, a button under the
+/// pointer and its lines are from its ground.
+const CURRENT_ROW: f32 = 0.06;
+const HOVER: f32 = 0.12;
+const OUTLINE: f32 = 0.22;
+
 /// The accents, for the dark and grey themes and for the light ones.
 const BLUE: (u32, u32) = (0x4C9AFF, 0x2A74D8);
 const VIOLET: (u32, u32) = (0xA78BFA, 0x8A5CD6);
 const GREEN: (u32, u32) = (0x4ADE80, 0x1E8449);
 
-fn luminance(colour: Color) -> f32 {
+pub(crate) fn luminance(colour: Color) -> f32 {
     let linear = |channel: f32| {
         if channel <= 0.03928 {
             channel / 12.92
@@ -45,12 +51,16 @@ pub(crate) fn contrast(one: Color, other: Color) -> f32 {
 /// `ink`, or the nearest shade of it that reads on `ground`: darker on a light ground, lighter
 /// on a dark one, never another hue.
 pub(crate) fn readable(ink: Color, ground: Color) -> Color {
-    let end = on_fill(ground);
-    let mix = |from: f32, to: f32, part: f32| from + (to - from) * part;
+    shade(ink, &[ground], READABLE)
+}
+
+/// As [`readable`], for an ink that is on several grounds of one kind (all light or all dark) and
+/// must have `least` contrast on each.
+pub(crate) fn shade(ink: Color, grounds: &[Color], least: f32) -> Color {
+    let end = grounds.first().map_or(ink, |ground| on_fill(*ground));
     (0..=SHADES)
-        .map(|step| f32::from(step) / f32::from(SHADES))
-        .map(|part| Color { r: mix(ink.r, end.r, part), g: mix(ink.g, end.g, part), b: mix(ink.b, end.b, part), a: ink.a })
-        .find(|shade| contrast(*shade, ground) >= READABLE)
+        .map(|step| crate::code_themes::mix(ink, end, f32::from(step) / f32::from(SHADES)))
+        .find(|shade| grounds.iter().all(|ground| contrast(*shade, *ground) >= least))
         .unwrap_or(end)
 }
 
@@ -95,6 +105,7 @@ impl DesignTokens {
         tokens.on_accent = on_fill(tokens.accent_primary);
         tokens.worktrees = WORKTREE_COLOURS.map(|hex| readable(hex_color(hex), ground));
         tokens.lanes = LANE_COLOURS.map(|hex| readable(hex_color(hex), ground));
+        tokens.wear(look.code_theme);
         tokens
     }
 
@@ -160,10 +171,25 @@ impl DesignTokens {
     /// The Diff window's colours by its names for them (`DiffPalette.cs`), none for Dark, which is
     /// what it has itself. Most are those of the Diff pane; the rest are for what the pane has not.
     pub(crate) fn window_colours(&self) -> BTreeMap<String, String> {
-        if self.theme == ThemeChoice::Dark {
+        let code = crate::code_themes::colours(self.code_theme);
+        if self.theme == ThemeChoice::Dark && code.is_none() {
             return BTreeMap::new();
         }
-        let of = |light: u32, grey: u32| hex_color(if self.is_light() { light } else { grey });
+        let light = if code.is_some() { self.code_is_light() } else { self.is_light() };
+        let of = |light_one: u32, grey: u32| hex_color(if light { light_one } else { grey });
+        // With a code theme the whole window is that theme's, so what the pane has no colour for is
+        // mixed from its ground and text, not taken from GitCthulhu's window.
+        let lift = |part: f32| crate::code_themes::mix(self.diff_bg, self.diff_text, part);
+        let (current_row, outline, hover, selection, accent_text) = match code {
+            Some(editor) => (
+                lift(CURRENT_ROW),
+                lift(OUTLINE),
+                lift(HOVER),
+                hex_color(editor.selection),
+                readable(self.modified_mark, self.diff_gutter),
+            ),
+            None => (self.bg_chrome, self.chip_border, self.bg_raised, of(0xCCE4FF, 0x2F5490), self.vcs_modified),
+        };
         [
             ("editor_background", self.diff_bg),
             ("gutter", self.diff_gutter),
@@ -184,20 +210,20 @@ impl DesignTokens {
             ("file_list", self.diff_gutter),
             ("filler", self.diff_filler),
             ("fold_row", self.diff_gutter),
-            ("current_row", self.bg_chrome),
-            ("current_row_outline", self.chip_border),
-            ("selection", of(0xCCE4FF, 0x2F5490)),
+            ("current_row", current_row),
+            ("current_row_outline", outline),
+            ("selection", selection),
             ("find_match", of(0xC5E8B0, 0x4A6B3A)),
             ("find_current", of(0xFFD666, 0x70591C)),
             ("accent", of(0x2B5FB8, 0x3D6AB5)),
             ("accent_hover", of(0x24519E, 0x446FB6)),
             ("accent_pressed", of(0x1D4384, 0x315895)),
-            ("focus_border", self.vcs_modified),
-            ("accent_text", self.vcs_modified),
+            ("focus_border", accent_text),
+            ("accent_text", accent_text),
             ("on_accent", Color::WHITE),
-            ("hover", self.bg_raised),
-            ("pressed", self.chip_border),
-            ("separator", self.chip_border),
+            ("hover", hover),
+            ("pressed", outline),
+            ("separator", outline),
             ("disabled_icon", self.diff_number),
             ("keyword", self.code_keyword),
             ("string_literal", self.code_text),
@@ -347,7 +373,7 @@ mod tests {
         [ThemeChoice::Dark, ThemeChoice::Slate, ThemeChoice::Smoke, ThemeChoice::Light, ThemeChoice::WarmLight];
 
     fn look(theme: ThemeChoice, accent: AccentChoice) -> LookChoices {
-        LookChoices { theme, accent, own_accent: String::new() }
+        LookChoices { theme, accent, ..Default::default() }
     }
 
     fn tokens(theme: ThemeChoice) -> DesignTokens {
@@ -496,7 +522,7 @@ mod tests {
             }
             // The hardest ones to see: as dark, as light and as grey as the theme.
             for typed in ["000000", "FFFFFF", "808080", "FFFF00", "0000FF", "404855"] {
-                let own = LookChoices { theme, accent: AccentChoice::Own, own_accent: typed.to_string() };
+                let own = LookChoices { theme, accent: AccentChoice::Own, own_accent: typed.to_string(), ..Default::default() };
                 let t = DesignTokens::for_look(&own, false);
                 assert!(contrast(t.accent_primary, t.bg_raised) >= READABLE, "{theme:?} {typed}");
                 assert!(contrast(t.on_accent, t.accent_primary) >= READABLE, "{theme:?} {typed}");

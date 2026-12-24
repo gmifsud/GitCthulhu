@@ -1,6 +1,6 @@
 use std::borrow::Borrow;
 
-use core_domain::{AccentChoice, AppSettings, ClockChoice, DateChoices, DiffChoices, GitBehaviour, GraphDates, LineEnds, LookChoices, PullMode, RepositoryChoices, RepositoryKey, ThemeChoice, WorktreeTabRetention, ZoneChoice};
+use core_domain::{AccentChoice, AppSettings, ClockChoice, CodeTheme, DateChoices, DiffChoices, GitBehaviour, GraphDates, LineEnds, LookChoices, PullMode, RepositoryChoices, RepositoryKey, ThemeChoice, WorktreeTabRetention, ZoneChoice};
 use iced::widget::{
     button, checkbox, column, container, mouse_area, opaque, pick_list, row, scrollable, slider, text,
     text_input, Column, PickList, Space,
@@ -183,6 +183,17 @@ const ACCENTS: [Named<AccentChoice>; 5] = [
     Named(AccentChoice::Violet, "Violet"),
     Named(AccentChoice::Green, "Green"),
     Named(AccentChoice::Own, "My own colour"),
+];
+const CODE_THEMES: [Named<CodeTheme>; 9] = [
+    Named(CodeTheme::AsWindow, "As the window"),
+    Named(CodeTheme::VsDark, "VS Dark"),
+    Named(CodeTheme::VsLight, "VS Light"),
+    Named(CodeTheme::Monokai, "Monokai"),
+    Named(CodeTheme::Dracula, "Dracula"),
+    Named(CodeTheme::NightOwl, "Night Owl"),
+    Named(CodeTheme::Nord, "Nord"),
+    Named(CodeTheme::GithubDark, "GitHub Dark"),
+    Named(CodeTheme::SolarizedLight, "Solarized Light"),
 ];
 const ZONES: [Named<ZoneChoice>; 2] = [Named(ZoneChoice::Computer, "This computer's time"), Named(ZoneChoice::Utc, "UTC")];
 const CLOCKS: [Named<ClockChoice>; 2] = [Named(ClockChoice::Hours24, "24 hours (15:18)"), Named(ClockChoice::AmPm, "AM and PM (3:18 PM)")];
@@ -538,6 +549,11 @@ fn control<'a>(app: &'a GitApp, id: SettingId, tokens: DesignTokens, reading: Re
             Control::Below(
                 row![pick.gated(list)].push_maybe(own).spacing(tokens.space.cluster_gap).align_y(Alignment::Center).into(),
             )
+        }
+        SettingId::CodeTheme => {
+            Control::Below(pick.list(CODE_THEMES, chosen(&CODE_THEMES, look.code_theme), move |choice: Named<CodeTheme>| {
+                Message::LookChosen(LookChoices { code_theme: choice.0, ..look.clone() })
+            }))
         }
         SettingId::UiFont => Control::Below(font_entry(app, id, FontRole::Ui, tokens, reading)),
         SettingId::TextFont => Control::Below(font_entry(app, id, FontRole::Text, tokens, reading)),

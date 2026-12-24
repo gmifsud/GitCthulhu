@@ -12236,6 +12236,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_code_theme_is_shown_at_once_and_kept() {
+        use core_domain::{CodeTheme, LookChoices};
+        let mut app = app_with_settings();
+        let before = app.tokens;
+        let nord = LookChoices { code_theme: CodeTheme::Nord, ..Default::default() };
+
+        let _ = app.update(Message::LookChosen(nord.clone()));
+
+        assert_eq!(app.session().state.settings.look, nord);
+        assert_eq!(app.tokens.diff_bg, crate::theme::hex_color(0x2E3440));
+        assert_eq!(app.tokens.bg_app, before.bg_app, "the window keeps its own theme");
+    }
+
+    #[test]
     fn as_windows_follows_the_system_and_a_fixed_theme_does_not() {
         use core_domain::{LookChoices, ThemeChoice};
         let mut app = app_with_settings();

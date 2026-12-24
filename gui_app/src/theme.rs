@@ -74,6 +74,8 @@ pub(crate) struct Spacing {
 pub(crate) struct DesignTokens {
     /// Which theme these are: never `System`, but the one it stands for.
     pub theme: core_domain::ThemeChoice,
+    /// Whose colours the code has. [`Self::wear`] puts them on.
+    pub code_theme: core_domain::CodeTheme,
     pub bg_app: Color,
     pub bg_sidebar: Color,
     pub bg_chrome: Color,
@@ -151,6 +153,7 @@ impl DesignTokens {
     pub(crate) fn deep_focus() -> Self {
         Self {
             theme: core_domain::ThemeChoice::Dark,
+            code_theme: core_domain::CodeTheme::AsWindow,
             bg_app: hex_color(0x0D0D0F),
             bg_sidebar: hex_color(0x111214),
             bg_chrome: hex_color(0x151619),

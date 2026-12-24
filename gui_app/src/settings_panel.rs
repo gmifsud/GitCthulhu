@@ -205,6 +205,7 @@ impl SettingsSection {
 pub(crate) enum SettingId {
     Theme,
     Accent,
+    CodeTheme,
     UiFont,
     TextFont,
     CodeFont,
@@ -295,6 +296,15 @@ pub(crate) const SETTINGS: &[Setting] = &[
         "Accent colour",
         "What is current or chosen. Your own is six digits, such as 2A74D8, and is drawn a little \
          darker or lighter where the theme would make it hard to read.",
+    ),
+    setting(
+        SettingId::CodeTheme,
+        SettingsSection::Appearance,
+        None,
+        "Code theme",
+        "The colours of code in the Diff pane and of the whole Diff window: VS Dark, VS Light, Monokai, \
+         Dracula, Night Owl, Nord, GitHub Dark or Solarized Light. As the window keeps those of the theme \
+         above.",
     ),
     setting(
         SettingId::UiFont,
@@ -650,6 +660,8 @@ mod tests {
         assert_eq!(ids("font prune"), []);
         assert_eq!(ids("code font"), [SettingId::CodeFont]);
         assert_eq!(ids("graph font"), [SettingId::GraphFont]);
+        assert_eq!(ids("code theme"), [SettingId::CodeTheme]);
+        assert_eq!(ids("monokai"), [SettingId::CodeTheme], "by a theme's name");
     }
 
     #[test]
