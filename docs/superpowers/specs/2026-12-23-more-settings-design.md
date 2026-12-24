@@ -55,8 +55,8 @@ Approved 2026-12-24 from the pictures ("Yes i like them but add another one whic
 - **My own colour** is typed as six digits, such as 2A74D8. Where it would be hard to read on the theme, it is drawn a little darker or lighter, never as another colour.
 - Writing on the accent is black or white, whichever reads better.
 - The graph's and the worktrees' colours keep their hue and are made darker on a light theme, lighter on a grey one, until they read.
-- The terminal follows the theme, also while a shell runs.
-- The Diff window follows too: the window sends it the colours, so they are kept in one place. The merge window keeps its own look.
+- The terminal follows the theme, also while a shell runs. Outside Dark, text a program colours itself is drawn in the nearest shade that reads; borders, bars and prompt arrows keep their colour.
+- The Diff window follows too: the window sends it the colours, so they are kept in one place. Its buttons that are on stay blue, whatever the accent. The merge window keeps its own look.
 - Dark stays exactly as it is, except the small red count on the Activity tab, whose number becomes black to be readable.
 - Text and code are at least 4.5 to 1 against what they lie on in the four new themes, line numbers and code on a changed word at least 3 to 1. A test checks every theme.
 
