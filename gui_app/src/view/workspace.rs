@@ -125,13 +125,57 @@ fn inspector<'a>(
     if let Some(path) = app.inspected_path() {
         return inspected_worktree(app, path, selection, tokens, reading);
     }
-    column![
-        inspector_head(app, selection, tokens, reading),
-        files_navigator(app, selection, tokens, reading),
+    row![
+        panel_rail(app, selection, tokens, reading),
+        column![
+            inspector_head(app, selection, tokens, reading),
+            files_navigator(app, selection, tokens, reading),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill),
     ]
     .width(Length::Fill)
     .height(Length::Fill)
     .into()
+}
+
+const RAIL_CLOSE_TIP: &str = "panel-close";
+const RAIL_WINDOW_TIP: &str = "panel-diff-window";
+const RAIL_BESIDE_TIP: &str = "panel-diff-beside";
+const RAIL_BELOW_TIP: &str = "panel-diff-below";
+const RAIL_ABOVE_TIP: &str = "panel-commit-above";
+const RAIL_NEXT_TIP: &str = "panel-commit-below";
+const RAIL_PADDING: f32 = 3.0;
+const RAIL_SPACING: f32 = 4.0;
+
+/// The panel's rail: what one does with the panel and with what it shows, as icons with tips.
+fn panel_rail<'a>(app: &'a GitApp, selection: &Selection, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let (above, below) = match selection {
+        Selection::Commit { id } => crate::commit_panel::neighbours(&app.session().state.commits, id),
+        _ => (None, None),
+    };
+    let look_at = |commit: Option<&core_domain::Commit>| {
+        let id = commit.map(|commit| commit.id.clone());
+        (id.is_some(), Message::Select(Selection::Commit { id: id.unwrap_or_default() }))
+    };
+    let item = |icon, title: &str, tip: &'static str, message, enabled, on| {
+        icon_button(icon, title, tip, app.tip_ready(tip), message, enabled, on, tokens, reading)
+    };
+    let window = app.diff_window_toggle();
+    let (has_above, to_above) = look_at(above);
+    let (has_below, to_below) = look_at(below);
+    let rail = column![
+        item(Icon::ChevronRight, "Hide this panel", RAIL_CLOSE_TIP, Message::ToggleInspector, true, false),
+        item(Icon::Compare, window.label, RAIL_WINDOW_TIP, Message::ToggleDiffWindow, window.enabled, window.on && window.enabled),
+        item(Icon::SplitView, "Diff beside the history", RAIL_BESIDE_TIP, Message::SetLayout(LayoutPreset::Columns), true, app.layout == LayoutPreset::Columns),
+        item(Icon::ChevronDown, "Diff below the history", RAIL_BELOW_TIP, Message::SetLayout(LayoutPreset::Log), true, app.layout == LayoutPreset::Log),
+        item(Icon::ArrowSmallUp, "The commit above", RAIL_ABOVE_TIP, to_above, has_above, false),
+        item(Icon::ArrowSmallDown, "The commit below", RAIL_NEXT_TIP, to_below, has_below, false),
+    ]
+    .spacing(RAIL_SPACING)
+    .padding(RAIL_PADDING)
+    .align_x(Alignment::Center);
+    row![rail, super::chrome::upright_hairline(tokens)].height(Length::Fill).into()
 }
 
 fn diff<'a>(
@@ -307,12 +351,7 @@ fn inspector_head<'a>(
         commands = commands.push(button);
     }
     column![
-        row![
-            container(commands.wrap()).width(Length::Fill),
-            rail_toggle(Icon::ChevronRight, Message::ToggleInspector, tokens, reading),
-        ]
-        .spacing(COMMAND_SPACING)
-        .padding([HEAD_PADDING_Y, HEAD_PADDING_X]),
+        container(commands.wrap()).width(Length::Fill).padding([HEAD_PADDING_Y, HEAD_PADDING_X]),
         hairline(tokens),
     ]
     .into()

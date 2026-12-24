@@ -248,6 +248,18 @@ pub(super) fn panel_style(tokens: DesignTokens, ruled: bool) -> container::Style
     }
 }
 
+/// A hairline that stands: the edge between a rail and what is beside it.
+pub(super) fn upright_hairline(tokens: DesignTokens) -> Element<'static, Message> {
+    container(column![])
+        .width(Length::Fixed(1.0))
+        .height(Length::Fill)
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(Background::Color(tokens.border)),
+            ..container::Style::default()
+        })
+        .into()
+}
+
 pub(super) fn hairline(tokens: DesignTokens) -> Element<'static, Message> {
     container(column![])
         .width(Length::Fill)

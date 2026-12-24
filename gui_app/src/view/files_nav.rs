@@ -6,7 +6,6 @@
 use crate::app::{GitApp, Message};
 use crate::changes::change_sections;
 use crate::context_menu::ContextTarget;
-use crate::dates::Dates;
 use crate::ref_pills::refs_at;
 use crate::ref_tree::{path_rows, RefRow};
 use crate::selection::{short_hash, Selection};
@@ -16,7 +15,7 @@ use iced::widget::{column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length};
 
 use super::changes::wip_working_tree_block;
-use super::chrome::{glyph, hairline, Reading};
+use super::chrome::{glyph, hairline, pane_title, Reading};
 use crate::icons::Icon;
 use super::explorer::{label_text, tree_row};
 use super::patch::{patch_kind, patch_stats};
@@ -24,8 +23,13 @@ use super::patch::{patch_kind, patch_stats};
 /// Collapse-state scope of the changed-files tree, shared with the branch tree's store.
 const FILES_SCOPE: &str = "files";
 /// Changed files take three parts of the height, details two.
-const FILES_PORTION: u16 = 3;
-const DETAILS_PORTION: u16 = 2;
+const SUMMARY: &str = "Summary";
+const DESCRIPTION: &str = "Description";
+const OVERVIEW: &str = "Overview";
+const PARENTS: &str = "Parents";
+const CHILDREN: &str = "Children";
+const CHIP_PADDING: [f32; 2] = [1.0, 6.0];
+const CHIP_SPACING: f32 = 5.0;
 
 pub(crate) fn show_wip_block(status: Option<&RepoStatus>) -> bool {
     status.is_some_and(|status| !change_sections(status, true).is_empty() || !status.conflicted_files.is_empty())
@@ -46,15 +50,12 @@ pub(crate) fn files_navigator<'a>(
     reading: Reading,
 ) -> Element<'a, Message> {
     if shows_object(selection) {
-        return column![
-            container(scrollable(changed_files_tree(app, selection, tokens, reading)))
-                .width(Length::Fill)
-                .height(Length::FillPortion(FILES_PORTION)),
-            hairline(tokens),
-            container(scrollable(details(app, selection, tokens, reading)))
-                .width(Length::Fill)
-                .height(Length::FillPortion(DETAILS_PORTION)),
-        ]
+        // One scroll for the whole panel: what it is first, its files under it, and nothing
+        // cut off in a short panel.
+        return scrollable(
+            column![details(app, selection, tokens, reading), hairline(tokens), changed_files_tree(app, selection, tokens, reading)]
+                .width(Length::Fill),
+        )
         .width(Length::Fill)
         .height(Length::Fill)
         .into();
@@ -176,7 +177,7 @@ fn details<'a>(app: &'a GitApp, selection: &Selection, tokens: DesignTokens, rea
         _ => None,
     };
     let commit = commit_id.and_then(|id| session.commit(id));
-    let mut body = column![].spacing(4).padding([8, 12]).width(Length::Fill);
+    let mut body = column![].spacing(6).padding([8, 12]).width(Length::Fill);
 
     match selection {
         Selection::Stash { index, message, .. } => {
@@ -198,33 +199,76 @@ fn details<'a>(app: &'a GitApp, selection: &Selection, tokens: DesignTokens, rea
             .push(label_text("Not in the loaded history.", tokens.text_muted, reading))
             .into();
     };
-    body = body.push(subject(&commit.message, tokens, reading));
-    for (label, value) in commit_fields(commit, reading.dates()) {
-        body = body.push(field(label, value, tokens, reading));
+    let (summary, description) = crate::commit_panel::split_message(&commit.message);
+    body = body.push(pane_title(SUMMARY, tokens, reading)).push(subject(summary, tokens, reading));
+    if !description.is_empty() {
+        body = body
+            .push(pane_title(DESCRIPTION, tokens, reading))
+            .push(super::chrome::full_text(description.to_string(), reading.font, reading.size, tokens.text_secondary));
     }
-    let refs: Vec<String> = refs_at(&commit.id, &session.state.branches, &session.state.tags, &app.worktree_catalogue, &session.path)
-        .into_iter()
-        .map(|pill| pill.label)
-        .collect();
-    if !refs.is_empty() {
-        body = body.push(field("Refs", refs.join(", "), tokens, reading));
+    let dates = reading.dates();
+    let mut chips = row![
+        chip(Icon::Commit, short_hash(&commit.id).to_string(), tokens.text_secondary, tokens, reading),
+        chip(Icon::Account, commit.author.clone(), tokens.text_secondary, tokens, reading),
+        chip(Icon::Target, dates.full_date(commit.timestamp), tokens.text_secondary, tokens, reading),
+    ]
+    .spacing(CHIP_SPACING);
+    // The patches are those of what is selected, which is this commit.
+    let stats = crate::commit_panel::stats(&session.patches);
+    if stats.files > 0 {
+        let files = if stats.files == 1 { "1 file".to_string() } else { format!("{} files", stats.files) };
+        chips = chips
+            .push(chip(Icon::File, files, tokens.text_secondary, tokens, reading))
+            .push(chip(Icon::Add, stats.added.to_string(), tokens.added, tokens, reading))
+            .push(chip(Icon::Remove, stats.removed.to_string(), tokens.removed, tokens, reading));
+    }
+    for pill in refs_at(&commit.id, &session.state.branches, &session.state.tags, &app.worktree_catalogue, &session.path) {
+        chips = chips.push(chip(Icon::Branch, pill.label, tokens.accent_primary, tokens, reading));
+    }
+    body = body.push(pane_title(OVERVIEW, tokens, reading)).push(chips.wrap());
+    let parents: Vec<&Commit> = commit.parent_ids.iter().filter_map(|id| session.commit(id)).collect();
+    let children = crate::commit_panel::children(&session.state.commits, &commit.id);
+    for (title, linked) in [(PARENTS, parents), (CHILDREN, children)] {
+        if linked.is_empty() {
+            continue;
+        }
+        body = body.push(pane_title(title, tokens, reading));
+        for other in linked {
+            body = body.push(commit_link(other, tokens, reading));
+        }
     }
     body.into()
 }
 
-/// The labelled lines of the details pane, in display order. Pure, for the tests.
-fn commit_fields(commit: &Commit, dates: Dates) -> Vec<(&'static str, String)> {
-    let mut fields = vec![
-        ("Commit", commit.id.clone()),
-        ("Author", commit.author.clone()),
-        ("Date", dates.full_date(commit.timestamp)),
-    ];
-    if !commit.parent_ids.is_empty() {
-        let label = if commit.parent_ids.len() > 1 { "Parents" } else { "Parent" };
-        let parents: Vec<&str> = commit.parent_ids.iter().map(|id| short_hash(id)).collect();
-        fields.push((label, parents.join(", ")));
-    }
-    fields
+/// A fact about the commit, as an icon and a value in a small box.
+fn chip<'a>(icon: Icon, value: String, ink: iced::Color, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    container(row![glyph(icon, reading.size, ink, &reading), label_text(&value, ink, reading)].spacing(4).align_y(Alignment::Center))
+        .padding(CHIP_PADDING)
+        .style(move |_| container::Style {
+            border: iced::Border { color: tokens.border, width: 1.0, radius: tokens.radius.tag.into() },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// Another commit, by its short hash and summary. A click looks at it, as a click on its row does.
+fn commit_link<'a>(commit: &Commit, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let (summary, _) = crate::commit_panel::split_message(&commit.message);
+    let line = row![
+        text(short_hash(&commit.id).to_string())
+            .font(reading.mono)
+            .size(reading.mono_size)
+            .style(move |_| text::Style { color: Some(tokens.accent_primary) }),
+        container(label_text(summary, tokens.text_secondary, reading)).width(Length::Fill).clip(true),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    iced::widget::button(line)
+        .padding([2, 6])
+        .width(Length::Fill)
+        .on_press(Message::Select(Selection::Commit { id: commit.id.clone() }))
+        .style(move |_theme, status| super::chrome::bordered_button(tokens, status, true, false))
+        .into()
 }
 
 fn subject<'a>(message: &str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
@@ -299,25 +343,5 @@ mod tests {
         assert!(shows_object(&Selection::Tag { name: "v1".into(), commit_id: "abc".into() }));
         assert!(shows_object(&Selection::Stash { index: 0, message: "wip".into(), commit_id: "abc".into() }));
         assert!(!shows_object(&Selection::Branch { name: "main".into(), current: false }));
-    }
-
-    #[test]
-    fn details_list_hash_author_date_and_parents() {
-        let commit = Commit {
-            id: "0123456789abcdef".into(),
-            parent_ids: vec!["aaaaaaaaaa".into(), "bbbbbbbbbb".into()],
-            author: "Ada".into(),
-            message: "Merge".into(),
-            timestamp: 1_793_200_680,
-        };
-        assert_eq!(
-            commit_fields(&commit, Dates::of(core_domain::DateChoices { zone: core_domain::ZoneChoice::Utc, ..Default::default() })),
-            vec![
-                ("Commit", "0123456789abcdef".to_string()),
-                ("Author", "Ada".to_string()),
-                ("Date", "28 Oct 2026 15:18 UTC".to_string()),
-                ("Parents", "aaaaaaa, bbbbbbb".to_string()),
-            ]
-        );
     }
 }
