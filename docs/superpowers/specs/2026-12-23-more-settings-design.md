@@ -44,7 +44,21 @@ What is kept in git's config also holds for the terminal and for other programs.
 
 ## Round 3: themes
 
-A light theme, a choice between dark, light and "as Windows", and your own colour for the accent. The colours are kept in one place already, but there are 64, and each needs a light one that stays readable. So this round gets pictures first, for you to choose from, and its own approval.
+Approved 2026-12-24 from the pictures ("Yes i like them but add another one which is semi dark which is more around slate grey or smoke gray based"). Both greys are built, as both were named.
+
+| Setting | Choices | First value |
+|---|---|---|
+| Theme | Dark, Slate grey, Smoke grey, Light, Warm light, As Windows | Dark, as today |
+| Accent | Orange, Blue, Violet, Green, My own colour | Orange, as today |
+
+- **As Windows** is Dark or Light, by what Windows says for apps. It is read when the window opens and each time you come back to it.
+- **My own colour** is typed as six digits, such as 2A74D8. Where it would be hard to read on the theme, it is drawn a little darker or lighter, never as another colour.
+- Writing on the accent is black or white, whichever reads better.
+- The graph's and the worktrees' colours keep their hue and are made darker on a light theme, lighter on a grey one, until they read.
+- The terminal follows the theme, also while a shell runs.
+- The Diff window follows too: the window sends it the colours, so they are kept in one place. The merge window keeps its own look.
+- Dark stays exactly as it is, except the small red count on the Activity tab, whose number becomes black to be readable.
+- Text and code are at least 4.5 to 1 against what they lie on in the four new themes, line numbers and code on a changed word at least 3 to 1. A test checks every theme.
 
 ## Later, if you want it: submodules
 
@@ -82,4 +96,5 @@ Round 1, round 2, then the pictures for round 3. One commit for each group of se
 
 ## Decided
 
+- Round 3 with five themes, 2026-12-24.
 - Rounds 1 and 2 as they stand, with times in this computer's zone from the start. Nothing under "Left out" was asked for.
