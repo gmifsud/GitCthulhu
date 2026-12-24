@@ -45,6 +45,44 @@ fn describe(tracking: &TrackingStatus) -> String {
     }
 }
 
+/// Which way commits wait to go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Flow {
+    Incoming,
+    Outgoing,
+}
+
+/// `text` in pieces: each count with its arrow (↓3, ↑1) apart from the words round it, so
+/// every place that writes a count can colour it the same way.
+pub(crate) fn count_runs(text: &str) -> Vec<(Option<Flow>, &str)> {
+    let mut runs = Vec::new();
+    let mut plain = 0;
+    let mut at = 0;
+    while let Some(arrow) = text[at..].chars().next() {
+        let flow = match arrow {
+            '↓' => Some(Flow::Incoming),
+            '↑' => Some(Flow::Outgoing),
+            _ => None,
+        };
+        let after = at + arrow.len_utf8();
+        let digits = text[after..].bytes().take_while(u8::is_ascii_digit).count();
+        if flow.is_some() && digits > 0 {
+            if plain < at {
+                runs.push((None, &text[plain..at]));
+            }
+            runs.push((flow, &text[at..after + digits]));
+            plain = after + digits;
+            at = plain;
+        } else {
+            at = after;
+        }
+    }
+    if plain < text.len() {
+        runs.push((None, &text[plain..]));
+    }
+    runs
+}
+
 /// Why a git action cannot start. The top bar's disabled buttons and the command palette
 /// say the same words.
 pub(crate) const BUSY_REASON: &str = "Another git action is running";
@@ -236,6 +274,18 @@ pub(crate) fn stash_button(status: Option<&RepoStatus>, running: Option<&str>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_are_cut_out_of_a_line_with_their_arrows() {
+        use Flow::{Incoming, Outgoing};
+        assert_eq!(
+            count_runs("↓3 incoming · ↑1 outgoing · origin/main"),
+            [(Some(Incoming), "↓3"), (None, " incoming · "), (Some(Outgoing), "↑1"), (None, " outgoing · origin/main")]
+        );
+        assert_eq!(count_runs("Push ↑12"), [(None, "Push "), (Some(Outgoing), "↑12")]);
+        assert_eq!(count_runs("Fetch"), [(None, "Fetch")]);
+        assert_eq!(count_runs(""), []);
+    }
 
     fn status(tracking: Option<TrackingStatus>) -> RepoStatus {
         RepoStatus {

@@ -265,14 +265,7 @@ fn status_text<'a>(
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
-    text(label)
-        .font(reading.font)
-        .size(size)
-        .wrapping(Wrapping::None)
-        .style(move |_| text::Style {
-            color: Some(tokens.text_secondary),
-        })
-        .into()
+    super::chrome::counted(&label, Some(tokens.text_secondary), true, reading.font, size, tokens)
 }
 
 pub(super) fn commit_count_label(count: usize) -> String {

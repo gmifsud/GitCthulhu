@@ -36,6 +36,10 @@ const TAB_SPACING: f32 = 4.0;
 /// Inside a tab's border, left and right; and between its badge, its label and its `×`.
 const TAB_INSET: f32 = 8.0;
 const TAB_GAP: f32 = 6.0;
+/// Round a tab's face.
+const TAB_PADDING: Padding = Padding { top: 0.0, right: TAB_INSET, bottom: 0.0, left: 0.0 };
+/// The emblem's side in a tab.
+const TAB_TILE: f32 = 20.0;
 /// Left and right of the `×` glyph inside its button.
 const CLOSE_INSET: f32 = 6.0;
 /// The widest a tab is, whatever its branch: a longer one is cut with an ellipsis.
@@ -231,7 +235,7 @@ fn prefix_cut(name: &str, reading: Reading) -> String {
 /// What a tab takes besides its label: its insets, the badge, the repository's name before it in the
 /// pinned row, the `×` after it, and the gaps between.
 fn tab_chrome(repository_prefix: Option<&str>, close_drawn: bool, reading: Reading) -> f32 {
-    let mut width = 2.0 * TAB_INSET + super::repositories::TILE_SIZE + TAB_GAP;
+    let mut width = TAB_INSET + TAB_TILE + TAB_GAP;
     if let Some(name) = repository_prefix {
         width += TAB_GAP + crate::text_measure::width(&prefix_cut(name, reading), reading.font, label_size(reading));
     }
@@ -309,11 +313,22 @@ struct Wiring {
     tip: String,
 }
 
-/// The tab's face, on one line: the repository's name (pinned only), its badge, the label, and its `×`.
+/// The tab's face, on one line: its emblem, the repository's name (pinned only), the label, and its `×`.
 fn tab_cell<'a>(app: &GitApp, look: Look<'a>, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let Look { badge, repository_prefix, label, inks, active, faded, close } = look;
     let label = tab_label(label, repository_prefix, !matches!(close, Close::None), reading);
-    let mut face = row![].spacing(TAB_GAP).align_y(Alignment::Center);
+    // The emblem is the tab's left end: as high as the tab, round where the tab is round.
+    let end = tokens.radius.tab;
+    let emblem = super::repositories::tile(
+        badge,
+        active,
+        faded && !active,
+        TAB_TILE,
+        iced::border::Radius { top_left: end, bottom_left: end, top_right: 0.0, bottom_right: 0.0 },
+        tokens,
+        reading,
+    );
+    let mut face = row![emblem].spacing(TAB_GAP).align_y(Alignment::Center);
     if let Some(name) = repository_prefix {
         face = face.push(
             text(prefix_cut(name, reading))
@@ -323,7 +338,6 @@ fn tab_cell<'a>(app: &GitApp, look: Look<'a>, tokens: DesignTokens, reading: Rea
                 .style(move |_| text::Style { color: Some(inks.name) }),
         );
     }
-    face = face.push(super::repositories::badge(badge, active, faded && !active, tokens, reading));
     face = face.push(
         text(label)
             .font(reading.font)
@@ -366,7 +380,7 @@ fn tab_cell<'a>(app: &GitApp, look: Look<'a>, tokens: DesignTokens, reading: Rea
     }
 
     // The border is drawn over the fills: the resting fill below the row, the lit one in it.
-    let body = container(face).padding([3.0, TAB_INSET]).style(move |_theme: &Theme| container::Style {
+    let body = container(face).padding(TAB_PADDING).style(move |_theme: &Theme| container::Style {
         border: Border {
             color: if active { tokens.accent_primary } else { tokens.chip_border },
             width: 1.0,
@@ -732,6 +746,15 @@ mod tests {
     use super::*;
     use crate::app::tests::{catalogued_app, FIRST, SECOND};
     use crate::sidebar::{ListClick, ListId};
+
+    #[test]
+    fn a_tab_is_as_high_as_its_emblem_which_sits_against_its_left_edge() {
+        assert_eq!(TAB_PADDING.top, 0.0);
+        assert_eq!(TAB_PADDING.bottom, 0.0);
+        assert_eq!(TAB_PADDING.left, 0.0, "nothing between the tab's edge and the emblem");
+        // Leaner than a repository's row. Checked when this is compiled, as both are constants.
+        const { assert!(TAB_TILE < crate::view::repositories::TILE_SIZE) };
+    }
 
     #[test]
     fn the_strip_is_capped_at_two_fifths_of_the_window_once_its_height_is_known() {

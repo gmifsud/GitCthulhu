@@ -910,6 +910,19 @@ fn rail<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<
 /// A square with the repository's two letters. The open one is filled with the accent, in dark
 /// letters; the one being carried is all muted.
 pub(super) fn badge<'a>(letters: &str, current: bool, carried: bool, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    tile(letters, current, carried, TILE_SIZE, tokens.radius.tile.into(), tokens, reading)
+}
+
+/// [`badge`] with a side and corners of its own.
+pub(super) fn tile<'a>(
+    letters: &str,
+    current: bool,
+    carried: bool,
+    side: f32,
+    radius: iced::border::Radius,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
     let ink = if carried {
         tokens.text_muted
     } else if current {
@@ -930,16 +943,16 @@ pub(super) fn badge<'a>(letters: &str, current: bool, carried: bool, tokens: Des
             .size(crate::appearance::step_down(reading.size, 2.0, 9.0))
             .style(move |_| text::Style { color: Some(ink) }),
     )
-    .width(Length::Fixed(TILE_SIZE))
-    .height(Length::Fixed(TILE_SIZE))
-    .center_x(Length::Fixed(TILE_SIZE))
-    .center_y(Length::Fixed(TILE_SIZE))
+    .width(Length::Fixed(side))
+    .height(Length::Fixed(side))
+    .center_x(Length::Fixed(side))
+    .center_y(Length::Fixed(side))
     .style(move |_theme: &Theme| container::Style {
         background: Some(Background::Color(fill)),
         border: Border {
             color: if current && !carried { tokens.accent_primary } else { tokens.chip_border },
             width: 1.0,
-            radius: tokens.radius.tile.into(),
+            radius,
         },
         ..container::Style::default()
     })

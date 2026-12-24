@@ -205,10 +205,10 @@ impl DesignTokens {
             added_mark: hex_color(0x5FB865),
             modified_mark: hex_color(0x5A8DD6),
             removed_mark: hex_color(0x868A91),
-            // One quiet ink for every commit count: the arrow tells incoming from outgoing.
-            // Colour is kept for meaning elsewhere: green/red are added/removed lines.
-            incoming: hex_color(0xC8C8CC),
-            outgoing: hex_color(0xC8C8CC),
+            // Incoming is blue and outgoing violet wherever a count is written. Not green or
+            // red: those are added and removed lines.
+            incoming: hex_color(0x6CB6FF),
+            outgoing: hex_color(0xC4A0FF),
             worktrees: WORKTREE_COLOURS.map(hex_color),
             lanes: LANE_COLOURS.map(hex_color),
             radius: Radii {

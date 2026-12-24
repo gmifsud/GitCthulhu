@@ -248,6 +248,26 @@ pub(super) fn panel_style(tokens: DesignTokens, ruled: bool) -> container::Style
     }
 }
 
+/// `value` on one line with each count in it (↓3, ↑1) in its own colour: incoming blue,
+/// outgoing violet. The words between take `ink`, or what is round them when it is `None`.
+pub(super) fn counted<'a>(value: &str, ink: Option<Color>, counts: bool, font: Font, size: f32, tokens: DesignTokens) -> Element<'a, Message> {
+    use crate::tracking::Flow;
+    let mut line = row![].align_y(Alignment::Center);
+    for (flow, piece) in crate::tracking::count_runs(value) {
+        let colour = match flow {
+            Some(Flow::Incoming) if counts => Some(tokens.incoming),
+            Some(Flow::Outgoing) if counts => Some(tokens.outgoing),
+            _ => ink,
+        };
+        let mut piece = text(piece.to_string()).font(font).size(size).wrapping(Wrapping::None);
+        if let Some(colour) = colour {
+            piece = piece.style(move |_| text::Style { color: Some(colour) });
+        }
+        line = line.push(piece);
+    }
+    line.into()
+}
+
 /// A hairline that stands: the edge between a rail and what is beside it.
 pub(super) fn upright_hairline(tokens: DesignTokens) -> Element<'static, Message> {
     container(column![])
@@ -720,6 +740,24 @@ pub(super) fn labelled_button<'a>(
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
+    padded_button(icon, label, BUTTON_PADDING, message, enabled, accent, tokens, reading)
+}
+
+/// Inside a button's border, above and below, then left and right.
+const BUTTON_PADDING: [f32; 2] = [2.0, 6.0];
+
+/// [`labelled_button`] with its own room inside: the top bar's main actions are taller.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn padded_button<'a>(
+    icon: Icon,
+    label: String,
+    padding: [f32; 2],
+    message: Message,
+    enabled: bool,
+    accent: bool,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
     let ink = if !enabled {
         tokens.text_muted
     } else if accent {
@@ -728,11 +766,11 @@ pub(super) fn labelled_button<'a>(
         tokens.text_secondary
     };
     button(
-        row![glyph(icon, reading.size, ink, &reading), text(label).font(reading.font).size(reading.size)]
+        row![glyph(icon, reading.size, ink, &reading), counted(&label, None, enabled && !accent, reading.font, reading.size, tokens)]
             .spacing(5)
             .align_y(Alignment::Center),
     )
-        .padding([2, 6])
+        .padding(padding)
         .on_press_maybe(enabled.then_some(message))
         .style(move |_theme, status| bordered_button(tokens, status, enabled, accent))
         .into()

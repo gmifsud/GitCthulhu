@@ -230,6 +230,9 @@ fn sync_message(action: crate::tracking::SyncAction) -> Message {
     }
 }
 
+/// Fetch, Pull, Push and Stash are what one reaches for most: taller than the buttons round them.
+const SYNC_PADDING: [f32; 2] = [6.0, 10.0];
+
 fn sync_button<'a>(
     icon: crate::icons::Icon,
     button: crate::tracking::SyncButton,
@@ -239,7 +242,7 @@ fn sync_button<'a>(
     // Create branch… carries Create's own mark, as in the Inspector head.
     let icon = if button.action == crate::tracking::SyncAction::CreateBranch { crate::icons::Icon::Add } else { icon };
     let message = sync_message(button.action);
-    let drawn = super::chrome::labelled_button(icon, button.label, message, button.enabled, false, tokens, reading);
+    let drawn = super::chrome::padded_button(icon, button.label, SYNC_PADDING, message, button.enabled, false, tokens, reading);
     super::chrome::with_reason(drawn, button.reason, button.enabled, tokens, reading)
 }
 
@@ -274,7 +277,7 @@ fn repository_folder<'a>(path: &str, tokens: DesignTokens, reading: Reading) -> 
 }
 
 fn tracking<'a>(summary: String, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    super::chrome::full_text(summary, reading.font, reading.size, tokens.text_secondary)
+    super::chrome::counted(&summary, Some(tokens.text_secondary), true, reading.font, reading.size, tokens)
 }
 
 /// Starts the Diff window or closes it: filled while it is on, disabled (saying why) when

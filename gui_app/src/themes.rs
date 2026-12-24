@@ -289,8 +289,8 @@ impl DesignTokens {
             code_field: hex_color(0xE6AFDE),
             code_tag: hex_color(0xE5CB92),
             code_attribute: hex_color(0xD2D2D2),
-            incoming: text_secondary,
-            outgoing: text_secondary,
+            incoming: hex_color(0x8CC4FF),
+            outgoing: hex_color(0xD0B4FF),
             ..Self::deep_focus()
         }
     }
@@ -348,8 +348,8 @@ impl DesignTokens {
             added_mark: hex_color(0x4CAF5B),
             modified_mark: hex_color(0x5A8DD6),
             removed_mark: hex_color(0x9A9EA8),
-            incoming: text_secondary,
-            outgoing: text_secondary,
+            incoming: hex_color(0x0B5CC0),
+            outgoing: hex_color(0x7038C8),
             ..Self::deep_focus()
         };
         tokens.shadow.popup.color.a = LIGHT_SHADOW;
@@ -510,6 +510,21 @@ mod tests {
             }
         }
         assert!(faint.is_empty(), "{}", faint.join("\n"));
+    }
+
+    #[test]
+    fn incoming_and_outgoing_each_have_a_colour_of_their_own_that_reads_on_every_theme() {
+        for theme in THEMES {
+            let t = tokens(theme);
+            assert!(contrast(t.incoming, t.outgoing) >= 1.15 || (t.incoming.r - t.outgoing.r).abs() > 0.15, "{theme:?}: told apart");
+            assert!(t.incoming.b > t.incoming.r, "{theme:?}: incoming is blue");
+            assert!(t.outgoing.r > t.outgoing.g && t.outgoing.b > t.outgoing.g, "{theme:?}: outgoing is violet");
+            for ink in [t.incoming, t.outgoing] {
+                for ground in [t.bg_app, t.bg_sidebar, t.bg_chrome, t.bg_raised] {
+                    assert!(contrast(ink, ground) >= READABLE, "{theme:?}: {:.2}", contrast(ink, ground));
+                }
+            }
+        }
     }
 
     #[test]
