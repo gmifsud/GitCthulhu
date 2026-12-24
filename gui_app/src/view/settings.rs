@@ -184,17 +184,6 @@ const ACCENTS: [Named<AccentChoice>; 5] = [
     Named(AccentChoice::Green, "Green"),
     Named(AccentChoice::Own, "My own colour"),
 ];
-const CODE_THEMES: [Named<CodeTheme>; 9] = [
-    Named(CodeTheme::AsWindow, "As the window"),
-    Named(CodeTheme::VsDark, "VS Dark"),
-    Named(CodeTheme::VsLight, "VS Light"),
-    Named(CodeTheme::Monokai, "Monokai"),
-    Named(CodeTheme::Dracula, "Dracula"),
-    Named(CodeTheme::NightOwl, "Night Owl"),
-    Named(CodeTheme::Nord, "Nord"),
-    Named(CodeTheme::GithubDark, "GitHub Dark"),
-    Named(CodeTheme::SolarizedLight, "Solarized Light"),
-];
 const ZONES: [Named<ZoneChoice>; 2] = [Named(ZoneChoice::Computer, "This computer's time"), Named(ZoneChoice::Utc, "UTC")];
 const CLOCKS: [Named<ClockChoice>; 2] = [Named(ClockChoice::Hours24, "24 hours (15:18)"), Named(ClockChoice::AmPm, "AM and PM (3:18 PM)")];
 const GRAPH_DATES: [Named<GraphDates>; 2] =
@@ -551,7 +540,8 @@ fn control<'a>(app: &'a GitApp, id: SettingId, tokens: DesignTokens, reading: Re
             )
         }
         SettingId::CodeTheme => {
-            Control::Below(pick.list(CODE_THEMES, chosen(&CODE_THEMES, look.code_theme), move |choice: Named<CodeTheme>| {
+            let themes = CodeTheme::ALL.map(|theme| Named(theme, theme.name()));
+            Control::Below(pick.list(themes, chosen(&themes, look.code_theme), move |choice: Named<CodeTheme>| {
                 Message::LookChosen(LookChoices { code_theme: choice.0, ..look.clone() })
             }))
         }

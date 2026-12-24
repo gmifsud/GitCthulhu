@@ -25,6 +25,9 @@ const FILLER: f32 = 0.04;
 const QUIET: f32 = 0.7;
 const NUMBER: f32 = 0.45;
 const NUMBER_CHANGED: f32 = 0.85;
+/// The scroll thumb: how far from the ground towards the text, and from there under the pointer.
+const SCROLLER: f32 = 0.45;
+const SCROLLER_HOT: f32 = 0.6;
 /// Added, changed, removed: on a light ground and on a dark one.
 const CHANGE_INKS: [(u32, u32); 3] = [(0x2E9E4F, 0x5FB865), (0x3B78D8, 0x5A8DD6), (0x777777, 0x9A9EA6)];
 
@@ -62,6 +65,10 @@ pub(crate) fn colours(theme: CodeTheme) -> Option<EditorColours> {
         CodeTheme::Nord => [0x2E3440, 0xD8DEE9, 0x616E88, 0x81A1C1, 0xA3BE8C, 0xB48EAD, 0x88C0D0, 0x8FBCBB, 0x81A1C1, 0x8FBCBB, 0x434C5E],
         CodeTheme::GithubDark => [0x24292E, 0xF6F8FA, 0x959DA5, 0xEA4A5A, 0x79B8FF, 0xC8E1FF, 0xB392F0, 0xFB8532, 0x7BCC72, 0xB392F0, 0x4C2889],
         CodeTheme::SolarizedLight => [0xFDF6E3, 0x586E75, 0x93A1A1, 0x859900, 0x2AA198, 0xD33682, 0x268BD2, 0xB58900, 0x268BD2, 0x93A1A1, 0xEEE8D5],
+        CodeTheme::TomorrowNight => [0x1D1F21, 0xC5C8C6, 0x969896, 0xB294BB, 0xB5BD68, 0xDE935F, 0x81A2BE, 0xF0C674, 0xCC6666, 0xCC6666, 0x373B41],
+        CodeTheme::OceanicNext => [0x1B2B34, 0xCDD3DE, 0x65737E, 0xC594C5, 0x99C794, 0xF99157, 0x6699CC, 0xFAC863, 0xEB606B, 0xBB80B3, 0x4F5B66],
+        CodeTheme::SolarizedDark => [0x002B36, 0x839496, 0x586E75, 0x859900, 0x2AA198, 0xD33682, 0x268BD2, 0xB58900, 0x268BD2, 0x93A1A1, 0x073642],
+        CodeTheme::GithubLight => [0xFFFFFF, 0x24292E, 0x6A737D, 0xD73A49, 0x032F62, 0x005CC5, 0x6F42C1, 0xE36209, 0x22863A, 0x6F42C1, 0xC8C8FA],
     }))
 }
 
@@ -92,6 +99,16 @@ impl DesignTokens {
             self.text_primary
         } else {
             self.diff_text
+        }
+    }
+
+    /// The thumb of the code's scroll bar.
+    pub(crate) fn code_scroller(&self, hot: bool) -> Color {
+        let rest = shade(mix(self.diff_bg, self.diff_text, SCROLLER), &[self.diff_bg, self.diff_gutter], GLANCE);
+        if hot {
+            mix(rest, self.diff_text, SCROLLER_HOT)
+        } else {
+            rest
         }
     }
 
@@ -209,6 +226,34 @@ mod tests {
             }
         }
         assert!(faint.is_empty(), "{}", faint.join("\n"));
+    }
+
+    #[test]
+    fn the_scroll_thumb_stands_out_from_what_is_behind_it() {
+        for window in [ThemeChoice::Dark, ThemeChoice::Slate, ThemeChoice::Smoke, ThemeChoice::Light, ThemeChoice::WarmLight] {
+            for theme in CodeTheme::ALL {
+                let t = tokens(window, theme);
+                for ground in [t.diff_bg, t.diff_gutter] {
+                    let rest = contrast(t.code_scroller(false), ground);
+                    assert!(rest >= 3.0, "{window:?} {theme:?}: {rest:.2}");
+                    assert!(contrast(t.code_scroller(true), ground) > rest, "{window:?} {theme:?}: brighter under the pointer");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dark_has_the_code_on_the_lightest_ground_and_the_greys_have_it_on_the_darkest() {
+        use crate::themes::luminance;
+        let dark = tokens(ThemeChoice::Dark, CodeTheme::AsWindow);
+        for around in [dark.diff_gutter, dark.diff_filler] {
+            assert!(luminance(around) < luminance(dark.diff_bg));
+        }
+        assert!(contrast(dark.diff_number, dark.diff_gutter) >= 2.0, "line numbers are no fainter than they were");
+        for grey in [ThemeChoice::Slate, ThemeChoice::Smoke] {
+            let grey = tokens(grey, CodeTheme::AsWindow);
+            assert!(luminance(grey.diff_gutter) > luminance(grey.diff_bg));
+        }
     }
 
     #[test]

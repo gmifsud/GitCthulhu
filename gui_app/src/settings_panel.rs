@@ -303,8 +303,9 @@ pub(crate) const SETTINGS: &[Setting] = &[
         None,
         "Code theme",
         "The colours of code in the Diff pane and of the whole Diff window: VS Dark, VS Light, Monokai, \
-         Dracula, Night Owl, Nord, GitHub Dark or Solarized Light. As the window keeps those of the theme \
-         above.",
+         Dracula, Night Owl, Nord, GitHub Dark, GitHub Light, Solarized Light, Solarized Dark, Tomorrow \
+         Night or Oceanic Next. As the window keeps those of the theme above. The button with the theme's \
+         name in the Diff pane steps to the next one.",
     ),
     setting(
         SettingId::UiFont,

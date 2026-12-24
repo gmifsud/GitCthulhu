@@ -185,8 +185,9 @@ impl DesignTokens {
             added_word_bg: hex_color(0x3E6B4B),
             removed_word_bg: hex_color(0x55595F),
             diff_bg: hex_color(0x1E1F22),
-            diff_gutter: hex_color(0x2B2D30),
-            diff_filler: hex_color(0x25262A),
+            // Darker than the code, so the code is the lit part of the pane.
+            diff_gutter: hex_color(0x17181A),
+            diff_filler: hex_color(0x1A1B1E),
             diff_text: hex_color(0xBCBEC4),
             diff_quiet: hex_color(0x9DA0A8),
             diff_number: hex_color(0x4B5059),

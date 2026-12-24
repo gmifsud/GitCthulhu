@@ -251,6 +251,10 @@ fn diff_list<'a>(
                 Surface::Compare => Message::CompareDiffScrolled { offset, height },
             }
         })
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::new().width(SCROLL_BAR_WIDTH).scroller_width(SCROLL_BAR_WIDTH),
+        ))
+        .style(move |_theme, status| code_scroll_style(tokens, status))
         .width(Length::Fill)
         .height(Length::Fill);
     let marks = canvas(DiffMarks { surface, marks: marked, tokens }).width(Length::Fixed(MARKS_WIDTH)).height(Length::Fill);
@@ -460,6 +464,28 @@ fn note_row<'a>(value: &str, height: f32, tokens: DesignTokens, reading: Reading
     .padding([0.0, TEXT_PAD_X])
     .clip(true)
     .into()
+}
+
+/// Wide enough to take hold of.
+const SCROLL_BAR_WIDTH: f32 = 12.0;
+
+/// The code's scroll bar: a thumb that stands out from the code's ground, more so under the
+/// pointer or while it is dragged, on no rail.
+fn code_scroll_style(tokens: DesignTokens, status: scrollable::Status) -> scrollable::Style {
+    let hot = match status {
+        scrollable::Status::Active => false,
+        scrollable::Status::Hovered { is_vertical_scrollbar_hovered: on, .. }
+        | scrollable::Status::Dragged { is_vertical_scrollbar_dragged: on, .. } => on,
+    };
+    let rail = scrollable::Rail {
+        background: None,
+        border: Border::default(),
+        scroller: scrollable::Scroller {
+            color: tokens.code_scroller(hot),
+            border: Border { radius: tokens.radius.row.into(), ..Border::default() },
+        },
+    };
+    scrollable::Style { container: container::Style::default(), vertical_rail: rail, horizontal_rail: rail, gap: None }
 }
 
 fn wash(color: Color) -> impl Fn(&Theme) -> container::Style {

@@ -44,10 +44,14 @@ pub enum CodeTheme {
     Nord,
     GithubDark,
     SolarizedLight,
+    TomorrowNight,
+    OceanicNext,
+    SolarizedDark,
+    GithubLight,
 }
 
 impl CodeTheme {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 13] = [
         Self::AsWindow,
         Self::VsDark,
         Self::VsLight,
@@ -57,7 +61,36 @@ impl CodeTheme {
         Self::Nord,
         Self::GithubDark,
         Self::SolarizedLight,
+        Self::TomorrowNight,
+        Self::OceanicNext,
+        Self::SolarizedDark,
+        Self::GithubLight,
     ];
+
+    /// As Settings names it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::AsWindow => "As the window",
+            Self::VsDark => "VS Dark",
+            Self::VsLight => "VS Light",
+            Self::Monokai => "Monokai",
+            Self::Dracula => "Dracula",
+            Self::NightOwl => "Night Owl",
+            Self::Nord => "Nord",
+            Self::GithubDark => "GitHub Dark",
+            Self::SolarizedLight => "Solarized Light",
+            Self::TomorrowNight => "Tomorrow Night",
+            Self::OceanicNext => "Oceanic Next",
+            Self::SolarizedDark => "Solarized Dark",
+            Self::GithubLight => "GitHub Light",
+        }
+    }
+
+    /// The one after this in [`Self::ALL`], the first after the last.
+    pub fn next(self) -> Self {
+        let at = Self::ALL.iter().position(|theme| *theme == self).unwrap_or(0);
+        Self::ALL[(at + 1) % Self::ALL.len()]
+    }
 }
 
 /// A choice missing from the settings file has its default.
@@ -84,6 +117,18 @@ impl LookChoices {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_next_code_theme_goes_through_all_of_them_and_round_again() {
+        let mut seen = vec![CodeTheme::AsWindow];
+        while seen.len() < CodeTheme::ALL.len() {
+            seen.push(seen[seen.len() - 1].next());
+        }
+        assert_eq!(seen, CodeTheme::ALL);
+        assert_eq!(seen[seen.len() - 1].next(), CodeTheme::AsWindow);
+        assert!(CodeTheme::ALL.len() >= 13, "the eight first ones and four more");
+        assert_eq!(CodeTheme::NightOwl.name(), "Night Owl");
+    }
 
     #[test]
     fn only_six_digits_are_a_colour() {

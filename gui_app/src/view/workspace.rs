@@ -27,6 +27,7 @@ const FILES_TITLE: &str = "Explorer";
 const DIFF_TITLE: &str = "Diff";
 const DIFF_MODE_TIP: &str = "diff-mode";
 const DIFF_FOLDS_TIP: &str = "diff-folds";
+const CODE_THEME_TIP: &str = "code-theme";
 /// Widest the Inspector head's selection name grows before it clips.
 const CONTEXT_LABEL_MAX_WIDTH: f32 = 260.0;
 
@@ -198,6 +199,16 @@ fn diff<'a>(
         }
     }
     if !session.patches.is_empty() {
+        let look = &app.settings.look;
+        let next = core_domain::LookChoices { code_theme: look.code_theme.next(), ..look.clone() };
+        head = head.push(super::chrome::with_tip(
+            command_button(look.code_theme.name(), Message::LookChosen(next), true, tokens, reading),
+            format!("Code theme. Click for the next: {}", look.code_theme.next().name()),
+            CODE_THEME_TIP.to_string(),
+            app.tip_ready(CODE_THEME_TIP),
+            tokens,
+            reading,
+        ));
         head = head.push(blame_switch(app, tokens, reading));
         // Several files at once are read one by one as their folds are opened, not all together.
         if session.focused_diff_path.is_some() || session.patches.len() == 1 {
