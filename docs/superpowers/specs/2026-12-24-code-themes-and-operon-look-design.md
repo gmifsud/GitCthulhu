@@ -1,6 +1,6 @@
 # Code themes, and a look after Operon
 
-2026-12-24, waiting for grego's choice. From the request of the same day, with a screenshot of the task editor of Operon, an Obsidian plugin.
+2026-12-24. Approved by grego the same day; part 1 is built, part 2 goes in the four steps below. From the request of the same day, with a screenshot of the task editor of Operon, an Obsidian plugin.
 
 ## Part 1: code themes
 
