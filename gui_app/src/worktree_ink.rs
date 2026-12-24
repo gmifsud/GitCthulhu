@@ -20,7 +20,7 @@ pub(crate) const WORKTREE_COLOURS: [u32; 10] = [
     0x3B82F6, 0x22C55E, 0xB46CF8, 0xEC4899, 0x14B8A6, 0xEAB308, 0xF43F5E, 0x38BDF8, 0x84CC16, 0x818CF8,
 ];
 
-const SLOTS: usize = WORKTREE_COLOURS.len();
+pub(crate) const SLOTS: usize = WORKTREE_COLOURS.len();
 
 /// The fill behind an Explorer worktree row that is in front or inspected. The view reads it from
 /// here, and the contrast test checks every worktree colour against it.
@@ -45,10 +45,18 @@ fn preferred_slot(key: &str) -> usize {
 }
 
 /// The colour of every worktree of the repository on screen.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct WorktreeInks {
     /// `(repository_key, slot)`, sorted by key.
     slots: Vec<(String, usize)>,
+    /// [`WORKTREE_COLOURS`] as the theme shows them.
+    colours: [Color; SLOTS],
+}
+
+impl Default for WorktreeInks {
+    fn default() -> Self {
+        Self { slots: Vec::new(), colours: WORKTREE_COLOURS.map(hex_color) }
+    }
 }
 
 impl WorktreeInks {
@@ -74,12 +82,12 @@ impl WorktreeInks {
             used += 1;
             slots.push((key, slot));
         }
-        Self { slots }
+        Self { slots, ..Self::default() }
     }
 
     /// Colours for the repository's worktrees as `git worktree list` gave them.
-    pub(crate) fn for_catalogue(catalogue: &[Worktree]) -> Self {
-        Self::for_paths(catalogue.iter().map(|entry| entry.path.as_str()))
+    pub(crate) fn for_catalogue(catalogue: &[Worktree], colours: [Color; SLOTS]) -> Self {
+        Self { colours, ..Self::for_paths(catalogue.iter().map(|entry| entry.path.as_str())) }
     }
 
     /// The colour of the worktree at `path`. A folder not in the catalogue (its tab opened
@@ -91,7 +99,7 @@ impl WorktreeInks {
             .binary_search_by(|(known, _)| known.as_str().cmp(key.as_str()))
             .map(|at| self.slots[at].1)
             .unwrap_or_else(|_| preferred_slot(&key));
-        hex_color(WORKTREE_COLOURS[slot])
+        self.colours[slot]
     }
 
     /// The colour of the worktree that has `branch` checked out, if one does.
@@ -157,7 +165,7 @@ mod tests {
     #[test]
     fn a_branch_takes_the_colour_of_the_worktree_it_is_checked_out_in() {
         let catalogue = vec![worktree("/r/main", "main"), worktree("/r/wt", "feature/x"), worktree("/r/detached", "")];
-        let inks = WorktreeInks::for_catalogue(&catalogue);
+        let inks = WorktreeInks::for_catalogue(&catalogue, WORKTREE_COLOURS.map(hex_color));
         assert_eq!(inks.colour_of_branch(&catalogue, "feature/x"), Some(inks.colour("/r/wt")));
         assert_eq!(inks.colour_of_branch(&catalogue, "other"), None);
         assert_eq!(inks.colour_of_branch(&catalogue, ""), None, "a detached worktree has no branch");

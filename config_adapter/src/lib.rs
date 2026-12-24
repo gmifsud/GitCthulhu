@@ -78,6 +78,8 @@ struct AppSettingsDto {
     /// Absent in settings written before the time zone and the clock could be chosen.
     #[serde(default)]
     pub dates: DateChoices,
+    #[serde(default)]
+    pub look: core_domain::LookChoices,
     /// Absent, like the next, in settings written before diffs could be drawn another way.
     #[serde(default)]
     pub diffs: DiffChoices,
@@ -166,6 +168,7 @@ impl Default for AppSettingsDto {
             history_columns: HistoryColumnWidths::default(),
             git: GitBehaviour::default(),
             dates: DateChoices::default(),
+            look: Default::default(),
             diffs: DiffChoices::default(),
             summary_guide: default_summary_guide(),
             diff_window_font_size: default_diff_window_font_size(),
@@ -209,6 +212,7 @@ impl From<AppSettingsDto> for AppSettings {
             history_columns: dto.history_columns,
             git: dto.git,
             dates: dto.dates,
+            look: dto.look,
             diffs: dto.diffs,
             summary_guide: dto.summary_guide,
             diff_window_font_size: dto.diff_window_font_size,
@@ -252,6 +256,7 @@ impl From<&AppSettings> for AppSettingsDto {
             history_columns: domain.history_columns,
             git: domain.git,
             dates: domain.dates,
+            look: domain.look.clone(),
             diffs: domain.diffs,
             summary_guide: domain.summary_guide,
             diff_window_font_size: domain.diff_window_font_size,
@@ -817,6 +822,23 @@ mod tests {
             assert_eq!(store.load_settings().expect("load").dates, first);
             std::fs::write(store.path().expect("path"), format!("{old}\n[dates]\nclock = \"am_pm\"\n")).expect("half a table");
             assert_eq!(store.load_settings().expect("load").dates, DateChoices { clock: ClockChoice::AmPm, ..first });
+        });
+    }
+
+    #[test]
+    fn the_theme_and_accent_round_trip_and_an_old_file_is_dark_and_orange() {
+        use core_domain::{AccentChoice, LookChoices, ThemeChoice};
+        with_store("look", |store| {
+            let mut settings = store.load_settings().expect("default");
+            assert_eq!(settings.look, LookChoices::default());
+            settings.look =
+                LookChoices { theme: ThemeChoice::WarmLight, accent: AccentChoice::Own, own_accent: "2A74D8".to_string() };
+            store.save_settings(&settings).expect("save");
+            assert_eq!(store.load_settings().expect("reload"), settings);
+
+            let old = "theme = \"DeepFocus\"\nrepository_shortcuts = []\n";
+            std::fs::write(store.path().expect("path"), old).expect("an old file");
+            assert_eq!(store.load_settings().expect("load").look, LookChoices::default());
         });
     }
 

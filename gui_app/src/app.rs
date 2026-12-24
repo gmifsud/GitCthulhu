@@ -927,6 +927,11 @@ pub(crate) enum Message {
     DiffsChosen(core_domain::DiffChoices),
     /// The length a commit's summary should stay within; 0 is off.
     SummaryGuideChosen(u16),
+    LookChosen(core_domain::LookChoices),
+    /// What the system says for apps: light, or dark.
+    SystemThemeSeen {
+        light: bool,
+    },
     /// Typing in the Editor command box.
     EditorCommandChanged(String),
     /// A ready-made editor command picked from the list: it fills the box.
@@ -1689,6 +1694,11 @@ enum HistoryAsk {
     Rebase,
 }
 
+/// Whether the theme is "As Windows".
+fn follows_system(settings: &AppSettings) -> bool {
+    settings.look.theme == core_domain::ThemeChoice::System
+}
+
 impl GitApp {
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -1719,6 +1729,7 @@ impl GitApp {
             )],
             _ => Vec::new(),
         };
+        let tokens = DesignTokens::for_look(&settings.look, follows_system(&settings) && crate::system_theme::light());
         // The panes as they were left.
         let saved = &settings.window_layout;
         let layout = LayoutPreset::from_key(&saved.preset);
@@ -1863,7 +1874,7 @@ impl GitApp {
             error: None,
             parked_error: None,
             error_expanded: false,
-            tokens: DesignTokens::deep_focus(),
+            tokens,
             settings_panel,
             repository_settings: None,
             confirm_discard: None,
@@ -2971,7 +2982,7 @@ impl GitApp {
         let installed = crate::appearance::installed();
         let chosen = installed.find(&self.settings.code_font).or_else(|| installed.find(&self.settings.text_font));
         let font = chosen.map_or("", |font| font.name);
-        self.diff_window.send_settings(self.settings.diff_window_font_size, font);
+        self.diff_window.send_settings(self.settings.diff_window_font_size, font, self.tokens.window_colours());
     }
 
     /// A font or the text size changed: show it everywhere and save it.
@@ -2982,6 +2993,25 @@ impl GitApp {
             let _ = shell.handle(terminal_widget::Command::ChangeFont(font));
         }
         self.persist_settings(self.settings.clone())
+    }
+
+    /// What iced draws itself, such as a caret or a plain scrollbar.
+    pub(crate) fn iced_theme(&self) -> iced::Theme {
+        if self.tokens.is_light() {
+            iced::Theme::Light
+        } else {
+            iced::Theme::Dark
+        }
+    }
+
+    /// Draw the window, the shell in it and the Diff window in the theme and accent chosen.
+    fn show_look(&mut self, system_light: bool) {
+        self.tokens = DesignTokens::for_look(&self.settings.look, system_light);
+        if let Some(shell) = self.pty.as_mut() {
+            let _ = shell.handle(terminal_widget::Command::ChangeTheme(Box::new(self.tokens.terminal_palette())));
+        }
+        self.tell_diff_window_settings();
+        self.rebuild_sidebar();
     }
 
     /// How the terminal is drawn: in its own font and size.
@@ -5458,6 +5488,23 @@ impl GitApp {
                 self.persist_settings(self.settings.clone())
             }
             Message::DiffsChosen(diffs) => self.choose_diffs(diffs),
+            Message::LookChosen(look) => {
+                // Half a colour typed: what is on screen stays until it is a whole one.
+                let half = look.accent == core_domain::AccentChoice::Own && look.own_accent_rgb().is_none();
+                let same_theme = look.theme == self.settings.look.theme;
+                self.settings.look = look;
+                if !(half && same_theme) {
+                    self.show_look(follows_system(&self.settings) && crate::system_theme::light());
+                }
+                self.apply_settings_to_sessions();
+                self.persist_settings(self.settings.clone())
+            }
+            Message::SystemThemeSeen { light } => {
+                if follows_system(&self.settings) && light != self.tokens.is_light() {
+                    self.show_look(light);
+                }
+                Task::none()
+            }
             Message::SummaryGuideChosen(characters) => {
                 self.settings.summary_guide = characters;
                 self.persist_settings(self.settings.clone())
@@ -8165,6 +8212,7 @@ impl GitApp {
             folder: &folder,
             repositories: &self.settings.recent_repositories,
             glances: &self.glances,
+            worktree_colours: self.tokens.worktrees,
         };
         // Most messages change nothing the model is built from: then it stands as it is.
         let inputs = crate::sidebar::fingerprint(&source);
@@ -8189,6 +8237,7 @@ impl GitApp {
             folder: &folder,
             repositories: &self.settings.recent_repositories,
             glances: &self.glances,
+            worktree_colours: self.tokens.worktrees,
         })
     }
 
@@ -8279,10 +8328,7 @@ impl GitApp {
             let (program, args) = crate::jobs::shell_launch(&self.settings.terminal_command);
             let settings = terminal_widget::settings::Settings {
                 font: self.terminal_font(),
-                theme: terminal_widget::settings::ThemeSettings::new(Box::new(terminal_widget::ColorPalette {
-                    background: "#0a0a0b".to_string(),
-                    ..Default::default()
-                })),
+                theme: terminal_widget::settings::ThemeSettings::new(Box::new(self.tokens.terminal_palette())),
                 backend: terminal_widget::settings::BackendSettings {
                     program: program.clone(),
                     args,
@@ -10291,6 +10337,15 @@ impl GitApp {
                 _ => None,
             }));
         }
+        // Windows' own choice is changed in another window, so coming back is when to look.
+        if follows_system(&self.settings) {
+            subscriptions.push(iced::event::listen_with(|event, _status, _id| match event {
+                iced::Event::Window(iced::window::Event::Focused) => {
+                    Some(Message::SystemThemeSeen { light: crate::system_theme::light() })
+                }
+                _ => None,
+            }));
+        }
         // The sidebar's edge follows the pointer only while it is held.
         if self.sidebar_drag.is_some() {
             subscriptions.push(iced::event::listen_with(|event, _status, _id| match event {
@@ -12161,6 +12216,49 @@ pub(crate) mod tests {
         let _ = app.update(Message::OpenSettings);
         assert!(app.settings_panel.open);
         app
+    }
+
+    #[test]
+    fn a_theme_is_shown_at_once_everywhere_and_kept() {
+        use core_domain::{LookChoices, ThemeChoice};
+        let mut app = app_with_settings();
+        let folder = "/r/a";
+        let before = (app.tokens, app.sidebar.inks.colour(folder));
+        let light = LookChoices { theme: ThemeChoice::Light, ..Default::default() };
+
+        let _ = app.update(Message::LookChosen(light.clone()));
+
+        assert_eq!(app.settings.look, light);
+        assert_eq!(app.session().state.settings.look, light, "a tab's own copy would write the old one back");
+        assert_ne!(app.tokens.bg_app, before.0.bg_app);
+        assert_ne!(app.sidebar.inks.colour(folder), before.1, "the worktrees' colours are kept with the sidebar");
+        assert_eq!(app.iced_theme(), iced::Theme::Light);
+    }
+
+    #[test]
+    fn as_windows_follows_the_system_and_a_fixed_theme_does_not() {
+        use core_domain::{LookChoices, ThemeChoice};
+        let mut app = app_with_settings();
+        let _ = app.update(Message::SystemThemeSeen { light: true });
+        assert_eq!(app.tokens.theme, ThemeChoice::Dark);
+        let _ = app.update(Message::LookChosen(LookChoices { theme: ThemeChoice::System, ..Default::default() }));
+        let _ = app.update(Message::SystemThemeSeen { light: true });
+        assert_eq!(app.tokens.theme, ThemeChoice::Light);
+        let _ = app.update(Message::SystemThemeSeen { light: false });
+        assert_eq!(app.tokens.theme, ThemeChoice::Dark);
+    }
+
+    #[test]
+    fn a_colour_half_typed_keeps_the_one_on_screen() {
+        use core_domain::{AccentChoice, LookChoices};
+        let mut app = app_with_settings();
+        let own = |typed: &str| {
+            Message::LookChosen(LookChoices { accent: AccentChoice::Own, own_accent: typed.to_string(), ..Default::default() })
+        };
+        let _ = app.update(own("4C9AFF"));
+        let _ = app.update(own("4C9AF"));
+        assert_eq!(app.tokens.accent_primary, crate::theme::hex_color(0x4C9AFF));
+        assert_eq!(app.settings.look.own_accent, "4C9AF");
     }
 
     /// Take the panel by its title bar and move the pointer by `by`.
@@ -19886,7 +19984,7 @@ mod diff_window_tests {
 
         let placeholder = ToWindow::Placeholder { seq: 1, text: crate::diff_window::PLACEHOLDER.into() };
         let sent = sent_once(&window, &placeholder);
-        assert_eq!(sent, vec![ToWindow::Settings { font_size: 15, font_family: String::new() }, placeholder], "the size comes first");
+        assert_eq!(sent, vec![ToWindow::Settings { font_size: 15, font_family: String::new(), colours: Default::default() }, placeholder], "the size comes first");
         assert!(matches!(app.diff_window, DiffWindowState::On { seq: 1, .. }), "settings take no number");
     }
 
@@ -19902,10 +20000,33 @@ mod diff_window_tests {
         finish_launch(&mut app);
         let _ = app.update(Message::DiffWindowFontSizeChosen(16));
         assert_eq!(app.settings.diff_window_font_size, 16);
-        let sent = sent_once(&window, &ToWindow::Settings { font_size: 16, font_family: String::new() });
-        assert_eq!(sent.last(), Some(&ToWindow::Settings { font_size: 16, font_family: String::new() }));
-        assert_eq!(sent.first(), Some(&ToWindow::Settings { font_size: 10, font_family: String::new() }), "the saved size went at launch");
+        let sent = sent_once(&window, &ToWindow::Settings { font_size: 16, font_family: String::new(), colours: Default::default() });
+        assert_eq!(sent.last(), Some(&ToWindow::Settings { font_size: 16, font_family: String::new(), colours: Default::default() }));
+        assert_eq!(sent.first(), Some(&ToWindow::Settings { font_size: 10, font_family: String::new(), colours: Default::default() }), "the saved size went at launch");
         assert!(matches!(app.diff_window, DiffWindowState::On { seq: 1, .. }), "settings take no number");
+    }
+
+    #[test]
+    fn a_theme_goes_to_the_diff_window_and_dark_leaves_it_its_own() {
+        use core_domain::{LookChoices, ThemeChoice};
+        let window = Arc::new(FakeDiffWindow::new(true));
+        let mut app = app_with(&window);
+        let _ = app.update(Message::ToggleDiffWindow);
+        finish_launch(&mut app);
+        let chosen = |theme: ThemeChoice| Message::LookChosen(LookChoices { theme, ..Default::default() });
+        let told = |colours: std::collections::BTreeMap<String, String>| ToWindow::Settings {
+            font_size: AppSettings::default().diff_window_font_size,
+            font_family: String::new(),
+            colours,
+        };
+
+        let _ = app.update(chosen(ThemeChoice::Slate));
+        let slate = told(app.tokens.window_colours());
+        assert_eq!(sent_once(&window, &slate).last(), Some(&slate));
+
+        let _ = app.update(chosen(ThemeChoice::Dark));
+        let dark = told(Default::default());
+        assert_eq!(sent_once(&window, &dark).last(), Some(&dark));
     }
 
     #[test]
@@ -19917,7 +20038,7 @@ mod diff_window_tests {
         let mut app = app_with(&window);
         let _ = app.update(Message::ToggleDiffWindow);
         finish_launch(&mut app);
-        let told = |font_family: &str| ToWindow::Settings { font_size: 12, font_family: font_family.to_string() };
+        let told = |font_family: &str| ToWindow::Settings { font_size: 12, font_family: font_family.to_string(), colours: Default::default() };
         let _ = app.update(Message::FontChosen { role: FontRole::Text, name: text.to_string() });
         let _ = app.update(Message::FontChosen { role: FontRole::Code, name: code.to_string() });
         let mut sent = sent_once(&window, &told(code));
@@ -19933,7 +20054,7 @@ mod diff_window_tests {
         let mut app = app_with(&window);
         let _ = app.update(Message::ToggleDiffWindow);
         finish_launch(&mut app);
-        let told = |font_family: &str| ToWindow::Settings { font_size: 12, font_family: font_family.to_string() };
+        let told = |font_family: &str| ToWindow::Settings { font_size: 12, font_family: font_family.to_string(), colours: Default::default() };
 
         let _ = app.update(Message::FontChosen { role: FontRole::Text, name: wanted.clone() });
         let sent = sent_once(&window, &told(&wanted));
@@ -19941,7 +20062,7 @@ mod diff_window_tests {
         let _ = app.update(Message::FontChosen { role: FontRole::Text, name: "Not installed here".into() });
         // The next message, to wait for: the lines before it have all been written by then.
         let _ = app.update(Message::DiffWindowFontSizeChosen(13));
-        let sent = sent_once(&window, &ToWindow::Settings { font_size: 13, font_family: String::new() });
+        let sent = sent_once(&window, &ToWindow::Settings { font_size: 13, font_family: String::new(), colours: Default::default() });
         let named = sent.iter().position(|line| *line == told(&wanted)).expect("told before");
         assert_eq!(sent[named + 1], told(""), "never a font it cannot draw");
     }
@@ -19957,7 +20078,7 @@ mod diff_window_tests {
         assert_eq!(app.settings.diff_window_font_size, AppSettings::MAX_DIFF_WINDOW_FONT_SIZE);
         assert_eq!(AppSettings::MAX_DIFF_WINDOW_FONT_SIZE, 24);
         // The window asked for more than it may have: it is told what it got.
-        let told = ToWindow::Settings { font_size: 24, font_family: String::new() };
+        let told = ToWindow::Settings { font_size: 24, font_family: String::new(), colours: Default::default() };
         assert!(sent_once(&window, &told).contains(&told));
 
         // A size in range is saved and not echoed.
@@ -19966,7 +20087,7 @@ mod diff_window_tests {
         let _ = app.update(Message::ToggleDiffWindow);
         let sent = sent_once(&window, &ToWindow::Close);
         assert_eq!(sent.last(), Some(&ToWindow::Close));
-        assert!(!sent.contains(&ToWindow::Settings { font_size: 13, font_family: String::new() }), "{sent:?}");
+        assert!(!sent.contains(&ToWindow::Settings { font_size: 13, font_family: String::new(), colours: Default::default() }), "{sent:?}");
     }
 
     // ---- Following the selection, and the window's requests ----

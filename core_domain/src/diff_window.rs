@@ -2,6 +2,8 @@
 //! JSON lines, one object per line, `"type"` first. The window's stdout carries only
 //! protocol lines; it exits when its stdin closes.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{ChangeKind, DomainError, LineChoice};
@@ -115,6 +117,10 @@ pub enum ToWindow {
         /// An installed font for the text. Empty, and left out of the line: the window's own.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         font_family: String,
+        /// The theme's colours, as `#rrggbb` by the window's name for each. Empty, and left out of
+        /// the line: the window's own dark ones.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        colours: BTreeMap<String, String>,
     },
     Close,
 }
@@ -279,13 +285,22 @@ mod tests {
     #[test]
     fn the_font_size_travels_both_ways() {
         assert_eq!(
-            serde_json::to_string(&ToWindow::Settings { font_size: 14, font_family: String::new() }).expect("serialises"),
+            serde_json::to_string(&ToWindow::Settings { font_size: 14, font_family: String::new(), colours: Default::default() }).expect("serialises"),
             r#"{"type":"settings","font_size":14}"#
         );
         let parsed: FromWindow = serde_json::from_str(r#"{"type":"set_font_size","size":15}"#).expect("parses");
         assert_eq!(parsed, FromWindow::SetFontSize { size: 15 });
         // A window from before it ignores the font; without one the line is as it was.
-        let with_font = ToWindow::Settings { font_size: 14, font_family: "Zed Mono".into() };
+        let themed = ToWindow::Settings {
+            font_size: 14,
+            font_family: String::new(),
+            colours: BTreeMap::from([("gutter".to_string(), "#f2f3f5".to_string())]),
+        };
+        assert_eq!(
+            serde_json::to_string(&themed).expect("serialises"),
+            r##"{"type":"settings","font_size":14,"colours":{"gutter":"#f2f3f5"}}"##
+        );
+        let with_font = ToWindow::Settings { font_size: 14, font_family: "Zed Mono".into(), colours: Default::default() };
         assert_eq!(
             serde_json::to_string(&with_font).expect("serialises"),
             r#"{"type":"settings","font_size":14,"font_family":"Zed Mono"}"#

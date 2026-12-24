@@ -38,6 +38,8 @@ pub(crate) struct IndexKey {
     pub(crate) author: Option<String>,
     pub(crate) branch_filter: Option<String>,
     pub(crate) focus: bool,
+    /// The worktrees' colours are kept in the rows, as this theme shows them.
+    pub(crate) theme: core_domain::ThemeChoice,
     /// Worktrees decide which pills read as worktrees, and their colours: see
     /// [`crate::worktree_ink::catalogue_fingerprint`].
     pub(crate) worktrees: u64,
@@ -195,6 +197,7 @@ pub(crate) fn index_of(ids: &[&str]) -> HistoryIndex {
             author: None,
             branch_filter: None,
             focus: false,
+            theme: core_domain::ThemeChoice::Dark,
             worktrees: 0,
             head_counts: None,
         },
@@ -239,6 +242,7 @@ mod tests {
                 author: None,
                 branch_filter: None,
                 focus: false,
+                theme: core_domain::ThemeChoice::Dark,
                 worktrees: 0,
                 head_counts: None,
             },

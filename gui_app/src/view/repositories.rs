@@ -913,7 +913,7 @@ pub(super) fn badge<'a>(letters: &str, current: bool, carried: bool, tokens: Des
     let ink = if carried {
         tokens.text_muted
     } else if current {
-        Color::BLACK
+        tokens.on_accent
     } else {
         tokens.text_primary
     };

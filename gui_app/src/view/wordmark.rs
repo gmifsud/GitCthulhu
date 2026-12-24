@@ -65,8 +65,8 @@ fn badge<'a>(tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
         text("G")
             .font(crate::appearance::weighted(reading.font, Weight::Black))
             .size(reading.size + 1.0)
-            .style(|_| text::Style {
-                color: Some(Color::BLACK),
+            .style(move |_| text::Style {
+                color: Some(tokens.on_accent),
             }),
     )
     .width(Length::Fixed(BADGE_SIZE))

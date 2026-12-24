@@ -222,11 +222,11 @@ pub(super) fn history_table<'a>(
         let selected = matches!(selection, Selection::Commit { id } if id == &row.commit_id);
         let mark = node_mark_for(&row.pills);
         // Pills without a worktree of their own match the line their commit sits on.
-        let line = row.inks.dot.unwrap_or_else(|| lane_colour(row.graph.lane));
+        let line = row.inks.dot.unwrap_or_else(|| lane_colour(&tokens.lanes, row.graph.lane));
         let leader = (!row.pills.is_empty()).then_some(Color { a: LEADER_ALPHA, ..tokens.text_muted });
         let label = history_row(
             refs_cell(app, row, line, leader, worktree_inks, columns.refs, tokens, reading),
-            canvas(GraphCell { row: row.graph.clone(), mark, inks: row.inks.clone(), leader })
+            canvas(GraphCell { row: row.graph.clone(), mark, inks: row.inks.clone(), lanes: tokens.lanes, leader })
                 .width(Length::Fixed(graph_w))
                 .height(Length::Fixed(row.height))
                 .into(),
@@ -372,6 +372,7 @@ fn index_key(app: &GitApp, session: &WorktreeSession, reading: Reading) -> crate
         author: session.author_filter.clone(),
         branch_filter: session.branch_filter.clone(),
         focus: session.focus_current_branch,
+        theme: app.tokens.theme,
         worktrees: crate::worktree_ink::catalogue_fingerprint(&app.worktree_catalogue),
         head_counts,
     }

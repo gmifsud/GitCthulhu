@@ -157,7 +157,7 @@ fn pill<'a>(value: &'a str, tokens: DesignTokens, reading: Reading) -> Element<'
         text(value)
             .font(reading.font)
             .size(crate::appearance::step_down(reading.size, 3.0, 9.0))
-            .style(|_| text::Style { color: Some(iced::Color::BLACK) }),
+            .style(move |_| text::Style { color: Some(tokens.on_accent) }),
     )
     .padding([1, 6])
     .style(move |_theme: &Theme| container::Style {

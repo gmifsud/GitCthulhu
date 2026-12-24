@@ -37,6 +37,9 @@ pub struct ColorPalette {
     pub dim_magenta: String,
     pub dim_cyan: String,
     pub dim_white: String,
+    /// The shade to draw a text colour in on what is behind it, for programs that send exact
+    /// colours chosen for a dark window. None draws each as it was sent.
+    pub readable: Option<fn(ink: Color, ground: Color) -> Color>,
 }
 
 impl Default for ColorPalette {
@@ -70,6 +73,7 @@ impl Default for ColorPalette {
             dim_magenta: String::from("#704d68"),
             dim_cyan: String::from("#4d7770"),
             dim_white: String::from("#8e8e8e"),
+            readable: None,
         }
     }
 }
@@ -94,6 +98,15 @@ impl Theme {
         Self {
             palette: settings.color_pallete,
             ansi256_colors: build_ansi256_colors(),
+        }
+    }
+
+    /// The colour to draw `glyph` in, sent as `ink`, on `ground`.
+    pub(crate) fn shown_ink(&self, ink: Color, ground: Color, glyph: char) -> Color {
+        let drawn_to_join = matches!(glyph, '\u{2500}'..='\u{259f}' | '\u{e0b0}'..='\u{e0d7}');
+        match self.palette.readable {
+            Some(readable) if ink != ground && !drawn_to_join => readable(ink, ground),
+            _ => ink,
         }
     }
 
@@ -263,6 +276,23 @@ mod tests {
     #[test]
     fn hex_to_color_non_valid_hex_string() {
         assert!(hex_to_color("#KKLLOO").is_err());
+    }
+
+    #[test]
+    fn text_is_drawn_readable_when_the_palette_says_how() {
+        let sent = Color::from_rgb8(0xFF, 0xE0, 0x80);
+        let paper = Color::WHITE;
+        assert_eq!(Theme::default().shown_ink(sent, paper, '>'), sent);
+
+        let mut fitted = Theme::default();
+        fitted.palette.readable = Some(|_, _| Color::BLACK);
+        assert_eq!(fitted.shown_ink(sent, paper, '>'), Color::BLACK);
+        // Drawn to join the fill beside them: a border, a bar, a prompt's arrow.
+        for shape in ['│', '█', '\u{e0b0}'] {
+            assert_eq!(fitted.shown_ink(sent, paper, shape), sent, "{shape}");
+        }
+        // Hidden on purpose, as a typed password is.
+        assert_eq!(fitted.shown_ink(paper, paper, 'x'), paper);
     }
 
     #[test]

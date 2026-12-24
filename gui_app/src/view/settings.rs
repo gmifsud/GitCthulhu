@@ -1,6 +1,6 @@
 use std::borrow::Borrow;
 
-use core_domain::{AppSettings, ClockChoice, DateChoices, DiffChoices, GitBehaviour, GraphDates, LineEnds, PullMode, RepositoryChoices, RepositoryKey, WorktreeTabRetention, ZoneChoice};
+use core_domain::{AccentChoice, AppSettings, ClockChoice, DateChoices, DiffChoices, GitBehaviour, GraphDates, LineEnds, LookChoices, PullMode, RepositoryChoices, RepositoryKey, ThemeChoice, WorktreeTabRetention, ZoneChoice};
 use iced::widget::{
     button, checkbox, column, container, mouse_area, opaque, pick_list, row, scrollable, slider, text,
     text_input, Column, PickList, Space,
@@ -33,6 +33,7 @@ const VALUE_WIDTH: f32 = 52.0;
 const SCROLL_BAR: f32 = 6.0;
 const SCROLL_BAR_INSET: f32 = 4.0;
 const READY_MADE_WIDTH: f32 = 130.0;
+const ACCENT_WIDTH: f32 = 160.0;
 const REPOSITORY_NOTE: &str = "Shared by all its worktrees. Names, signing and line endings are kept in \
     the repository's git config, so they hold in the terminal and in other programs too.";
 const READING: &str = "Reading git's configuration…";
@@ -168,6 +169,21 @@ fn chosen<T: Copy + PartialEq>(choices: &[Named<T>], value: T) -> Option<Named<T
     choices.iter().copied().find(|choice| choice.0 == value)
 }
 
+const THEMES: [Named<ThemeChoice>; 6] = [
+    Named(ThemeChoice::Dark, "Dark"),
+    Named(ThemeChoice::Slate, "Slate grey"),
+    Named(ThemeChoice::Smoke, "Smoke grey"),
+    Named(ThemeChoice::Light, "Light"),
+    Named(ThemeChoice::WarmLight, "Warm light"),
+    Named(ThemeChoice::System, "As Windows"),
+];
+const ACCENTS: [Named<AccentChoice>; 5] = [
+    Named(AccentChoice::Orange, "Orange"),
+    Named(AccentChoice::Blue, "Blue"),
+    Named(AccentChoice::Violet, "Violet"),
+    Named(AccentChoice::Green, "Green"),
+    Named(AccentChoice::Own, "My own colour"),
+];
 const ZONES: [Named<ZoneChoice>; 2] = [Named(ZoneChoice::Computer, "This computer's time"), Named(ZoneChoice::Utc, "UTC")];
 const CLOCKS: [Named<ClockChoice>; 2] = [Named(ClockChoice::Hours24, "24 hours (15:18)"), Named(ClockChoice::AmPm, "AM and PM (3:18 PM)")];
 const GRAPH_DATES: [Named<GraphDates>; 2] =
@@ -480,6 +496,7 @@ fn control<'a>(app: &'a GitApp, id: SettingId, tokens: DesignTokens, reading: Re
     let settings = &app.settings;
     let git = settings.git;
     let dates = settings.dates;
+    let look = settings.look.clone();
     let diffs = settings.diffs;
     let own = app.repository_settings.as_ref();
     let own_config = |key: RepositoryKey| own.and_then(|shown| shown.config.as_ref()).map(|config| &config[key]);
@@ -504,6 +521,24 @@ fn control<'a>(app: &'a GitApp, id: SettingId, tokens: DesignTokens, reading: Re
     };
     let pick = Pick { app, id, tokens, reading };
     match id {
+        SettingId::Theme => Control::Below(pick.list(THEMES, chosen(&THEMES, look.theme), move |choice: Named<ThemeChoice>| {
+            Message::LookChosen(LookChoices { theme: choice.0, ..look.clone() })
+        })),
+        SettingId::Accent => {
+            let chosen_look = look.clone();
+            let list = pick
+                .unplaced(ACCENTS, chosen(&ACCENTS, look.accent), move |choice: Named<AccentChoice>| {
+                    Message::LookChosen(LookChoices { accent: choice.0, ..chosen_look.clone() })
+                })
+                .width(Length::Fixed(ACCENT_WIDTH));
+            let own = (look.accent == AccentChoice::Own).then(|| {
+                field("Six digits, such as 2A74D8", &settings.look.own_accent, tokens, reading)
+                    .on_input(move |own_accent| Message::LookChosen(LookChoices { own_accent, ..look.clone() }))
+            });
+            Control::Below(
+                row![pick.gated(list)].push_maybe(own).spacing(tokens.space.cluster_gap).align_y(Alignment::Center).into(),
+            )
+        }
         SettingId::UiFont => Control::Below(font_entry(app, id, FontRole::Ui, tokens, reading)),
         SettingId::TextFont => Control::Below(font_entry(app, id, FontRole::Text, tokens, reading)),
         SettingId::CodeFont => Control::Below(font_entry(app, id, FontRole::Code, tokens, reading)),

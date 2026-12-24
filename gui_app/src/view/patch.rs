@@ -564,7 +564,7 @@ fn buttons_beside<'a>(
 ) -> Element<'a, Message> {
     let mut line = row![].spacing(BUTTON_GAP).align_y(Alignment::Center);
     for (at, (icon, title, message)) in buttons.into_iter().enumerate() {
-        let ink = if busy { tokens.text_muted } else if accent { Color::BLACK } else { tokens.text_primary };
+        let ink = if busy { tokens.text_muted } else if accent { tokens.on_accent } else { tokens.text_primary };
         let control = button(container(glyph(icon, (measures.row * 0.7).round(), ink, &reading)).center(Length::Fill))
             .padding(0)
             .width(Length::Fixed(measures.row))

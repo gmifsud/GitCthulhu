@@ -6,6 +6,7 @@
 //! says comes back as a stream. The writer owns the sender, so the sender (whose drop waits for
 //! the process) is dropped there too.
 
+use std::collections::BTreeMap;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -159,10 +160,10 @@ impl DiffWindowState {
         }
     }
 
-    /// Tell the window its text size and font (empty: its own). Not about the diff on show, so `seq` stays.
-    pub(crate) fn send_settings(&self, font_size: u8, font: &str) {
+    /// Tell the window its text size, font (empty: its own) and colours (empty: its own dark ones). Not about the diff on show, so `seq` stays.
+    pub(crate) fn send_settings(&self, font_size: u8, font: &str, colours: BTreeMap<String, String>) {
         if let Self::On { outbox, .. } = self {
-            outbox.push(ToWindow::Settings { font_size, font_family: font.to_string() });
+            outbox.push(ToWindow::Settings { font_size, font_family: font.to_string(), colours });
         }
     }
 
@@ -1229,7 +1230,7 @@ mod tests {
         let window = FakeDiffWindow::new(true);
         let (sender, _receiver) = window.launch().expect("launches");
         let outbox = Outbox::new();
-        let settings = ToWindow::Settings { font_size: 15, font_family: String::new() };
+        let settings = ToWindow::Settings { font_size: 15, font_family: String::new(), colours: Default::default() };
         outbox.push(show(1));
         outbox.push(settings.clone());
         outbox.push(show(2));

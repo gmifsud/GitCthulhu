@@ -1,3 +1,5 @@
+use crate::commit_graph::LANE_COLOURS;
+use crate::worktree_ink::WORKTREE_COLOURS;
 use iced::{Color, Shadow, Vector};
 
 /// Corner radii in pixels, named for what the corner belongs to rather than for its size, so
@@ -70,6 +72,8 @@ pub(crate) struct Spacing {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DesignTokens {
+    /// Which theme these are: never `System`, but the one it stands for.
+    pub theme: core_domain::ThemeChoice,
     pub bg_app: Color,
     pub bg_sidebar: Color,
     pub bg_chrome: Color,
@@ -79,6 +83,8 @@ pub(crate) struct DesignTokens {
     pub text_muted: Color,
     pub border: Color,
     pub accent_primary: Color,
+    /// Text and icons on an accent fill.
+    pub on_accent: Color,
     pub chip: Color,
     pub chip_border: Color,
     pub added: Color,
@@ -131,6 +137,9 @@ pub(crate) struct DesignTokens {
     pub incoming: Color,
     /// Commits here not yet on the upstream (↑).
     pub outgoing: Color,
+    /// The worktrees' colours, and those of the graph's lanes.
+    pub worktrees: [Color; WORKTREE_COLOURS.len()],
+    pub lanes: [Color; LANE_COLOURS.len()],
     pub radius: Radii,
     pub shadow: Shadows,
     pub space: Spacing,
@@ -141,6 +150,7 @@ impl DesignTokens {
     /// spends most of its life on history and staging, not marketing chrome.
     pub(crate) fn deep_focus() -> Self {
         Self {
+            theme: core_domain::ThemeChoice::Dark,
             bg_app: hex_color(0x0D0D0F),
             bg_sidebar: hex_color(0x111214),
             bg_chrome: hex_color(0x151619),
@@ -151,6 +161,7 @@ impl DesignTokens {
             text_muted: hex_color(0x8A8A8A),
             border: hex_color(0x2D2D30),
             accent_primary: hex_color(0xF27D26),
+            on_accent: Color::BLACK,
             chip: hex_color(0x232429),
             chip_border: hex_color(0x3A3B40),
             // Diff ink: bright enough to read on the solid washes below.
@@ -192,6 +203,8 @@ impl DesignTokens {
             // Colour is kept for meaning elsewhere: green/red are added/removed lines.
             incoming: hex_color(0xC8C8CC),
             outgoing: hex_color(0xC8C8CC),
+            worktrees: WORKTREE_COLOURS.map(hex_color),
+            lanes: LANE_COLOURS.map(hex_color),
             radius: Radii {
                 pane: 0.0,
                 joined: 0.0,
@@ -259,7 +272,7 @@ impl DesignTokens {
     /// The ink of a workspace chip's icon. Never `accent_primary`, which means "selected".
     pub(crate) fn set_colour(&self, colour: core_domain::SetColour) -> Color {
         use core_domain::SetColour;
-        hex_color(match colour {
+        let ink = hex_color(match colour {
             SetColour::Violet => 0xC4A1FF,
             SetColour::Gold => 0xE5B94B,
             SetColour::Teal => 0x6BC1C1,
@@ -267,7 +280,8 @@ impl DesignTokens {
             SetColour::Green => 0x7EE787,
             SetColour::Pink => 0xF472B6,
             SetColour::Coral => 0xFFA198,
-        })
+        });
+        crate::themes::readable(ink, self.bg_raised)
     }
 }
 

@@ -203,6 +203,8 @@ impl SettingsSection {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SettingId {
+    Theme,
+    Accent,
     UiFont,
     TextFont,
     CodeFont,
@@ -278,6 +280,22 @@ const fn setting(
 
 /// Every setting, in the order the page shows them.
 pub(crate) const SETTINGS: &[Setting] = &[
+    setting(
+        SettingId::Theme,
+        SettingsSection::Appearance,
+        None,
+        "Theme",
+        "The colours of the window, the terminal and the Diff window. As Windows is Dark or Light, \
+         by what Windows has for apps.",
+    ),
+    setting(
+        SettingId::Accent,
+        SettingsSection::Appearance,
+        None,
+        "Accent colour",
+        "What is current or chosen. Your own is six digits, such as 2A74D8, and is drawn a little \
+         darker or lighter where the theme would make it hard to read.",
+    ),
     setting(
         SettingId::UiFont,
         SettingsSection::Appearance,

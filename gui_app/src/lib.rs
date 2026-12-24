@@ -45,7 +45,9 @@ mod settings_panel;
 mod sidebar;
 mod suggestion;
 mod terminal;
+mod system_theme;
 mod theme;
+mod themes;
 mod text_measure;
 mod tracking;
 mod view;
@@ -63,7 +65,7 @@ use std::sync::Arc;
 
 use app::{GitApp, Message};
 use core_domain::{AppSettings, DomainError, GitRepository};
-use iced::{Task, Theme};
+use iced::Task;
 
 /// Opens a repository path into the port the window already speaks.
 /// Implemented by the composition root so this crate never names an adapter.
@@ -141,7 +143,7 @@ pub fn run(
 ) -> iced::Result {
     perf::mark("startup", format_args!("run {repository_path}"));
     iced::application(GitApp::window_title, perf::update, perf::view)
-        .theme(|_| Theme::Dark)
+        .theme(GitApp::iced_theme)
         .window(repository_window())
         // The app saves where the window is, then exits: `Message::WindowCloseRequested`.
         .exit_on_close_request(false)
@@ -191,7 +193,7 @@ pub fn run_welcome(
 ) -> iced::Result {
     perf::mark("startup", "welcome");
     iced::application(GitApp::window_title, perf::update, perf::view)
-        .theme(|_| Theme::Dark)
+        .theme(GitApp::iced_theme)
         .window(repository_window())
         // The app saves where the window is, then exits: `Message::WindowCloseRequested`.
         .exit_on_close_request(false)

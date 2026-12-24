@@ -869,6 +869,7 @@ pub struct AppSettings {
     /// Pull mode, merge, fetch and push choices under Settings → Git.
     pub git: GitBehaviour,
     pub dates: DateChoices,
+    pub look: crate::LookChoices,
     pub diffs: DiffChoices,
     /// Characters a commit's summary should stay within; the commit box counts them. 0 is off.
     pub summary_guide: u16,
@@ -1134,6 +1135,7 @@ impl Default for AppSettings {
             history_columns: HistoryColumnWidths::default(),
             git: GitBehaviour::default(),
             dates: DateChoices::default(),
+            look: crate::LookChoices::default(),
             diffs: DiffChoices::default(),
             summary_guide: Self::DEFAULT_SUMMARY_GUIDE,
             diff_window_font_size: Self::DEFAULT_DIFF_WINDOW_FONT_SIZE,

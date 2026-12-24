@@ -303,7 +303,7 @@ pub(super) fn tick_style(tokens: DesignTokens) -> impl Fn(&Theme, checkbox::Stat
         };
         checkbox::Style {
             background: Background::Color(fill),
-            icon_color: Color::BLACK,
+            icon_color: if fill == tokens.accent_primary { tokens.on_accent } else { Color::BLACK },
             border: Border { color: edge, width: 1.0, radius: tokens.radius.row.into() },
             text_color: ink,
         }
@@ -386,8 +386,8 @@ pub(super) fn pick_menu_style(tokens: DesignTokens) -> impl Fn(&Theme) -> iced::
         background: Background::Color(tokens.bg_raised),
         border: Border { color: tokens.chip_border, width: 1.0, radius: tokens.radius.control.into() },
         text_color: tokens.text_primary,
-        // Black on the ember, as every ember fill has.
-        selected_text_color: Color::BLACK,
+        // As on every accent fill.
+        selected_text_color: tokens.on_accent,
         selected_background: Background::Color(tokens.accent_primary),
     }
 }
@@ -692,7 +692,7 @@ pub(super) fn labelled_button<'a>(
     let ink = if !enabled {
         tokens.text_muted
     } else if accent {
-        Color::BLACK
+        tokens.on_accent
     } else {
         tokens.text_secondary
     };
@@ -725,7 +725,7 @@ pub(super) fn bordered_button(
         background: Some(Background::Color(background)),
         text_color: if enabled {
             if accent {
-                Color::BLACK
+                tokens.on_accent
             } else {
                 tokens.text_primary
             }

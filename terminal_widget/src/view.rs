@@ -546,7 +546,7 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
                         position: Point::new(cell_center_x, cell_center_y),
                         font,
                         size: iced_core::Pixels(font_size),
-                        color: fg,
+                        color: self.term.theme.shown_ink(fg, bg, indexed.c),
                         horizontal_alignment: Horizontal::Center,
                         vertical_alignment: Vertical::Center,
                         shaping: Shaping::Advanced,

@@ -402,6 +402,8 @@ pub(crate) struct ModelSource<'a> {
     pub repositories: &'a [String],
     /// What was read of the closed repositories, by `repository_key`.
     pub glances: &'a [(String, Option<RepositoryGlance>)],
+    /// The worktrees' colours as the theme shows them.
+    pub worktree_colours: [iced::Color; crate::worktree_ink::SLOTS],
 }
 
 /// What [`build`] and [`fingerprint`] may know of a tab: its folder and its branches. They can
@@ -543,6 +545,7 @@ pub(crate) fn fingerprint(source: &ModelSource) -> u64 {
         folder: _,
         repositories,
         glances,
+        worktree_colours,
     } = source;
     let SidebarSettings {
         repository_sort,
@@ -562,6 +565,9 @@ pub(crate) fn fingerprint(source: &ModelSource) -> u64 {
     let mut hash = Fnv(0xcbf2_9ce4_8422_2325);
     hash.text(repository.unwrap_or_default());
     hash.number(*active);
+    for colour in worktree_colours {
+        hash.bytes(&colour.into_rgba8());
+    }
     hash.number(*repository_sort as usize);
     hash.number(*worktree_sort as usize);
     hash.number(usize::from(*group_by_kind_off));
@@ -711,7 +717,7 @@ pub(crate) fn fingerprint(source: &ModelSource) -> u64 {
 }
 
 pub(crate) fn build(source: &ModelSource) -> SidebarModel {
-    let inks = WorktreeInks::for_catalogue(source.catalogue);
+    let inks = WorktreeInks::for_catalogue(source.catalogue, source.worktree_colours);
     let own_badge = source.repository.map(|repository| badge_letters(folder_name(repository))).unwrap_or_default();
     let tabs: Vec<TabFacts> = source
         .sessions
@@ -3364,6 +3370,7 @@ mod tests {
             folder: &folder,
             repositories: &[],
             glances: &[],
+            worktree_colours: crate::worktree_ink::WORKTREE_COLOURS.map(crate::theme::hex_color),
         })
     }
 
@@ -4234,6 +4241,7 @@ mod tests {
             folder: &folder,
             repositories: &listed,
             glances,
+            worktree_colours: crate::worktree_ink::WORKTREE_COLOURS.map(crate::theme::hex_color),
         };
         places(&source)
             .into_iter()

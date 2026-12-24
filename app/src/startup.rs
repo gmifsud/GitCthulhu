@@ -91,6 +91,7 @@ pub fn merge_window_settings(stored: &mut AppSettings, incoming: AppSettings) {
     stored.diff_window_font_size = incoming.diff_window_font_size;
     stored.editor_command = incoming.editor_command;
     stored.dates = incoming.dates;
+    stored.look = incoming.look;
     stored.diffs = incoming.diffs;
     stored.summary_guide = incoming.summary_guide;
     stored.terminal_command = incoming.terminal_command;
@@ -196,6 +197,7 @@ mod tests {
             diff_window_font_size: AppSettings::DEFAULT_DIFF_WINDOW_FONT_SIZE,
             editor_command: String::new(),
             dates: Default::default(),
+            look: Default::default(),
             diffs: Default::default(),
             summary_guide: AppSettings::default().summary_guide,
             terminal_command: String::new(),
@@ -267,6 +269,7 @@ mod tests {
         let mut stored = settings_with(None);
         let mut incoming = settings_with(None);
         incoming.dates.clock = core_domain::ClockChoice::AmPm;
+        incoming.look.theme = core_domain::ThemeChoice::Slate;
         incoming.diffs.tab_width = 2;
         incoming.summary_guide = 0;
         incoming.terminal_command = "cmd".to_string();

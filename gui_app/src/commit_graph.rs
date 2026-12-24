@@ -7,9 +7,8 @@ use std::cell::RefCell;
 
 use core_domain::DagNode;
 use iced::widget::canvas;
-use iced::{mouse, Color, Point, Rectangle, Renderer, Theme};
+use iced::{mouse, Color, Point, Rectangle, Renderer, Size, Theme};
 
-use crate::theme::hex_color;
 
 /// Height of every commit row: one line of text.
 pub(crate) const ROW_HEIGHT: f32 = 25.0;
@@ -27,8 +26,11 @@ const LINE_WIDTH: f32 = 1.5;
 const CORNER: f32 = 6.0;
 /// The dotted line from a row's refs to its commit.
 const LEADER_DASH: [f32; 2] = [2.0, 3.0];
+const LANES: usize = 6;
+/// [`LANE_COLOURS`] as the theme shows them.
+pub(crate) type LaneColours = [Color; LANES];
 /// Lane colours, cycled by lane index. Exported to the design system as `lane-0` … `lane-5`.
-pub(crate) const LANE_COLOURS: [u32; 6] = [0xF0876A, 0xD6D6D6, 0xB4A0F5, 0xF2C46D, 0x86BDF0, 0x9DD7A6];
+pub(crate) const LANE_COLOURS: [u32; LANES] = [0xF0876A, 0xD6D6D6, 0xB4A0F5, 0xF2C46D, 0x86BDF0, 0x9DD7A6];
 
 /// How the graph's lanes cross one commit row.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,8 +162,8 @@ fn lane_x(lane: usize, _width: f32) -> f32 {
     LANE_INSET + LANE_SPACING * lane as f32
 }
 
-pub(crate) fn lane_colour(lane: usize) -> Color {
-    hex_color(LANE_COLOURS[lane % LANE_COLOURS.len()])
+pub(crate) fn lane_colour(lanes: &LaneColours, lane: usize) -> Color {
+    lanes[lane % lanes.len()]
 }
 
 /// How the commit tip is marked on the canvas (local / remote / worktree).
@@ -184,13 +186,14 @@ pub(crate) struct GraphCell {
     pub row: GraphRow,
     pub mark: NodeMark,
     pub inks: RowInks,
+    pub lanes: LaneColours,
     /// The row has refs: a dotted line runs in from the left edge to the commit, carrying on
     /// the one drawn after the refs in their column.
     pub leader: Option<Color>,
 }
 
 /// Everything a row's drawing depends on: the cached geometry is good while this is unchanged.
-type Drawn = (GraphRow, NodeMark, RowInks, Option<Color>);
+type Drawn = (GraphRow, NodeMark, RowInks, LaneColours, Option<Color>);
 
 /// Tessellated geometry kept between frames, with the row it was built from.
 ///
@@ -213,21 +216,21 @@ impl<Message> canvas::Program<Message> for GraphCell {
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
-        let key = (self.row.clone(), self.mark, self.inks.clone(), self.leader);
+        let key = (self.row.clone(), self.mark, self.inks.clone(), self.lanes, self.leader);
         if state.drawn.borrow().as_ref() != Some(&key) {
             state.geometry.clear();
             *state.drawn.borrow_mut() = Some(key);
         }
         let geometry = state.geometry.draw(renderer, bounds.size(), |frame| {
-            paint_row(frame, &self.row, self.mark, &self.inks, self.leader, bounds.width, bounds.height);
+            paint_row(frame, &self.row, self.mark, &self.inks, &self.lanes, self.leader, bounds.size());
         });
         vec![geometry]
     }
 }
 
 /// A segment's colour: its worktree's when one carries it, else its lane's.
-fn ink_or_lane(inks: &[Option<Color>], index: usize, lane: usize) -> Color {
-    inks.get(index).copied().flatten().unwrap_or_else(|| lane_colour(lane))
+fn ink_or_lane(inks: &[Option<Color>], lanes: &LaneColours, index: usize, lane: usize) -> Color {
+    inks.get(index).copied().flatten().unwrap_or_else(|| lane_colour(lanes, lane))
 }
 
 /// How far a line stops short of a node's centre, so it meets the ring's edge, never its inside.
@@ -268,22 +271,23 @@ fn paint_row(
     row: &GraphRow,
     mark: NodeMark,
     inks: &RowInks,
+    lanes: &LaneColours,
     leader: Option<Color>,
-    width: f32,
-    bottom: f32,
+    size: Size,
 ) {
-    let colour = inks.dot.unwrap_or_else(|| lane_colour(row.lane));
+    let (width, bottom) = (size.width, size.height);
+    let colour = inks.dot.unwrap_or_else(|| lane_colour(lanes, row.lane));
     let dot = Point::new(lane_x(row.lane, width), bottom / 2.0);
     let gap = node_radius(mark) + 1.0;
     let line = |ink: Color| canvas::Stroke::default().with_color(ink).with_width(LINE_WIDTH);
 
     for (index, &lane) in row.passing.iter().enumerate() {
         let x = lane_x(lane, width);
-        frame.stroke(&canvas::Path::line(Point::new(x, 0.0), Point::new(x, bottom)), line(ink_or_lane(&inks.passing, index, lane)));
+        frame.stroke(&canvas::Path::line(Point::new(x, 0.0), Point::new(x, bottom)), line(ink_or_lane(&inks.passing, lanes, index, lane)));
     }
     for (index, &lane) in row.incoming.iter().enumerate() {
         let x = lane_x(lane, width);
-        let ink = line(ink_or_lane(&inks.incoming, index, lane));
+        let ink = line(ink_or_lane(&inks.incoming, lanes, index, lane));
         if lane == row.lane {
             frame.stroke(&canvas::Path::line(Point::new(x, 0.0), Point::new(x, dot.y - gap)), ink);
         } else {
@@ -293,7 +297,7 @@ fn paint_row(
     }
     for (index, &lane) in row.outgoing.iter().enumerate() {
         let x = lane_x(lane, width);
-        let ink = line(ink_or_lane(&inks.outgoing, index, lane));
+        let ink = line(ink_or_lane(&inks.outgoing, lanes, index, lane));
         if lane == row.lane {
             frame.stroke(&canvas::Path::line(Point::new(x, dot.y + gap), Point::new(x, bottom)), ink);
         } else {

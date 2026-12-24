@@ -327,7 +327,7 @@ fn hunk_button<'a>(
 ) -> Element<'a, Message> {
     let active = mode == current;
     let ink = if active {
-        Color::BLACK
+        tokens.on_accent
     } else {
         tokens.text_primary
     };
@@ -409,7 +409,7 @@ fn layout_button<'a>(
 ) -> Element<'a, Message> {
     let active = preset == current;
     let ink = if active {
-        Color::BLACK
+        tokens.on_accent
     } else {
         tokens.text_primary
     };

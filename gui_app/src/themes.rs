@@ -1,0 +1,516 @@
+//! The themes one can choose, and how a colour is kept readable on them.
+//!
+//! [`DesignTokens::deep_focus`] is Dark. Each other theme is that one with its colours replaced,
+//! so what is no colour (corners, gaps) is the same in all of them.
+
+use crate::commit_graph::LANE_COLOURS;
+use crate::theme::{hex_color, DesignTokens};
+use crate::worktree_ink::WORKTREE_COLOURS;
+use core_domain::{AccentChoice, LookChoices, ThemeChoice};
+use iced::Color;
+use std::collections::BTreeMap;
+use terminal_widget::ColorPalette;
+
+/// Least contrast for text (WCAG AA).
+pub(crate) const READABLE: f32 = 4.5;
+/// How finely [`readable`] looks for the nearest shade that reads.
+const SHADES: u16 = 50;
+/// How much darker than the app the terminal is, on a theme that is not light.
+const CONSOLE_SHADE: f32 = 0.72;
+/// Shadows are fainter on a light theme, where black shows more.
+const LIGHT_SHADOW: f32 = 0.2;
+
+/// The accents, for the dark and grey themes and for the light ones.
+const BLUE: (u32, u32) = (0x4C9AFF, 0x2A74D8);
+const VIOLET: (u32, u32) = (0xA78BFA, 0x8A5CD6);
+const GREEN: (u32, u32) = (0x4ADE80, 0x1E8449);
+
+fn luminance(colour: Color) -> f32 {
+    let linear = |channel: f32| {
+        if channel <= 0.03928 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(colour.r) + 0.7152 * linear(colour.g) + 0.0722 * linear(colour.b)
+}
+
+/// WCAG contrast ratio of two opaque colours, from 1 to 21.
+pub(crate) fn contrast(one: Color, other: Color) -> f32 {
+    let (one, other) = (luminance(one), luminance(other));
+    (one.max(other) + 0.05) / (one.min(other) + 0.05)
+}
+
+/// `ink`, or the nearest shade of it that reads on `ground`: darker on a light ground, lighter
+/// on a dark one, never another hue.
+pub(crate) fn readable(ink: Color, ground: Color) -> Color {
+    let end = on_fill(ground);
+    let mix = |from: f32, to: f32, part: f32| from + (to - from) * part;
+    (0..=SHADES)
+        .map(|step| f32::from(step) / f32::from(SHADES))
+        .map(|part| Color { r: mix(ink.r, end.r, part), g: mix(ink.g, end.g, part), b: mix(ink.b, end.b, part), a: ink.a })
+        .find(|shade| contrast(*shade, ground) >= READABLE)
+        .unwrap_or(end)
+}
+
+/// Black or white, whichever reads better on `fill`. One of them always reads.
+pub(crate) fn on_fill(fill: Color) -> Color {
+    if contrast(Color::BLACK, fill) >= contrast(Color::WHITE, fill) {
+        Color::BLACK
+    } else {
+        Color::WHITE
+    }
+}
+
+/// The theme `look` means now: `System` is one of the others.
+pub(crate) fn shown(look: &LookChoices, system_light: bool) -> ThemeChoice {
+    match look.theme {
+        ThemeChoice::System if system_light => ThemeChoice::Light,
+        ThemeChoice::System => ThemeChoice::Dark,
+        theme => theme,
+    }
+}
+
+impl DesignTokens {
+    /// The colours of the theme and accent chosen. An own accent that is no colour is orange.
+    pub(crate) fn for_look(look: &LookChoices, system_light: bool) -> Self {
+        let mut tokens = match shown(look, system_light) {
+            ThemeChoice::Dark | ThemeChoice::System => Self::deep_focus(),
+            grey @ (ThemeChoice::Slate | ThemeChoice::Smoke) => Self::grey(grey),
+            light @ (ThemeChoice::Light | ThemeChoice::WarmLight) => Self::light(light),
+        };
+        let of_theme = |(dark, light): (u32, u32)| hex_color(if tokens.is_light() { light } else { dark });
+        let accent = match look.accent {
+            AccentChoice::Orange => tokens.accent_primary,
+            AccentChoice::Blue => of_theme(BLUE),
+            AccentChoice::Violet => of_theme(VIOLET),
+            AccentChoice::Green => of_theme(GREEN),
+            AccentChoice::Own => look.own_accent_rgb().map_or(tokens.accent_primary, hex_color),
+        };
+        // The raised ground is the nearest to the ink in every theme: what reads there reads
+        // on the others.
+        let ground = tokens.bg_raised;
+        tokens.accent_primary = readable(accent, ground);
+        tokens.on_accent = on_fill(tokens.accent_primary);
+        tokens.worktrees = WORKTREE_COLOURS.map(|hex| readable(hex_color(hex), ground));
+        tokens.lanes = LANE_COLOURS.map(|hex| readable(hex_color(hex), ground));
+        tokens
+    }
+
+    pub(crate) fn is_light(&self) -> bool {
+        matches!(self.theme, ThemeChoice::Light | ThemeChoice::WarmLight)
+    }
+
+    /// Behind the terminal and the Activity log.
+    pub(crate) fn console(&self) -> Color {
+        if self.is_light() {
+            return self.bg_sidebar;
+        }
+        let shade = |channel: f32| channel * CONSOLE_SHADE;
+        Color { r: shade(self.bg_app.r), g: shade(self.bg_app.g), b: shade(self.bg_app.b), a: self.bg_app.a }
+    }
+
+    /// The terminal's colours. A program picks from sixteen that were made for a dark ground, so
+    /// on a light one each is darkened until it reads.
+    pub(crate) fn terminal_palette(&self) -> ColorPalette {
+        let console = self.console();
+        let mut palette = ColorPalette { background: css_hex(console), ..Default::default() };
+        if self.theme != ThemeChoice::Dark {
+            palette.readable = Some(readable);
+        }
+        if !self.is_light() {
+            return palette;
+        }
+        palette.foreground = css_hex(self.text_primary);
+        palette.dim_foreground = css_hex(self.text_muted);
+        for colour in [
+            &mut palette.black,
+            &mut palette.red,
+            &mut palette.green,
+            &mut palette.yellow,
+            &mut palette.blue,
+            &mut palette.magenta,
+            &mut palette.cyan,
+            &mut palette.white,
+            &mut palette.bright_black,
+            &mut palette.bright_red,
+            &mut palette.bright_green,
+            &mut palette.bright_yellow,
+            &mut palette.bright_blue,
+            &mut palette.bright_magenta,
+            &mut palette.bright_cyan,
+            &mut palette.bright_white,
+            &mut palette.dim_black,
+            &mut palette.dim_red,
+            &mut palette.dim_green,
+            &mut palette.dim_yellow,
+            &mut palette.dim_blue,
+            &mut palette.dim_magenta,
+            &mut palette.dim_cyan,
+            &mut palette.dim_white,
+        ] {
+            if let Ok(hex) = u32::from_str_radix(colour.trim_start_matches('#'), 16) {
+                *colour = css_hex(readable(hex_color(hex), console));
+            }
+        }
+        palette
+    }
+
+    /// The Diff window's colours by its names for them (`DiffPalette.cs`), none for Dark, which is
+    /// what it has itself. Most are those of the Diff pane; the rest are for what the pane has not.
+    pub(crate) fn window_colours(&self) -> BTreeMap<String, String> {
+        if self.theme == ThemeChoice::Dark {
+            return BTreeMap::new();
+        }
+        let of = |light: u32, grey: u32| hex_color(if self.is_light() { light } else { grey });
+        [
+            ("editor_background", self.diff_bg),
+            ("gutter", self.diff_gutter),
+            ("text", self.diff_text),
+            ("dim_text", self.diff_quiet),
+            ("line_number", self.diff_number),
+            ("changed_line_number", self.diff_number_changed),
+            ("added_line", self.added_bg),
+            ("changed_line", self.modified_bg),
+            ("removed_line", self.removed_line_bg),
+            ("added_word", self.added_word_bg),
+            ("changed_word", self.modified_word_bg),
+            ("removed_word", self.removed_word_bg),
+            // The letters in its file list too, not only the bars.
+            ("added_mark", readable(self.added_mark, self.diff_gutter)),
+            ("changed_mark", readable(self.modified_mark, self.diff_gutter)),
+            ("removed_mark", readable(self.removed_mark, self.diff_gutter)),
+            ("file_list", self.diff_gutter),
+            ("filler", self.diff_filler),
+            ("fold_row", self.diff_gutter),
+            ("current_row", self.bg_chrome),
+            ("current_row_outline", self.chip_border),
+            ("selection", of(0xCCE4FF, 0x2F5490)),
+            ("find_match", of(0xC5E8B0, 0x4A6B3A)),
+            ("find_current", of(0xFFD666, 0x70591C)),
+            ("accent", of(0x2B5FB8, 0x3D6AB5)),
+            ("accent_hover", of(0x24519E, 0x446FB6)),
+            ("accent_pressed", of(0x1D4384, 0x315895)),
+            ("focus_border", self.vcs_modified),
+            ("accent_text", self.vcs_modified),
+            ("on_accent", Color::WHITE),
+            ("hover", self.bg_raised),
+            ("pressed", self.chip_border),
+            ("separator", self.chip_border),
+            ("disabled_icon", self.diff_number),
+            ("keyword", self.code_keyword),
+            ("string_literal", self.code_text),
+            ("comment", self.code_comment),
+            ("number", self.code_number),
+            ("preprocessor", self.code_directive),
+            ("method_call", self.code_call),
+            ("field_name", self.code_field),
+            ("tag_name", self.code_tag),
+            ("attribute_name", self.code_attribute),
+        ]
+        .into_iter()
+        .map(|(name, colour)| (name.to_string(), css_hex(colour)))
+        .collect()
+    }
+
+    /// Semi-dark: blue-grey for `Slate`, neutral for `Smoke`.
+    fn grey(theme: ThemeChoice) -> Self {
+        let of = |slate: u32, smoke: u32| hex_color(if theme == ThemeChoice::Smoke { smoke } else { slate });
+        let text_secondary = of(0xD0D5DC, 0xD3D3D4);
+        let text_muted = of(0xB0B7C2, 0xB9BABC);
+        Self {
+            theme,
+            bg_app: of(0x2B313A, 0x323334),
+            bg_sidebar: of(0x303741, 0x38393A),
+            bg_chrome: of(0x363D48, 0x3E3F41),
+            bg_raised: of(0x404855, 0x494A4D),
+            text_primary: of(0xF1F3F6, 0xF3F3F3),
+            text_secondary,
+            text_muted,
+            border: of(0x4B5462, 0x545558),
+            accent_primary: hex_color(0xFF9A4D),
+            chip: of(0x464F5D, 0x4F5053),
+            chip_border: of(0x5F6A7A, 0x68696D),
+            added: hex_color(0x8FEB97),
+            removed: hex_color(0xFFB3AB),
+            added_bg: of(0x34503F, 0x3A5141),
+            removed_bg: of(0x57353A, 0x5A3838),
+            vcs_modified: hex_color(0x93C2FF),
+            vcs_added: hex_color(0x8CD492),
+            vcs_deleted: text_muted,
+            vcs_untracked: of(0xF0A295, 0xF1A79B),
+            vcs_renamed: hex_color(0x84D4D4),
+            vcs_conflicted: hex_color(0xFF9FA9),
+            modified_bg: of(0x35496A, 0x3A4963),
+            modified_word_bg: of(0x47628F, 0x4C6288),
+            added_word_bg: hex_color(0x46704F),
+            removed_word_bg: of(0x596271, 0x626367),
+            diff_bg: of(0x2F353F, 0x363738),
+            diff_gutter: of(0x383F4A, 0x404143),
+            diff_filler: of(0x353C46, 0x3C3D3F),
+            diff_text: of(0xE2E6EA, 0xE6E6E7),
+            diff_quiet: text_muted,
+            diff_number: of(0x8A93A1, 0x939498),
+            diff_number_changed: of(0xC3C9D2, 0xC8C8CA),
+            removed_line_bg: of(0x474F5B, 0x4D4E51),
+            code_keyword: hex_color(0xECB495),
+            code_text: hex_color(0x98D3A0),
+            code_comment: of(0xBAC1C9, 0xBEBFC1),
+            code_number: hex_color(0x6CD0DA),
+            code_directive: hex_color(0xD0CB82),
+            code_call: hex_color(0x92C8FF),
+            code_field: hex_color(0xE6AFDE),
+            code_tag: hex_color(0xE5CB92),
+            code_attribute: hex_color(0xD2D2D2),
+            incoming: text_secondary,
+            outgoing: text_secondary,
+            ..Self::deep_focus()
+        }
+    }
+
+    /// White with cool greys for `Light`, paper with warm ones for `WarmLight`.
+    fn light(theme: ThemeChoice) -> Self {
+        let of = |cool: u32, warm: u32| hex_color(if theme == ThemeChoice::WarmLight { warm } else { cool });
+        let text_primary = of(0x1B1C1F, 0x2B2620);
+        let text_secondary = of(0x43464D, 0x4E4538);
+        let text_muted = of(0x5D6169, 0x65594A);
+        let mut tokens = Self {
+            theme,
+            bg_app: of(0xFFFFFF, 0xFFFCF5),
+            bg_sidebar: of(0xF7F8FA, 0xF9F4E9),
+            bg_chrome: of(0xEFF0F3, 0xF1EADB),
+            bg_raised: of(0xE4E7EC, 0xE9DFCC),
+            text_primary,
+            text_secondary,
+            text_muted,
+            border: of(0xD3D5DB, 0xDCD1BC),
+            accent_primary: hex_color(0xB9500A),
+            chip: of(0xE9EBEF, 0xEFE6D5),
+            chip_border: of(0xC4C7CE, 0xCABDA5),
+            added: hex_color(0x12702E),
+            removed: hex_color(0xB42318),
+            added_bg: hex_color(0xDAF2E0),
+            removed_bg: hex_color(0xFBE3E1),
+            vcs_modified: hex_color(0x0A56B8),
+            vcs_added: hex_color(0x0A6B2A),
+            vcs_deleted: hex_color(0x5D6169),
+            vcs_untracked: hex_color(0x9A3B2B),
+            vcs_renamed: hex_color(0x0A6868),
+            vcs_conflicted: hex_color(0xB81428),
+            modified_bg: hex_color(0xDCE8FC),
+            modified_word_bg: hex_color(0xB5D0F8),
+            added_word_bg: hex_color(0xACDFB8),
+            removed_word_bg: of(0xC9CCD6, 0xD6CCBA),
+            diff_bg: of(0xFFFFFF, 0xFFFCF5),
+            diff_gutter: of(0xF2F3F5, 0xF5EFE2),
+            diff_filler: of(0xF0F1F4, 0xF4EDDE),
+            diff_text: text_primary,
+            diff_quiet: text_muted,
+            diff_number: of(0x858A94, 0x8F8370),
+            diff_number_changed: text_muted,
+            removed_line_bg: of(0xE6E8EC, 0xEAE3D5),
+            code_keyword: hex_color(0x0033B3),
+            code_text: hex_color(0x05660F),
+            code_comment: hex_color(0x555962),
+            code_number: hex_color(0x1750EB),
+            code_directive: hex_color(0x6B5D00),
+            code_call: hex_color(0x005B72),
+            code_field: hex_color(0x871094),
+            code_tag: hex_color(0x0033B3),
+            code_attribute: hex_color(0x174AD4),
+            added_mark: hex_color(0x4CAF5B),
+            modified_mark: hex_color(0x5A8DD6),
+            removed_mark: hex_color(0x9A9EA8),
+            incoming: text_secondary,
+            outgoing: text_secondary,
+            ..Self::deep_focus()
+        };
+        tokens.shadow.popup.color.a = LIGHT_SHADOW;
+        tokens.shadow.drawer.color.a = LIGHT_SHADOW;
+        tokens
+    }
+}
+
+/// `#rrggbb`.
+pub(crate) fn css_hex(colour: Color) -> String {
+    let [r, g, b, _] = colour.into_rgba8();
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_domain::AccentChoice;
+
+    const THEMES: [ThemeChoice; 5] =
+        [ThemeChoice::Dark, ThemeChoice::Slate, ThemeChoice::Smoke, ThemeChoice::Light, ThemeChoice::WarmLight];
+
+    fn look(theme: ThemeChoice, accent: AccentChoice) -> LookChoices {
+        LookChoices { theme, accent, own_accent: String::new() }
+    }
+
+    fn tokens(theme: ThemeChoice) -> DesignTokens {
+        DesignTokens::for_look(&look(theme, AccentChoice::Orange), false)
+    }
+
+    #[test]
+    fn contrast_is_measured_as_the_web_does() {
+        assert!((contrast(Color::BLACK, Color::WHITE) - 21.0).abs() < 0.01);
+        assert!((contrast(crate::theme::hex_color(0x767676), Color::WHITE) - 4.54).abs() < 0.01);
+    }
+
+    #[test]
+    fn dark_is_what_it_was() {
+        assert_eq!(format!("{:?}", tokens(ThemeChoice::Dark)), format!("{:?}", DesignTokens::deep_focus()));
+        let system = look(ThemeChoice::System, AccentChoice::Orange);
+        assert_eq!(DesignTokens::for_look(&system, false).theme, ThemeChoice::Dark);
+        assert_eq!(DesignTokens::for_look(&system, true).theme, ThemeChoice::Light);
+    }
+
+    #[test]
+    fn everything_reads_on_every_new_theme() {
+        let mut faint = Vec::new();
+        for theme in &THEMES[1..] {
+            let t = tokens(*theme);
+            assert_eq!(t.theme, *theme);
+            let shell = [t.bg_app, t.bg_sidebar, t.bg_chrome, t.bg_raised];
+            let code = [t.diff_bg, t.added_bg, t.modified_bg, t.removed_line_bg];
+            let words = [t.added_word_bg, t.modified_word_bg, t.removed_word_bg];
+            let mut check = |what: &str, ink: Color, grounds: &[Color], least: f32| {
+                let low = grounds.iter().map(|ground| contrast(ink, *ground)).fold(f32::MAX, f32::min);
+                if low < least {
+                    faint.push(format!("{theme:?} {what} {low:.2}, wanted {least}"));
+                }
+            };
+            for (what, ink) in [
+                ("text", t.text_primary),
+                ("secondary", t.text_secondary),
+                ("muted", t.text_muted),
+                ("accent", t.accent_primary),
+                ("added", t.added),
+                ("removed", t.removed),
+                ("incoming", t.incoming),
+                ("outgoing", t.outgoing),
+                ("modified file", t.vcs_modified),
+                ("added file", t.vcs_added),
+                ("deleted file", t.vcs_deleted),
+                ("untracked file", t.vcs_untracked),
+                ("renamed file", t.vcs_renamed),
+                ("conflicted file", t.vcs_conflicted),
+            ] {
+                check(what, ink, &shell, READABLE);
+            }
+            for colour in t.worktrees.iter().chain(&t.lanes) {
+                check("graph", *colour, &shell, READABLE);
+            }
+            for colour in core_domain::SetColour::ALL {
+                check("workspace", t.set_colour(colour), &[t.bg_raised, t.chip], 3.0);
+            }
+            check("removed on its wash", t.removed, &[t.removed_bg], READABLE);
+            check("added on its wash", t.added, &[t.added_bg], READABLE);
+            check("on accent", t.on_accent, &[t.accent_primary], READABLE);
+            check("text on a chip", t.text_primary, &[t.chip], READABLE);
+            check("diff text", t.diff_text, &code, READABLE);
+            check("diff text on a word", t.diff_text, &words, READABLE);
+            check("fold", t.diff_quiet, &[t.diff_bg, t.diff_gutter], READABLE);
+            check("line number", t.diff_number, &[t.diff_bg, t.diff_gutter], 3.0);
+            check("changed line number", t.diff_number_changed, &[t.diff_gutter, t.added_bg, t.modified_bg], 3.0);
+            for (what, ink) in [
+                ("keyword", t.code_keyword),
+                ("string", t.code_text),
+                ("comment", t.code_comment),
+                ("number", t.code_number),
+                ("directive", t.code_directive),
+                ("call", t.code_call),
+                ("field", t.code_field),
+                ("tag", t.code_tag),
+                ("attribute", t.code_attribute),
+            ] {
+                check(what, ink, &code, READABLE);
+                check(what, ink, &words, 3.0);
+            }
+        }
+        assert!(faint.is_empty(), "{}", faint.join("\n"));
+    }
+
+    #[test]
+    fn exact_colours_a_shell_sends_read_too_and_dark_leaves_them() {
+        assert!(tokens(ThemeChoice::Dark).terminal_palette().readable.is_none());
+        let pale = hex_color(0xFFE080);
+        for theme in &THEMES[1..] {
+            let tokens = tokens(*theme);
+            let fit = tokens.terminal_palette().readable.unwrap_or(|ink, _| ink);
+            let console = tokens.console();
+            for ink in [pale, hex_color(0x203050)] {
+                assert!(contrast(fit(ink, console), console) >= READABLE, "{theme:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn everything_reads_in_the_diff_window_too() {
+        assert!(tokens(ThemeChoice::Dark).window_colours().is_empty());
+        let mut faint = Vec::new();
+        for theme in &THEMES[1..] {
+            let colours = tokens(*theme).window_colours();
+            assert_eq!(colours.len(), 42, "each colour the window has: DiffWindowTests lists them");
+            let of = |name: &str| hex_color(u32::from_str_radix(&colours[name][1..], 16).expect("hex"));
+            let mut check = |ink: &str, grounds: &[&str], least: f32| {
+                for ground in grounds {
+                    let ratio = contrast(of(ink), of(ground));
+                    if ratio < least {
+                        faint.push(format!("{theme:?} {ink} on {ground} {ratio:.2}, wanted {least}"));
+                    }
+                }
+            };
+            check("text", &["selection", "find_match", "find_current", "current_row", "hover", "fold_row"], READABLE);
+            check("accent_text", &["editor_background", "gutter"], READABLE);
+            check("dim_text", &["gutter"], READABLE);
+            check("on_accent", &["accent", "accent_hover", "accent_pressed"], READABLE);
+            check("text", &["file_list"], READABLE);
+            // The letters before a file's name.
+            for mark in ["added_mark", "changed_mark", "removed_mark"] {
+                check(mark, &["file_list"], READABLE);
+                check(mark, &["selection"], 3.0);
+            }
+            check("disabled_icon", &["editor_background", "gutter"], 3.0);
+            for code in [
+                "keyword", "string_literal", "comment", "number", "preprocessor", "method_call", "field_name", "tag_name",
+                "attribute_name",
+            ] {
+                check(code, &["selection", "find_match", "find_current"], 3.0);
+                check(code, &["current_row"], READABLE);
+            }
+        }
+        assert!(faint.is_empty(), "{}", faint.join("\n"));
+    }
+
+    #[test]
+    fn every_accent_reads_on_every_theme_and_so_does_what_is_written_on_it() {
+        for theme in THEMES {
+            for accent in [AccentChoice::Orange, AccentChoice::Blue, AccentChoice::Violet, AccentChoice::Green] {
+                let t = DesignTokens::for_look(&look(theme, accent), false);
+                assert!(contrast(t.accent_primary, t.bg_raised) >= READABLE, "{theme:?} {accent:?}");
+                assert!(contrast(t.on_accent, t.accent_primary) >= READABLE, "{theme:?} {accent:?}");
+            }
+            // The hardest ones to see: as dark, as light and as grey as the theme.
+            for typed in ["000000", "FFFFFF", "808080", "FFFF00", "0000FF", "404855"] {
+                let own = LookChoices { theme, accent: AccentChoice::Own, own_accent: typed.to_string() };
+                let t = DesignTokens::for_look(&own, false);
+                assert!(contrast(t.accent_primary, t.bg_raised) >= READABLE, "{theme:?} {typed}");
+                assert!(contrast(t.on_accent, t.accent_primary) >= READABLE, "{theme:?} {typed}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_colour_that_reads_is_left_alone_and_half_a_colour_is_orange() {
+        let own = |typed: &str| {
+            let look = LookChoices { accent: AccentChoice::Own, own_accent: typed.to_string(), ..Default::default() };
+            DesignTokens::for_look(&look, false).accent_primary
+        };
+        assert_eq!(own("4C9AFF"), crate::theme::hex_color(0x4C9AFF));
+        assert_eq!(own("4C9A"), DesignTokens::deep_focus().accent_primary);
+    }
+}

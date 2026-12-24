@@ -11,15 +11,13 @@ use super::chrome::{command_button, glyph, Reading};
 
 /// The grab strip on the terminal's top edge.
 const GRIP_HEIGHT: f32 = 4.0;
-/// How much darker than the app background the console is.
-const CONSOLE_SHADE: f32 = 0.72;
 
 pub(super) fn terminal_pane<'a>(
     app: &'a GitApp,
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
-    let console_bg = shade(tokens.bg_app, CONSOLE_SHADE);
+    let console_bg = tokens.console();
     let mut pane = column![
         grip(app.terminal_open, tokens),
         // The whole bar folds and unfolds the panel. Its buttons (tabs, Clear, Stop, Hide)
@@ -206,7 +204,7 @@ fn count_badge<'a>(count: usize, tokens: DesignTokens, reading: Reading) -> Elem
         text(count.to_string())
             .font(reading.font)
             .size(crate::appearance::step_down(reading.size, 3.0, 9.0))
-            .style(|_| text::Style { color: Some(Color::WHITE) }),
+            .style(move |_| text::Style { color: Some(crate::themes::on_fill(tokens.removed)) }),
     )
     .padding([0, 5])
     .style(move |_theme: &Theme| container::Style {
@@ -218,13 +216,4 @@ fn count_badge<'a>(count: usize, tokens: DesignTokens, reading: Reading) -> Elem
         ..container::Style::default()
     })
     .into()
-}
-
-fn shade(colour: Color, by: f32) -> Color {
-    Color {
-        r: colour.r * by,
-        g: colour.g * by,
-        b: colour.b * by,
-        a: colour.a,
-    }
 }
