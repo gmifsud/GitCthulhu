@@ -85,12 +85,8 @@ fn pane_surface(tokens: DesignTokens, kind: WorkspacePane) -> container::Style {
         text_color: Some(tokens.text_secondary),
         border: Border {
             color: tokens.border,
-            width: if matches!(kind, WorkspacePane::Graph) {
-                0.0
-            } else {
-                1.0
-            },
-            radius: tokens.radius.pane.into(),
+            width: 1.0,
+            radius: tokens.radius.card.into(),
         },
         shadow: Shadow::default(),
     }
@@ -332,12 +328,7 @@ fn files_head<'a>(tokens: DesignTokens, reading: Reading) -> Element<'a, Message
     let title = FILES_TITLE;
     column![
         row![
-            text(title)
-                .font(reading.font)
-                .size(crate::appearance::step_down(reading.size, 2.0, 11.0))
-                .style(move |_| text::Style {
-                    color: Some(tokens.text_muted),
-                }),
+            pane_title(title, tokens, reading),
             iced::widget::horizontal_space(),
             button(glyph(Icon::ChevronLeft, reading.size, tokens.text_secondary, &reading))
                 .padding([2, 4])
@@ -438,4 +429,21 @@ fn step_button<'a>(icon: Icon, message: Option<Message>, tokens: DesignTokens, r
             }
         })
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_pane_is_a_card_with_its_own_border_and_round_corners() {
+        let tokens = DesignTokens::deep_focus();
+        for pane in [WorkspacePane::Graph, WorkspacePane::Inspector, WorkspacePane::Diff, WorkspacePane::Files] {
+            let border = pane_surface(tokens, pane).border;
+            assert_eq!((border.width, border.color), (1.0, tokens.border), "{pane:?}");
+            assert_eq!(border.radius, tokens.radius.card.into(), "{pane:?}");
+        }
+        assert!(tokens.radius.card > tokens.radius.control, "a card is rounder than what is in it");
+        assert!(tokens.radius.control > tokens.radius.row && tokens.radius.tag > tokens.radius.row, "a chip and a button are rounder than a row's fill");
+    }
 }

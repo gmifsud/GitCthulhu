@@ -226,6 +226,11 @@ pub(super) fn popup_panel_style(tokens: DesignTokens) -> container::Style {
     }
 }
 
+/// Between the two parts of a pane's title: what the pane is, and what it shows.
+const TITLE_PARTS: &str = " · ";
+/// Inside a pane's title badge: above and below, left and right.
+const BADGE_PADDING: [f32; 2] = [1.0, 7.0];
+
 pub(super) fn panel_style(tokens: DesignTokens, ruled: bool) -> container::Style {
     container::Style {
         background: Some(Background::Color(if ruled {
@@ -580,16 +585,30 @@ pub(super) fn quiet_button<'a>(
         .into()
 }
 
+/// A pane's title as its badge shows it: what the pane is in capitals, what it shows as it is.
+fn badge_label(title: &str) -> String {
+    match title.split_once(TITLE_PARTS) {
+        Some((pane, shown)) => format!("{}{TITLE_PARTS}{shown}", pane.to_uppercase()),
+        None => title.to_uppercase(),
+    }
+}
+
 pub(super) fn pane_title<'a>(
     label: impl Into<String>,
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
-    text(label.into())
+    let label = text(badge_label(&label.into()))
         .font(reading.font)
         .size(crate::appearance::step_down(reading.size, 2.0, 11.0))
         .style(move |_| text::Style {
             color: Some(tokens.text_muted),
+        });
+    container(label)
+        .padding(BADGE_PADDING)
+        .style(move |_| container::Style {
+            border: Border { color: tokens.border, width: 1.0, radius: tokens.radius.control.into() },
+            ..container::Style::default()
         })
         .into()
 }
@@ -733,7 +752,7 @@ pub(super) fn bordered_button(
             tokens.text_muted
         },
         border: Border {
-            color: if accent && enabled {
+            color: if enabled && (accent || hot) {
                 tokens.accent_primary
             } else {
                 tokens.border
@@ -747,6 +766,23 @@ pub(super) fn bordered_button(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_button_under_the_pointer_is_outlined_in_the_accent() {
+        let tokens = DesignTokens::deep_focus();
+        let border = |status, enabled| bordered_button(tokens, status, enabled, false).border.color;
+        assert_eq!(border(Status::Active, true), tokens.border);
+        assert_eq!(border(Status::Hovered, true), tokens.accent_primary);
+        assert_eq!(border(Status::Pressed, true), tokens.accent_primary);
+        assert_eq!(border(Status::Hovered, false), tokens.border, "one that does nothing does not light up");
+    }
+
+    #[test]
+    fn a_panes_title_is_a_label_in_capitals() {
+        assert_eq!(badge_label("Diff · 3"), "DIFF · 3");
+        assert_eq!(badge_label("Explorer"), "EXPLORER");
+        assert_eq!(badge_label("Blame · Basket.cs as of 3e9f84b"), "BLAME · Basket.cs as of 3e9f84b", "a name stays as it is");
+    }
 
     #[test]
     fn a_section_header_stands_out_from_its_panel_and_still_shows_hover() {

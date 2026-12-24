@@ -164,6 +164,7 @@ pub fn code_radii() -> Vec<(String, String)> {
     let r = DesignTokens::deep_focus().radius;
     [
         ("pane", r.pane),
+        ("card", r.card),
         ("joined", r.joined),
         ("tag", r.tag),
         ("row", r.row),
@@ -611,8 +612,9 @@ mod tests {
     #[test]
     fn radii_shadows_and_gaps_are_exported_by_role_in_css_units() {
         let radii = code_radii();
-        assert_eq!(radii.len(), 12);
+        assert_eq!(radii.len(), 13);
         assert!(radii.contains(&("radius-pane".to_string(), "0".to_string())));
+        assert!(radii.contains(&("radius-card".to_string(), "8px".to_string())));
         assert!(radii.contains(&("radius-dialog".to_string(), "8px".to_string())));
         let shadows = code_shadows();
         assert_eq!(shadows[0], ("popup".to_string(), "0 6px 18px #00000080".to_string()));

@@ -9,6 +9,8 @@ use iced::{Color, Shadow, Vector};
 pub(crate) struct Radii {
     /// Docked surfaces that meet the window's edge or a neighbour: panes, rails, bars, banners.
     pub pane: f32,
+    /// A workspace pane: a card with its own border, apart from its neighbours.
+    pub card: f32,
     /// A cell joined to its neighbours (the buttons of a segmented control), or a field inside a
     /// shell that already draws the outline.
     pub joined: f32,
@@ -210,11 +212,12 @@ impl DesignTokens {
             lanes: LANE_COLOURS.map(hex_color),
             radius: Radii {
                 pane: 0.0,
+                card: 8.0,
                 joined: 0.0,
-                tag: 3.0,
+                tag: 5.0,
                 row: 3.0,
                 item: 4.0,
-                control: 4.0,
+                control: 6.0,
                 tooltip: 4.0,
                 tab: 5.0,
                 tile: 5.0,
