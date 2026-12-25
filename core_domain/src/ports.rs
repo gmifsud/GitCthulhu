@@ -1,4 +1,4 @@
-use super::{CleanUpFound, MergePreview, StaleBranch, StoreSize, TidyOutcome, TidyPlan, TidyRange,
+use super::{CleanUpFound, FlowSetup, MergePreview, StaleBranch, StoreSize, TidyOutcome, TidyPlan, TidyRange,
     ActivityRecord, AppSettings, Blame, Branch, BranchDeletion, BranchRemoval, Commit, ConflictSide, DagNode, DomainError, FileDisposition, ForceGuard, FileHistoryCursor, HistoryRoots, Hunk, DiffSource, DiffTexts, LineCounts, LineEnds, LostStash, Patch,
     PullMode, ReflogEntry, RepositoryConfig, RepositoryKey, RemoteBranch, RemoteBranchDeletion, RemoteInfo, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
     MissingWorktree, NewWorktree, WorktreeChoices, WorktreeFault, WorktreeLosses, WorktreeRemoval,
@@ -344,6 +344,17 @@ pub trait GitRepository {
     fn drop_stale_branches(&self, stale: &[StaleBranch]) -> Result<(), DomainError> {
         let _ = stale;
         Err(DomainError::Unknown("this repository cannot be cleaned up".to_string()))
+    }
+    /// The names Git flow works with here, as the `git flow` tool keeps them in the repository's
+    /// configuration. `None` when the repository is not set up for it.
+    fn flow_setup(&self) -> Result<Option<FlowSetup>, DomainError> {
+        Ok(None)
+    }
+    /// Write those names, and make the develop branch from the main one when it is not there.
+    /// Refused, writing nothing, when the main branch is missing or a name is not one git takes.
+    fn set_up_flow(&self, setup: &FlowSetup) -> Result<(), DomainError> {
+        let _ = setup;
+        Err(DomainError::Unknown("this repository cannot be set up for Git flow".to_string()))
     }
     /// `git push --set-upstream -- <remote> HEAD`: send the current branch to `remote` under
     /// its own name and track it from now on. Refuses an empty or option-like remote.

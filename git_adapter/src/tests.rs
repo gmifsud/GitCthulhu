@@ -6,6 +6,7 @@ mod blame;
 mod branch_deletion;
 mod cleanup;
 mod file_history;
+mod gitflow;
 mod glance;
 mod hunks;
 mod lines;

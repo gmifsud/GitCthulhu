@@ -55,6 +55,7 @@ pub struct FakeGitRepository {
     pub remote_branch_deletion: core_domain::RemoteBranchDeletion,
     pub remote_info: core_domain::RemoteInfo,
     pub clean_up_found: core_domain::CleanUpFound,
+    pub flow_setup: Option<core_domain::FlowSetup>,
     /// What `collect_garbage` says the store holds afterwards.
     pub store_after: core_domain::StoreSize,
     pub branch_deletion: core_domain::BranchDeletion,
@@ -176,6 +177,7 @@ impl FakeGitRepository {
             remote_branch_deletion: core_domain::RemoteBranchDeletion::default(),
             remote_info: core_domain::RemoteInfo::default(),
             clean_up_found: core_domain::CleanUpFound::default(),
+            flow_setup: None,
             store_after: core_domain::StoreSize::default(),
             branch_deletion: core_domain::BranchDeletion::default(),
             tidy_range: Default::default(),
@@ -436,6 +438,14 @@ impl GitRepository for FakeGitRepository {
     fn drop_stale_branches(&self, stale: &[core_domain::StaleBranch]) -> Result<(), DomainError> {
         let names: Vec<&str> = stale.iter().map(|branch| branch.name.as_str()).collect();
         self.ref_call("drop_stale_branches", &names)
+    }
+
+    fn flow_setup(&self) -> Result<Option<core_domain::FlowSetup>, DomainError> {
+        Ok(self.flow_setup.clone())
+    }
+
+    fn set_up_flow(&self, setup: &core_domain::FlowSetup) -> Result<(), DomainError> {
+        self.ref_call("set_up_flow", &[&setup.main, &setup.develop, &setup.feature, &setup.release, &setup.hotfix, &setup.tag])
     }
 
     fn cherry_pick(&self, _commit_id: &str) -> Result<(), DomainError> {

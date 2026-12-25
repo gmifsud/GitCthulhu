@@ -9,8 +9,9 @@ use crate::opening::redact;
 use crate::selection::short_hash;
 use crate::session::SessionKey;
 use crate::publishing::{HostNote, PublishField, PublishPrompt, UpstreamPrompt};
+use crate::gitflow::{finished_note, trimmed, FlowHere, FlowMessage, FlowPrompt};
 use std::sync::Arc;
-use core_domain::{BranchDeletion, CleanUpFound, Creation, StaleBranch, StoreSize, DomainError, GitRepository, Host, RemoteBranchDeletion, RemoteInfo, Transport, Visibility};
+use core_domain::{BranchDeletion, CleanUpFound, Creation, FlowFinish, FlowKind, FlowSetup, FlowStep, StaleBranch, StoreSize, DomainError, GitRepository, Host, RemoteBranchDeletion, RemoteInfo, Transport, Visibility};
 use iced::Task;
 
 /// The name field of these dialogs, which has the keyboard when one opens.
@@ -48,6 +49,7 @@ pub(crate) enum RefPrompt {
     RemoveRemote(RemoteInfo),
     /// `drop_stale` also drops the local copies of remote branches that `found` lists.
     CleanUp { found: CleanUpFound, drop_stale: bool },
+    Flow(FlowPrompt),
 }
 
 /// How many KiB a size is given in up to, and how many of one unit make the next.
@@ -91,6 +93,8 @@ pub(crate) enum RefQuestion {
     Upstream(String),
     /// The object store, and the remote branches that are gone. Asks the remotes.
     CleanUp,
+    /// Git flow, for the repository as the window last read it.
+    Flow(FlowHere),
 }
 
 impl RefQuestion {
@@ -118,6 +122,7 @@ impl RefQuestion {
                 Ok(RefPrompt::EditRemote { name: was.name.clone(), address: redact(&was.address), was })
             }
             Self::RemoveRemote(name) => repo.remote_info(name).map(RefPrompt::RemoveRemote),
+            Self::Flow(here) => Ok(RefPrompt::Flow(FlowPrompt::new(repo.flow_setup()?, here))),
             Self::CleanUp => {
                 let mut found = repo.clean_up_found()?;
                 // git's own words may carry the remote's address.
@@ -163,6 +168,9 @@ pub(crate) enum RefMessage {
     StopTracking,
     /// Read what the dialog shows, then open it.
     Ask(RefQuestion),
+    /// Open the Git flow dialog for the repository as it is now.
+    AskFlow,
+    Flow(FlowMessage),
     Read(SessionKey, Result<RefPrompt, DomainError>),
     FetchAll,
     NameChanged(String),
@@ -196,6 +204,10 @@ pub(crate) enum RefAction {
     StopTracking { branch: String },
     /// `git gc`, then drop `stale`. `before` is what the store held when it was asked.
     CleanUp { before: StoreSize, stale: Vec<StaleBranch> },
+    SetUpFlow(FlowSetup),
+    /// Make the branch for `name` where its kind starts, and switch to it.
+    StartFlow { setup: FlowSetup, kind: FlowKind, name: String },
+    FinishFlow { setup: FlowSetup, finish: FlowFinish },
 }
 
 impl RefAction {
@@ -276,6 +288,11 @@ impl RefAction {
             Self::PublishAs { branch, remote, name } => repo.publish_as(branch, remote, name).map(|()| None),
             Self::SetUpstream { branch, upstream } => repo.set_upstream(branch, upstream).map(|()| None),
             Self::StopTracking { branch } => repo.unset_upstream(branch).map(|()| None),
+            Self::SetUpFlow(setup) => repo.set_up_flow(setup).map(|()| None),
+            Self::StartFlow { setup, kind, name } => core_domain::start_flow(repo, setup, *kind, name).map(|_| None),
+            Self::FinishFlow { setup, finish } => {
+                core_domain::finish_flow(repo, setup, finish).map(|()| Some(finished_note(setup, finish)))
+            }
             // The objects first: a branch dropped after it keeps its commits out of this gc, and
             // git keeps them two weeks from the next one.
             Self::CleanUp { before, stale } => {
@@ -379,6 +396,24 @@ impl RefAction {
             Self::StopTracking { branch } => {
                 Action::new(STOP_TRACKING, branch.clone(), format!("git branch --unset-upstream {branch}"))
             }
+            Self::SetUpFlow(setup) => Action::new(
+                "Set up Git flow",
+                format!("{} and {}", setup.main, setup.develop),
+                format!("git config gitflow.branch.master {} && git config gitflow.branch.develop {}", setup.main, setup.develop),
+            ),
+            Self::StartFlow { setup, kind, name } => {
+                let (branch, from) = (setup.branch(*kind, name), setup.starts_from(*kind));
+                Action::new(
+                    format!("Start {}", kind.label().to_lowercase()),
+                    format!("{branch} from {from}"),
+                    format!("git switch -c {branch} {from}"),
+                )
+            }
+            Self::FinishFlow { setup, finish } => Action::new(
+                format!("Finish {}", finish.kind.label().to_lowercase()),
+                finish.branch.clone(),
+                finish.steps(setup).iter().map(FlowStep::command).collect::<Vec<_>>().join(" && "),
+            ),
             Self::CleanUp { stale, .. } => {
                 let drops = stale
                     .iter()
@@ -412,6 +447,8 @@ impl GitApp {
                 Task::batch([asked, iced::widget::text_input::focus(REF_NAME_ID)])
             }
             RefMessage::Ask(question) => self.read_for(question),
+            RefMessage::AskFlow => self.read_for(RefQuestion::Flow(self.flow_here())),
+            RefMessage::Flow(message) => self.on_flow_message(message),
             RefMessage::Read(key, result) => {
                 // The user has gone on to something else.
                 if self.active_session().map(|session| session.key()) != Some(key) || self.modal_open() {
@@ -653,6 +690,10 @@ impl GitApp {
                 let stale = found.stale.ok().filter(|_| drop_stale).unwrap_or_default();
                 self.run_ref(RefAction::CleanUp { before: found.size, stale })
             }
+            RefPrompt::Flow(FlowPrompt::SetUp(setup)) => self.run_ref(RefAction::SetUpFlow(trimmed(&setup))),
+            RefPrompt::Flow(FlowPrompt::Use(used)) => {
+                self.run_ref(RefAction::StartFlow { setup: used.setup, kind: used.kind, name: used.name.trim().to_string() })
+            }
             RefPrompt::Publish(prompt) => {
                 let Some(address) = prompt.built_address() else {
                     return Task::none();
@@ -719,6 +760,56 @@ impl GitApp {
         Task::perform(job, move |result| Message::Refs(RefMessage::Finished(key.clone(), result)))
     }
 
+    /// What the Git flow dialog checks against: the active repository as it was last read.
+    pub(crate) fn flow_here(&self) -> FlowHere {
+        let Some(session) = self.active_session() else {
+            return FlowHere::default();
+        };
+        let state = &session.state;
+        let local = || state.branches.iter().filter(|branch| !branch.is_remote);
+        FlowHere {
+            branches: local().map(|branch| branch.name.clone()).collect(),
+            tags: state.tags.iter().map(|tag| tag.name.clone()).collect(),
+            current: local().find(|branch| branch.is_head).map(|branch| branch.name.clone()),
+            dirty: state.current_status.as_ref().is_some_and(|status| {
+                status.operation.is_some()
+                    || !(status.staged_files.is_empty() && status.unstaged_files.is_empty() && status.conflicted_files.is_empty())
+            }),
+        }
+    }
+
+    /// Why the open Git flow dialog's Finish cannot run now.
+    pub(crate) fn flow_finish_fault(&self) -> Option<String> {
+        match &self.ref_prompt {
+            Some(RefPrompt::Flow(prompt)) => prompt.finish_fault(&self.flow_here()),
+            _ => None,
+        }
+    }
+
+    fn on_flow_message(&mut self, message: FlowMessage) -> Task<Message> {
+        let finish_fault = self.flow_finish_fault();
+        let Some(RefPrompt::Flow(prompt)) = &mut self.ref_prompt else {
+            return Task::none();
+        };
+        match (message, prompt) {
+            (FlowMessage::Typed(field, typed), prompt) => prompt.type_in(field, typed),
+            (FlowMessage::KindChosen(kind), FlowPrompt::Use(used)) => used.kind = kind,
+            (FlowMessage::DeleteToggled(on), FlowPrompt::Use(used)) => {
+                if let Some(finish) = &mut used.finish {
+                    finish.delete = on;
+                }
+            }
+            (FlowMessage::Finish, FlowPrompt::Use(used)) => {
+                if let (Some(finish), None) = (used.finish.clone(), finish_fault) {
+                    let setup = used.setup.clone();
+                    return self.run_ref(RefAction::FinishFlow { setup, finish });
+                }
+            }
+            (_, FlowPrompt::SetUp(_)) => {}
+        }
+        Task::none()
+    }
+
     fn has_tag(&self, name: &str) -> bool {
         self.active_session().is_some_and(|session| session.state.tags.iter().any(|tag| tag.name == name))
     }
@@ -735,6 +826,7 @@ impl GitApp {
             RefPrompt::AddRemote { name, .. } if self.has_remote(name.trim()) => taken("remote", name.trim()),
             RefPrompt::Publish(prompt) => prompt.fault(),
             RefPrompt::Upstream(prompt) => prompt.fault(),
+            RefPrompt::Flow(prompt) => prompt.fault(&self.flow_here()),
             RefPrompt::EditRemote { was, name, .. } if name.trim() != was.name && self.has_remote(name.trim()) => {
                 taken("remote", name.trim())
             }
@@ -766,6 +858,7 @@ impl GitApp {
                 | RefPrompt::CleanUp { .. },
             ) => true,
             Some(RefPrompt::Publish(prompt)) => prompt.ready(),
+            Some(RefPrompt::Flow(prompt)) => prompt.ready(&self.flow_here()),
             Some(RefPrompt::Upstream(prompt)) => prompt.ready(self.has_remote_branch(&prompt.upstream())),
         };
         complete && self.ref_prompt_fault().is_none()
@@ -985,6 +1078,112 @@ mod tests {
             assert_eq!(running(&app), ("Delete branch on the remote".into(), command.into()));
             assert!(app.cancellable().is_some());
         }
+    }
+
+    // ── Git flow ──────────────────────────────────────────────────────────────
+
+    fn branch(name: &str, is_head: bool) -> core_domain::Branch {
+        core_domain::Branch { name: name.into(), is_remote: false, is_head, tip: HEAD.into(), ahead: 0, behind: 0 }
+    }
+
+    /// The window with `main`, `develop` and `on` as local branches, `on` checked out.
+    fn flow_app(on: &str) -> GitApp {
+        let mut app = app();
+        let mut names = vec!["main", "develop"];
+        if !names.contains(&on) {
+            names.push(on);
+        }
+        app.session_mut().state.branches = names.into_iter().map(|name| branch(name, name == on)).collect();
+        app
+    }
+
+    fn set_up_repo() -> FakeGitRepository {
+        FakeGitRepository { flow_setup: Some(FlowSetup { tag: "v".into(), ..FlowSetup::default() }), ..FakeGitRepository::ok() }
+    }
+
+    fn ask_flow(app: &mut GitApp, repo: &FakeGitRepository) {
+        let here = app.flow_here();
+        open(app, RefQuestion::Flow(here), repo);
+    }
+
+    fn flow(message: FlowMessage) -> RefMessage {
+        RefMessage::Flow(message)
+    }
+
+    #[test]
+    fn a_repository_without_git_flow_is_set_up_with_the_names_typed() {
+        let mut app = flow_app("main");
+        let repo = FakeGitRepository::ok();
+        ask_flow(&mut app, &repo);
+        assert_eq!(app.ref_prompt, Some(RefPrompt::Flow(FlowPrompt::SetUp(FlowSetup::default()))));
+        send(&mut app, flow(FlowMessage::Typed(crate::gitflow::FlowField::Tag, " v ".into())));
+        assert_eq!(app.ref_prompt_fault().as_deref(), Some("A branch or tag name cannot hold a space."));
+        send(&mut app, RefMessage::Confirm);
+        assert!(app.ref_prompt.is_some(), "not run with a fault");
+        send(&mut app, flow(FlowMessage::Typed(crate::gitflow::FlowField::Tag, "v".into())));
+        send(&mut app, RefMessage::Confirm);
+        assert_eq!(
+            running(&app),
+            ("Set up Git flow".into(), "git config gitflow.branch.master main && git config gitflow.branch.develop develop".into())
+        );
+        let wanted = FlowSetup { tag: "v".into(), ..FlowSetup::default() };
+        RefAction::SetUpFlow(wanted).run(&repo).expect("runs");
+        assert_eq!(calls(&repo), ["set_up_flow main develop feature/ release/ hotfix/ v"]);
+    }
+
+    #[test]
+    fn a_branch_starts_where_its_kind_does_under_the_name_typed() {
+        for (kind, command) in [
+            (FlowKind::Feature, "git switch -c feature/login develop"),
+            (FlowKind::Release, "git switch -c release/login develop"),
+            (FlowKind::Hotfix, "git switch -c hotfix/login main"),
+        ] {
+            let mut app = flow_app("develop");
+            let repo = set_up_repo();
+            ask_flow(&mut app, &repo);
+            assert!(!app.ref_prompt_ready(), "no name yet");
+            send(&mut app, flow(FlowMessage::KindChosen(kind)));
+            send(&mut app, flow(FlowMessage::Typed(crate::gitflow::FlowField::Name, " login ".into())));
+            send(&mut app, RefMessage::Confirm);
+            assert_eq!(running(&app).1, command);
+        }
+        let repo = set_up_repo();
+        let setup = repo.flow_setup.clone().expect("set up");
+        RefAction::StartFlow { setup, kind: FlowKind::Hotfix, name: "1.2.1".into() }.run(&repo).expect("runs");
+        assert_eq!(repo.branches_created.lock().expect("branches").as_slice(), [("hotfix/1.2.1".to_string(), "main".to_string())]);
+    }
+
+    #[test]
+    fn finish_is_for_the_git_flow_branch_checked_out_and_keeps_it_unless_ticked() {
+        let mut app = flow_app("develop");
+        ask_flow(&mut app, &set_up_repo());
+        send(&mut app, flow(FlowMessage::Finish));
+        assert!(app.activity.running().is_none(), "develop is not finished");
+
+        for (ticked, command) in [
+            (false, "git switch main && git merge --no-ff release/1.2 && git tag -a v1.2 && git switch develop && git merge --no-ff release/1.2"),
+            (
+                true,
+                "git switch main && git merge --no-ff release/1.2 && git tag -a v1.2 && git switch develop && git merge --no-ff release/1.2 && git branch -d release/1.2",
+            ),
+        ] {
+            let mut app = flow_app("release/1.2");
+            ask_flow(&mut app, &set_up_repo());
+            send(&mut app, flow(FlowMessage::DeleteToggled(ticked)));
+            send(&mut app, flow(FlowMessage::Finish));
+            assert_eq!(running(&app), ("Finish release".into(), command.into()));
+        }
+    }
+
+    #[test]
+    fn finish_waits_for_a_clean_worktree_and_a_free_tag() {
+        let mut app = flow_app("release/1.2");
+        app.session_mut().state.tags.push(Tag { name: "v1.2".into(), commit_id: HEAD.into() });
+        ask_flow(&mut app, &set_up_repo());
+        assert_eq!(app.flow_finish_fault().as_deref(), Some("There is already a tag named v1.2."));
+        send(&mut app, flow(FlowMessage::Finish));
+        assert!(app.activity.running().is_none());
+        assert!(app.ref_prompt.is_some(), "the dialog stays, with the reason");
     }
 
     // ── Clean up ──────────────────────────────────────────────────────────────

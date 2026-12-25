@@ -147,6 +147,8 @@ const ROWS: &[Row] = &[
     Row("drop_stale_branches", Write, |a, given| {
         a.drop_stale_branches(&[core_domain::StaleBranch { name: "origin/other".into(), tip: given.head.clone() }])
     }),
+    Row("flow_setup", Read, |a, _| done(a.flow_setup())),
+    Row("set_up_flow", Write, |a, _| a.set_up_flow(&core_domain::FlowSetup::default())),
     Row("publish", Write, |a, _| a.publish("origin")),
     Row("publish_as", Write, |a, _| a.publish_as("other", "origin", "other")),
     Row("unset_upstream", Write, |a, _| a.unset_upstream("other")),

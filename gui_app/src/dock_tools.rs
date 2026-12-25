@@ -45,7 +45,7 @@ impl DockTool {
     fn title(self) -> &'static str {
         match self {
             DockTool::CreateBranch => "Create branch…",
-            DockTool::Gitflow => "Git flow",
+            DockTool::Gitflow => "Git flow…",
             DockTool::Lfs => "Git LFS",
             DockTool::Bisect => "Bisect",
             DockTool::CustomActions => "Custom actions",
@@ -57,6 +57,7 @@ impl DockTool {
     pub(crate) fn message(self) -> Option<Message> {
         match self {
             DockTool::CreateBranch => Some(Message::AskCreateBranchFrom(HEAD.to_string())),
+            DockTool::Gitflow => Some(Message::Refs(RefMessage::AskFlow)),
             DockTool::Cleanup => Some(Message::Refs(RefMessage::Ask(RefQuestion::CleanUp))),
             _ => None,
         }
@@ -93,7 +94,9 @@ mod tests {
         assert_eq!(DockTool::ALL.as_slice(), [CreateBranch, Gitflow, Lfs, Bisect, CustomActions, Cleanup]);
         assert!(matches!(CreateBranch.message(), Some(Message::AskCreateBranchFrom(from)) if from == "HEAD"));
         assert!(matches!(Cleanup.message(), Some(Message::Refs(RefMessage::Ask(RefQuestion::CleanUp)))));
-        for tool in &DockTool::ALL[1..5] {
+        assert!(matches!(Gitflow.message(), Some(Message::Refs(RefMessage::AskFlow))));
+        assert_eq!(Gitflow.tip(), "Git flow…");
+        for tool in &DockTool::ALL[2..5] {
             assert!(tool.message().is_none(), "{tool:?} is a place kept for later");
             assert!(tool.tip().ends_with("(not built yet)"), "{tool:?} says so: {}", tool.tip());
         }

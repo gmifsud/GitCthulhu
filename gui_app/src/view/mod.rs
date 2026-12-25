@@ -20,6 +20,7 @@ mod dock;
 mod explorer;
 mod filter_bar;
 mod gate;
+mod gitflow;
 mod history;
 mod history_scrollbar;
 mod hover_row;

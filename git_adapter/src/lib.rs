@@ -11,6 +11,7 @@ mod disk;
 mod file_history;
 mod folder_links;
 mod git_programs;
+mod gitflow;
 mod glance;
 mod operation;
 mod reflog;
@@ -1221,6 +1222,16 @@ impl GitRepository for GitoxideAdapter {
     fn drop_stale_branches(&self, stale: &[core_domain::StaleBranch]) -> Result<(), DomainError> {
         self.open_repo()?;
         self.drop_stale(stale)
+    }
+
+    fn flow_setup(&self) -> Result<Option<core_domain::FlowSetup>, DomainError> {
+        self.open_repo()?;
+        Ok(self.read_flow_setup())
+    }
+
+    fn set_up_flow(&self, setup: &core_domain::FlowSetup) -> Result<(), DomainError> {
+        self.open_repo()?;
+        self.write_flow_setup(setup)
     }
 
     /// `git push --set-upstream -- <remote> HEAD`. The `--` keeps the remote a remote.
