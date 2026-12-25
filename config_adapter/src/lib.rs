@@ -65,6 +65,9 @@ struct AppSettingsDto {
     /// Absent in settings written before the history had a Cards view.
     #[serde(default)]
     pub history_cards: bool,
+    /// Absent in settings written before the dock.
+    #[serde(default)]
+    pub sync_dock: core_domain::DockPlace,
     /// Absent until the user drags a history column's edge.
     /// Absent until the window is closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -170,6 +173,7 @@ impl Default for AppSettingsDto {
             show_untracked: default_show_untracked(),
             change_checkboxes: true,
             history_cards: false,
+            sync_dock: core_domain::DockPlace::Bar,
             window_placement: None,
             window_layout: WindowLayout::default(),
             inspector_open: default_inspector_open(),
@@ -216,6 +220,7 @@ impl From<AppSettingsDto> for AppSettings {
             show_untracked: dto.show_untracked,
             change_checkboxes: dto.change_checkboxes,
             history_cards: dto.history_cards,
+            sync_dock: dto.sync_dock,
             window_placement: dto.window_placement,
             window_layout: dto.window_layout,
             inspector_open: dto.inspector_open,
@@ -262,6 +267,7 @@ impl From<&AppSettings> for AppSettingsDto {
             show_untracked: domain.show_untracked,
             change_checkboxes: domain.change_checkboxes,
             history_cards: domain.history_cards,
+            sync_dock: domain.sync_dock,
             window_placement: domain.window_placement,
             window_layout: domain.window_layout.clone(),
             inspector_open: domain.inspector_open,
@@ -887,6 +893,8 @@ mod tests {
             settings.change_checkboxes = false;
             assert!(!settings.history_cards, "an old file opens on the table");
             settings.history_cards = true;
+            assert_eq!(settings.sync_dock, core_domain::DockPlace::Bar, "an old file keeps the buttons in the header");
+            settings.sync_dock = core_domain::DockPlace::Floating;
             settings.inspector_open = false;
             store.save_settings(&settings).expect("save");
             assert_eq!(store.load_settings().expect("reload"), settings);

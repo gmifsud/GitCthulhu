@@ -645,6 +645,23 @@ impl ClockChoice {
     pub const ALL: [ClockChoice; 2] = [ClockChoice::Hours24, ClockChoice::AmPm];
 }
 
+/// Where Fetch, Pull, Push and Stash are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DockPlace {
+    /// In the header, between the branch and the window's commands.
+    #[default]
+    Bar,
+    /// On a dock that floats over the bottom of the window, with the terminal's switch.
+    Floating,
+    /// Nowhere: a button in the header brings the dock back.
+    Hidden,
+}
+
+impl DockPlace {
+    pub const ALL: [DockPlace; 3] = [DockPlace::Bar, DockPlace::Floating, DockPlace::Hidden];
+}
+
 /// What the graph's date column says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -864,6 +881,8 @@ pub struct AppSettings {
     /// The history is drawn as cards, a commit's facts as chips under its summary (true), or as
     /// the table (false, and the first choice: more commits fit).
     pub history_cards: bool,
+    /// Where Fetch, Pull, Push and Stash are: in the header, on the floating dock, or hidden.
+    pub sync_dock: DockPlace,
     /// Where the window was when it was last closed. `None` opens it at its standard size.
     pub window_placement: Option<WindowPlacement>,
     /// How the window's panes are arranged and sized.
@@ -1137,6 +1156,7 @@ impl Default for AppSettings {
             show_untracked: true,
             change_checkboxes: true,
             history_cards: false,
+            sync_dock: DockPlace::Bar,
             window_placement: None,
             window_layout: WindowLayout::default(),
             inspector_open: true,

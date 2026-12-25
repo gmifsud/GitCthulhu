@@ -186,6 +186,11 @@ const ACCENTS: [Named<AccentChoice>; 5] = [
 ];
 const ZONES: [Named<ZoneChoice>; 2] = [Named(ZoneChoice::Computer, "This computer's time"), Named(ZoneChoice::Utc, "UTC")];
 const CLOCKS: [Named<ClockChoice>; 2] = [Named(ClockChoice::Hours24, "24 hours (15:18)"), Named(ClockChoice::AmPm, "AM and PM (3:18 PM)")];
+const DOCK_PLACES: [Named<core_domain::DockPlace>; 3] = [
+    Named(core_domain::DockPlace::Bar, "In the header"),
+    Named(core_domain::DockPlace::Floating, "On a floating dock"),
+    Named(core_domain::DockPlace::Hidden, "Hidden"),
+];
 const GRAPH_DATES: [Named<GraphDates>; 2] =
     [Named(GraphDates::DateAndTime, "Date and time"), Named(GraphDates::HowLongAgo, "How long ago (3 hours ago)")];
 
@@ -561,6 +566,11 @@ fn control<'a>(app: &'a GitApp, id: SettingId, tokens: DesignTokens, reading: Re
         SettingId::Clock => Control::Below(pick.list(CLOCKS, chosen(&CLOCKS, dates.clock), move |choice: Named<ClockChoice>| {
             Message::DatesChosen(DateChoices { clock: choice.0, ..dates })
         })),
+        SettingId::SyncDock => Control::Below(pick.list(
+            DOCK_PLACES,
+            chosen(&DOCK_PLACES, settings.sync_dock),
+            |choice: Named<core_domain::DockPlace>| Message::SyncDockPlaced(choice.0),
+        )),
         SettingId::GraphDates => {
             Control::Below(pick.list(GRAPH_DATES, chosen(&GRAPH_DATES, dates.graph), move |choice: Named<GraphDates>| {
                 Message::DatesChosen(DateChoices { graph: choice.0, ..dates })

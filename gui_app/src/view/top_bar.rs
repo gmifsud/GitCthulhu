@@ -159,7 +159,7 @@ fn branch_row<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> El
     .align_x(iced::alignment::Horizontal::Right)
     .clip(true);
 
-    row![left, sync_group(app, tokens, reading), right]
+    row![left, sync_place(app, tokens, reading), right]
         .spacing(COMMAND_SPACING)
         .align_y(Alignment::Center)
         .width(Length::Fill)
@@ -180,9 +180,49 @@ fn repository_label<'a>(name: &str, tokens: DesignTokens, reading: Reading) -> E
         .into()
 }
 
+const FLOAT_TIP_KEY: &str = "sync-float";
+const SHOW_TIP_KEY: &str = "sync-show";
+
+/// What stands in the header where the sync buttons are by default: the buttons with a switch
+/// that floats them, nothing while they float, or the button that brings a hidden dock back.
+fn sync_place<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    use core_domain::DockPlace;
+    match app.settings.sync_dock {
+        DockPlace::Bar => row![
+            sync_group(app, tokens, reading),
+            super::chrome::icon_button(
+                crate::icons::Icon::Pinned,
+                "Float these buttons over the window",
+                FLOAT_TIP_KEY,
+                app.tip_ready(FLOAT_TIP_KEY),
+                Message::SyncDockPlaced(DockPlace::Floating),
+                true,
+                false,
+                tokens,
+                reading,
+            ),
+        ]
+        .spacing(COMMAND_SPACING)
+        .align_y(Alignment::Center)
+        .into(),
+        DockPlace::Floating => Space::new(Length::Shrink, Length::Shrink).into(),
+        DockPlace::Hidden => super::chrome::icon_button(
+            crate::icons::Icon::Eye,
+            "Show Fetch, Pull, Push and Stash",
+            SHOW_TIP_KEY,
+            app.tip_ready(SHOW_TIP_KEY),
+            Message::SyncDockPlaced(DockPlace::Floating),
+            true,
+            false,
+            tokens,
+            reading,
+        ),
+    }
+}
+
 /// Fetch, Pull ↓n, Push ↑n (or Publish to …, or Force push ↑n) and Stash (n files), fed by
 /// the same tracking state as the branch line. A disabled button explains itself on hover.
-fn sync_group<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+pub(super) fn sync_group<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let session = app.session();
     let status = session.state.current_status.as_ref();
     let running = running_in(app).or(session.state.loading.then_some("Refresh"));
@@ -231,7 +271,7 @@ fn sync_message(action: crate::tracking::SyncAction) -> Message {
 }
 
 /// Fetch, Pull, Push and Stash are what one reaches for most: taller than the buttons round them.
-const SYNC_PADDING: [f32; 2] = [6.0, 10.0];
+pub(super) const SYNC_PADDING: [f32; 2] = [6.0, 10.0];
 
 fn sync_button<'a>(
     icon: crate::icons::Icon,

@@ -237,6 +237,7 @@ pub(crate) enum SettingId {
     OwnPrune,
     ShowUnversioned,
     ChangeCheckboxes,
+    SyncDock,
     LineEnds,
     SummaryGuide,
     KeepTab,
@@ -368,6 +369,15 @@ pub(crate) const SETTINGS: &[Setting] = &[
         Some("Dates"),
         "Clock",
         "How times of day are written.",
+    ),
+    setting(
+        SettingId::SyncDock,
+        SettingsSection::Appearance,
+        None,
+        "Fetch, Pull, Push and Stash",
+        "Where the sync buttons are: in the header, on a dock that floats over the bottom of the \
+         window with the terminal's switch, or hidden. The dock has a pin that puts them back in \
+         the header.",
     ),
     setting(
         SettingId::GraphDates,
@@ -674,6 +684,7 @@ mod tests {
         assert_eq!(ids("code theme"), [SettingId::CodeTheme]);
         assert_eq!(ids("monokai"), [SettingId::CodeTheme], "by a theme's name");
         assert_eq!(ids("checkboxes"), [SettingId::ChangeCheckboxes]);
+        assert_eq!(ids("dock"), [SettingId::SyncDock]);
     }
 
     #[test]

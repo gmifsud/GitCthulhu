@@ -16,6 +16,7 @@ mod confirm;
 mod context_overlay;
 mod diff_marks;
 mod diff_overlay;
+mod dock;
 mod explorer;
 mod filter_bar;
 mod gate;
@@ -104,7 +105,7 @@ impl GitApp {
         let selection = session.shown_selection();
         // The Repositories column runs the full height between the header and the status bar,
         // beside the tabs, the workspace and the terminal.
-        let main = container(column![
+        let main = container(stack![column![
             top_bar(self, tokens, reading),
             hairline(tokens),
             row![
@@ -124,7 +125,10 @@ impl GitApp {
             ]
             .height(Length::Fill),
             status_bar(self, tokens, reading),
-        ])
+        ],
+        // Always the second layer, empty unless the sync buttons float, so that floating them
+        // never moves the window's widgets in the tree (which would reset their scrolling).
+        dock::dock_layer(self, tokens, reading)])
         .width(Length::Fill)
         .height(Length::Fill)
         .style(move |_theme: &Theme| container::Style {

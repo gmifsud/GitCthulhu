@@ -1,0 +1,91 @@
+//! The floating dock: Fetch, Pull, Push and Stash with the terminal's switch, on a card over the
+//! bottom of the window. A pin puts the buttons back in the header and an eye hides the dock.
+
+use crate::app::{GitApp, Message};
+use crate::icons::Icon;
+use crate::theme::DesignTokens;
+use core_domain::DockPlace;
+use iced::widget::{container, opaque, row, Space};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Theme, Vector};
+
+use super::chrome::{icon_button, padded_button, upright_hairline, Reading};
+
+/// How far the dock stands above the window's bottom edge: clear of the status bar and of the
+/// folded terminal's header.
+const DOCK_LIFT: f32 = 64.0;
+const DOCK_PADDING: [f32; 2] = [6.0, 10.0];
+const DOCK_SPACING: f32 = 6.0;
+const RULE_HEIGHT: f32 = 18.0;
+const SHADOW_ALPHA: f32 = 0.35;
+const SHADOW_DROP: f32 = 4.0;
+const SHADOW_BLUR: f32 = 16.0;
+const PIN_TIP_KEY: &str = "dock-pin";
+const HIDE_TIP_KEY: &str = "dock-hide";
+
+/// The dock's layer over the window: empty unless the buttons float.
+pub(super) fn dock_layer<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    if app.settings.sync_dock != DockPlace::Floating {
+        return Space::new(Length::Shrink, Length::Shrink).into();
+    }
+    let rule = || container(upright_hairline(tokens)).height(Length::Fixed(RULE_HEIGHT));
+    let card = container(
+        row![
+            super::top_bar::sync_group(app, tokens, reading),
+            rule(),
+            padded_button(
+                Icon::Terminal,
+                "Terminal".to_string(),
+                super::top_bar::SYNC_PADDING,
+                Message::ToggleTerminal,
+                true,
+                app.terminal_open,
+                tokens,
+                reading,
+            ),
+            rule(),
+            icon_button(
+                Icon::Pin,
+                "Pin these buttons in the header",
+                PIN_TIP_KEY,
+                app.tip_ready(PIN_TIP_KEY),
+                Message::SyncDockPlaced(DockPlace::Bar),
+                true,
+                false,
+                tokens,
+                reading,
+            ),
+            icon_button(
+                Icon::EyeClosed,
+                "Hide the dock (a button in the header shows it again)",
+                HIDE_TIP_KEY,
+                app.tip_ready(HIDE_TIP_KEY),
+                Message::SyncDockPlaced(DockPlace::Hidden),
+                true,
+                false,
+                tokens,
+                reading,
+            ),
+        ]
+        .spacing(DOCK_SPACING)
+        .align_y(Alignment::Center),
+    )
+    .padding(DOCK_PADDING)
+    .style(move |_theme: &Theme| container::Style {
+        background: Some(Background::Color(tokens.bg_raised)),
+        text_color: Some(tokens.text_secondary),
+        border: Border { color: tokens.border, width: 1.0, radius: tokens.radius.card.into() },
+        shadow: Shadow {
+            color: Color { a: SHADOW_ALPHA, ..Color::BLACK },
+            offset: Vector::new(0.0, SHADOW_DROP),
+            blur_radius: SHADOW_BLUR,
+        },
+    });
+    // The card takes the clicks on it, gaps included; everywhere else they reach the window.
+    container(opaque(card))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(iced::alignment::Horizontal::Center)
+        .align_y(iced::alignment::Vertical::Bottom)
+        .padding(Padding { bottom: DOCK_LIFT, ..Padding::ZERO })
+        .into()
+}

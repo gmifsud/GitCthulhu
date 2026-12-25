@@ -888,6 +888,8 @@ pub(crate) enum Message {
     ChangeCheckboxesChanged(bool),
     /// The history as cards (true) or as the table.
     HistoryCardsChanged(bool),
+    /// Fetch, Pull, Push and Stash go to the header, the floating dock, or out of sight.
+    SyncDockPlaced(core_domain::DockPlace),
     /// Disk write finished. No UI effect; keeps the task from being discarded silently.
     SettingsSaved,
     /// A warm return's repository was stored as the one reopened at launch. No UI effect.
@@ -5430,6 +5432,10 @@ impl GitApp {
                     panel.section = front;
                 }
                 Task::none()
+            }
+            Message::SyncDockPlaced(place) => {
+                self.settings.sync_dock = place;
+                self.persist_settings(self.settings.clone())
             }
             Message::HistoryCardsChanged(cards) => {
                 self.settings.history_cards = cards;
@@ -12152,6 +12158,19 @@ pub(crate) mod tests {
             conflicted_files: vec![],
             rebase: None,
         }
+    }
+
+    #[test]
+    fn the_sync_buttons_start_in_the_header_and_can_float_or_hide() {
+        use core_domain::DockPlace;
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        assert_eq!(app.settings.sync_dock, DockPlace::Bar, "as before, until asked");
+
+        let _ = app.update(Message::SyncDockPlaced(DockPlace::Floating));
+        assert_eq!(app.settings.sync_dock, DockPlace::Floating);
+
+        let _ = app.update(Message::SyncDockPlaced(DockPlace::Hidden));
+        assert_eq!(app.settings.sync_dock, DockPlace::Hidden);
     }
 
     #[test]
