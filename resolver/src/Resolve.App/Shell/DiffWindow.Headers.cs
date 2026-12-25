@@ -24,7 +24,7 @@ public sealed partial class DiffWindow
     /// Two columns: each side's branch, revision and path over it. One column: one header, "branch · left → right  path",
     /// with both branches only when they differ, or the existing side alone for a file with one side; the right header
     /// hides. A renamed file names where it was on the left: its old path over the left side, or "old → path" in the
-    /// one header.
+    /// one header. The file's status stands after the path, once: over the newer side, or in the one header.
     /// </summary>
     private void SetHeaders(ToWindow.Show show, DiffDocument document, RowLayout layout)
     {
@@ -39,13 +39,13 @@ public sealed partial class DiffWindow
                 (false, true) => [left],
                 _ => [left, right.Branch == left.Branch ? right with { Branch = null } : right],
             };
-            LeftHeader.Set(sides, show.OldPath is { } oldPath ? $"{oldPath} → {show.Path}" : show.Path);
+            LeftHeader.Set(sides, show.OldPath is { } oldPath ? $"{oldPath} → {show.Path}" : show.Path, show.Status);
         }
         else
         {
             LeftHeader.Set([left], show.OldPath ?? show.Path);
         }
-        RightHeader.Set([right], show.Path);
+        RightHeader.Set([right], show.Path, show.Status);
         Grid.SetColumnSpan(LeftHeader, oneColumn ? 2 : 1);
         RightHeader.IsVisible = !oneColumn;
     }
@@ -67,6 +67,7 @@ public sealed partial class DiffWindow
         private const double FontSize = 12;
         private const double LockSize = 12;
         private const double PartGap = 6;
+        private const double StatusGap = 10;
         private const string Ellipsis = "…";
         private const string BranchSeparator = " · ";
         private const string SideSeparator = " → ";
@@ -100,11 +101,17 @@ public sealed partial class DiffWindow
         /// <summary>The lock: every side is read-only; its tool tip says why.</summary>
         internal Border Lock { get; }
 
+        /// <summary>The file's status after its path, on the header that names the newer side; null on the other.</summary>
+        internal Border? Status { get; private set; }
+
         /// <summary>The header in full, whatever is cut: "main · Index  src/file.txt".</summary>
         internal string Text { get; private set; } = string.Empty;
 
-        /// <summary>Names <paramref name="sides"/> (one, or the old then the new) and the file at <paramref name="path"/>.</summary>
-        internal void Set(IReadOnlyList<HeaderSide> sides, string path)
+        /// <summary>
+        /// Names <paramref name="sides"/> (one, or the old then the new) and the file at <paramref name="path"/>, with
+        /// its <paramref name="status"/> after it when this header is the one that says it.
+        /// </summary>
+        internal void Set(IReadOnlyList<HeaderSide> sides, string path, FileStatus? status = null)
         {
             _branches.Clear();
             Children.Clear();
@@ -134,8 +141,21 @@ public sealed partial class DiffWindow
             _path.Margin = new Thickness(PartGap, 0, 0, 0);
             _path.TextTrimming = TextTrimming.LeadingCharacterEllipsis;
             Text = $"{named}  {path}";
-            AutomationProperties.SetName(this, Text);
-            ToolTip.SetTip(this, Text);
+            Status = null;
+            var whole = Text;
+            if (status is { } known)
+            {
+                // The word in the ink of the file list's letter. Not one of the texts: it is never cut.
+                var word = new TextBlock { Text = FileListRow.Word(known), VerticalAlignment = VerticalAlignment.Center };
+                word[!TextBlock.ForegroundProperty] = DiffPalette.Shown(FileListRow.Ink(known));
+                AutomationProperties.SetAccessibilityView(word, AccessibilityView.Raw);
+                // Clipped: with no room it is given none, and must draw nothing.
+                Status = new Border { Margin = new Thickness(StatusGap, 0, 0, 0), Child = word, ClipToBounds = true };
+                Children.Add(Status);
+                whole = $"{Text}, {word.Text.ToLowerInvariant()}";
+            }
+            AutomationProperties.SetName(this, whole);
+            ToolTip.SetTip(this, whole);
         }
 
         protected override Size MeasureOverride(Size availableSize)
@@ -145,6 +165,12 @@ public sealed partial class DiffWindow
                 part.Measure(Size.Infinity);
             }
             var excess = Children.Sum(part => part.DesiredSize.Width) - availableSize.Width;
+            if (excess > 0 && Status is not null)
+            {
+                // The status goes before a letter of a name does: the file list says it too.
+                excess -= Status.DesiredSize.Width;
+                Status.Measure(default);
+            }
             if (excess > 0)
             {
                 Trim(excess);

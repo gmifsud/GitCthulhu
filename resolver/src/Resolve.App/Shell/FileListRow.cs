@@ -79,8 +79,20 @@ internal sealed class FileListRow : DockPanel
         _ => "?",
     };
 
+    /// <summary>The status in a word, for where there is room for one.</summary>
+    internal static string Word(FileStatus status) => status switch
+    {
+        FileStatus.Added => "Added",
+        FileStatus.Modified => "Modified",
+        FileStatus.Deleted => "Deleted",
+        FileStatus.Renamed => "Renamed",
+        FileStatus.Untracked => "Untracked",
+        FileStatus.Conflicted => "Conflicted",
+        _ => "Unknown",
+    };
+
     /// <summary>The change marks' inks: new files green, changed ones blue, deleted ones grey; a conflict in the text colour.</summary>
-    private static string Ink(FileStatus status) => status switch
+    internal static string Ink(FileStatus status) => status switch
     {
         FileStatus.Added or FileStatus.Untracked => nameof(DiffPalette.AddedMark),
         FileStatus.Modified or FileStatus.Renamed => nameof(DiffPalette.ChangedMark),

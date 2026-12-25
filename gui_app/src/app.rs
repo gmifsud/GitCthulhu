@@ -20340,6 +20340,24 @@ mod diff_window_tests {
     }
 
     #[test]
+    fn a_conflicted_file_is_sent_as_conflicted() {
+        let mut repo = FakeGitRepository::ok();
+        repo.diff_texts_result = Ok(text("ours\n", "theirs\n"));
+        let (mut app, _window) = on_with(repo);
+        let mut status = kinds(&[], &[("c.txt", ChangeKind::Modified), ("m.txt", ChangeKind::Modified)]);
+        status.conflicted_files = vec!["c.txt".into()];
+        app.session_mut().state.current_status = Some(status);
+        select(
+            &mut app,
+            file("c.txt", FileDisposition::Unstaged),
+            vec![patch("c.txt", &["@@ -1 +1 @@"]), patch("m.txt", &["@@ -1 +1 @@"])],
+        );
+        let (status, _, _, _, files) = shown_file(&app);
+        assert_eq!(status, FileStatus::Conflicted);
+        assert_eq!(files, vec![listed("c.txt", FileStatus::Conflicted), listed("m.txt", FileStatus::Modified)]);
+    }
+
+    #[test]
     fn an_empty_tracked_file_is_not_absent() {
         let mut repo = FakeGitRepository::ok();
         repo.diff_texts_result = Ok(text("", "one\n"));

@@ -76,7 +76,8 @@ public sealed class DiffWindowTests : IDisposable
         string? leftBranch = null,
         string? rightBranch = null,
         bool canOpen = false,
-        string? cannotOpenReason = null) =>
+        string? cannotOpenReason = null,
+        string? status = null) =>
         JsonSerializer.Serialize(
             new
             {
@@ -84,7 +85,7 @@ public sealed class DiffWindowTests : IDisposable
                 Seq = seq,
                 Repository = repository,
                 Path = path,
-                Status = oldPath is null ? "modified" : "renamed",
+                Status = status ?? (oldPath is null ? "modified" : "renamed"),
                 OldPath = oldPath,
                 LeftBranch = leftBranch,
                 RightBranch = rightBranch,
@@ -1946,6 +1947,63 @@ public sealed class DiffWindowTests : IDisposable
         }
     }
 
+    /// <summary>The status a header draws after its path: the word and its ink, or null when it names none.</summary>
+    private static (string Word, IBrush? Ink)? StatusOf(DiffWindow.PaneHeader header)
+    {
+        if (header.Status is not { Child: TextBlock word } mark)
+        {
+            return null;
+        }
+        header.UpdateLayout();
+        Assert.True(mark.Bounds.Width > 0, "the status has no room");
+        var before = header.Children.OfType<TextBlock>().Where(text => text.Bounds.Width > 0).Max(text => text.Bounds.Right);
+        Assert.True(mark.Bounds.X >= before, $"the status starts at {mark.Bounds.X}, before {before}");
+        Assert.True(mark.Bounds.Right <= header.Bounds.Width + 0.01, $"the status draws to {mark.Bounds.Right} of {header.Bounds.Width}");
+        return (word.Text!, word.Foreground);
+    }
+
+    [AvaloniaFact]
+    public void TheNewerSidesHeaderNamesTheFilesStatus()
+    {
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, ShowLine());
+        using (input)
+        {
+            // One file, one status: over the side that could be the file itself.
+            Assert.Null(StatusOf(window.LeftHeader));
+            Assert.Equal(("Modified", DiffPalette.ChangedMark), StatusOf(window.RightHeader));
+            Assert.Equal("Working tree  src/file.txt, modified", AutomationProperties.GetName(window.RightHeader));
+            Assert.Equal("Index  src/file.txt", AutomationProperties.GetName(window.LeftHeader));
+
+            foreach (var (status, word, ink) in new[]
+            {
+                ("conflicted", "Conflicted", DiffPalette.Text),
+                ("added", "Added", DiffPalette.AddedMark),
+                ("untracked", "Untracked", DiffPalette.AddedMark),
+                ("deleted", "Deleted", DiffPalette.RemovedMark),
+                ("renamed", "Renamed", DiffPalette.ChangedMark),
+            })
+            {
+                input.Feed(ShowLine(seq: 8, status: status));
+                Pump(() => StatusOf(window.RightHeader)?.Word == word);
+                Assert.Equal((word, ink), StatusOf(window.RightHeader));
+            }
+
+            // One column: the one header says it.
+            window.UnifiedSwitchButton.IsChecked = true;
+            Assert.Equal(("Renamed", DiffPalette.ChangedMark), StatusOf(window.LeftHeader));
+            window.UnifiedSwitchButton.IsChecked = false;
+
+            // Without the room, the status goes before a letter of the path does. A screen reader still gets it.
+            input.Feed(ShowLine(seq: 9, path: "src/a-long-folder-name/another-folder/file.txt"));
+            Pump(() => window.RightHeader.Text.EndsWith("another-folder/file.txt", StringComparison.Ordinal));
+            window.RightHeader.UpdateLayout();
+            Assert.Equal(0, window.RightHeader.Status!.Bounds.Width);
+            Assert.EndsWith(", modified", AutomationProperties.GetName(window.RightHeader), StringComparison.Ordinal);
+            window.Close();
+        }
+    }
+
     [AvaloniaFact]
     public void AHeaderWithoutABranchShowsRevisionAndPath()
     {
@@ -2108,7 +2166,8 @@ public sealed class DiffWindowTests : IDisposable
             {
                 Assert.Equal(AutomationProperties.GetName(header), ToolTip.GetTip(header));
                 // The gap before the path answers too, not only the letters; the lock keeps its own tip.
-                var before = header.Children[^1].Bounds.X + 1;
+                // The path is the last of the texts; the status, where there is one, comes after it.
+                var before = header.Children.OfType<TextBlock>().Last().Bounds.X + 1;
                 window.MouseMove(header.TranslatePoint(new Point(before, 1), window)!.Value);
                 Assert.True(header.IsPointerOver);
                 Assert.False(header.Lock.IsPointerOver);
@@ -2119,9 +2178,10 @@ public sealed class DiffWindowTests : IDisposable
             // It follows the header: another file, then one column.
             input.Feed(ShowLine(seq: 8, leftBranch: "main", rightBranch: "main"));
             Pump(() => window.RightHeader.Text == "main · Working tree  src/file.txt");
-            Assert.Equal("main · Working tree  src/file.txt", ToolTip.GetTip(window.RightHeader));
+            // The whole of it has the file's status, where the header says it.
+            Assert.Equal("main · Working tree  src/file.txt, modified", ToolTip.GetTip(window.RightHeader));
             window.UnifiedSwitchButton.IsChecked = true;
-            Assert.Equal("main · Index → Working tree  src/file.txt", ToolTip.GetTip(window.LeftHeader));
+            Assert.Equal("main · Index → Working tree  src/file.txt, modified", ToolTip.GetTip(window.LeftHeader));
             window.Close();
         }
     }

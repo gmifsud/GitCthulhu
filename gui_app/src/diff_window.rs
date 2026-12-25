@@ -486,7 +486,7 @@ pub(crate) fn show_for(
 }
 
 /// `path` as the window lists it. A working-tree file (`place`) takes its status from git's
-/// status, except that a staged rename is sent as added with no old path: `file_patch` limits
+/// status: conflicted while it is unmerged, else its kind, except that a staged rename is sent as added with no old path: `file_patch` limits
 /// `diff --cached` to the new name, so its diff is against an empty `HEAD:<path>`. A file in a
 /// commit, stash or tag takes its patch's kind and old path: `patch` when the caller has it in
 /// hand, else the session's patch for `path`.
@@ -494,6 +494,12 @@ fn window_file(session: &WorktreeSession, place: Option<FileDisposition>, path: 
     let file = |status: FileStatus, old_path: Option<String>| WindowFile { path: path.to_string(), status, old_path };
     match place {
         Some(place) => {
+            // An unmerged file is in the status's own list, and reads as modified in the kinds.
+            let conflicted =
+                session.state.current_status.as_ref().is_some_and(|status| status.conflicted_files.iter().any(|file| file == path));
+            if conflicted {
+                return file(FileStatus::Conflicted, None);
+            }
             let kind = match &session.state.current_status {
                 Some(status) => status.kinds.of(place, path),
                 None => core_domain::ChangeKinds::default().of(place, path),
