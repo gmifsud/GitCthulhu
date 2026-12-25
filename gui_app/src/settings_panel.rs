@@ -578,7 +578,8 @@ pub(crate) const SETTINGS: &[Setting] = &[
         SettingsSection::Agents,
         Some("Kilo"),
         "API key",
-        "From kilo.ai → API keys. Used by Suggest commit message.",
+        "From kilo.ai → API keys. Used by Suggest commit message. Kept in the system's credential \
+         store (Credential Manager on Windows), or in the settings file when that does not work.",
     ),
     setting(
         SettingId::KiloModel,

@@ -467,6 +467,7 @@ pub trait GitRepository {
 
 pub trait CredentialStore {
     fn save_token(&self, user: &str, token: &str) -> Result<(), DomainError>;
+    /// `AuthenticationFailed` when none is stored; any other error means it could not be read.
     fn get_token(&self, user: &str) -> Result<String, DomainError>;
     fn delete_token(&self, user: &str) -> Result<(), DomainError>;
 }

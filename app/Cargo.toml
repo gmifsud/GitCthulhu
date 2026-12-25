@@ -12,6 +12,7 @@ path = "src/main.rs"
 gui_app = { path = "../gui_app" }
 git_adapter = { path = "../git_adapter" }
 config_adapter = { path = "../config_adapter" }
+keyring_adapter = { path = "../keyring_adapter" } # The Kilo key, outside the settings file
 core_domain = { path = "../core_domain" }
 iced = "0.13" # Only for the `iced::Result` returned by main
 serde_json = "1"

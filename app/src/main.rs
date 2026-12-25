@@ -6,6 +6,7 @@ mod crash_report;
 mod editor;
 mod hosts;
 mod kilo;
+mod secrets;
 mod startup;
 
 /// The commit this was built on, from `build.rs`; none when it was built outside a git checkout.
@@ -16,12 +17,17 @@ use std::sync::{Arc, Mutex};
 use config_adapter::{ConfyConfigStore, JsonlActivityStore};
 use core_domain::ConfigStore;
 use git_adapter::GitoxideAdapter;
+use keyring_adapter::NativeKeyring;
+use secrets::SecretsApart;
 use startup::{launch_path, remember, remember_locked, save_window_settings};
 
 /// Held around every load-modify-save of the settings file once the window runs: the opener, the
 /// rememberer and the window's own save each load the file, change it and save it, and two of them
 /// can run at once (a workspace pick that lands on a warm repository).
 type SettingsLock = Arc<Mutex<()>>;
+
+/// The settings file, with the Kilo key kept in the system's credential store instead.
+type SettingsStore = SecretsApart<ConfyConfigStore, NativeKeyring>;
 
 const APP_NAME: &str = "git_cthulhu";
 
@@ -43,7 +49,7 @@ fn worktree_opener() -> gui_app::WorktreeOpener {
     Arc::new(|path| Ok(Arc::new(GitoxideAdapter::discover(path)?)))
 }
 
-fn opener(store: Arc<ConfyConfigStore>, lock: SettingsLock) -> gui_app::RepositoryOpener {
+fn opener(store: Arc<SettingsStore>, lock: SettingsLock) -> gui_app::RepositoryOpener {
     Arc::new(move |path| {
         // Validate first: a folder that is not a repository must not become the one
         // reopened at launch, nor join the recent list.
@@ -55,19 +61,19 @@ fn opener(store: Arc<ConfyConfigStore>, lock: SettingsLock) -> gui_app::Reposito
 
 /// Stores a repository the window came back to without opening it again, as the opener
 /// does on every full open: it is the one reopened at launch.
-fn rememberer(store: Arc<ConfyConfigStore>, lock: SettingsLock) -> gui_app::RepositoryRememberer {
+fn rememberer(store: Arc<SettingsStore>, lock: SettingsLock) -> gui_app::RepositoryRememberer {
     Arc::new(move |path| remember_locked(store.as_ref(), &lock, path))
 }
 
 /// Write only what the window may change, so a remembered path saved by [`remember`] stays put.
-fn save_appearance(store: Arc<ConfyConfigStore>, lock: SettingsLock) -> gui_app::SettingsSaver {
+fn save_appearance(store: Arc<SettingsStore>, lock: SettingsLock) -> gui_app::SettingsSaver {
     Arc::new(move |incoming| save_window_settings(store.as_ref(), &lock, incoming))
 }
 
 fn main() -> iced::Result {
     gui_app::built_on(BUILD_COMMIT);
     crash_report::install(APP_NAME);
-    let store = Arc::new(ConfyConfigStore::new(APP_NAME));
+    let store = Arc::new(SecretsApart::new(ConfyConfigStore::new(APP_NAME), NativeKeyring::new(APP_NAME)));
     let settings_lock: SettingsLock = Arc::new(Mutex::new(()));
     let open = opener(Arc::clone(&store), Arc::clone(&settings_lock));
     let open_worktree = worktree_opener();

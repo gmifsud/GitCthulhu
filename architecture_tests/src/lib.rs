@@ -218,7 +218,7 @@ mod tests {
                 package("auth_adapter", &["core_domain"]),
                 package("config_adapter", &["confy", "core_domain", "notify", "serde", "serde_json"]),
                 package("cache_adapter", &["bincode", "core_domain", "redb"]),
-                package("app", &["config_adapter", "core_domain", "git_adapter", "gui_app", "iced", "serde_json", "ureq", "windows-sys"]),
+                package("app", &["config_adapter", "core_domain", "git_adapter", "gui_app", "iced", "keyring_adapter", "serde_json", "ureq", "windows-sys"]),
                 package("design_sync", &["gui_app"]),
                 package("architecture_tests", &["serde_json"]),
             ],
