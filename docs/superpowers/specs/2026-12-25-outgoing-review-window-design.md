@@ -1,6 +1,6 @@
 ---
 summary: "Outgoing commits review window — design (short)"
-status: proposed
+status: approved
 type: note
 language: en
 ---
@@ -12,7 +12,7 @@ multiselect commits and the files of whatever commits i select accumulated in a 
 other size the code of whatever file is selected from the accumulated file tree. Ideally we use the same component we
 used for the diff window".
 
-**Status: proposed, waiting for approval. Nothing is built.**
+**Status: approved by grego, 2026-12-25 ("outgoing commits window looks good"). Nothing is built yet.**
 
 ## Intent
 
