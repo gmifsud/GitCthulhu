@@ -324,6 +324,20 @@ pub trait GitRepository {
         let _ = remote;
         Err(DomainError::Unknown("this repository cannot publish a branch".to_string()))
     }
+    /// `git push --set-upstream -- <remote> refs/heads/<branch>:refs/heads/<name>`: send the
+    /// local `branch`, checked out or not, to `remote` as `name` and track that from now on.
+    /// Never forced: git refuses when `name` is there with other commits. Refuses an empty or
+    /// option-like remote, branch or name, running nothing.
+    fn publish_as(&self, branch: &str, remote: &str, name: &str) -> Result<(), DomainError> {
+        let _ = (branch, remote, name);
+        Err(DomainError::Unknown("this repository cannot publish a branch under another name".to_string()))
+    }
+    /// `git branch --unset-upstream -- <branch>`: the local `branch` tracks nothing from now on.
+    /// Nothing changes on the remote.
+    fn unset_upstream(&self, branch: &str) -> Result<(), DomainError> {
+        let _ = branch;
+        Err(DomainError::Unknown("this repository cannot stop tracking".to_string()))
+    }
     /// `git branch --set-upstream-to=<upstream> -- <branch>`: make the local `branch` track
     /// `upstream` (a remote branch such as `origin/main`). Refuses an empty or option-like
     /// branch or upstream, running nothing.

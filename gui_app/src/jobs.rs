@@ -1371,8 +1371,6 @@ pub(crate) enum BranchAction {
     /// `follow` makes a remote `start` its upstream, when `name` is that branch's own.
     Create { name: String, start: String, follow: bool },
     Rename { from: String, to: String },
-    /// `git branch --set-upstream-to=<upstream> -- <branch>`.
-    SetUpstream { branch: String, upstream: String },
 }
 
 /// Cherry-pick, reset, merge, or rebase the commit or branch the user confirmed.
@@ -1489,7 +1487,6 @@ pub(crate) fn branch_in_background(
         move || match action {
             BranchAction::Create { name, start, follow } => repo.create_branch(&name, &start, follow),
             BranchAction::Rename { from, to } => repo.rename_branch(&from, &to),
-            BranchAction::SetUpstream { branch, upstream } => repo.set_upstream(&branch, &upstream),
         },
         || {
             Err(DomainError::Unknown(

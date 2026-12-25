@@ -40,6 +40,7 @@ mod pointer;
 mod reachability;
 mod repository_settings;
 mod ref_tree;
+mod publishing;
 mod ref_admin;
 mod ref_pills;
 mod selection;

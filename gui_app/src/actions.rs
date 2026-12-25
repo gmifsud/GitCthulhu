@@ -689,6 +689,14 @@ mod tests {
                 ..Default::default()
             };
             let pressed = match &button.action {
+                // Without a remote the button opens the Publish dialog, which is no command:
+                // none of the three is available.
+                SyncAction::PublishNew => {
+                    for id in [ActionId::Push, ActionId::Publish, ActionId::ForcePush] {
+                        assert_eq!(availability(id, &cx), Err(crate::tracking::NO_REMOTE_REASON), "{id:?}");
+                    }
+                    continue;
+                }
                 SyncAction::Push => ActionId::Push,
                 SyncAction::Publish(_) => ActionId::Publish,
                 SyncAction::ForcePush => ActionId::ForcePush,

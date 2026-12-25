@@ -29,6 +29,7 @@ mod lost_stashes;
 mod operation;
 mod palette;
 mod patch;
+mod publishing;
 mod ref_prompt;
 mod refs;
 mod settings;

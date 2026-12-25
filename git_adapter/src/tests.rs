@@ -2766,6 +2766,69 @@ fn publish_pushes_head_and_sets_the_upstream() {
 }
 
 #[test]
+fn publish_as_sends_a_branch_under_another_name_and_tracks_it() {
+    let (origin, dest) = origin_and_clone();
+    let main = origin.head_branch();
+    git_in(dest.path(), &["checkout", "-b", "topic"]);
+    commit_file(dest.path(), "b.txt", "two\n", "on topic");
+    let topic_tip = head_at(dest.path()).to_string();
+    // Not the branch checked out: any local branch can be sent.
+    git_in(dest.path(), &["checkout", &main]);
+    let adapter = GitoxideAdapter::new(dest.path().to_str().expect("utf-8 clone"));
+
+    adapter.publish_as("topic", "origin", "feature/renamed").expect("publish as");
+
+    assert_eq!(tip_of(origin.workdir(), "refs/heads/feature/renamed"), topic_tip);
+    git_in(dest.path(), &["checkout", "topic"]);
+    let tracking = adapter.status().expect("status").tracking.expect("upstream");
+    assert_eq!(tracking.upstream, "origin/feature/renamed");
+    assert_eq!((tracking.ahead, tracking.behind), (0, 0));
+}
+
+#[test]
+fn publish_as_never_replaces_a_remote_branch_that_has_other_commits() {
+    let (origin, dest) = origin_and_clone();
+    let main = origin.head_branch();
+    let was = tip_of(origin.workdir(), &format!("refs/heads/{main}"));
+    git_in(dest.path(), &["checkout", "--orphan", "apart"]);
+    commit_file(dest.path(), "c.txt", "apart\n", "unrelated");
+    let adapter = GitoxideAdapter::new(dest.path().to_str().expect("utf-8 clone"));
+
+    assert!(adapter.publish_as("apart", "origin", &main).is_err());
+
+    assert_eq!(tip_of(origin.workdir(), &format!("refs/heads/{main}")), was, "the remote branch is as it was");
+    assert_eq!(adapter.status().expect("status").tracking, None);
+}
+
+#[test]
+fn publish_as_refuses_empty_or_option_like_names() {
+    let (_origin, dest) = origin_and_clone();
+    git_in(dest.path(), &["checkout", "-b", "topic"]);
+    let adapter = GitoxideAdapter::new(dest.path().to_str().expect("utf-8 clone"));
+
+    for (branch, remote, name) in [("", "origin", "x"), ("-f", "origin", "x"), ("topic", "--mirror", "x"), ("topic", "origin", ""), ("topic", "origin", "--delete")] {
+        assert!(adapter.publish_as(branch, remote, name).is_err(), "{branch:?} {remote:?} {name:?}");
+    }
+    assert_eq!(adapter.status().expect("status").tracking, None, "nothing was published");
+}
+
+#[test]
+fn unset_upstream_stops_tracking_and_leaves_the_remote_alone() {
+    let (origin, dest) = origin_and_clone();
+    let main = origin.head_branch();
+    let was = tip_of(origin.workdir(), &format!("refs/heads/{main}"));
+    let adapter = GitoxideAdapter::new(dest.path().to_str().expect("utf-8 clone"));
+    assert!(adapter.status().expect("status").tracking.is_some());
+
+    adapter.unset_upstream(&main).expect("stop tracking");
+
+    assert_eq!(adapter.status().expect("status").tracking, None);
+    assert_eq!(tip_of(origin.workdir(), &format!("refs/heads/{main}")), was);
+    assert!(adapter.unset_upstream("").is_err());
+    assert!(adapter.unset_upstream("--delete").is_err());
+}
+
+#[test]
 fn publish_refuses_an_option_like_remote() {
     let (_origin, dest) = origin_and_clone();
     git_in(dest.path(), &["checkout", "-b", "topic"]);

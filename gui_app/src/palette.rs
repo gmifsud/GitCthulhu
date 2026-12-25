@@ -103,10 +103,6 @@ pub(crate) enum PaletteTarget {
     ComparePath {
         path: String,
     },
-    /// Track this remote branch from the current branch.
-    Upstream {
-        name: String,
-    },
     /// Draw this part of the window in this font. An empty name is the part's default.
     Font {
         role: FontRole,
@@ -147,9 +143,6 @@ pub(crate) enum PalettePurpose {
     CompareSide { left: bool },
     /// A changed file to compare.
     CompareFile,
-    /// The remote branch the current branch should track. The branch is the current one at
-    /// pick time, so the purpose carries nothing.
-    Upstream,
     /// An installed font for one part of the window.
     Font(FontRole),
     /// A repository or a worktree to add to the workspace with this identifier.
@@ -173,7 +166,6 @@ impl PalettePurpose {
             Self::CompareSide { left: true } => "Compare from: working tree, HEAD, branch, tag or commit",
             Self::CompareSide { left: false } => "Compare with: working tree, HEAD, branch, tag or commit",
             Self::CompareFile => "Compare which changed file?",
-            Self::Upstream => "Track which remote branch?",
             Self::Font(FontRole::Ui) => "Find an installed font for menus, lists and messages",
             Self::Font(FontRole::Text) => "Find an installed font for hashes, paths and branch names",
             Self::Font(FontRole::Code) => "Find an installed font for diffs",
@@ -195,7 +187,6 @@ impl PalettePurpose {
             Self::Go => SCOPE_HINT,
             Self::CompareSide { .. } => "b: branches · t: tags · c: commits",
             Self::CompareFile => "type any part of a path",
-            Self::Upstream => "",
             Self::Font(FontRole::Ui | FontRole::Graph) => "",
             Self::Font(_) => "mono: columns line up",
             Self::AddToSet(_) => "r: repositories \u{b7} w: worktrees",
@@ -497,20 +488,6 @@ pub(crate) fn compare_side_items(
 /// A remote branch a local branch can track: not `<remote>/HEAD`, which only points at one.
 pub(crate) fn is_upstream_candidate(branch: &Branch) -> bool {
     branch.is_remote && !branch.name.ends_with("/HEAD")
-}
-
-/// What "Set upstream…" lists: every remote branch but the `<remote>/HEAD` pointers.
-pub(crate) fn upstream_items(branches: &[Branch]) -> Vec<PaletteItem> {
-    branches
-        .iter()
-        .filter(|branch| is_upstream_candidate(branch))
-        .map(|branch| PaletteItem {
-            kind: PaletteKind::Remote,
-            label: branch.name.clone(),
-            detail: branch.tip.chars().take(8).collect(),
-            target: PaletteTarget::Upstream { name: branch.name.clone() },
-        })
-        .collect()
 }
 
 /// What a font setting's lookup lists: its default, then every installed font by name. For text
@@ -1021,19 +998,12 @@ mod tests {
     }
 
     #[test]
-    fn upstream_choices_are_remote_branches_without_head() {
-        let branches = [
-            branch("main", false, true),
-            branch("origin/main", true, false),
-            branch("origin/HEAD", true, false),
-            branch("origin/topic", true, false),
-        ];
-        let items = upstream_items(&branches);
-        let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
-        assert_eq!(labels, ["origin/main", "origin/topic"]);
-        for item in &items {
-            assert_eq!(item.target, PaletteTarget::Upstream { name: item.label.clone() });
-        }
+    fn a_branch_can_track_any_remote_branch_but_a_head_pointer() {
+        let tracked: Vec<bool> = [branch("main", false, true), branch("origin/main", true, false), branch("origin/HEAD", true, false)]
+            .iter()
+            .map(is_upstream_candidate)
+            .collect();
+        assert_eq!(tracked, [false, true, false]);
     }
 
     #[test]

@@ -99,6 +99,8 @@ pub(crate) const DIVERGED_REASON: &str =
 /// A diverged branch the user did not rewrite: the upstream has commits (a colleague's) the
 /// branch never held, so a force push would drop them.
 pub(crate) const DIVERGED_PULL_REASON: &str = "Diverged: pull or rebase first";
+/// Push in a repository without a remote.
+pub(crate) const PUBLISH_NEW_LABEL: &str = "Publish…";
 pub(crate) const HAS_UPSTREAM_REASON: &str = "This branch already has an upstream";
 pub(crate) const NOT_DIVERGED_REASON: &str =
     "Nothing to overwrite: the branch has not diverged from its upstream";
@@ -111,6 +113,8 @@ pub(crate) enum SyncAction {
     Push,
     /// Push the current branch to this remote and track it.
     Publish(String),
+    /// No remote yet: open the Publish dialog.
+    PublishNew,
     /// Ask first, then force push with a lease.
     ForcePush,
     /// On a detached HEAD: open the Create dialog at `HEAD`.
@@ -198,7 +202,10 @@ pub(crate) fn sync_buttons(
     };
     let ahead = status.and_then(|status| status.tracking.as_ref()).map_or(0, |tracking| tracking.ahead);
     let plan = push_kind(status, remotes);
+    // No remote yet: the button opens the Publish dialog, which adds one.
+    let first_publish = plan == Err(NO_REMOTE_REASON);
     let (push_label, push_action) = match (plan, publish_remote(remotes)) {
+        _ if first_publish => (PUBLISH_NEW_LABEL.to_string(), SyncAction::PublishNew),
         (Ok(PushKind::Publish), Some(remote)) => (format!("Publish to {remote}"), SyncAction::Publish(remote.to_string())),
         (Ok(PushKind::ForcePush), _) => (format!("Force push ↑{ahead}"), SyncAction::ForcePush),
         _ if status.is_none() => ("Push ↑…".to_string(), SyncAction::Push),
@@ -222,8 +229,8 @@ pub(crate) fn sync_buttons(
     } else {
         SyncButton {
             label: push_label,
-            enabled: !busy && plan.is_ok(),
-            reason: busy_reason.or(plan.err()),
+            enabled: !busy && (plan.is_ok() || first_publish),
+            reason: busy_reason.or(plan.err().filter(|_| !first_publish)),
             action: push_action,
         }
     };
@@ -398,7 +405,7 @@ mod tests {
                 action: SyncAction::Push,
                 reason: Some("Several remotes and none is origin: publish from the terminal"),
             },
-            Case { tracking: None, remotes: &[], label: "Push", action: SyncAction::Push, reason: Some("No remote: add one with the + beside Remote in the Explorer") },
+            Case { tracking: None, remotes: &[], label: "Publish…", action: SyncAction::PublishNew, reason: None },
             Case { tracking: Some(rewritten(1, 2)), remotes: &["origin"], label: "Force push ↑1", action: SyncAction::ForcePush, reason: None },
             // A colleague pushed, you fetched and committed: the lease would pass and drop theirs.
             Case {

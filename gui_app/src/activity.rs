@@ -383,11 +383,6 @@ pub(crate) fn branch_action(action: &crate::jobs::BranchAction) -> Action {
         BranchAction::Rename { from, to } => {
             Action::new("Rename branch", format!("{from} → {to}"), format!("git branch -m {from} {to}"))
         }
-        BranchAction::SetUpstream { branch, upstream } => Action::new(
-            "Set upstream",
-            format!("{branch} → {upstream}"),
-            format!("git branch --set-upstream-to={upstream} {branch}"),
-        ),
     }
 }
 

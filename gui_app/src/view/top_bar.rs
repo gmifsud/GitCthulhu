@@ -264,6 +264,7 @@ fn sync_message(action: crate::tracking::SyncAction) -> Message {
         SyncAction::Pull => Message::Pull,
         SyncAction::Push => Message::Push,
         SyncAction::Publish(remote) => Message::Publish(remote),
+        SyncAction::PublishNew => Message::Refs(crate::ref_admin::RefMessage::AskPublish),
         SyncAction::ForcePush => Message::AskForcePush,
         SyncAction::CreateBranch => Message::AskCreateBranchFrom("HEAD".to_string()),
         SyncAction::Stash => Message::StashPush,

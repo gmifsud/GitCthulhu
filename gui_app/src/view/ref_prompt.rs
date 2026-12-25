@@ -11,7 +11,13 @@ use iced::{Alignment, Color, Element};
 use super::chrome::{accent_button, command_button, field_style, tick_box, Reading};
 use super::confirm::{heading, modal};
 
-pub(super) fn ref_prompt<'a>(app: &GitApp, prompt: &RefPrompt, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+pub(super) fn ref_prompt<'a>(app: &GitApp, prompt: &'a RefPrompt, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    // These two have their own cards: more fields, and buttons of their own.
+    let prompt = match prompt {
+        RefPrompt::Publish(publish) => return super::publishing::publish_dialog(app, publish, tokens, reading),
+        RefPrompt::Upstream(upstream) => return super::publishing::upstream_dialog(app, upstream, tokens, reading),
+        other => other,
+    };
     let remote = app.publish_box_remote();
     let fault = app.ref_prompt_fault().map(|fault| words(fault, tokens.removed, reading));
     let plain = |value: String| words(value, tokens.text_secondary, reading);
@@ -110,6 +116,7 @@ pub(super) fn ref_prompt<'a>(app: &GitApp, prompt: &RefPrompt, tokens: DesignTok
             .push_maybe(push.map(|push| plain(format!("Pushes go to {}, which stays as it is.", redact(push)))));
             (card, "Save")
         }
+        RefPrompt::Publish(_) | RefPrompt::Upstream(_) => unreachable!("drawn above"),
         RefPrompt::RemoveRemote(was) => {
             let leaving = match was.branches {
                 0 => "Nothing on the server changes.".to_string(),

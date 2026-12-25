@@ -141,6 +141,8 @@ const ROWS: &[Row] = &[
     Row("fetch_remote", Write, |a, _| a.fetch_remote("origin", false)),
     Row("fetch_all", Write, |a, _| a.fetch_all(false)),
     Row("publish", Write, |a, _| a.publish("origin")),
+    Row("publish_as", Write, |a, _| a.publish_as("other", "origin", "other")),
+    Row("unset_upstream", Write, |a, _| a.unset_upstream("other")),
     Row("set_upstream", Write, |a, _| a.set_upstream("other", "origin/other")),
     Row("force_push", Write, |a, _| done(a.force_push("origin/other"))),
     Row("pull", MayStop, |a, _| a.pull(PullMode::Merge)),

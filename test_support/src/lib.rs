@@ -491,6 +491,14 @@ impl GitRepository for FakeGitRepository {
         self.publish_result.clone()
     }
 
+    fn publish_as(&self, branch: &str, remote: &str, name: &str) -> Result<(), DomainError> {
+        self.ref_call("publish_as", &[branch, remote, name])
+    }
+
+    fn unset_upstream(&self, branch: &str) -> Result<(), DomainError> {
+        self.ref_call("unset_upstream", &[branch])
+    }
+
     fn repository_config(&self) -> Result<RepositoryConfig, DomainError> {
         Ok(self.config.lock().expect("unpoisoned").clone())
     }

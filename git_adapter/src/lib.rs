@@ -1183,6 +1183,22 @@ impl GitRepository for GitoxideAdapter {
         self.stopper.push(&self.repo_path, &["push", "--set-upstream", "--", remote, "HEAD"])
     }
 
+    fn publish_as(&self, branch: &str, remote: &str, name: &str) -> Result<(), DomainError> {
+        self.open_repo()?;
+        require_remote_name(remote)?;
+        require_ref_name(branch)?;
+        require_ref_name(name)?;
+        // Both sides spelled out in full, so neither can be read as a tag or an option.
+        let refspec = format!("refs/heads/{branch}:refs/heads/{name}");
+        self.stopper.push(&self.repo_path, &["push", "--set-upstream", "--", remote, &refspec])
+    }
+
+    fn unset_upstream(&self, branch: &str) -> Result<(), DomainError> {
+        self.open_repo()?;
+        require_ref_name(branch)?;
+        run_git(&self.repo_path, &["branch", "--unset-upstream", "--", branch])
+    }
+
     fn set_upstream(&self, branch: &str, upstream: &str) -> Result<(), DomainError> {
         self.open_repo()?;
         require_ref_name(branch)?;

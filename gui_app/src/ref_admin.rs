@@ -8,11 +8,19 @@ use crate::jobs::{error_message, in_background};
 use crate::opening::redact;
 use crate::selection::short_hash;
 use crate::session::SessionKey;
-use core_domain::{BranchDeletion, DomainError, GitRepository, RemoteBranchDeletion, RemoteInfo};
+use crate::publishing::{PublishField, PublishPrompt, UpstreamPrompt};
+use core_domain::{BranchDeletion, DomainError, GitRepository, Host, RemoteBranchDeletion, RemoteInfo, Transport};
 use iced::Task;
 
 /// The name field of these dialogs, which has the keyboard when one opens.
 pub(crate) const REF_NAME_ID: &str = "ref-name";
+
+const NO_REMOTE_TO_TRACK: &str = "There is no remote yet. Press Publish first.";
+const NO_BRANCH_CHECKED_OUT: &str = "No branch is checked out.";
+/// The titles of the Activity entries. "Publish" is also what the Push button waits on.
+const PUBLISH: &str = "Publish";
+const SET_UPSTREAM: &str = "Set upstream";
+const STOP_TRACKING: &str = "Stop tracking";
 
 /// What [`redact`] leaves where a password or a token was.
 const HIDDEN_PART: &str = "***@";
@@ -29,6 +37,8 @@ pub(crate) enum RefPrompt {
     /// `local_too` deletes the branch of that name here as well.
     DeleteRemoteBranch { found: RemoteBranchDeletion, local_too: bool },
     AddRemote { name: String, address: String },
+    Publish(PublishPrompt),
+    Upstream(UpstreamPrompt),
     /// `address` starts as [`redact`] shows the one the remote has.
     EditRemote { was: RemoteInfo, name: String, address: String },
     RemoveRemote(RemoteInfo),
@@ -43,6 +53,8 @@ pub(crate) enum RefQuestion {
     DeleteRemoteBranch(String),
     EditRemote(String),
     RemoveRemote(String),
+    /// The upstream of a local branch.
+    Upstream(String),
 }
 
 impl RefQuestion {
@@ -70,6 +82,16 @@ impl RefQuestion {
                 Ok(RefPrompt::EditRemote { name: was.name.clone(), address: redact(&was.address), was })
             }
             Self::RemoveRemote(name) => repo.remote_info(name).map(RefPrompt::RemoveRemote),
+            Self::Upstream(name) => {
+                let remotes = repo.remotes()?;
+                if remotes.is_empty() {
+                    return Err(DomainError::Unknown(NO_REMOTE_TO_TRACK.to_string()));
+                }
+                let found = repo.branch_deletion(name)?;
+                let mut prompt = UpstreamPrompt::new(name, found.upstream, remotes);
+                prompt.gone = found.upstream_gone;
+                Ok(RefPrompt::Upstream(prompt))
+            }
         }
     }
 }
@@ -80,6 +102,16 @@ pub(crate) enum RefMessage {
     AskDeleteTag { name: String },
     PushTag { remote: String, name: String },
     AskAddRemote,
+    /// The first push of a repository without a remote.
+    AskPublish,
+    HostChosen(Host),
+    TransportChosen(Transport),
+    PublishTyped(PublishField, String),
+    /// Put the address of the host's new-repository page on the clipboard.
+    CopyHostPage,
+    UpstreamRemoteChosen(String),
+    UpstreamNameTyped(String),
+    StopTracking,
     /// Read what the dialog shows, then open it.
     Ask(RefQuestion),
     Read(SessionKey, Result<RefPrompt, DomainError>),
@@ -107,6 +139,12 @@ pub(crate) enum RefAction {
     EditRemote { name: String, new_name: String, address: Option<String> },
     RemoveRemote { name: String },
     FetchAll { prune: bool },
+    /// Add `remote` at `address`, then push `branch` there as `name` and track it.
+    PublishNew { remote: String, address: String, branch: String, name: String },
+    /// Push `branch` to `remote` as `name` and track it.
+    PublishAs { branch: String, remote: String, name: String },
+    SetUpstream { branch: String, upstream: String },
+    StopTracking { branch: String },
 }
 
 impl RefAction {
@@ -173,6 +211,20 @@ impl RefAction {
             }
             Self::RemoveRemote { name } => repo.remove_remote(name).map(|()| None),
             Self::FetchAll { prune } => repo.fetch_all(*prune).map(|()| None),
+            // The remote stays when the push fails: the address was the work, and Push then
+            // publishes to it.
+            Self::PublishNew { remote, address, branch, name } => {
+                repo.add_remote(remote, address)?;
+                repo.publish_as(branch, remote, name).map(|()| None).map_err(|error| {
+                    let reason = error_message(&error);
+                    DomainError::Unknown(format!(
+                        "{remote} was added, but {branch} was not pushed. Push now reads Publish to {remote}.\n{reason}"
+                    ))
+                })
+            }
+            Self::PublishAs { branch, remote, name } => repo.publish_as(branch, remote, name).map(|()| None),
+            Self::SetUpstream { branch, upstream } => repo.set_upstream(branch, upstream).map(|()| None),
+            Self::StopTracking { branch } => repo.unset_upstream(branch).map(|()| None),
         }
     }
 
@@ -235,6 +287,24 @@ impl RefAction {
             Self::FetchAll { prune } => {
                 Action::new(FETCH_ALL, "all remotes", if *prune { "git fetch --all --prune" } else { "git fetch --all" })
             }
+            Self::PublishNew { remote, address, branch, name } => Action::new(
+                PUBLISH,
+                format!("{branch} to {remote}/{name}"),
+                format!("git remote add {remote} {} && git push --set-upstream {remote} {branch}:{name}", redact(address)),
+            ),
+            Self::PublishAs { branch, remote, name } => Action::new(
+                PUBLISH,
+                format!("{branch} to {remote}/{name}"),
+                format!("git push --set-upstream {remote} {branch}:{name}"),
+            ),
+            Self::SetUpstream { branch, upstream } => Action::new(
+                SET_UPSTREAM,
+                format!("{branch} tracks {upstream}"),
+                format!("git branch --set-upstream-to={upstream} {branch}"),
+            ),
+            Self::StopTracking { branch } => {
+                Action::new(STOP_TRACKING, branch.clone(), format!("git branch --unset-upstream {branch}"))
+            }
         }
     }
 }
@@ -274,6 +344,62 @@ impl GitApp {
                 }
             }
             RefMessage::FetchAll => self.run_ref(RefAction::FetchAll { prune: self.git_here().fetch_prune }),
+            RefMessage::AskPublish => {
+                let Some(session) = self.active_session() else {
+                    return Task::none();
+                };
+                // With a remote, Push publishes to it; this is only for the first one.
+                if !session.state.remotes.is_empty() {
+                    return Task::none();
+                }
+                let Some(branch) = session.state.branches.iter().find(|branch| branch.is_head && !branch.is_remote) else {
+                    self.error = Some(NO_BRANCH_CHECKED_OUT.to_string());
+                    return Task::none();
+                };
+                let prompt = PublishPrompt::new(&session.path, &branch.name);
+                let asked = self.ask_ref(RefPrompt::Publish(prompt));
+                Task::batch([asked, iced::widget::text_input::focus(REF_NAME_ID)])
+            }
+            RefMessage::HostChosen(host) => {
+                if let Some(RefPrompt::Publish(prompt)) = &mut self.ref_prompt {
+                    prompt.host = host;
+                }
+                Task::none()
+            }
+            RefMessage::TransportChosen(transport) => {
+                if let Some(RefPrompt::Publish(prompt)) = &mut self.ref_prompt {
+                    prompt.transport = transport;
+                }
+                Task::none()
+            }
+            RefMessage::PublishTyped(field, typed) => {
+                if let Some(RefPrompt::Publish(prompt)) = &mut self.ref_prompt {
+                    prompt.type_in(field, typed);
+                }
+                Task::none()
+            }
+            RefMessage::CopyHostPage => match &self.ref_prompt {
+                Some(RefPrompt::Publish(prompt)) => prompt.page().map_or_else(Task::none, iced::clipboard::write),
+                _ => Task::none(),
+            },
+            RefMessage::UpstreamRemoteChosen(remote) => {
+                if let Some(RefPrompt::Upstream(prompt)) = &mut self.ref_prompt {
+                    prompt.remote = remote;
+                }
+                Task::none()
+            }
+            RefMessage::UpstreamNameTyped(name) => {
+                if let Some(RefPrompt::Upstream(prompt)) = &mut self.ref_prompt {
+                    prompt.name = name;
+                }
+                Task::none()
+            }
+            RefMessage::StopTracking => match self.ref_prompt.clone() {
+                Some(RefPrompt::Upstream(prompt)) if prompt.tracks() => {
+                    self.run_ref(RefAction::StopTracking { branch: prompt.branch })
+                }
+                _ => Task::none(),
+            },
             RefMessage::AskDeleteTag { name } => self.ask_ref(RefPrompt::DeleteTag { name, everywhere: false }),
             RefMessage::PushTag { remote, name } => self.run_ref(RefAction::PushTag { remote, name }),
             RefMessage::NameChanged(typed) => {
@@ -300,7 +426,8 @@ impl GitApp {
                 if let Some(
                     RefPrompt::NewTag { push: ticked, .. }
                     | RefPrompt::DeleteTag { everywhere: ticked, .. }
-                    | RefPrompt::DeleteRemoteBranch { local_too: ticked, .. },
+                    | RefPrompt::DeleteRemoteBranch { local_too: ticked, .. }
+                    | RefPrompt::Upstream(UpstreamPrompt { push: ticked, .. }),
                 ) = &mut self.ref_prompt
                 {
                     *ticked = on;
@@ -388,7 +515,33 @@ impl GitApp {
                 self.run_ref(RefAction::EditRemote { name: was.name, new_name: name.trim().to_string(), address })
             }
             RefPrompt::RemoveRemote(was) => self.run_ref(RefAction::RemoveRemote { name: was.name }),
+            RefPrompt::Publish(prompt) => {
+                let Some(address) = prompt.built_address() else {
+                    return Task::none();
+                };
+                self.run_ref(RefAction::PublishNew {
+                    remote: prompt.remote.trim().to_string(),
+                    address,
+                    branch: prompt.branch,
+                    name: prompt.name.trim().to_string(),
+                })
+            }
+            RefPrompt::Upstream(prompt) => {
+                let name = prompt.name.trim().to_string();
+                if prompt.pushes(self.has_remote_branch(&prompt.upstream())) {
+                    self.run_ref(RefAction::PublishAs { branch: prompt.branch, remote: prompt.remote, name })
+                } else {
+                    self.run_ref(RefAction::SetUpstream { upstream: prompt.upstream(), branch: prompt.branch })
+                }
+            }
         }
+    }
+
+    /// Whether the last fetch saw `name`, such as `origin/main`, on its remote.
+    pub(crate) fn has_remote_branch(&self, name: &str) -> bool {
+        self.active_session().is_some_and(|session| {
+            session.state.branches.iter().any(|branch| crate::palette::is_upstream_candidate(branch) && branch.name == name)
+        })
     }
 
     fn run_ref(&mut self, action: RefAction) -> Task<Message> {
@@ -426,6 +579,8 @@ impl GitApp {
         match self.ref_prompt.as_ref()? {
             RefPrompt::NewTag { name, .. } if self.has_tag(name.trim()) => taken("tag", name.trim()),
             RefPrompt::AddRemote { name, .. } if self.has_remote(name.trim()) => taken("remote", name.trim()),
+            RefPrompt::Publish(prompt) => prompt.fault(),
+            RefPrompt::Upstream(prompt) => prompt.fault(),
             RefPrompt::EditRemote { was, name, .. } if name.trim() != was.name && self.has_remote(name.trim()) => {
                 taken("remote", name.trim())
             }
@@ -455,6 +610,8 @@ impl GitApp {
                 | RefPrompt::DeleteRemoteBranch { .. }
                 | RefPrompt::RemoveRemote(_),
             ) => true,
+            Some(RefPrompt::Publish(prompt)) => prompt.ready(),
+            Some(RefPrompt::Upstream(prompt)) => prompt.ready(self.has_remote_branch(&prompt.upstream())),
         };
         complete && self.ref_prompt_fault().is_none()
     }
@@ -739,6 +896,151 @@ mod tests {
         let error = add.run(&repo).expect_err("not fetched");
         assert_eq!(error_message(&error), "fork was added, but nothing was fetched from it.\nfetch_remote refused");
         assert_eq!(calls(&repo), [format!("add_remote fork {SECRET}"), "fetch_remote fork".to_string()]);
+    }
+
+    fn bare_app() -> GitApp {
+        let mut app = app();
+        let state = &mut app.session_mut().state;
+        state.remotes.clear();
+        state.branches = vec![local_branch("main", true), local_branch("topic", false)];
+        app
+    }
+
+    fn local_branch(name: &str, head: bool) -> core_domain::Branch {
+        core_domain::Branch { name: name.into(), is_remote: false, is_head: head, tip: HEAD.into(), ahead: 0, behind: 0 }
+    }
+
+    fn remote_branch(name: &str) -> core_domain::Branch {
+        core_domain::Branch { is_remote: true, ..local_branch(name, false) }
+    }
+
+    #[test]
+    fn publish_adds_the_remote_and_pushes_the_branch_under_the_name_typed() {
+        let mut app = bare_app();
+        send(&mut app, RefMessage::AskPublish);
+        let Some(RefPrompt::Publish(prompt)) = &app.ref_prompt else { panic!("not open") };
+        assert_eq!((prompt.branch.as_str(), prompt.name.as_str(), prompt.remote.as_str()), ("main", "main", "origin"));
+        send(&mut app, RefMessage::Confirm);
+        assert!(app.activity.running().is_none(), "no owner yet");
+
+        send(&mut app, RefMessage::PublishTyped(PublishField::Owner, "acme".into()));
+        send(&mut app, RefMessage::PublishTyped(PublishField::Repository, "shop".into()));
+        send(&mut app, RefMessage::TransportChosen(Transport::Ssh));
+        send(&mut app, RefMessage::HostChosen(Host::GitLab));
+        send(&mut app, RefMessage::PublishTyped(PublishField::Name, "trunk".into()));
+        assert!(app.ref_prompt_ready());
+        send(&mut app, RefMessage::Confirm);
+        assert_eq!(
+            running(&app),
+            ("Publish".into(), "git remote add origin git@gitlab.com:acme/shop.git && git push --set-upstream origin main:trunk".into())
+        );
+        assert_eq!(app.cancellable(), Some("Publish"));
+        assert!(app.ref_prompt.is_none());
+    }
+
+    #[test]
+    fn publish_is_only_for_a_repository_without_a_remote_and_with_a_branch() {
+        let mut with_remote = app();
+        with_remote.session_mut().state.branches = vec![local_branch("main", true)];
+        send(&mut with_remote, RefMessage::AskPublish);
+        assert!(with_remote.ref_prompt.is_none());
+
+        let mut detached = bare_app();
+        detached.session_mut().state.branches = vec![local_branch("main", false)];
+        send(&mut detached, RefMessage::AskPublish);
+        assert!(detached.ref_prompt.is_none());
+        assert_eq!(detached.error.as_deref(), Some("No branch is checked out."));
+    }
+
+    #[test]
+    fn a_push_that_fails_leaves_the_remote_and_says_so_without_its_password() {
+        let publish = RefAction::PublishNew { remote: "origin".into(), address: SECRET.into(), branch: "main".into(), name: "trunk".into() };
+        let repo = FakeGitRepository::ok();
+        assert_eq!(publish.run(&repo), Ok(None));
+        assert_eq!(calls(&repo), [format!("add_remote origin {SECRET}"), "publish_as main origin trunk".to_string()]);
+
+        let refused = failing("publish_as");
+        let error = publish.run(&refused).expect_err("not pushed");
+        assert_eq!(
+            error_message(&error),
+            "origin was added, but main was not pushed. Push now reads Publish to origin.\npublish_as refused"
+        );
+        assert!(!publish.activity().command.contains("hunter2"));
+    }
+
+    fn tracking(upstream: Option<&str>) -> FakeGitRepository {
+        FakeGitRepository {
+            branch_deletion: BranchDeletion { name: "topic".into(), upstream: upstream.map(str::to_string), ..BranchDeletion::default() },
+            remotes_result: Ok(vec!["fork".into(), "origin".into()]),
+            ..FakeGitRepository::ok()
+        }
+    }
+
+    fn upstream_app(upstream: Option<&str>) -> GitApp {
+        let mut app = bare_app();
+        let state = &mut app.session_mut().state;
+        state.remotes = vec!["fork".into(), "origin".into()];
+        state.branches.extend([remote_branch("origin/topic"), remote_branch("origin/other"), remote_branch("origin/HEAD")]);
+        open(&mut app, RefQuestion::Upstream("topic".into()), &tracking(upstream));
+        app
+    }
+
+    #[test]
+    fn the_upstream_dialog_opens_on_what_the_branch_tracks() {
+        let app = upstream_app(Some("origin/topic"));
+        let Some(RefPrompt::Upstream(prompt)) = &app.ref_prompt else { panic!("not open") };
+        assert_eq!((prompt.branch.as_str(), prompt.remote.as_str(), prompt.name.as_str()), ("topic", "origin", "topic"));
+        assert_eq!(prompt.remotes, ["fork", "origin"]);
+        assert!(!app.ref_prompt_ready(), "nothing changed");
+    }
+
+    #[test]
+    fn another_name_that_is_on_the_remote_is_only_tracked() {
+        let mut app = upstream_app(Some("origin/topic"));
+        send(&mut app, RefMessage::UpstreamNameTyped("other".into()));
+        assert!(app.ref_prompt_ready());
+        send(&mut app, RefMessage::Confirm);
+        assert_eq!(running(&app), ("Set upstream".into(), "git branch --set-upstream-to=origin/other topic".into()));
+    }
+
+    #[test]
+    fn a_name_the_remote_lacks_or_a_ticked_box_pushes_the_branch_there() {
+        let mut app = upstream_app(None);
+        send(&mut app, RefMessage::UpstreamNameTyped("feature/renamed".into()));
+        send(&mut app, RefMessage::Confirm);
+        assert_eq!(running(&app), ("Publish".into(), "git push --set-upstream origin topic:feature/renamed".into()));
+
+        let mut app = upstream_app(Some("origin/topic"));
+        send(&mut app, RefMessage::BoxToggled(true));
+        send(&mut app, RefMessage::Confirm);
+        assert_eq!(running(&app), ("Publish".into(), "git push --set-upstream origin topic:topic".into()));
+
+        let mut app = upstream_app(None);
+        send(&mut app, RefMessage::UpstreamRemoteChosen("fork".into()));
+        send(&mut app, RefMessage::Confirm);
+        assert_eq!(running(&app), ("Publish".into(), "git push --set-upstream fork topic:topic".into()), "fork has no topic yet");
+    }
+
+    #[test]
+    fn stop_tracking_is_for_a_branch_that_tracks_something() {
+        let mut app = upstream_app(Some("origin/topic"));
+        send(&mut app, RefMessage::StopTracking);
+        assert_eq!(running(&app), ("Stop tracking".into(), "git branch --unset-upstream topic".into()));
+
+        let mut app = upstream_app(None);
+        send(&mut app, RefMessage::StopTracking);
+        assert!(app.activity.running().is_none());
+    }
+
+    #[test]
+    fn the_upstream_actions_run_the_one_git_command_each() {
+        let repo = FakeGitRepository::ok();
+        let run = |action: RefAction| assert_eq!(action.run(&repo), Ok(None));
+        run(RefAction::PublishAs { branch: "topic".into(), remote: "origin".into(), name: "x".into() });
+        run(RefAction::StopTracking { branch: "topic".into() });
+        run(RefAction::SetUpstream { branch: "topic".into(), upstream: "origin/x".into() });
+        assert_eq!(calls(&repo), ["publish_as topic origin x", "unset_upstream topic"]);
+        assert_eq!(*repo.set_upstreams.lock().expect("unpoisoned"), [("topic".to_string(), "origin/x".to_string())]);
     }
 
     #[test]

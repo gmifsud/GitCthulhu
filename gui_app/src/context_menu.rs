@@ -170,7 +170,8 @@ pub(crate) enum ContextActionKind {
     RenameBranch { name: String },
     DeleteBranch { name: String },
     /// Pick a remote branch for the current branch to track.
-    SetUpstream,
+    /// Open the Upstream dialog for a local branch.
+    Upstream { branch: String },
     CherryPick { id: String },
     /// Record a new commit that undoes this one.
     Revert { id: String },
@@ -236,8 +237,8 @@ pub(crate) fn local_name_for_remote(remote: &str) -> &str {
     remote.split_once('/').map_or(remote, |(_, rest)| rest)
 }
 
-/// "Set upstream…" when there is no remote branch to track: grey, and the label says why.
-const SET_UPSTREAM_NOTHING: &str = "Set upstream… (no remote branch yet: fetch or push first)";
+/// "Upstream…" in a repository without a remote: grey, and the label says why.
+const UPSTREAM_NO_REMOTE: &str = "Upstream… (no remote yet: press Publish first)";
 
 /// Reverting a merge needs `-m` to pick the side to keep, which the menu cannot ask: the reason
 /// is in the label, and the terminal does it.
@@ -348,8 +349,8 @@ pub(crate) fn gitignore_pattern(path: &str, is_dir: bool) -> String {
 }
 
 /// Build menu rows for `target`. Pure; unit-tested. `head_is_merge`: the HEAD commit has more
-/// than one parent. `current_lacks_upstream`: the current branch's status is read and it
-/// tracks nothing, so its menu offers "Set upstream…". `page`: the page of the target's branch.
+/// than one parent. `page`: the page of the target's branch. `remotes`: with none, there is
+/// nothing for "Upstream…" to track.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn context_actions(
     target: &ContextTarget,
@@ -358,7 +359,6 @@ pub(crate) fn context_actions(
     active_head: Option<&str>,
     head_is_merge: bool,
     loading: bool,
-    current_lacks_upstream: bool,
     lists: ListFacts,
     page: &PageLink,
     remotes: &[String],
@@ -466,12 +466,11 @@ pub(crate) fn context_actions(
                 action("Delete…", idle && !current, ContextActionKind::DeleteBranch { name: name.clone() }),
                 action("Copy name", true, ContextActionKind::CopyText { text: name.clone() }),
             ];
-            // Only adds an upstream: changing or removing one stays in the terminal.
-            if current && current_lacks_upstream {
-                let trackable = branches.iter().any(crate::palette::is_upstream_candidate);
-                let label = if trackable { "Set upstream…" } else { SET_UPSTREAM_NOTHING };
-                actions.insert(actions.len() - 3, action(label, idle && trackable, ContextActionKind::SetUpstream));
-            }
+            // Sets, changes or removes the upstream of any local branch. Without a remote there
+            // is nothing to track yet.
+            let has_remote = !remotes.is_empty();
+            let label = if has_remote { "Upstream…" } else { UPSTREAM_NO_REMOTE };
+            actions.insert(actions.len() - 3, action(label, idle && has_remote, ContextActionKind::Upstream { branch: name.clone() }));
             actions.extend(page_action(page));
             actions
         }
@@ -682,7 +681,7 @@ pub(crate) fn context_actions(
             actions
         }
         ContextTarget::StripTab { tab, set, set_name, row } => {
-            let mut actions = context_actions(tab, catalogue, branches, active_head, head_is_merge, loading, current_lacks_upstream, lists, page, remotes);
+            let mut actions = context_actions(tab, catalogue, branches, active_head, head_is_merge, loading, lists, page, remotes);
             if let ContextTarget::Worktree { path, repository, .. } = &**tab {
                 actions.push(if *row {
                     action(
@@ -997,17 +996,18 @@ mod tests {
         active_head: Option<&str>,
         head_is_merge: bool,
         loading: bool,
-        current_lacks_upstream: bool,
+        // Once chose "Set upstream…"; "Upstream…" is on every local branch now.
+        _lacks_upstream: bool,
     ) -> Vec<ContextAction> {
-        super::context_actions(target, catalogue, branches, active_head, head_is_merge, loading, current_lacks_upstream, ListFacts::default(), &PageLink::NotAsked, &[])
+        super::context_actions(target, catalogue, branches, active_head, head_is_merge, loading, ListFacts::default(), &PageLink::NotAsked, &[])
     }
 
     fn with_lists(target: &ContextTarget, lists: ListFacts) -> Vec<ContextAction> {
-        super::context_actions(target, &[], &[], None, false, false, false, lists, &PageLink::NotAsked, &[])
+        super::context_actions(target, &[], &[], None, false, false, lists, &PageLink::NotAsked, &[])
     }
 
     fn with_page(target: &ContextTarget, page: &PageLink) -> Vec<ContextAction> {
-        super::context_actions(target, &[], &[], None, false, false, false, manual(), page, &[])
+        super::context_actions(target, &[], &[], None, false, false, manual(), page, &[])
     }
 
     /// Every menu that is for a branch, by what it was opened on.
@@ -1028,7 +1028,7 @@ mod tests {
     fn a_tag_can_be_pushed_to_each_remote_and_deleted_and_a_commit_tagged() {
         let kinds = |target: &ContextTarget, remotes: &[&str]| -> Vec<(ContextActionKind, bool)> {
             let remotes: Vec<String> = remotes.iter().map(|name| (*name).to_string()).collect();
-            super::context_actions(target, &[], &[], None, false, false, false, manual(), &PageLink::NotAsked, &remotes)
+            super::context_actions(target, &[], &[], None, false, false, manual(), &PageLink::NotAsked, &remotes)
                 .into_iter()
                 .map(|action| (action.kind, action.enabled))
                 .collect()
@@ -1071,7 +1071,7 @@ mod tests {
             );
         }
         let fetch = |remotes: &[String]| {
-            super::context_actions(&ContextTarget::Fetch, &[], &[], None, false, false, false, ListFacts::default(), &PageLink::NotAsked, remotes)[0]
+            super::context_actions(&ContextTarget::Fetch, &[], &[], None, false, false, ListFacts::default(), &PageLink::NotAsked, remotes)[0]
                 .enabled
         };
         assert!(fetch(&["origin".to_string()]) && !fetch(&[]));
@@ -1527,7 +1527,7 @@ mod tests {
         let target = ContextTarget::Commit { id: "abc".into(), subject: "Fix".into(), parents: 1 };
         let offered = |tidy: TidyReach, loading: bool| -> Vec<(String, bool)> {
             let lists = ListFacts { tidy, ..ListFacts::default() };
-            super::context_actions(&target, &[], &[], None, false, loading, false, lists, &PageLink::NotAsked, &[])
+            super::context_actions(&target, &[], &[], None, false, loading, lists, &PageLink::NotAsked, &[])
                 .into_iter()
                 .filter(|action| matches!(&action.kind, ContextActionKind::Tidy { id, .. } if id == "abc"))
                 .map(|action| (action.label, action.enabled))
@@ -1875,31 +1875,31 @@ mod tests {
         ContextTarget::LocalBranch { name: name.into(), tip: "tip1".into() }
     }
 
-    fn offers_set_upstream(actions: &[ContextAction]) -> bool {
-        actions.iter().any(|action| action.label.starts_with("Set upstream…"))
+    fn with_remotes(target: &ContextTarget, branches: &[Branch], lacks_upstream: bool, remotes: &[&str]) -> Vec<ContextAction> {
+        let remotes: Vec<String> = remotes.iter().map(|remote| remote.to_string()).collect();
+        let _ = lacks_upstream;
+        super::context_actions(target, &[], branches, None, false, false, ListFacts::default(), &PageLink::NotAsked, &remotes)
     }
 
     #[test]
-    fn set_upstream_is_offered_on_the_current_branch_without_one() {
-        let branches = [branch("topic", false, true), branch("main", false, false), branch("origin/topic", true, false)];
-        let actions = context_actions(&local("topic"), &[], &branches, None, false, false, true);
-        let set = find(&actions, "Set upstream…");
-        assert!(set.enabled);
-        assert_eq!(set.kind, ContextActionKind::SetUpstream);
-
-        let other = context_actions(&local("main"), &[], &branches, None, false, false, true);
-        assert!(!offers_set_upstream(&other), "only the current branch");
-        let tracked = context_actions(&local("topic"), &[], &branches, None, false, false, false);
-        assert!(!offers_set_upstream(&tracked), "never over an upstream it already has");
+    fn upstream_is_offered_on_every_local_branch_tracked_or_not() {
+        let branches = [branch("topic", false, true), branch("main", false, false)];
+        for (name, lacks_upstream) in [("topic", true), ("topic", false), ("main", true)] {
+            let actions = with_remotes(&local(name), &branches, lacks_upstream, &["origin"]);
+            let upstream = find(&actions, "Upstream…");
+            assert_eq!(upstream.label, "Upstream…");
+            assert!(upstream.enabled, "{name}");
+            assert_eq!(upstream.kind, ContextActionKind::Upstream { branch: name.into() });
+            assert!(!actions.iter().any(|action| action.label.starts_with("Set upstream")), "the old entry is gone");
+        }
     }
 
     #[test]
-    fn set_upstream_needs_a_remote_branch() {
-        // origin/HEAD is a pointer, not a branch to track.
-        let branches = [branch("topic", false, true), branch("origin/HEAD", true, false)];
-        let actions = context_actions(&local("topic"), &[], &branches, None, false, false, true);
-        let set = find(&actions, "Set upstream…");
-        assert!(!set.enabled);
-        assert_eq!(set.label, "Set upstream… (no remote branch yet: fetch or push first)", "it says why");
+    fn upstream_without_a_remote_says_where_to_go() {
+        let branches = [branch("topic", false, true)];
+        let actions = with_remotes(&local("topic"), &branches, true, &[]);
+        let upstream = find(&actions, "Upstream…");
+        assert!(!upstream.enabled);
+        assert_eq!(upstream.label, "Upstream… (no remote yet: press Publish first)");
     }
 }
