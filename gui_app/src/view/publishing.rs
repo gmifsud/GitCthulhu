@@ -5,7 +5,7 @@ use crate::app::{GitApp, Message};
 use crate::publishing::{PublishField, PublishPrompt, UpstreamPrompt};
 use crate::ref_admin::{RefMessage, REF_NAME_ID};
 use crate::theme::DesignTokens;
-use core_domain::{Host, Transport};
+use core_domain::{Host, Transport, Visibility};
 use iced::widget::{column, pick_list, row, text, text_input, Column, Row};
 use iced::{Alignment, Color, Element, Length};
 
@@ -67,18 +67,45 @@ pub(super) fn publish_dialog<'a>(app: &GitApp, prompt: &'a PublishPrompt, tokens
         .spacing(8),
     );
     card = card.push_maybe(prompt.fault().map(|fault| words(fault, tokens.removed, reading)));
-    if let Some(page) = prompt.page() {
+    let host = prompt.host.label();
+    if let Some(tool) = prompt.host.tool() {
+        let label = if prompt.creating { "Creating…" } else { "Create the repository" };
+        let mut create = Row::new()
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .push(command_button(label, Message::Refs(RefMessage::CreateHosted), prompt.can_create(), tokens, reading));
+        if prompt.chooses_visibility() {
+            create = Visibility::ALL.into_iter().fold(create, |create, seen| {
+                create.push(choice(seen.label(), seen == prompt.visibility, RefMessage::VisibilityChosen(seen), tokens, reading))
+            });
+        }
         card = card
-            .push(muted(format!("The repository must already be on {}. Its page for a new one:", prompt.host.label())))
+            .push(muted(format!("Publish needs the repository to be on {host}. If it is not there yet, {tool} can make it, signed in as it is on this computer:")))
+            .push(create);
+    }
+    if let Some(page) = prompt.page() {
+        let lead = if prompt.host.tool().is_some() {
+            format!("Or make it on {host}'s page:")
+        } else {
+            format!("Publish needs the repository to be on {host}. Its page for a new one:")
+        };
+        // The address on a line of its own: a long one would push the buttons off the card.
+        card = card
             .push(
                 row![
-                    in_mono(page, tokens.text_secondary, reading),
+                    muted(lead),
+                    command_button("Open in browser", Message::Refs(RefMessage::OpenHostPage), true, tokens, reading),
                     quiet_button("Copy", Message::Refs(RefMessage::CopyHostPage), true, tokens, reading),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
-            );
+            )
+            .push(in_mono(page, tokens.text_secondary, reading));
     }
+    card = card.push_maybe(prompt.note.as_ref().map(|note| {
+        let colour = if note.failed { tokens.removed } else { tokens.text_primary };
+        words(note.text.clone(), colour, reading)
+    }));
     card = card.push(muted("GitCthulhu keeps no password and no token: signing in is git's own.".to_string()));
     let buttons = row![
         accent_button("Publish", Message::Refs(RefMessage::Confirm), app.ref_prompt_ready(), tokens, reading),

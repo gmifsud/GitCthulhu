@@ -363,6 +363,8 @@ pub(crate) struct GitApp {
     pub(crate) diff_window: crate::diff_window::DiffWindowState,
     /// Starts the user's editor for Jump to Source. None until the composition root sets one.
     pub(crate) editor: crate::EditorKeeper,
+    /// Makes a repository on a host, for the Publish dialog. None until the composition root sets one.
+    pub(crate) hosts: crate::HostsKeeper,
     /// Reads the branch and worktrees of repositories that are not open, from their files.
     pub(crate) glancer: crate::GlanceKeeper,
     pub(crate) git_programs: crate::GitProgramKeeper,
@@ -1864,6 +1866,7 @@ impl GitApp {
             diff_window_found: false,
             diff_window: crate::diff_window::DiffWindowState::Off,
             editor: Arc::new(crate::diff_window::NoEditor),
+            hosts: Arc::new(crate::publishing::NoHosts),
             glancer: Arc::new(crate::sidebar::NoGlancer),
             git_programs: Arc::new(crate::git_choice::NoGits),
             gits: None,
@@ -8392,6 +8395,7 @@ impl GitApp {
         let diff_window = std::mem::replace(&mut self.diff_window, crate::diff_window::DiffWindowState::Off);
         let diff_window_handoff = Arc::clone(&self.diff_window_handoff);
         let editor = Arc::clone(&self.editor);
+        let hosts = Arc::clone(&self.hosts);
         let glancer = Arc::clone(&self.glancer);
         let git_programs = Arc::clone(&self.git_programs);
         let gits = self.gits.take();
@@ -8472,6 +8476,7 @@ impl GitApp {
         self.diff_window = diff_window;
         self.diff_window_handoff = diff_window_handoff;
         self.editor = editor;
+        self.hosts = hosts;
         self.glancer = glancer;
         self.git_programs = git_programs;
         self.gits = gits;

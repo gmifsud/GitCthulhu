@@ -687,6 +687,32 @@ impl DiffWindowLauncher for FakeDiffWindow {
     }
 }
 
+/// Hosts that only write down what they were asked to make and to open.
+pub struct FakeHosts {
+    pub created: Mutex<Vec<String>>,
+    pub opened: Mutex<Vec<String>>,
+    pub result: Result<core_domain::Creation, DomainError>,
+}
+
+impl FakeHosts {
+    pub fn new(result: Result<core_domain::Creation, DomainError>) -> Self {
+        Self { created: Default::default(), opened: Default::default(), result }
+    }
+}
+
+impl core_domain::RepositoryHosts for FakeHosts {
+    fn create(&self, hosted: &core_domain::Hosted, visibility: core_domain::Visibility) -> Result<core_domain::Creation, DomainError> {
+        let made = format!("{} {}/{} {}", hosted.host.label(), hosted.owner, hosted.name, visibility.label());
+        self.created.lock().expect("unpoisoned").push(made);
+        self.result.clone()
+    }
+
+    fn open_page(&self, page: &str) -> Result<(), DomainError> {
+        self.opened.lock().expect("unpoisoned").push(page.to_string());
+        Ok(())
+    }
+}
+
 /// An editor that only writes down what it was asked to open: (command, file, line).
 pub struct FakeEditor {
     pub opened: Mutex<Vec<(String, std::path::PathBuf, u32)>>,

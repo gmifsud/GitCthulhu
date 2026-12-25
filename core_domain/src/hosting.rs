@@ -1,6 +1,8 @@
 //! The addresses of repositories on the hosts the Publish dialog names. Pure text: nothing here
 //! talks to a host.
 
+use crate::DomainError;
+
 /// Where a repository is published.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Host {
@@ -33,6 +35,16 @@ impl Host {
             Host::GitLab => "Group or user",
             Host::Bitbucket => "Workspace",
             Host::Other => "",
+        }
+    }
+
+    /// The host's own command line tool that makes a repository, when it has one.
+    pub fn tool(self) -> Option<&'static str> {
+        match self {
+            Host::GitHub => Some(GITHUB_TOOL),
+            Host::GitLab => Some(GITLAB_TOOL),
+            Host::AzureDevOps => Some(AZURE_TOOL),
+            Host::Bitbucket | Host::Other => None,
         }
     }
 
@@ -72,6 +84,67 @@ impl std::fmt::Display for Transport {
     }
 }
 
+/// Who can see a repository that is made on a host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Visibility {
+    Private,
+    Public,
+}
+
+impl Visibility {
+    pub const ALL: [Visibility; 2] = [Visibility::Private, Visibility::Public];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Visibility::Private => "Private",
+            Visibility::Public => "Public",
+        }
+    }
+}
+
+/// How making a repository on a host ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Creation {
+    Made,
+    /// The host's command line tool, named here, is not installed.
+    NoTool(&'static str),
+}
+
+/// Makes repositories on the hosts through their own command line tools, which hold the
+/// sign-in, and opens a host's page in the browser. GitCthulhu holds no credential.
+pub trait RepositoryHosts: Send + Sync {
+    /// Make the empty repository `hosted`. Blocking, and it talks to the host: call it off the
+    /// UI thread. `Err` carries what the tool said.
+    fn create(&self, hosted: &Hosted, visibility: Visibility) -> Result<Creation, DomainError>;
+    /// Open `page`, an `https://` address, in the browser.
+    fn open_page(&self, page: &str) -> Result<(), DomainError>;
+}
+
+/// The program that makes `hosted` on its host, and its arguments, each one whole: no shell
+/// reads them. `None` for a host without such a tool, and while a part is missing.
+pub fn creation_command(hosted: &Hosted, visibility: Visibility) -> Option<(&'static str, Vec<String>)> {
+    let owner = part(&hosted.owner, hosted.host == Host::GitLab)?;
+    let name = part(hosted.name.trim().trim_end_matches(GIT_SUFFIX), false)?;
+    let seen = match visibility {
+        Visibility::Private => "--private",
+        Visibility::Public => "--public",
+    };
+    let words = |words: &[&str]| words.iter().map(|word| word.to_string()).collect();
+    match hosted.host {
+        Host::GitHub => Some((GITHUB_TOOL, words(&["repo", "create", &format!("{owner}/{name}"), seen]))),
+        Host::GitLab => Some((GITLAB_TOOL, words(&["repo", "create", &format!("{owner}/{name}"), seen]))),
+        Host::AzureDevOps => {
+            // Checked as an address would be, but passed as it is typed: spaces and all.
+            azure_project(&hosted.project)?;
+            let organisation = format!("https://{AZURE}/{owner}");
+            // `--detect false`: the tool must not read the organisation from the folder it runs in.
+            let arguments = ["repos", "create", "--name", name, "--organization", &organisation, "--project", hosted.project.trim(), "--detect", "false"];
+            Some((AZURE_TOOL, words(&arguments)))
+        }
+        Host::Bitbucket | Host::Other => None,
+    }
+}
+
 /// A repository on a named host. `project` is used by Azure DevOps alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hosted {
@@ -106,6 +179,12 @@ pub fn hosted_address(hosted: &Hosted, transport: Transport) -> Option<String> {
     })
 }
 
+/// GitHub's command line tool.
+const GITHUB_TOOL: &str = "gh";
+/// GitLab's.
+const GITLAB_TOOL: &str = "glab";
+/// Azure's, with its `azure-devops` extension.
+const AZURE_TOOL: &str = "az";
 const GITHUB: &str = "github.com";
 const GITLAB: &str = "gitlab.com";
 const BITBUCKET: &str = "bitbucket.org";
@@ -202,6 +281,35 @@ pub fn read_hosted_address(text: &str) -> Option<(Hosted, Transport)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_host_with_a_tool_has_its_command_to_make_a_repository() {
+        let words = |hosted: Hosted, visibility| {
+            creation_command(&hosted, visibility).map(|(program, arguments)| format!("{program} {}", arguments.join(" ")))
+        };
+        assert_eq!(
+            words(hosted(Host::GitHub, "acme", "", "shop"), Visibility::Private).as_deref(),
+            Some("gh repo create acme/shop --private")
+        );
+        assert_eq!(
+            words(hosted(Host::GitHub, "acme", "", "shop.git"), Visibility::Public).as_deref(),
+            Some("gh repo create acme/shop --public")
+        );
+        assert_eq!(
+            words(hosted(Host::GitLab, "team/sub", "", "shop"), Visibility::Private).as_deref(),
+            Some("glab repo create team/sub/shop --private")
+        );
+        // A project's name is one argument, spaces and all. Who sees it is the project's setting.
+        let (program, arguments) = creation_command(&hosted(Host::AzureDevOps, "acme", "Web Shop", "shop"), Visibility::Public).unwrap();
+        assert_eq!(program, "az");
+        assert_eq!(arguments, ["repos", "create", "--name", "shop", "--organization", "https://dev.azure.com/acme", "--project", "Web Shop", "--detect", "false"]);
+        assert_eq!(words(hosted(Host::Bitbucket, "acme", "", "shop"), Visibility::Private), None, "no tool of its own");
+        assert_eq!(words(hosted(Host::Other, "acme", "", "shop"), Visibility::Private), None);
+        assert_eq!(words(hosted(Host::GitHub, "", "", "shop"), Visibility::Private), None);
+        assert_eq!(words(hosted(Host::GitHub, "--help", "", "shop"), Visibility::Private), None, "never an option");
+        assert_eq!(Host::GitHub.tool(), Some("gh"));
+        assert_eq!(Host::Bitbucket.tool(), None);
+    }
 
     fn hosted(host: Host, owner: &str, project: &str, name: &str) -> Hosted {
         Hosted { host, owner: owner.into(), project: project.into(), name: name.into() }

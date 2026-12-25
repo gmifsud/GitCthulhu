@@ -4,6 +4,7 @@
 
 mod crash_report;
 mod editor;
+mod hosts;
 mod kilo;
 mod startup;
 
@@ -79,6 +80,7 @@ fn main() -> iced::Result {
     let activity = activity_keeper();
     let diff_window: gui_app::DiffWindowKeeper = Arc::new(git_adapter::diff_window_launcher());
     let editor: gui_app::EditorKeeper = Arc::new(editor::ProcessEditor);
+    let hosts: gui_app::HostsKeeper = Arc::new(hosts::ProcessHosts);
     let glancer: gui_app::GlanceKeeper = Arc::new(git_adapter::repository_glancer());
     let git_programs: gui_app::GitProgramKeeper = Arc::new(git_adapter::ChosenGit);
     let argument = std::env::args().nth(1);
@@ -106,6 +108,7 @@ fn main() -> iced::Result {
             editor,
             glancer,
             git_programs,
+            hosts,
         ),
         None => gui_app::run_welcome(
             open,
@@ -122,6 +125,7 @@ fn main() -> iced::Result {
             editor,
             glancer,
             git_programs,
+            hosts,
         ),
     }
 }

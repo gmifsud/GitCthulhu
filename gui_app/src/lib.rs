@@ -111,6 +111,9 @@ pub type DiffWindowKeeper = Arc<dyn core_domain::DiffWindowLauncher>;
 /// Starts the user's editor, for Jump to Source. Built by the composition root.
 pub type EditorKeeper = Arc<dyn core_domain::EditorLauncher>;
 
+/// Makes a repository on a host and opens a host's page. Built by the composition root.
+pub type HostsKeeper = Arc<dyn core_domain::RepositoryHosts>;
+
 /// Reads the branch and worktrees of repositories that are not open. Built by the composition root.
 pub type GlanceKeeper = Arc<dyn core_domain::RepositoryGlancer>;
 
@@ -144,6 +147,7 @@ pub fn run(
     editor: EditorKeeper,
     glancer: GlanceKeeper,
     git_programs: GitProgramKeeper,
+    hosts: HostsKeeper,
 ) -> iced::Result {
     perf::mark("startup", format_args!("run {repository_path}"));
     iced::application(GitApp::window_title, perf::update, perf::view)
@@ -169,6 +173,7 @@ pub fn run(
             app.suggest_commit = Arc::clone(&suggest_commit);
             app.activity_store = Arc::clone(&activity);
             app.editor = Arc::clone(&editor);
+            app.hosts = Arc::clone(&hosts);
             app.glancer = Arc::clone(&glancer);
             app.git_programs = Arc::clone(&git_programs);
             app.set_diff_window_launcher(Arc::clone(&diff_window));
@@ -194,6 +199,7 @@ pub fn run_welcome(
     editor: EditorKeeper,
     glancer: GlanceKeeper,
     git_programs: GitProgramKeeper,
+    hosts: HostsKeeper,
 ) -> iced::Result {
     perf::mark("startup", "welcome");
     iced::application(GitApp::window_title, perf::update, perf::view)
@@ -217,6 +223,7 @@ pub fn run_welcome(
             app.suggest_commit = suggest_commit;
             app.activity_store = activity;
             app.editor = editor;
+            app.hosts = hosts;
             app.glancer = glancer;
             app.git_programs = git_programs;
             // A saved window waits for the first repository: see `start_saved_diff_window`.

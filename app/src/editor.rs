@@ -57,7 +57,7 @@ fn start(program: &str, arguments: &[String]) -> Result<(), DomainError> {
 
 /// The program to start: a full path, or a name on PATH. A path relative to the current folder
 /// is refused, since that folder may be the repository.
-fn find(program: &str) -> Result<PathBuf, DomainError> {
+pub(crate) fn find(program: &str) -> Result<PathBuf, DomainError> {
     let path = Path::new(program);
     let bare = !program.contains(std::path::is_separator) && !(cfg!(windows) && program.contains(':'));
     if !path.is_absolute() && !bare {
@@ -113,7 +113,7 @@ fn refuse_name(file: &Path) -> Result<(), DomainError> {
 }
 
 #[cfg(windows)]
-fn detach(command: &mut Command) {
+pub(crate) fn detach(command: &mut Command) {
     use std::os::windows::process::CommandExt;
     /// No console flashes up for a batch file.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -128,7 +128,7 @@ fn detach(command: &mut Command) {
 }
 
 #[cfg(not(windows))]
-fn detach(command: &mut Command) {
+pub(crate) fn detach(command: &mut Command) {
     use std::os::unix::process::CommandExt;
     // Ctrl+C in the terminal GitCthulhu was started from is not the editor's.
     command.process_group(0);
@@ -148,6 +148,14 @@ fn leave(mut child: std::process::Child) {
 
 #[cfg(windows)]
 use windows::open_by_default;
+
+/// Open `address`, which the caller has checked is a web address, in the browser.
+pub(crate) fn open_address(address: &str) -> Result<(), DomainError> {
+    #[cfg(windows)]
+    return windows::open_by_default(Path::new(address));
+    #[cfg(not(windows))]
+    open_by_default(Path::new(address))
+}
 
 #[cfg(not(windows))]
 fn open_by_default(file: &Path) -> Result<(), DomainError> {

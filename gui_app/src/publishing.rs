@@ -2,10 +2,30 @@
 //! Design: `docs/superpowers/specs/2026-12-25-first-push-and-upstream-names-design.md`.
 //! What the two dialogs hold and check. They are asked and run in `ref_admin`.
 
-use core_domain::{hosted_address, new_repository_page, read_hosted_address, Host, Hosted, Transport};
+use core_domain::{creation_command, hosted_address, new_repository_page, read_hosted_address, Creation, DomainError, Host, Hosted, RepositoryHosts, Transport, Visibility};
 
 /// The remote's name a first publish starts with, as `git clone` names it.
 pub(crate) const DEFAULT_REMOTE: &str = "origin";
+
+/// Used until the composition root hands over the real one, and in tests: nothing is made.
+pub(crate) struct NoHosts;
+
+impl RepositoryHosts for NoHosts {
+    fn create(&self, _hosted: &Hosted, _visibility: Visibility) -> Result<Creation, DomainError> {
+        Err(DomainError::Unknown("no repository can be made on a host".to_string()))
+    }
+
+    fn open_page(&self, _page: &str) -> Result<(), DomainError> {
+        Err(DomainError::Unknown("no page can be opened".to_string()))
+    }
+}
+
+/// What the dialog says about making the repository on the host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HostNote {
+    pub(crate) text: String,
+    pub(crate) failed: bool,
+}
 
 /// The fields of the Publish dialog that are typed in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +53,11 @@ pub(crate) struct PublishPrompt {
     /// The local branch that is pushed.
     pub(crate) branch: String,
     pub(crate) name: String,
+    /// Who sees the repository, if it is made from here.
+    pub(crate) visibility: Visibility,
+    /// The host's tool is making the repository.
+    pub(crate) creating: bool,
+    pub(crate) note: Option<HostNote>,
 }
 
 impl PublishPrompt {
@@ -49,10 +74,44 @@ impl PublishPrompt {
             remote: DEFAULT_REMOTE.to_string(),
             branch: branch.to_string(),
             name: branch.to_string(),
+            visibility: Visibility::Private,
+            creating: false,
+            note: None,
         }
     }
 
-    fn hosted(&self) -> Hosted {
+    /// Whether the host's tool can be asked to make the repository now.
+    pub(crate) fn can_create(&self) -> bool {
+        !self.creating && creation_command(&self.hosted(), self.visibility).is_some()
+    }
+
+    /// Whether the host's tool takes a choice of who sees the repository. On Azure DevOps that
+    /// is the project's setting.
+    pub(crate) fn chooses_visibility(&self) -> bool {
+        matches!(self.host, Host::GitHub | Host::GitLab)
+    }
+
+    /// Take down how asking for the repository ended. `true` when the tool is not installed, so
+    /// the host's page is to be opened instead.
+    pub(crate) fn created(&mut self, result: Result<Creation, String>) -> bool {
+        self.creating = false;
+        let host = self.host.label();
+        let (text, failed, open) = match result {
+            Ok(Creation::Made) => {
+                let hosted = self.hosted();
+                let place = if hosted.host.has_project() { hosted.project.trim() } else { hosted.owner.trim() };
+                (format!("{place}/{} is on {host} now. Press Publish.", hosted.name.trim()), false, false)
+            }
+            Ok(Creation::NoTool(tool)) => {
+                (format!("{tool} is not installed, so {host}'s page for a new repository was opened in the browser."), false, true)
+            }
+            Err(said) => (said, true, false),
+        };
+        self.note = Some(HostNote { text, failed });
+        open
+    }
+
+    pub(crate) fn hosted(&self) -> Hosted {
         Hosted {
             host: self.host,
             owner: self.owner.clone(),
@@ -71,7 +130,12 @@ impl PublishPrompt {
             self.owner = hosted.owner;
             self.project = hosted.project;
             self.repository = hosted.name;
+            self.note = None;
             return;
+        }
+        // A note is about the repository that was typed when it was written.
+        if of_the_address || field == PublishField::Project {
+            self.note = None;
         }
         let held = match field {
             PublishField::Owner => &mut self.owner,

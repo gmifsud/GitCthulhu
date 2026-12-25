@@ -8,8 +8,9 @@ use crate::jobs::{error_message, in_background};
 use crate::opening::redact;
 use crate::selection::short_hash;
 use crate::session::SessionKey;
-use crate::publishing::{PublishField, PublishPrompt, UpstreamPrompt};
-use core_domain::{BranchDeletion, DomainError, GitRepository, Host, RemoteBranchDeletion, RemoteInfo, Transport};
+use crate::publishing::{HostNote, PublishField, PublishPrompt, UpstreamPrompt};
+use std::sync::Arc;
+use core_domain::{BranchDeletion, Creation, DomainError, GitRepository, Host, RemoteBranchDeletion, RemoteInfo, Transport, Visibility};
 use iced::Task;
 
 /// The name field of these dialogs, which has the keyboard when one opens.
@@ -17,6 +18,8 @@ pub(crate) const REF_NAME_ID: &str = "ref-name";
 
 const NO_REMOTE_TO_TRACK: &str = "There is no remote yet. Press Publish first.";
 const NO_BRANCH_CHECKED_OUT: &str = "No branch is checked out.";
+/// Shown when the thread that asked the host died before it answered.
+const HOST_INTERRUPTED: &str = "Asking the host was interrupted.";
 /// The titles of the Activity entries. "Publish" is also what the Push button waits on.
 const PUBLISH: &str = "Publish";
 const SET_UPSTREAM: &str = "Set upstream";
@@ -109,6 +112,13 @@ pub(crate) enum RefMessage {
     PublishTyped(PublishField, String),
     /// Put the address of the host's new-repository page on the clipboard.
     CopyHostPage,
+    VisibilityChosen(Visibility),
+    /// Ask the host's tool to make the repository.
+    CreateHosted,
+    HostedCreated(Result<Creation, String>),
+    /// Open the host's new-repository page in the browser.
+    OpenHostPage,
+    HostPageOpened(Result<(), String>),
     UpstreamRemoteChosen(String),
     UpstreamNameTyped(String),
     StopTracking,
@@ -363,6 +373,9 @@ impl GitApp {
             RefMessage::HostChosen(host) => {
                 if let Some(RefPrompt::Publish(prompt)) = &mut self.ref_prompt {
                     prompt.host = host;
+                    // What was said, and an answer still on its way, were about the other host.
+                    prompt.note = None;
+                    prompt.creating = false;
                 }
                 Task::none()
             }
@@ -382,6 +395,47 @@ impl GitApp {
                 Some(RefPrompt::Publish(prompt)) => prompt.page().map_or_else(Task::none, iced::clipboard::write),
                 _ => Task::none(),
             },
+            RefMessage::VisibilityChosen(visibility) => {
+                if let Some(RefPrompt::Publish(prompt)) = &mut self.ref_prompt {
+                    prompt.visibility = visibility;
+                }
+                Task::none()
+            }
+            RefMessage::CreateHosted => {
+                let Some(RefPrompt::Publish(prompt)) = &mut self.ref_prompt else {
+                    return Task::none();
+                };
+                if !prompt.can_create() {
+                    return Task::none();
+                }
+                prompt.creating = true;
+                prompt.note = None;
+                let (hosts, hosted, visibility) = (Arc::clone(&self.hosts), prompt.hosted(), prompt.visibility);
+                // The tool talks to the host: off the UI thread.
+                let job = in_background(
+                    move || hosts.create(&hosted, visibility).map_err(|error| error_message(&error)),
+                    || Err(HOST_INTERRUPTED.to_string()),
+                );
+                Task::perform(job, |result| Message::Refs(RefMessage::HostedCreated(result)))
+            }
+            RefMessage::HostedCreated(result) => match &mut self.ref_prompt {
+                Some(RefPrompt::Publish(prompt)) if prompt.creating => {
+                    if prompt.created(result) {
+                        self.open_host_page()
+                    } else {
+                        Task::none()
+                    }
+                }
+                // The dialog was closed meanwhile: the answer is for nobody.
+                _ => Task::none(),
+            },
+            RefMessage::OpenHostPage => self.open_host_page(),
+            RefMessage::HostPageOpened(result) => {
+                if let (Err(text), Some(RefPrompt::Publish(prompt))) = (result, &mut self.ref_prompt) {
+                    prompt.note = Some(HostNote { text, failed: true });
+                }
+                Task::none()
+            }
             RefMessage::UpstreamRemoteChosen(remote) => {
                 if let Some(RefPrompt::Upstream(prompt)) = &mut self.ref_prompt {
                     prompt.remote = remote;
@@ -542,6 +596,22 @@ impl GitApp {
         self.active_session().is_some_and(|session| {
             session.state.branches.iter().any(|branch| crate::palette::is_upstream_candidate(branch) && branch.name == name)
         })
+    }
+
+    /// Open the host's new-repository page of the Publish dialog in the browser.
+    fn open_host_page(&mut self) -> Task<Message> {
+        let Some(page) = (match &self.ref_prompt {
+            Some(RefPrompt::Publish(prompt)) => prompt.page(),
+            _ => None,
+        }) else {
+            return Task::none();
+        };
+        let hosts = Arc::clone(&self.hosts);
+        let job = in_background(
+            move || hosts.open_page(&page).map_err(|error| error_message(&error)),
+            || Err(HOST_INTERRUPTED.to_string()),
+        );
+        Task::perform(job, |result| Message::Refs(RefMessage::HostPageOpened(result)))
     }
 
     fn run_ref(&mut self, action: RefAction) -> Task<Message> {
@@ -904,6 +974,121 @@ mod tests {
         state.remotes.clear();
         state.branches = vec![local_branch("main", true), local_branch("topic", false)];
         app
+    }
+
+    fn publishing(result: Result<Creation, DomainError>) -> (GitApp, Arc<test_support::FakeHosts>) {
+        let hosts = Arc::new(test_support::FakeHosts::new(result));
+        let mut app = bare_app();
+        app.hosts = Arc::clone(&hosts) as crate::HostsKeeper;
+        send(&mut app, RefMessage::AskPublish);
+        send(&mut app, RefMessage::PublishTyped(PublishField::Owner, "acme".into()));
+        send(&mut app, RefMessage::PublishTyped(PublishField::Repository, "shop".into()));
+        (app, hosts)
+    }
+
+    fn publish(app: &GitApp) -> &PublishPrompt {
+        match &app.ref_prompt {
+            Some(RefPrompt::Publish(prompt)) => prompt,
+            other => panic!("the Publish dialog, not {other:?}"),
+        }
+    }
+
+    /// What a background thread wrote down, once it has.
+    fn written(list: &std::sync::Mutex<Vec<String>>) -> Vec<String> {
+        for _ in 0..200 {
+            if !list.lock().expect("unpoisoned").is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        list.lock().expect("unpoisoned").clone()
+    }
+
+    const NEW_SHOP_PAGE: &str = "https://github.com/new?owner=acme&name=shop";
+
+    #[test]
+    fn the_hosts_tool_is_asked_for_the_repository_as_typed_and_private_unless_chosen() {
+        let (mut app, hosts) = publishing(Ok(Creation::Made));
+        assert_eq!(publish(&app).visibility, Visibility::Private);
+        send(&mut app, RefMessage::VisibilityChosen(Visibility::Public));
+        send(&mut app, RefMessage::CreateHosted);
+        assert!(publish(&app).creating);
+        assert!(!publish(&app).can_create(), "not twice at once");
+        assert_eq!(written(&hosts.created), ["GitHub acme/shop Public"]);
+        // Pressed again while it runs: nothing more is asked.
+        send(&mut app, RefMessage::CreateHosted);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(hosts.created.lock().unwrap().len(), 1);
+
+        send(&mut app, RefMessage::HostedCreated(Ok(Creation::Made)));
+        let prompt = publish(&app);
+        assert!(!prompt.creating);
+        assert_eq!(prompt.note, Some(HostNote { text: "acme/shop is on GitHub now. Press Publish.".into(), failed: false }));
+        assert!(hosts.opened.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn nothing_is_asked_of_a_host_before_its_fields_are_filled_or_without_a_tool() {
+        let (mut app, hosts) = publishing(Ok(Creation::Made));
+        send(&mut app, RefMessage::PublishTyped(PublishField::Owner, String::new()));
+        assert!(!publish(&app).can_create());
+        send(&mut app, RefMessage::CreateHosted);
+        send(&mut app, RefMessage::PublishTyped(PublishField::Owner, "acme".into()));
+        assert!(publish(&app).can_create());
+        send(&mut app, RefMessage::HostChosen(Host::Bitbucket));
+        assert!(!publish(&app).can_create(), "Bitbucket has no tool");
+        send(&mut app, RefMessage::CreateHosted);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(hosts.created.lock().unwrap().is_empty());
+        assert!(!publish(&app).creating);
+    }
+
+    #[test]
+    fn without_the_tool_the_hosts_page_is_opened_and_the_dialog_says_so() {
+        let (mut app, hosts) = publishing(Ok(Creation::NoTool("gh")));
+        send(&mut app, RefMessage::CreateHosted);
+        send(&mut app, RefMessage::HostedCreated(Ok(Creation::NoTool("gh"))));
+        assert_eq!(written(&hosts.opened), [NEW_SHOP_PAGE]);
+        let note = publish(&app).note.clone().expect("a note");
+        assert_eq!(note.text, "gh is not installed, so GitHub's page for a new repository was opened in the browser.");
+        assert!(!note.failed && !publish(&app).creating);
+    }
+
+    #[test]
+    fn what_the_tool_said_is_shown_and_the_dialog_stays_open() {
+        let (mut app, hosts) = publishing(Ok(Creation::Made));
+        send(&mut app, RefMessage::CreateHosted);
+        send(&mut app, RefMessage::HostedCreated(Err("gh: not signed in".into())));
+        assert_eq!(publish(&app).note, Some(HostNote { text: "gh: not signed in".into(), failed: true }));
+        assert!(publish(&app).can_create(), "to try again");
+        assert!(hosts.opened.lock().unwrap().is_empty(), "the page is the user's to open");
+        // Another repository: the note was about the old one.
+        send(&mut app, RefMessage::PublishTyped(PublishField::Repository, "store".into()));
+        assert_eq!(publish(&app).note, None);
+        // Nor does it follow the dialog to another host.
+        send(&mut app, RefMessage::HostedCreated(Err("gh: not signed in".into())));
+        send(&mut app, RefMessage::CreateHosted);
+        send(&mut app, RefMessage::HostedCreated(Err("gh: not signed in".into())));
+        send(&mut app, RefMessage::HostChosen(Host::Bitbucket));
+        assert_eq!(publish(&app).note, None);
+    }
+
+    #[test]
+    fn the_hosts_page_opens_in_the_browser_when_asked() {
+        let (mut app, hosts) = publishing(Ok(Creation::Made));
+        send(&mut app, RefMessage::OpenHostPage);
+        assert_eq!(written(&hosts.opened), [NEW_SHOP_PAGE]);
+        send(&mut app, RefMessage::HostPageOpened(Err("no browser".into())));
+        assert_eq!(publish(&app).note, Some(HostNote { text: "no browser".into(), failed: true }));
+    }
+
+    #[test]
+    fn an_answer_that_comes_after_the_dialog_closed_changes_nothing() {
+        let (mut app, _hosts) = publishing(Ok(Creation::Made));
+        send(&mut app, RefMessage::CreateHosted);
+        send(&mut app, RefMessage::Cancel);
+        send(&mut app, RefMessage::HostedCreated(Err("gh: not signed in".into())));
+        assert!(app.ref_prompt.is_none() && app.error.is_none());
     }
 
     fn local_branch(name: &str, head: bool) -> core_domain::Branch {
