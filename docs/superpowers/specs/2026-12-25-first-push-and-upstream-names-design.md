@@ -54,7 +54,7 @@
 
 ## Built on 2026-12-25
 
-Both parts, with choice 1 in the form above. "Upstream…" replaced "Set upstream…" and its picker. Not built: saying before the push how many commits the remote's branch holds that this one lacks (the dialog says that nothing is forced, and git refuses); the commands in the palette for the two dialogs.
+Both parts. grego then chose 2 with 1 as the fallback, built the same day: "Create the repository" runs `gh repo create OWNER/NAME --private` (or `--public`), `glab repo create GROUP/NAME --private`, or `az repos create --name NAME --organization https://dev.azure.com/ORG --project PROJECT --detect false`, with no input so a tool that would ask a question fails instead. Without the tool on PATH, the host's page opens in the browser and the dialog says so. When the tool refuses (not signed in, the name is taken), its own words are shown and "Open in browser" is beside them. Bitbucket has no such tool: page only. The port is `RepositoryHosts` in `core_domain`, run by `app/src/hosts.rs` (ADR 0001); only an `https://` address is ever handed to the system to open. "Upstream…" replaced "Set upstream…" and its picker. Not built: saying before the push how many commits the remote's branch holds that this one lacks (the dialog says that nothing is forced, and git refuses); the commands in the palette for the two dialogs.
 
 ## Left out
 
