@@ -86,6 +86,7 @@ pub fn merge_window_settings(stored: &mut AppSettings, incoming: AppSettings) {
     stored.change_checkboxes = incoming.change_checkboxes;
     stored.history_cards = incoming.history_cards;
     stored.sync_dock = incoming.sync_dock;
+    stored.change_folds = incoming.change_folds;
     stored.history_columns = incoming.history_columns;
     stored.inspector_open = incoming.inspector_open;
     stored.window_layout = incoming.window_layout;
@@ -195,6 +196,7 @@ mod tests {
             change_checkboxes: true,
             history_cards: false,
             sync_dock: core_domain::DockPlace::Bar,
+            change_folds: core_domain::ChangeFolds::default(),
             window_placement: None,
             window_layout: Default::default(),
             inspector_open: true,
@@ -228,6 +230,7 @@ mod tests {
         incoming.change_checkboxes = false;
         incoming.history_cards = true;
         incoming.sync_dock = core_domain::DockPlace::Hidden;
+        incoming.change_folds.staged = true;
         incoming.history_columns.date = Some(90);
         incoming.inspector_open = false;
         incoming.window_layout.explorer_px = Some(333);
@@ -268,6 +271,7 @@ mod tests {
         assert!(!stored.change_checkboxes, "hiding the boxes is kept");
         assert!(stored.history_cards, "and the Cards view");
         assert_eq!(stored.sync_dock, core_domain::DockPlace::Hidden, "and where the sync buttons are");
+        assert!(stored.change_folds.staged, "and the folded sections of the changes list");
         assert_eq!(stored.git.pull_mode, core_domain::PullMode::Rebase, "Settings → Git is kept");
         assert_eq!(stored.git.auto_fetch_minutes, 5);
         assert!(stored.git.push_rewritten_without_asking);

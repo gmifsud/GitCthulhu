@@ -895,7 +895,8 @@ fn refs_cell<'a>(
     }
     line = line.push(canvas(LeaderLine { colour: leader }).width(Length::Fill).height(Length::Fixed(ROW_HEIGHT)));
     let folder_of = |path: &str| app.worktree_folder(path);
-    let names = pill_tooltip(&row.pills, &app.worktree_catalogue, &folder_of);
+    // Not while a menu is open: the tip lay over the menu's first row.
+    let names = if super::tabs::shows_tip(app) { pill_tooltip(&row.pills, &app.worktree_catalogue, &folder_of) } else { String::new() };
     hover_tip(
         container(line)
             .width(Length::Fixed(width))
@@ -1109,6 +1110,11 @@ pub(super) fn hover_tip_at<'a>(
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
+    // Nothing to say: the wrapper stays, so the row's place in the tree does not change, but
+    // it draws nothing.
+    if tip.is_empty() {
+        return tooltip(content, Space::new(Length::Shrink, Length::Shrink), position).into();
+    }
     tooltip(
         content,
         container(text(tip).font(reading.mono).size(crate::appearance::step_down(reading.mono_size, 1.0, 10.0)))

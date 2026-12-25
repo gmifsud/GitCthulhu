@@ -236,6 +236,9 @@ pub(crate) fn local_name_for_remote(remote: &str) -> &str {
     remote.split_once('/').map_or(remote, |(_, rest)| rest)
 }
 
+/// "Set upstream…" when there is no remote branch to track: grey, and the label says why.
+const SET_UPSTREAM_NOTHING: &str = "Set upstream… (no remote branch yet: fetch or push first)";
+
 /// Reverting a merge needs `-m` to pick the side to keep, which the menu cannot ask: the reason
 /// is in the label, and the terminal does it.
 fn revert_action(id: &str, parents: usize, idle: bool) -> ContextAction {
@@ -466,7 +469,8 @@ pub(crate) fn context_actions(
             // Only adds an upstream: changing or removing one stays in the terminal.
             if current && current_lacks_upstream {
                 let trackable = branches.iter().any(crate::palette::is_upstream_candidate);
-                actions.insert(actions.len() - 3, action("Set upstream…", idle && trackable, ContextActionKind::SetUpstream));
+                let label = if trackable { "Set upstream…" } else { SET_UPSTREAM_NOTHING };
+                actions.insert(actions.len() - 3, action(label, idle && trackable, ContextActionKind::SetUpstream));
             }
             actions.extend(page_action(page));
             actions
@@ -1872,7 +1876,7 @@ mod tests {
     }
 
     fn offers_set_upstream(actions: &[ContextAction]) -> bool {
-        actions.iter().any(|action| action.label == "Set upstream…")
+        actions.iter().any(|action| action.label.starts_with("Set upstream…"))
     }
 
     #[test]
@@ -1894,6 +1898,8 @@ mod tests {
         // origin/HEAD is a pointer, not a branch to track.
         let branches = [branch("topic", false, true), branch("origin/HEAD", true, false)];
         let actions = context_actions(&local("topic"), &[], &branches, None, false, false, true);
-        assert!(!find(&actions, "Set upstream…").enabled);
+        let set = find(&actions, "Set upstream…");
+        assert!(!set.enabled);
+        assert_eq!(set.label, "Set upstream… (no remote branch yet: fetch or push first)", "it says why");
     }
 }

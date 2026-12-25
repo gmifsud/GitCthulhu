@@ -3494,12 +3494,13 @@ impl GitApp {
                 Task::none()
             }
             Message::ToggleChangeSection(place) => {
-                if let Some(session) = self.active_session_mut() {
-                    if !session.collapsed_sections.remove(&place) {
-                        session.collapsed_sections.insert(place);
-                    }
+                // One fold for every tab, kept between runs.
+                self.settings.change_folds.toggle(place);
+                let folds = self.settings.change_folds;
+                for session in &mut self.sessions {
+                    session.collapsed_sections = folds.places().collect();
                 }
-                Task::none()
+                self.persist_settings(self.settings.clone())
             }
             Message::FocusDiffPath(path) => {
                 if let Some(session) = self.active_session_mut() {
@@ -12158,6 +12159,24 @@ pub(crate) mod tests {
             conflicted_files: vec![],
             rebase: None,
         }
+    }
+
+    #[test]
+    fn a_folded_section_of_the_changes_list_is_kept_and_a_new_tab_starts_with_it() {
+        use core_domain::FileDisposition::{Staged, Untracked};
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+
+        let _ = app.update(Message::ToggleChangeSection(Untracked));
+
+        assert!(app.settings.change_folds.untracked, "kept in the settings");
+        assert!(app.session().collapsed_sections.contains(&Untracked));
+        let tab = WorktreeSession::new("D:/other".to_string(), Arc::new(FakeGitRepository::ok()), app.settings.clone());
+        assert!(tab.collapsed_sections.contains(&Untracked), "a tab opened later starts folded too");
+        assert!(!tab.collapsed_sections.contains(&Staged));
+
+        let _ = app.update(Message::ToggleChangeSection(Untracked));
+        assert!(!app.settings.change_folds.untracked);
+        assert!(!app.session().collapsed_sections.contains(&Untracked));
     }
 
     #[test]

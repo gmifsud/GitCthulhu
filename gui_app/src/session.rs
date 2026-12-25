@@ -302,6 +302,8 @@ impl WorktreeSession {
     /// Build a fresh session for `path`, seeding its state with the current settings.
     pub(crate) fn new(path: String, adapter: SharedRepository, settings: AppSettings) -> Self {
         let mut state = AppState::new();
+        // The folds of the changes list are the same in every tab, and kept between runs.
+        let collapsed_sections = settings.change_folds.places().collect();
         state.apply_event(ViewEvent::SettingsUpdated(settings));
         Self {
             id: SessionId::next(),
@@ -315,7 +317,7 @@ impl WorktreeSession {
             marked_files: Vec::new(),
             change_filter: ChangeFilter::default(),
             collapsed_dirs: HashSet::new(),
-            collapsed_sections: HashSet::new(),
+            collapsed_sections,
             patches: Vec::new(),
             patch_error: None,
             patch_pending: false,

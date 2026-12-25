@@ -645,6 +645,43 @@ impl ClockChoice {
     pub const ALL: [ClockChoice; 2] = [ClockChoice::Hours24, ClockChoice::AmPm];
 }
 
+/// Which sections of the changes list are folded. Every `false` is the starting state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChangeFolds {
+    pub staged: bool,
+    pub unstaged: bool,
+    pub untracked: bool,
+}
+
+impl ChangeFolds {
+    /// Whether the section for `place` is folded.
+    pub fn folded(&self, place: FileDisposition) -> bool {
+        match place {
+            FileDisposition::Staged => self.staged,
+            FileDisposition::Unstaged => self.unstaged,
+            FileDisposition::Untracked => self.untracked,
+        }
+    }
+
+    /// Fold the section for `place`, or unfold it.
+    pub fn toggle(&mut self, place: FileDisposition) {
+        let fold = match place {
+            FileDisposition::Staged => &mut self.staged,
+            FileDisposition::Unstaged => &mut self.unstaged,
+            FileDisposition::Untracked => &mut self.untracked,
+        };
+        *fold = !*fold;
+    }
+
+    /// The folded sections.
+    pub fn places(&self) -> impl Iterator<Item = FileDisposition> + '_ {
+        [FileDisposition::Staged, FileDisposition::Unstaged, FileDisposition::Untracked]
+            .into_iter()
+            .filter(|place| self.folded(*place))
+    }
+}
+
 /// Where Fetch, Pull, Push and Stash are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -883,6 +920,8 @@ pub struct AppSettings {
     pub history_cards: bool,
     /// Where Fetch, Pull, Push and Stash are: in the header, on the floating dock, or hidden.
     pub sync_dock: DockPlace,
+    /// The folded sections of the changes list, the same in every tab.
+    pub change_folds: ChangeFolds,
     /// Where the window was when it was last closed. `None` opens it at its standard size.
     pub window_placement: Option<WindowPlacement>,
     /// How the window's panes are arranged and sized.
@@ -1157,6 +1196,7 @@ impl Default for AppSettings {
             change_checkboxes: true,
             history_cards: false,
             sync_dock: DockPlace::Bar,
+            change_folds: ChangeFolds::default(),
             window_placement: None,
             window_layout: WindowLayout::default(),
             inspector_open: true,
