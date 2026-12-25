@@ -229,8 +229,8 @@ pub(crate) struct WorktreeSession {
     /// The user reached the end of what has arrived while more was on its way: read bigger
     /// chunks until the history catches up.
     pub(crate) history_urgent: bool,
-    /// Bumped whenever this tab's commits, branches, tags, status or unpushed set change, so the history
-    /// row index knows to rebuild (and only then).
+    /// Bumped whenever this tab's commits, branches, tags, checked-out commit or unpushed set change,
+    /// so the history row index knows to rebuild (and only then).
     pub(crate) history_generation: u64,
     /// The history list's row index, built from the state above. See `history_index`.
     pub(crate) history_index: std::cell::RefCell<Option<crate::history_index::HistoryIndex>>,
@@ -453,7 +453,10 @@ impl WorktreeSession {
         }
         let mut all = std::mem::take(&mut self.state.commits);
         all.extend(fresh);
+        // Older commits of the same history: what it was read from still holds.
+        let roots = self.state.history_roots.take();
         self.state.apply_event(ViewEvent::LogUpdated(all));
+        self.state.history_roots = roots;
         true
     }
 

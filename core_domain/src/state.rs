@@ -1,4 +1,4 @@
-use super::{build_dag, AppSettings, Branch, Commit, DagNode, DomainError, LineCounts, RepoStatus, Stash, Tag};
+use super::{build_dag, AppSettings, Branch, Commit, DagNode, DomainError, HistoryRoots, LineCounts, RepoStatus, Stash, Tag};
 
 /// Events applied to [`AppState`].
 #[derive(Debug, Clone)]
@@ -9,6 +9,8 @@ use super::{build_dag, AppSettings, Branch, Commit, DagNode, DomainError, LineCo
 pub enum ViewEvent {
     StatusUpdated(RepoStatus),
     LogUpdated(Vec<Commit>),
+    /// What the log just read was read from. Follows its `LogUpdated`.
+    HistoryRootsRead(HistoryRoots),
     BranchesUpdated(Vec<Branch>),
     StashesUpdated(Vec<Stash>),
     TagsUpdated(Vec<Tag>),
@@ -26,6 +28,8 @@ pub struct AppState {
     pub current_status: Option<RepoStatus>,
     pub commits: Vec<Commit>,
     pub dag_nodes: Vec<DagNode>,
+    /// What `commits` were read from. `None` when not known: the next refresh reads them again.
+    pub history_roots: Option<HistoryRoots>,
     pub branches: Vec<Branch>,
     pub stashes: Vec<Stash>,
     pub tags: Vec<Tag>,
@@ -47,6 +51,7 @@ impl AppState {
             current_status: None,
             commits: vec![],
             dag_nodes: vec![],
+            history_roots: None,
             branches: vec![],
             stashes: vec![],
             tags: vec![],
@@ -69,8 +74,10 @@ impl AppState {
             ViewEvent::LogUpdated(commits) => {
                 self.dag_nodes = build_dag(&commits);
                 self.commits = commits;
+                self.history_roots = None;
                 self.loading = false;
             }
+            ViewEvent::HistoryRootsRead(roots) => self.history_roots = Some(roots),
             ViewEvent::BranchesUpdated(branches) => {
                 self.branches = branches;
                 sync_head_tracking_from_status(self);
@@ -107,6 +114,32 @@ impl AppState {
         }
     }
 
+    /// Whether `event`, not applied yet, changes something the history rows are made of: the
+    /// commits, where refs point, what is on no remote, and which commit is checked out.
+    pub fn changes_history(&self, event: &ViewEvent) -> bool {
+        match event {
+            ViewEvent::LogUpdated(commits) => self.commits != *commits,
+            ViewEvent::BranchesUpdated(branches) => {
+                self.branches.len() != branches.len()
+                    || self.branches.iter().zip(branches).any(|(old, new)| !same_on_a_row(old, new))
+            }
+            ViewEvent::TagsUpdated(tags) => self.tags != *tags,
+            ViewEvent::UnpushedUpdated(ids) => {
+                self.unpushed != ids.iter().cloned().collect::<std::collections::HashSet<_>>()
+            }
+            ViewEvent::StatusUpdated(status) => {
+                self.current_status.as_ref().and_then(|status| status.head_commit_id.as_ref()) != status.head_commit_id.as_ref()
+            }
+            ViewEvent::HistoryRootsRead(_)
+            | ViewEvent::StashesUpdated(_)
+            | ViewEvent::SettingsUpdated(_)
+            | ViewEvent::ErrorOccurred(_)
+            | ViewEvent::LineCountsUpdated(_)
+            | ViewEvent::RemotesUpdated(_)
+            | ViewEvent::FetchedAt(_) => false,
+        }
+    }
+
     /// Apply events that arrive after the load that ended `loading`: the status, stashes and
     /// the like, read behind the graph. They leave `loading` as it is, since a git action may
     /// have started meanwhile, and its finish is what ends it.
@@ -117,6 +150,14 @@ impl AppState {
         }
         self.loading = loading;
     }
+}
+
+/// Whether a branch looks the same on its history row. The checked-out branch's counts do not
+/// count: they are drawn from the status, which also fills them in here after they are read.
+fn same_on_a_row(old: &Branch, new: &Branch) -> bool {
+    let checked_out = new.is_head && !new.is_remote;
+    (&old.name, old.is_remote, old.is_head, &old.tip) == (&new.name, new.is_remote, new.is_head, &new.tip)
+        && (checked_out || (old.ahead, old.behind) == (new.ahead, new.behind))
 }
 
 /// Prefer `git status` ahead/behind on HEAD when the branch list left it at zero.
@@ -170,6 +211,81 @@ mod tests {
         state.apply_details([ViewEvent::RemotesUpdated(vec![])]);
 
         assert!(!state.loading);
+    }
+
+    fn commit(id: &str) -> Commit {
+        Commit { id: id.into(), parent_ids: vec![], author: "a".into(), message: "m".into(), timestamp: 0 }
+    }
+
+    fn branch(name: &str, tip: &str, is_head: bool, ahead: usize) -> Branch {
+        Branch { name: name.into(), is_head, is_remote: false, tip: tip.into(), ahead, behind: 0 }
+    }
+
+    fn status(head: &str, unstaged: &[&str]) -> RepoStatus {
+        RepoStatus {
+            staged_files: vec![],
+            unstaged_files: unstaged.iter().map(|path| path.to_string()).collect(),
+            untracked_files: vec![],
+            tracking: None,
+            head_commit_id: Some(head.into()),
+            kinds: Default::default(),
+            operation: None,
+            conflicted_files: vec![],
+            rebase: None,
+        }
+    }
+
+    #[test]
+    fn what_the_log_was_read_from_is_known_until_another_log_arrives() {
+        let mut state = AppState::new();
+        let roots = HistoryRoots { tips: vec!["a".into()], head: Some("a".into()), shallow: vec![] };
+        state.apply_event(ViewEvent::LogUpdated(vec![commit("a")]));
+        state.apply_event(ViewEvent::HistoryRootsRead(roots.clone()));
+        assert_eq!(state.history_roots, Some(roots));
+
+        state.apply_event(ViewEvent::LogUpdated(vec![commit("b")]));
+        assert_eq!(state.history_roots, None);
+    }
+
+    #[test]
+    fn only_what_the_history_rows_show_changes_them() {
+        let mut state = AppState::new();
+        let tag = |name: &str| Tag { name: name.into(), commit_id: "a".into() };
+        let known = [
+            ViewEvent::LogUpdated(vec![commit("a")]),
+            ViewEvent::BranchesUpdated(vec![branch("main", "a", true, 0), branch("topic", "a", false, 1)]),
+            ViewEvent::TagsUpdated(vec![tag("v1")]),
+            ViewEvent::UnpushedUpdated(vec!["a".into()]),
+            ViewEvent::StatusUpdated(status("a", &[])),
+        ];
+        for event in known.clone() {
+            assert!(state.changes_history(&event), "{event:?}");
+            state.apply_event(event);
+        }
+        for same in known {
+            assert!(!state.changes_history(&same), "{same:?}");
+        }
+        // The rows take the checked-out branch's counts from elsewhere, and say nothing of files.
+        for elsewhere in [
+            ViewEvent::BranchesUpdated(vec![branch("main", "a", true, 3), branch("topic", "a", false, 1)]),
+            ViewEvent::StatusUpdated(status("a", &["edited.rs"])),
+            ViewEvent::LineCountsUpdated(LineCounts::default()),
+            ViewEvent::RemotesUpdated(vec!["origin".into()]),
+            ViewEvent::FetchedAt(Some(1)),
+        ] {
+            assert!(!state.changes_history(&elsewhere), "{elsewhere:?}");
+        }
+        for new in [
+            ViewEvent::LogUpdated(vec![commit("b"), commit("a")]),
+            ViewEvent::BranchesUpdated(vec![branch("main", "a", true, 0)]),
+            ViewEvent::BranchesUpdated(vec![branch("main", "a", true, 0), branch("topic", "a", false, 2)]),
+            ViewEvent::BranchesUpdated(vec![branch("main", "a", false, 0), branch("topic", "a", true, 1)]),
+            ViewEvent::TagsUpdated(vec![tag("v2")]),
+            ViewEvent::UnpushedUpdated(vec![]),
+            ViewEvent::StatusUpdated(status("b", &[])),
+        ] {
+            assert!(state.changes_history(&new), "{new:?}");
+        }
     }
 
     #[test]

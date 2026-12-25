@@ -1077,6 +1077,17 @@ fn status_without_tracking_is_the_same_status_with_no_upstream_read() {
     assert_eq!(light, core_domain::RepoStatus { tracking: None, ..full });
 }
 
+/// The upstream is still named in the configuration, but fetch pruned its branch.
+#[test]
+fn status_with_an_upstream_that_is_gone_has_no_tracking() {
+    let origin = TestRepo::new();
+    origin.commit("first", &[("a.txt", "a")], 0);
+    let clone = cloned_from(&origin);
+    git_in(clone.path(), &["update-ref", "-d", &format!("refs/remotes/origin/{}", origin.head_branch())]);
+    let adapter = GitoxideAdapter::new(clone.path().to_str().expect("utf-8"));
+    assert_eq!(adapter.status().expect("status").tracking, None);
+}
+
 #[test]
 fn status_without_an_upstream_has_no_tracking() {
     let fixture = TestRepo::new();
@@ -2747,6 +2758,69 @@ fn remotes_lists_each_remote_by_name() {
     git_in(fixture.workdir(), &["remote", "add", "upstream", url]);
 
     assert_eq!(fixture.adapter().remotes().expect("remotes"), vec!["origin".to_string(), "upstream".to_string()]);
+}
+
+#[test]
+fn history_roots_change_with_the_log_and_with_nothing_else() {
+    let repo = TestRepo::new();
+    repo.commit("first", &[("a.txt", "one\n")], 0);
+    let dir = repo.workdir();
+    let roots = || repo.adapter().history_roots().expect("roots").expect("known");
+    let first = roots();
+    let head = head_at(dir).to_string();
+    assert_eq!((first.tips.as_slice(), first.head.as_deref()), ([head.clone()].as_slice(), Some(head.as_str())));
+
+    // Another name for the same commit, an edited file and a remote's branch read the same log.
+    git_in(dir, &["branch", "twin"]);
+    git_in(dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    std::fs::write(dir.join("a.txt"), "two\n").expect("edit");
+    assert_eq!(roots(), first);
+
+    commit_file(dir, "b.txt", "b\n", "second");
+    let second = roots();
+    assert_ne!(second, first, "a commit");
+    assert_eq!(second.tips.len(), 2, "and the twin stays behind");
+
+    git_in(dir, &["checkout", "-f", "twin"]);
+    let switched = roots();
+    assert_eq!(switched.tips, second.tips);
+    assert_ne!(switched, second, "the checked-out commit is kept in the log, so it counts");
+
+    git_in(dir, &["branch", "-D", "main"]);
+    assert_eq!(roots(), first, "the second commit is on no branch now");
+}
+
+#[test]
+fn history_roots_of_an_empty_repository_and_of_a_shallow_clone() {
+    let origin = TestRepo::new();
+    assert_eq!(origin.adapter().history_roots().expect("roots"), Some(Default::default()));
+
+    origin.commit("first", &[("a.txt", "one\n")], 0);
+    commit_file(origin.workdir(), "b.txt", "b\n", "second");
+    let parent = tempfile::tempdir().expect("temp dir");
+    let from = format!("file://{}", origin.workdir().display().to_string().replace('\\', "/"));
+    git_in(parent.path(), &["clone", "--depth", "1", &from, "shallow"]);
+    let clone = parent.path().join("shallow");
+    let adapter = GitoxideAdapter::new(clone.to_str().expect("utf-8 path"));
+    let cut = adapter.history_roots().expect("roots").expect("known");
+    assert_eq!(cut.shallow, vec![head_at(&clone).to_string()]);
+
+    git_in(&clone, &["fetch", "--unshallow"]);
+    let whole = adapter.history_roots().expect("roots").expect("known");
+    assert_eq!((whole.tips, whole.shallow), (cut.tips, vec![]), "older commits arrived under the same tips");
+}
+
+/// Read without git, so held against what git says: a remote with an address or without, in order.
+#[test]
+fn remotes_are_the_ones_git_lists() {
+    let repo = TestRepo::new();
+    for (key, value) in [("remote.zeta.url", "https://example.com/z"), ("remote.alpha.prune", "true"), ("remote.my.fork.url", "../fork")] {
+        git_in(repo.workdir(), &["config", key, value]);
+    }
+    let output = fixture_git(repo.workdir(), &["remote"]).output().expect("git remote");
+    let listed: Vec<String> = String::from_utf8_lossy(&output.stdout).lines().map(str::to_string).collect();
+    assert_eq!(listed.len(), 3, "{listed:?}");
+    assert_eq!(repo.adapter().remotes().expect("remotes"), listed);
 }
 
 #[test]

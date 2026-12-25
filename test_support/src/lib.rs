@@ -23,6 +23,8 @@ pub struct FakeGitRepository {
     /// Every `(path, from)` `file_history` was called with, oldest first.
     pub file_history_asks: std::sync::Mutex<Vec<(String, Option<String>)>>,
     pub log_result: Result<Vec<Commit>, DomainError>,
+    /// What `history_roots` answers, in turn; the last answer stays. Empty: it cannot tell.
+    pub history_roots_answers: Mutex<Vec<core_domain::HistoryRoots>>,
     pub branches_result: Result<Vec<Branch>, DomainError>,
     pub stashes_result: Result<Vec<Stash>, DomainError>,
     /// What `stashes` returns once `stash_push` has run; `None` leaves the list unchanged.
@@ -148,6 +150,7 @@ impl FakeGitRepository {
             file_history_result: Ok(vec![]),
             file_history_asks: Default::default(),
             log_result: Ok(vec![]),
+            history_roots_answers: Mutex::default(),
             branches_result: Ok(vec![]),
             stashes_result: Ok(vec![]),
             stashes_after_push: None,
@@ -270,6 +273,11 @@ impl GitRepository for FakeGitRepository {
 
     fn log(&self, _max_count: Option<usize>) -> Result<Vec<Commit>, DomainError> {
         self.log_result.clone()
+    }
+
+    fn history_roots(&self) -> Result<Option<core_domain::HistoryRoots>, DomainError> {
+        let mut answers = self.history_roots_answers.lock().expect("unpoisoned");
+        Ok(if answers.len() > 1 { Some(answers.remove(0)) } else { answers.first().cloned() })
     }
 
     fn branches(&self) -> Result<Vec<Branch>, DomainError> {

@@ -28,7 +28,7 @@ const REFS_SHARE: f32 = 1.0 / 3.0;
 /// What an index was built from. Any difference means rebuilding it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct IndexKey {
-    /// Bumped whenever the tab's commits, branches, tags or status change.
+    /// The session's `history_generation`.
     pub(crate) generation: u64,
     /// The sizes the rows were measured at, in tenths of a point, in the order of `fonts`.
     pub(crate) size_tenths: (u32, u32),

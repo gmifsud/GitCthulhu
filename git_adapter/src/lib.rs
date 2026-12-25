@@ -485,7 +485,7 @@ impl GitoxideAdapter {
             staged_files: staged.keys().cloned().collect(),
             unstaged_files: vec![],
             untracked_files: vec![],
-            tracking: if with_tracking { tracking_status(&self.repo_path)? } else { None },
+            tracking: if with_tracking { tracking_status(&repo, &self.repo_path)? } else { None },
             head_commit_id,
             kinds: core_domain::ChangeKinds {
                 staged,
@@ -579,6 +579,23 @@ impl GitRepository for GitoxideAdapter {
         }
 
         Ok(commits)
+    }
+
+    fn history_roots(&self) -> Result<Option<core_domain::HistoryRoots>, DomainError> {
+        let repo = self.open_repo()?;
+        let in_order = |ids: Vec<gix::ObjectId>| {
+            let mut ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
+            ids.sort();
+            ids.dedup();
+            ids
+        };
+        let shallow = repo.shallow_commits().map_err(unknown)?;
+        let head = repo.head().map_err(unknown)?.id().map(|id| id.to_string());
+        Ok(Some(core_domain::HistoryRoots {
+            tips: in_order(local_history_tips(&repo)?),
+            head,
+            shallow: shallow.map(|commits| in_order(commits.iter().copied().collect())).unwrap_or_default(),
+        }))
     }
 
     fn log_cursor(&self, already_loaded: Vec<String>) -> Result<Box<dyn LogCursor>, DomainError> {
@@ -1112,11 +1129,10 @@ impl GitRepository for GitoxideAdapter {
         self.stopper.push(&self.repo_path, &["push", "--", &remote, &format!("HEAD:{merge}")])
     }
 
-    /// `git remote`, one name per line.
+    /// The remotes `git remote` lists, in its order, read through `gix` with no git process.
     fn remotes(&self) -> Result<Vec<String>, DomainError> {
-        self.open_repo()?;
-        let listed = run_git_stdout(&self.repo_path, &["remote"])?;
-        Ok(listed.lines().map(str::trim).filter(|name| !name.is_empty()).map(str::to_string).collect())
+        let repo = gix::open_opts(&self.repo_path, whoever_owns_it()).map_err(open_error)?;
+        Ok(repo.remote_names().iter().map(ToString::to_string).collect())
     }
 
     /// The newest `FETCH_HEAD` of the repository: git writes one in the worktree a fetch or pull
@@ -1478,13 +1494,9 @@ impl GitRepository for GitoxideAdapter {
     }
 
     fn unpushed_commits(&self) -> Result<Vec<String>, DomainError> {
-        self.open_repo()?;
-        if run_git_stdout(&self.repo_path, &["remote"])?.is_empty() {
-            return Ok(vec![]);
-        }
+        let repo = gix::open_opts(&self.repo_path, whoever_owns_it()).map_err(open_error)?;
         // An unborn HEAD has no commits to be unpushed.
-        let head = command::git_output(&self.repo_path, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
-        if !head.status.success() {
+        if repo.remote_names().is_empty() || repo.head().map_err(unknown)?.id().is_none() {
             return Ok(vec![]);
         }
         let text = run_git_stdout(

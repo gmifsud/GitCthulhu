@@ -3285,6 +3285,12 @@ impl GitApp {
             Message::RefreshRepository => {
                 // An explicit refresh is the one load that reads every probe again.
                 self.mark_probes_stale();
+                // And the one that reads the history again whether or not a branch moved.
+                if let Some(key) = self.active_session().map(WorktreeSession::key) {
+                    if let Some(session) = self.session_mut_for(&key) {
+                        session.state.history_roots = None;
+                    }
+                }
                 Task::batch([self.begin_refresh(true), self.load_catalogue()])
             }
             Message::LaunchLoad => self.launch_load(),
@@ -3307,13 +3313,16 @@ impl GitApp {
                 // changes part reads the diff once it lands, so it is not read twice.
                 let status_follows = !events.iter().any(|event| matches!(event, ViewEvent::StatusUpdated(_)))
                     && matches!(session.selection, Some(Selection::File { .. }));
+                let rows_change = events.iter().any(|event| session.state.changes_history(event));
                 for event in events {
                     if let ViewEvent::ErrorOccurred(error) = &event {
                         saw_error.get_or_insert_with(|| error_message(error));
                     }
                     session.state.apply_event(event);
                 }
-                session.history_generation = session.history_generation.wrapping_add(1);
+                if rows_change {
+                    session.history_generation = session.history_generation.wrapping_add(1);
+                }
                 session.reconcile_selection();
                 session.retain_marks();
                 if let Some(message) = saw_error {
@@ -5333,8 +5342,9 @@ impl GitApp {
                         next
                     }
                     Err(error) => {
-                        // Streaming stops; scrolling to the end tries again.
+                        // Streaming stops; scrolling to the end tries again, and so does the next refresh.
                         session.history_urgent = false;
+                        session.state.history_roots = None;
                         self.error.get_or_insert(error_message(&error));
                         Task::none()
                     }
@@ -7910,6 +7920,7 @@ impl GitApp {
     }
 
     /// Reload the session at `path`, whichever tab is active. An unknown path is dropped.
+    /// The history is left as it is while no branch moved since `history_roots` was read.
     ///
     /// The load reads in parts (`LoadPart`). The graph part ends `loading` and so lifts the
     /// loading cover; the changes part runs beside it in the other read slot; the extras part
@@ -7924,6 +7935,7 @@ impl GitApp {
         let repo = session.adapter.clone();
         let key = session.key();
         let limit = session.history_limit;
+        let known = session.state.history_roots.clone();
         session.state.loading = true;
         session.load_on_show = false;
         session.quiet_on_show = false;
@@ -7937,12 +7949,12 @@ impl GitApp {
         let graph = {
             let key = key.clone();
             Task::perform(
-                load_part_in_background(Arc::clone(&repo), LoadPart::Graph, limit, key.path.clone()),
+                load_part_in_background(Arc::clone(&repo), LoadPart::Graph, limit, known, key.path.clone()),
                 move |events| Message::RepositoryLoaded(key.clone(), events),
             )
         };
         let changes = Task::perform(
-            load_part_in_background(repo, LoadPart::Changes, limit, key.path.clone()),
+            load_part_in_background(repo, LoadPart::Changes, limit, None, key.path.clone()),
             move |events| Message::RepositoryDetailsLoaded(key.clone(), generation, LoadPart::Changes, events),
         );
         Task::batch([graph, changes])
@@ -7961,7 +7973,7 @@ impl GitApp {
         let limit = session.history_limit;
         let key = session.key();
         Task::perform(
-            load_part_in_background(repo, LoadPart::Extras, limit, key.path.clone()),
+            load_part_in_background(repo, LoadPart::Extras, limit, None, key.path.clone()),
             move |events| Message::RepositoryDetailsLoaded(key.clone(), generation, LoadPart::Extras, events),
         )
     }
@@ -7997,8 +8009,11 @@ impl GitApp {
         let status_arrived = events.iter().any(|event| matches!(event, ViewEvent::StatusUpdated(_)));
         let stashes_arrived = events.iter().any(|event| matches!(event, ViewEvent::StashesUpdated(_)));
         let before = session.selection.clone();
+        let rows_change = events.iter().any(|event| session.state.changes_history(event));
         session.state.apply_details(events);
-        session.history_generation = session.history_generation.wrapping_add(1);
+        if rows_change {
+            session.history_generation = session.history_generation.wrapping_add(1);
+        }
         session.reconcile_selection();
         session.retain_marks();
         let reread = session.selection != before
@@ -14732,7 +14747,7 @@ pub(crate) mod tests {
     }
 
     fn status_of(repo: &FakeGitRepository) -> Vec<ViewEvent> {
-        crate::jobs::load_part(repo, LoadPart::Changes, crate::jobs::COMMIT_PAGE_SIZE, WARM_A)
+        crate::jobs::load_part(repo, LoadPart::Changes, crate::jobs::COMMIT_PAGE_SIZE, None, WARM_A)
     }
 
     fn is_parked(app: &GitApp, path: &str) -> bool {
@@ -17121,7 +17136,7 @@ pub(crate) mod tests {
             vec![ViewEvent::StatusUpdated(dirty_status(None)), ViewEvent::LineCountsUpdated(Default::default())],
         ));
         assert!(app.session().state.current_status.is_some());
-        assert!(app.session().history_generation != rows_before, "the history rows rebuild for the WIP row");
+        assert_eq!(app.session().history_generation, rows_before, "the WIP row is not one of the history rows");
     }
 
     #[test]
@@ -18917,6 +18932,42 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_refresh_that_finds_no_branch_moved_leaves_the_history_alone() {
+        use crate::jobs::COMMIT_PAGE_SIZE;
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        let key = app.active_key();
+        let roots = core_domain::HistoryRoots { tips: vec!["a".into()], head: Some("a".into()), shallow: vec![] };
+        let refs = || vec![ViewEvent::BranchesUpdated(vec![]), ViewEvent::TagsUpdated(vec![])];
+        let mut first = vec![ViewEvent::LogUpdated(commits(COMMIT_PAGE_SIZE)), ViewEvent::HistoryRootsRead(roots.clone())];
+        first.extend(refs());
+        let _ = app.update(Message::RepositoryLoaded(key.clone(), first));
+        let _ = app.update(Message::HistoryPageLoaded(key.clone(), Ok(commits(COMMIT_PAGE_SIZE + 5))));
+        assert_eq!(app.session().state.history_roots, Some(roots.clone()), "older commits do not change what it was read from");
+
+        let (walk, rows) = (Arc::clone(&app.session().history_cursor), app.session().history_generation);
+        // What a stage, a commit or any other finished action sends.
+        let _ = app.update(Message::RefreshSession(key.clone()));
+        assert_eq!(app.session().state.history_roots, Some(roots), "the load is told what is known");
+        let _ = app.update(Message::RepositoryLoaded(key.clone(), refs()));
+        assert!(!app.session().state.loading);
+        assert_eq!(app.session().state.commits.len(), COMMIT_PAGE_SIZE + 5);
+        assert!(Arc::ptr_eq(&walk, &app.session().history_cursor), "the walk goes on");
+        assert_eq!(app.session().history_generation, rows, "no row is made again");
+
+        // A page that failed leaves the history short: the next refresh reads it again.
+        let _ = app.update(Message::HistoryPageLoaded(key, Err(DomainError::RepositoryNotFound)));
+        assert_eq!(app.session().state.history_roots, None);
+    }
+
+    #[test]
+    fn a_refresh_asked_for_reads_the_history_again() {
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        app.session_mut().state.history_roots = Some(core_domain::HistoryRoots::default());
+        let _ = app.update(Message::RefreshRepository);
+        assert_eq!(app.session().state.history_roots, None);
+    }
+
+    #[test]
     fn a_history_page_is_appended_once_and_a_reload_restarts_the_walk() {
         use crate::jobs::COMMIT_PAGE_SIZE;
         let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
@@ -20654,7 +20705,7 @@ mod diff_window_tests {
         // The reload it starts: the graph lands first and ends `loading`; the changes, and so the
         // patches the window's hunks came from, are still on their way.
         let _ = app.update(Message::RefreshSession(key.clone()));
-        let graph = crate::jobs::load_part(&FakeGitRepository::ok(), crate::jobs::LoadPart::Graph, 100, "");
+        let graph = crate::jobs::load_part(&FakeGitRepository::ok(), crate::jobs::LoadPart::Graph, 100, None, "");
         let _ = app.update(Message::RepositoryLoaded(key, graph));
         assert!(!app.session().state.loading, "the graph ended the load");
         assert_eq!(app.session().selection, Some(file("a.txt", FileDisposition::Unstaged)), "still on the file");

@@ -237,27 +237,32 @@ pub(crate) fn untracked_line_counts(
 /// Ahead/behind for `HEAD`, using the same `@{upstream}` git uses for push and pull.
 ///
 /// A missing upstream, a detached `HEAD`, and an unborn branch are `Ok(None)`.
+///
+/// One `git` process; two when the branch has diverged, none when `HEAD` is on no branch.
 pub(crate) fn tracking_status(
+    repo: &gix::Repository,
     repo_path: &str,
 ) -> Result<Option<core_domain::TrackingStatus>, DomainError> {
-    let upstream = match super::command::run_git_stdout(
-        repo_path,
-        &["rev-parse", "--abbrev-ref", "@{upstream}"],
-    ) {
-        Ok(name) if !name.is_empty() => name,
-        Ok(_) => return Ok(None),
-        Err(DomainError::Unknown(message)) if upstream_is_absent(&message) => return Ok(None),
-        Err(error) => return Err(error),
+    let Some(branch) = repo.head_name().map_err(super::unknown)? else {
+        return Ok(None);
     };
-    let counts = super::command::run_git_stdout(
+    let branch = branch.as_bstr().to_string();
+    // A line each: a branch's name can hold any separator but that. An unborn branch prints nothing.
+    let text = super::command::run_git_stdout(
         repo_path,
-        &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"],
+        &["for-each-ref", "--format=%(upstream)%0a%(upstream:short)%0a%(upstream:track)", "--", &branch],
     )?;
-    let (ahead, behind) = parse_ahead_behind(&counts)?;
+    let mut lines = text.lines().map(str::trim);
+    let (upstream_ref, upstream) = (lines.next().unwrap_or_default(), lines.next().unwrap_or_default());
+    let track = lines.next().unwrap_or_default();
+    if upstream.is_empty() || track.eq_ignore_ascii_case(UPSTREAM_GONE) {
+        return Ok(None);
+    }
+    let (ahead, behind) = parse_upstream_track(track).unwrap_or((0, 0));
     // Only a diverged branch can need a force push, so only it pays for the reflog walk.
-    let rewritten_locally = ahead > 0 && behind > 0 && upstream_tip_in_branch_reflog(repo_path);
+    let rewritten_locally = ahead > 0 && behind > 0 && upstream_tip_in_branch_reflog(repo, repo_path, &branch, upstream_ref);
     Ok(Some(core_domain::TrackingStatus {
-        upstream,
+        upstream: upstream.to_string(),
         ahead,
         behind,
         rewritten_locally,
@@ -272,40 +277,17 @@ const REFLOG_WALK_LIMIT: &str = "--max-count=1000";
 /// commit you only fetched is never in it. Membership in one `rev-list --walk-reflogs` is
 /// enough, and it is one process; an ancestry test per entry would be one per entry.
 /// False when anything cannot be read.
-fn upstream_tip_in_branch_reflog(repo_path: &str) -> bool {
-    let read = |args: &[&str]| super::command::run_git_stdout(repo_path, args).ok();
-    let (Some(branch), Some(tip)) = (
-        read(&["symbolic-ref", "-q", "HEAD"]),
-        read(&["rev-parse", "--verify", "-q", "@{upstream}^{commit}"]),
-    ) else {
+fn upstream_tip_in_branch_reflog(repo: &gix::Repository, repo_path: &str, branch: &str, upstream: &str) -> bool {
+    let tip = repo.find_reference(upstream).ok().and_then(|mut found| found.peel_to_commit().ok()).map(|commit| commit.id().to_string());
+    let Some(tip) = tip else {
         return false;
     };
-    read(&["rev-list", "--walk-reflogs", REFLOG_WALK_LIMIT, &branch, "--"])
-        .is_some_and(|entries| entries.lines().any(|entry| entry.trim() == tip))
+    super::command::run_git_stdout(repo_path, &["rev-list", "--walk-reflogs", REFLOG_WALK_LIMIT, branch, "--"])
+        .is_ok_and(|entries| entries.lines().any(|entry| entry.trim() == tip))
 }
 
-fn upstream_is_absent(message: &str) -> bool {
-    let message = message.to_ascii_lowercase();
-    message.contains("no upstream")
-        || message.contains("no such branch")
-        || message.contains("does not point to a branch")
-        || message.contains("unknown revision")
-        || message.contains("needed a single revision")
-        || message.contains("ambiguous argument")
-}
-
-fn parse_ahead_behind(text: &str) -> Result<(usize, usize), DomainError> {
-    let mut parts = text.split_whitespace();
-    match (
-        parts.next().and_then(|part| part.parse().ok()),
-        parts.next().and_then(|part| part.parse().ok()),
-    ) {
-        (Some(ahead), Some(behind)) => Ok((ahead, behind)),
-        _ => Err(DomainError::Unknown(format!(
-            "unexpected ahead/behind counts: {text}"
-        ))),
-    }
-}
+/// What `%(upstream:track)` says of an upstream that is configured and has no such branch.
+const UPSTREAM_GONE: &str = "[gone]";
 
 /// Ahead/behind for every local branch that has an upstream, via `for-each-ref`.
 ///
@@ -346,7 +328,7 @@ pub(crate) fn local_branch_tracking(
 /// Parse `%(upstream:track)` forms like `[ahead 1, behind 2]`, `[ahead 3]`, `[behind 1]`.
 fn parse_upstream_track(track: &str) -> Option<(usize, usize)> {
     let track = track.trim();
-    if track.is_empty() || track.eq_ignore_ascii_case("[gone]") {
+    if track.is_empty() || track.eq_ignore_ascii_case(UPSTREAM_GONE) {
         return None;
     }
     let inner = track

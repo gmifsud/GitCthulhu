@@ -514,6 +514,7 @@ fn build_index(
     let commits_by_id: HashMap<&str, &Commit> =
         session.state.commits.iter().map(|commit| (commit.id.as_str(), commit)).collect();
     let rows = graph_rows(shown_nodes);
+    let ref_names = if searching { ref_names_by_commit(session) } else { HashMap::new() };
     let table: Vec<(&DagNode, GraphRow)> = if narrowing {
         // A search reads every loaded commit; the author filter alone keeps the branch filter.
         let source: &[DagNode] = if searching { &session.state.dag_nodes } else { shown_nodes };
@@ -522,7 +523,7 @@ fn build_index(
             .filter(|node| {
                 commits_by_id.get(node.commit_id.as_str()).is_some_and(|commit| {
                     author.is_none_or(|author| commit.author == author)
-                        && (!searching || commit_matches(commit, &ref_names_at(&commit.id, session), query))
+                        && (!searching || commit_matches(commit, ref_names.get(commit.id.as_str()).map_or(&[][..], Vec::as_slice), query))
                 })
             })
             .take(MAX_SEARCH_ROWS)
@@ -1011,23 +1012,16 @@ fn search_summary<'a>(
     .into()
 }
 
-/// Branch and tag names that tip at `commit_id`, for the history search.
-fn ref_names_at<'s>(commit_id: &str, session: &'s WorktreeSession) -> Vec<&'s str> {
-    session
-        .state
-        .branches
-        .iter()
-        .filter(|branch| branch.tip == commit_id)
-        .map(|branch| branch.name.as_str())
-        .chain(
-            session
-                .state
-                .tags
-                .iter()
-                .filter(|tag| tag.commit_id == commit_id)
-                .map(|tag| tag.name.as_str()),
-        )
-        .collect()
+/// Branch and tag names by the commit they point at, for the history search: grouped once, not
+/// looked up in every ref for every commit.
+fn ref_names_by_commit(session: &WorktreeSession) -> HashMap<&str, Vec<&str>> {
+    let branches = session.state.branches.iter().map(|branch| (branch.tip.as_str(), branch.name.as_str()));
+    let tags = session.state.tags.iter().map(|tag| (tag.commit_id.as_str(), tag.name.as_str()));
+    let mut names: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (tip, name) in branches.chain(tags) {
+        names.entry(tip).or_default().push(name);
+    }
+    names
 }
 
 /// A worktree's working changes, in the Refs column: the outlined pill with the edit mark, in

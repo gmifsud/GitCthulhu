@@ -3,8 +3,8 @@ use std::sync::Arc;
 use std::thread;
 
 use core_domain::{
-    DomainError, FileDisposition, GitRepository, Hunk, LineEnds, MissingWorktree, NewWorktree, Patch, ResetMode, ViewEvent, Worktree,
-    WorktreeChoices, WorktreeFault,
+    DomainError, FileDisposition, GitRepository, HistoryRoots, Hunk, LineEnds, MissingWorktree, NewWorktree, Patch, ResetMode, ViewEvent,
+    Worktree, WorktreeChoices, WorktreeFault,
 };
 use iced::futures::channel::oneshot;
 
@@ -66,9 +66,9 @@ fn timed<T>(label: &'static str, at: &str, read: impl FnOnce() -> T) -> T {
 pub(crate) fn load_repository_up_to(repo: &dyn GitRepository, limit: usize, at: &str) -> Vec<ViewEvent> {
     let _whole = crate::perf::span("load", at);
     let (status, line_counts) = read_changes(repo, at);
-    vec![
-        status,
-        read_log(repo, limit, at),
+    let mut events = vec![status];
+    events.extend(read_history(repo, limit, None, at));
+    events.extend([
         read_branches(repo, at),
         read_stashes(repo, at),
         read_tags(repo, at),
@@ -76,7 +76,8 @@ pub(crate) fn load_repository_up_to(repo: &dyn GitRepository, limit: usize, at: 
         line_counts,
         read_remotes(repo, at),
         read_fetched(repo, at),
-    ]
+    ]);
+    events
 }
 
 /// The parts a tab's load reads, each on its own job, so the window does not wait for all of
@@ -102,10 +103,21 @@ impl LoadPart {
 }
 
 /// Read one part of a load. Like [`load_repository_up_to`], each call is reported on its own.
-pub(crate) fn load_part(repo: &dyn GitRepository, part: LoadPart, limit: usize, at: &str) -> Vec<ViewEvent> {
+/// `known` is what the history on screen was read from: while it still holds, no log is read.
+pub(crate) fn load_part(
+    repo: &dyn GitRepository,
+    part: LoadPart,
+    limit: usize,
+    known: Option<&HistoryRoots>,
+    at: &str,
+) -> Vec<ViewEvent> {
     let _whole = crate::perf::span(part.label(), at);
     match part {
-        LoadPart::Graph => vec![read_log(repo, limit, at), read_branches(repo, at), read_tags(repo, at)],
+        LoadPart::Graph => {
+            let mut events = read_history(repo, limit, known, at);
+            events.extend([read_branches(repo, at), read_tags(repo, at)]);
+            events
+        }
         LoadPart::Changes => {
             let (status, line_counts) = read_changes(repo, at);
             vec![status, line_counts]
@@ -126,6 +138,20 @@ fn read_changes(repo: &dyn GitRepository, at: &str) -> (ViewEvent, ViewEvent) {
     let untracked = status.as_ref().map(|status| status.untracked_files.clone()).unwrap_or_default();
     let line_counts = event(timed("line_counts", at, || repo.line_counts(&untracked)), ViewEvent::LineCountsUpdated);
     (event(status, ViewEvent::StatusUpdated), line_counts)
+}
+
+/// The log and what it was read from; nothing when that is still `known`. A branch that moved
+/// while the log was read leaves it unsaid, so the next refresh reads the log again.
+fn read_history(repo: &dyn GitRepository, limit: usize, known: Option<&HistoryRoots>, at: &str) -> Vec<ViewEvent> {
+    let roots = || timed("history_roots", at, || repo.history_roots()).ok().flatten();
+    let before = roots();
+    if before.is_some() && before.as_ref() == known {
+        return Vec::new();
+    }
+    let log = read_log(repo, limit, at);
+    let settled = matches!(log, ViewEvent::LogUpdated(_)) && before.is_some() && roots() == before;
+    let from = before.filter(|_| settled).map(ViewEvent::HistoryRootsRead);
+    std::iter::once(log).chain(from).collect()
 }
 
 fn read_log(repo: &dyn GitRepository, limit: usize, at: &str) -> ViewEvent {
@@ -746,12 +772,13 @@ pub(crate) fn load_part_in_background(
     repo: SharedRepository,
     part: LoadPart,
     limit: usize,
+    known: Option<HistoryRoots>,
     at: String,
 ) -> impl Future<Output = Vec<ViewEvent>> {
     in_background(
         move || {
             let _slot = read_slot(ReadKind::Foreground);
-            load_part(repo.as_ref(), part, limit, &at)
+            load_part(repo.as_ref(), part, limit, known.as_ref(), &at)
         },
         || {
             vec![ViewEvent::ErrorOccurred(DomainError::Unknown(
@@ -1949,6 +1976,7 @@ mod tests {
             Arc::new(populated_repo()),
             part,
             COMMIT_PAGE_SIZE,
+            None,
             String::new(),
         ))
     }
@@ -1960,6 +1988,45 @@ mod tests {
         assert!(matches!(&events[0], ViewEvent::LogUpdated(commits) if commits.len() == 2));
         assert!(matches!(&events[1], ViewEvent::BranchesUpdated(branches) if branches.len() == 2));
         assert!(matches!(&events[2], ViewEvent::TagsUpdated(tags) if tags.is_empty()));
+    }
+
+    fn roots(tip: &str) -> HistoryRoots {
+        HistoryRoots { tips: vec![tip.to_string()], head: Some(tip.to_string()), shallow: vec![] }
+    }
+
+    /// The graph part of a repository that answers `answers` when asked for its roots.
+    fn graph_with(answers: &[&str], known: Option<&HistoryRoots>) -> Vec<ViewEvent> {
+        let repo = populated_repo();
+        *repo.history_roots_answers.lock().expect("unpoisoned") = answers.iter().map(|tip| roots(tip)).collect();
+        load_part(&repo, LoadPart::Graph, COMMIT_PAGE_SIZE, known, "")
+    }
+
+    #[test]
+    fn the_log_is_not_read_again_while_no_branch_moved() {
+        let events = graph_with(&["a"], Some(&roots("a")));
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert!(matches!(&events[0], ViewEvent::BranchesUpdated(_)));
+        assert!(matches!(&events[1], ViewEvent::TagsUpdated(_)));
+    }
+
+    #[test]
+    fn a_log_read_says_what_it_was_read_from_unless_a_branch_moved_meanwhile() {
+        for known in [None, Some(roots("a"))] {
+            let events = graph_with(&["b"], known.as_ref());
+            assert!(matches!(&events[0], ViewEvent::LogUpdated(_)), "{events:?}");
+            assert!(matches!(&events[1], ViewEvent::HistoryRootsRead(from) if *from == roots("b")), "{events:?}");
+        }
+        let moved = graph_with(&["a", "b"], None);
+        assert!(matches!(&moved[0], ViewEvent::LogUpdated(_)));
+        assert!(!moved.iter().any(|event| matches!(event, ViewEvent::HistoryRootsRead(_))), "{moved:?}");
+    }
+
+    #[test]
+    fn a_log_that_could_not_be_read_is_read_again_next_time() {
+        let repo = FakeGitRepository { log_result: Err(DomainError::RepositoryNotFound), ..populated_repo() };
+        repo.history_roots_answers.lock().expect("unpoisoned").push(roots("a"));
+        let events = load_part(&repo, LoadPart::Graph, COMMIT_PAGE_SIZE, None, "");
+        assert!(!events.iter().any(|event| matches!(event, ViewEvent::HistoryRootsRead(_))), "{events:?}");
     }
 
     #[test]
@@ -2002,6 +2069,7 @@ mod tests {
             Arc::new(PanickingRepository),
             LoadPart::Graph,
             COMMIT_PAGE_SIZE,
+            None,
             String::new(),
         ));
         assert_eq!(events.len(), 1);

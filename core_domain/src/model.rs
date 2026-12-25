@@ -13,6 +13,18 @@ pub struct Commit {
     pub timestamp: i64,
 }
 
+/// What decides which commits [`crate::GitRepository::log`] reads. While these stay the same, the
+/// log does too, however much else in the repository changes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HistoryRoots {
+    /// The commits local branches and `HEAD` point at, sorted, each once.
+    pub tips: Vec<String>,
+    /// The commit checked out. `None` before the first commit.
+    pub head: Option<String>,
+    /// Where a shallow clone's history stops, sorted. Empty in a full clone.
+    pub shallow: Vec<String>,
+}
+
 /// Represents a node in the visual commit DAG.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DagNode {

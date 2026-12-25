@@ -1,5 +1,5 @@
 use super::{MergePreview, TidyOutcome, TidyPlan, TidyRange,
-    ActivityRecord, AppSettings, Blame, Branch, BranchDeletion, BranchRemoval, Commit, ConflictSide, DagNode, DomainError, FileDisposition, ForceGuard, FileHistoryCursor, Hunk, DiffSource, DiffTexts, LineCounts, LineEnds, LostStash, Patch,
+    ActivityRecord, AppSettings, Blame, Branch, BranchDeletion, BranchRemoval, Commit, ConflictSide, DagNode, DomainError, FileDisposition, ForceGuard, FileHistoryCursor, HistoryRoots, Hunk, DiffSource, DiffTexts, LineCounts, LineEnds, LostStash, Patch,
     PullMode, ReflogEntry, RepositoryConfig, RepositoryKey, RemoteBranch, RemoteBranchDeletion, RemoteInfo, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
     MissingWorktree, NewWorktree, WorktreeChoices, WorktreeFault, WorktreeLosses, WorktreeRemoval,
 };
@@ -35,6 +35,11 @@ pub trait GitRepository {
         self.status().map(|status| RepoStatus { tracking: None, ..status })
     }
     fn log(&self, max_count: Option<usize>) -> Result<Vec<Commit>, DomainError>;
+    /// What [`Self::log`] would read from now, so that a refresh can leave the history as it is
+    /// when nothing in it changed. `None` when the adapter cannot tell.
+    fn history_roots(&self) -> Result<Option<HistoryRoots>, DomainError> {
+        Ok(None)
+    }
     /// The same history as [`Self::log`], newest first, without the commits in
     /// `already_loaded`, read in pages that continue one walk: nothing is read twice.
     /// Adapters that cannot keep a walk open read the log once and page through that.

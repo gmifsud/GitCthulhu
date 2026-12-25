@@ -71,6 +71,7 @@ const ROWS: &[Row] = &[
     Row("status", Read, |a, _| done(a.status())),
     Row("status_without_tracking", Read, |a, _| done(a.status_without_tracking())),
     Row("log", Read, |a, _| done(a.log(Some(10)))),
+    Row("history_roots", Read, |a, _| done(a.history_roots())),
     Row("log_cursor", Read, |a, _| done(a.log_cursor(vec![]).and_then(|mut cursor| cursor.next_page(5)))),
     Row("file_history", Read, |a, _| done(a.file_history(NAMED, None).and_then(|mut history| history.next_page(5)))),
     Row("reflog", Read, |a, _| done(a.reflog(None, 0, 5))),
