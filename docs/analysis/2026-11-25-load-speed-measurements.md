@@ -109,3 +109,23 @@ What changed:
 - **Inspecting a tab not loaded yet:** the Inspector says it is reading (`changes_pending`) until its first status lands, then inspects it again, so a clean tab shows its tip as a probed worktree does. `RepositoryDetailsLoaded` now names its `LoadPart` for this.
 - **Labels:** `tab-restore-lazy` (a tab put back without a load) and `tab-shown-load` (its load starting when shown). Expected: one `load-graph` for the main tab and one for the front tab at launch, whatever the number of tabs.
 - **Possible follow-up:** when the front tab is not the main worktree, the main tab still loads at launch, because `RefreshRepository` runs before the remembered tabs are known.
+
+**P5 and P6 implemented (2026-12-25), measured on their own, not in the whole app.**
+
+P5, fewer git processes: tracking asks git once (`for-each-ref`) instead of up to four times, and the remotes and what `unpushed` starts from are read by gix. A load starts 6 git processes instead of 10. One adapter call each on `D:\Repos\Backend`, warm cache, release build, old and new in turn, medians of 8:
+
+| Read | Before | After |
+|---|---|---|
+| status | 940 ms | 825 ms |
+| unpushed | 331 ms | 146 ms |
+| remotes | 130 ms | 7 ms |
+
+P6, a refresh that leaves the history alone. Not the splice that was planned: what decides the log is where the local branches and HEAD point and where a shallow clone stops (`HistoryRoots`), so the graph part reads those first (about 18 ms) and leaves the log out (about 270 ms for 5,200 commits) when they are as they were.
+- The loaded commits, the walk for older ones and the rows stay. `history_generation` goes up only when something on the rows changed (`AppState::changes_history`), so staging a file no longer has the rows made again.
+- A commit, a checkout to another commit, a moved or deleted branch, and Refresh asked for by hand read the log in full, as before. So does a refresh after a page of older history failed.
+- A branch that moves while the log is being read leaves the roots unrecorded, and the next refresh reads again.
+
+Not built, after measuring (`perf_harness`, 1,100 branches, 5,000 commits, 16 worktrees):
+- The whole window is built in 4.7 ms, of which the Explorer is 2.1 ms; a frame at 60 Hz is 16.7 ms.
+- A streamed chunk of older history makes every row again in 8.7 ms, at most 17 times until the cap of 5,000.
+- The history search grouped refs per commit by looking through every ref; it now groups them once.
