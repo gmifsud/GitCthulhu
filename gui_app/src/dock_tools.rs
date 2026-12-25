@@ -46,7 +46,7 @@ impl DockTool {
         match self {
             DockTool::CreateBranch => "Create branch…",
             DockTool::Gitflow => "Git flow…",
-            DockTool::Lfs => "Git LFS",
+            DockTool::Lfs => "Git LFS…",
             DockTool::Bisect => "Bisect",
             DockTool::CustomActions => "Custom actions",
             DockTool::Cleanup => "Clean up: gc and prune…",
@@ -58,6 +58,7 @@ impl DockTool {
         match self {
             DockTool::CreateBranch => Some(Message::AskCreateBranchFrom(HEAD.to_string())),
             DockTool::Gitflow => Some(Message::Refs(RefMessage::AskFlow)),
+            DockTool::Lfs => Some(Message::Refs(RefMessage::Ask(RefQuestion::Lfs))),
             DockTool::Cleanup => Some(Message::Refs(RefMessage::Ask(RefQuestion::CleanUp))),
             _ => None,
         }
@@ -96,7 +97,7 @@ mod tests {
         assert!(matches!(Cleanup.message(), Some(Message::Refs(RefMessage::Ask(RefQuestion::CleanUp)))));
         assert!(matches!(Gitflow.message(), Some(Message::Refs(RefMessage::AskFlow))));
         assert_eq!(Gitflow.tip(), "Git flow…");
-        for tool in &DockTool::ALL[2..5] {
+        for tool in &DockTool::ALL[3..5] {
             assert!(tool.message().is_none(), "{tool:?} is a place kept for later");
             assert!(tool.tip().ends_with("(not built yet)"), "{tool:?} says so: {}", tool.tip());
         }

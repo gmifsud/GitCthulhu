@@ -1,4 +1,4 @@
-use super::{CleanUpFound, FlowSetup, MergePreview, StaleBranch, StoreSize, TidyOutcome, TidyPlan, TidyRange,
+use super::{CleanUpFound, FlowSetup, LfsFound, MergePreview, StaleBranch, StoreSize, TidyOutcome, TidyPlan, TidyRange,
     ActivityRecord, AppSettings, Blame, Branch, BranchDeletion, BranchRemoval, Commit, ConflictSide, DagNode, DomainError, FileDisposition, ForceGuard, FileHistoryCursor, HistoryRoots, Hunk, DiffSource, DiffTexts, LineCounts, LineEnds, LostStash, Patch,
     PullMode, ReflogEntry, RepositoryConfig, RepositoryKey, RemoteBranch, RemoteBranchDeletion, RemoteInfo, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
     MissingWorktree, NewWorktree, WorktreeChoices, WorktreeFault, WorktreeLosses, WorktreeRemoval,
@@ -355,6 +355,32 @@ pub trait GitRepository {
     fn set_up_flow(&self, setup: &FlowSetup) -> Result<(), DomainError> {
         let _ = setup;
         Err(DomainError::Unknown("this repository cannot be set up for Git flow".to_string()))
+    }
+    /// How Git LFS stands here, as git-lfs itself says: its version, whether this repository is
+    /// set up for it, the patterns tracked, and how many files are still pointers. A machine
+    /// without git-lfs answers with no version and nothing else. Nothing changes.
+    fn lfs_found(&self) -> Result<LfsFound, DomainError> {
+        Ok(LfsFound::default())
+    }
+    /// `git lfs install --local`: the filters and hooks of this repository only.
+    fn lfs_set_up(&self) -> Result<(), DomainError> {
+        Err(DomainError::Unknown("this repository cannot use Git LFS".to_string()))
+    }
+    /// `git lfs track`: add the pattern to the top `.gitattributes`. Nothing is staged or
+    /// committed. Refuses an empty pattern or one on more than a line.
+    fn lfs_track(&self, pattern: &str) -> Result<(), DomainError> {
+        let _ = pattern;
+        Err(DomainError::Unknown("this repository cannot use Git LFS".to_string()))
+    }
+    /// `git lfs untrack`: take the pattern out of the top `.gitattributes`. Files already in
+    /// LFS stay there. Refused, changing nothing, when that file does not name the pattern.
+    fn lfs_untrack(&self, pattern: &str) -> Result<(), DomainError> {
+        let _ = pattern;
+        Err(DomainError::Unknown("this repository cannot use Git LFS".to_string()))
+    }
+    /// `git lfs pull`: download the files of the checked out commit that are still pointers.
+    fn lfs_download(&self) -> Result<(), DomainError> {
+        Err(DomainError::Unknown("this repository cannot use Git LFS".to_string()))
     }
     /// `git push --set-upstream -- <remote> HEAD`: send the current branch to `remote` under
     /// its own name and track it from now on. Refuses an empty or option-like remote.

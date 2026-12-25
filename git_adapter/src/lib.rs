@@ -12,6 +12,7 @@ mod file_history;
 mod folder_links;
 mod git_programs;
 mod gitflow;
+mod lfs;
 mod glance;
 mod operation;
 mod reflog;
@@ -1232,6 +1233,31 @@ impl GitRepository for GitoxideAdapter {
     fn set_up_flow(&self, setup: &core_domain::FlowSetup) -> Result<(), DomainError> {
         self.open_repo()?;
         self.write_flow_setup(setup)
+    }
+
+    fn lfs_found(&self) -> Result<core_domain::LfsFound, DomainError> {
+        self.open_repo()?;
+        self.read_lfs()
+    }
+
+    fn lfs_set_up(&self) -> Result<(), DomainError> {
+        self.open_repo()?;
+        self.lfs_install_here()
+    }
+
+    fn lfs_track(&self, pattern: &str) -> Result<(), DomainError> {
+        self.open_repo()?;
+        self.lfs_track_pattern(pattern)
+    }
+
+    fn lfs_untrack(&self, pattern: &str) -> Result<(), DomainError> {
+        self.open_repo()?;
+        self.lfs_untrack_pattern(pattern)
+    }
+
+    fn lfs_download(&self) -> Result<(), DomainError> {
+        self.open_repo()?;
+        self.lfs_pull()
     }
 
     /// `git push --set-upstream -- <remote> HEAD`. The `--` keeps the remote a remote.

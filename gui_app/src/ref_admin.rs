@@ -10,6 +10,7 @@ use crate::selection::short_hash;
 use crate::session::SessionKey;
 use crate::publishing::{HostNote, PublishField, PublishPrompt, UpstreamPrompt};
 use crate::gitflow::{finished_note, trimmed, FlowHere, FlowMessage, FlowPrompt};
+use crate::lfs::{downloaded_note, stopped_note, tracked_note, LfsMessage, LfsPrompt};
 use std::sync::Arc;
 use core_domain::{BranchDeletion, CleanUpFound, Creation, FlowFinish, FlowKind, FlowSetup, FlowStep, StaleBranch, StoreSize, DomainError, GitRepository, Host, RemoteBranchDeletion, RemoteInfo, Transport, Visibility};
 use iced::Task;
@@ -26,6 +27,7 @@ const PUBLISH: &str = "Publish";
 const SET_UPSTREAM: &str = "Set upstream";
 const STOP_TRACKING: &str = "Stop tracking";
 const CLEAN_UP: &str = "Clean up";
+const LFS_SET_UP: &str = "Git LFS is set up for this repository.";
 
 /// What [`redact`] leaves where a password or a token was.
 const HIDDEN_PART: &str = "***@";
@@ -50,6 +52,7 @@ pub(crate) enum RefPrompt {
     /// `drop_stale` also drops the local copies of remote branches that `found` lists.
     CleanUp { found: CleanUpFound, drop_stale: bool },
     Flow(FlowPrompt),
+    Lfs(LfsPrompt),
 }
 
 /// How many KiB a size is given in up to, and how many of one unit make the next.
@@ -95,6 +98,8 @@ pub(crate) enum RefQuestion {
     CleanUp,
     /// Git flow, for the repository as the window last read it.
     Flow(FlowHere),
+    /// How Git LFS stands here. Asks git-lfs, not a server.
+    Lfs,
 }
 
 impl RefQuestion {
@@ -123,6 +128,7 @@ impl RefQuestion {
             }
             Self::RemoveRemote(name) => repo.remote_info(name).map(RefPrompt::RemoveRemote),
             Self::Flow(here) => Ok(RefPrompt::Flow(FlowPrompt::new(repo.flow_setup()?, here))),
+            Self::Lfs => Ok(RefPrompt::Lfs(LfsPrompt::new(repo.lfs_found()?))),
             Self::CleanUp => {
                 let mut found = repo.clean_up_found()?;
                 // git's own words may carry the remote's address.
@@ -171,6 +177,7 @@ pub(crate) enum RefMessage {
     /// Open the Git flow dialog for the repository as it is now.
     AskFlow,
     Flow(FlowMessage),
+    Lfs(LfsMessage),
     Read(SessionKey, Result<RefPrompt, DomainError>),
     FetchAll,
     NameChanged(String),
@@ -208,6 +215,11 @@ pub(crate) enum RefAction {
     /// Make the branch for `name` where its kind starts, and switch to it.
     StartFlow { setup: FlowSetup, kind: FlowKind, name: String },
     FinishFlow { setup: FlowSetup, finish: FlowFinish },
+    LfsSetUp,
+    LfsTrack(String),
+    LfsUntrack(String),
+    /// `waiting` is how many files were pointers when it was asked.
+    LfsDownload { waiting: u64 },
 }
 
 impl RefAction {
@@ -289,6 +301,13 @@ impl RefAction {
             Self::SetUpstream { branch, upstream } => repo.set_upstream(branch, upstream).map(|()| None),
             Self::StopTracking { branch } => repo.unset_upstream(branch).map(|()| None),
             Self::SetUpFlow(setup) => repo.set_up_flow(setup).map(|()| None),
+            Self::LfsSetUp => repo.lfs_set_up().map(|()| Some(LFS_SET_UP.to_string())),
+            Self::LfsTrack(pattern) => repo.lfs_track(pattern).map(|()| Some(tracked_note(pattern))),
+            Self::LfsUntrack(pattern) => repo.lfs_untrack(pattern).map(|()| Some(stopped_note(pattern))),
+            Self::LfsDownload { waiting } => {
+                repo.lfs_download()?;
+                Ok(Some(downloaded_note(*waiting, repo.lfs_found()?.waiting)))
+            }
             Self::StartFlow { setup, kind, name } => core_domain::start_flow(repo, setup, *kind, name).map(|_| None),
             Self::FinishFlow { setup, finish } => {
                 core_domain::finish_flow(repo, setup, finish).map(|()| Some(finished_note(setup, finish)))
@@ -396,6 +415,10 @@ impl RefAction {
             Self::StopTracking { branch } => {
                 Action::new(STOP_TRACKING, branch.clone(), format!("git branch --unset-upstream {branch}"))
             }
+            Self::LfsSetUp => Action::new("Set up Git LFS", "this repository", "git lfs install --local"),
+            Self::LfsTrack(pattern) => Action::new("Track with Git LFS", pattern.clone(), format!("git lfs track -- {pattern:?}")),
+            Self::LfsUntrack(pattern) => Action::new("Stop tracking with Git LFS", pattern.clone(), format!("git lfs untrack -- {pattern:?}")),
+            Self::LfsDownload { waiting } => Action::new("Download LFS files", counted(*waiting, "file", "files"), "git lfs pull"),
             Self::SetUpFlow(setup) => Action::new(
                 "Set up Git flow",
                 format!("{} and {}", setup.main, setup.develop),
@@ -449,6 +472,7 @@ impl GitApp {
             RefMessage::Ask(question) => self.read_for(question),
             RefMessage::AskFlow => self.read_for(RefQuestion::Flow(self.flow_here())),
             RefMessage::Flow(message) => self.on_flow_message(message),
+            RefMessage::Lfs(message) => self.on_lfs_message(message),
             RefMessage::Read(key, result) => {
                 // The user has gone on to something else.
                 if self.active_session().map(|session| session.key()) != Some(key) || self.modal_open() {
@@ -690,6 +714,7 @@ impl GitApp {
                 let stale = found.stale.ok().filter(|_| drop_stale).unwrap_or_default();
                 self.run_ref(RefAction::CleanUp { before: found.size, stale })
             }
+            RefPrompt::Lfs(prompt) => self.run_ref(RefAction::LfsTrack(prompt.pattern.trim().to_string())),
             RefPrompt::Flow(FlowPrompt::SetUp(setup)) => self.run_ref(RefAction::SetUpFlow(trimmed(&setup))),
             RefPrompt::Flow(FlowPrompt::Use(used)) => {
                 self.run_ref(RefAction::StartFlow { setup: used.setup, kind: used.kind, name: used.name.trim().to_string() })
@@ -810,6 +835,30 @@ impl GitApp {
         Task::none()
     }
 
+    fn on_lfs_message(&mut self, message: LfsMessage) -> Task<Message> {
+        let Some(RefPrompt::Lfs(prompt)) = &mut self.ref_prompt else {
+            return Task::none();
+        };
+        // Nothing is asked of git-lfs where it is not installed.
+        let action = match message {
+            LfsMessage::Typed(typed) => {
+                prompt.pattern = typed;
+                return Task::none();
+            }
+            _ if !prompt.installed() => return Task::none(),
+            LfsMessage::SetUp => RefAction::LfsSetUp,
+            // Only what the dialog lists can be stopped.
+            LfsMessage::Stop(pattern) => {
+                if !prompt.found.patterns.iter().any(|known| known.at_the_top() && known.pattern == pattern) {
+                    return Task::none();
+                }
+                RefAction::LfsUntrack(pattern)
+            }
+            LfsMessage::Download => RefAction::LfsDownload { waiting: prompt.found.waiting },
+        };
+        self.run_ref(action)
+    }
+
     fn has_tag(&self, name: &str) -> bool {
         self.active_session().is_some_and(|session| session.state.tags.iter().any(|tag| tag.name == name))
     }
@@ -827,6 +876,7 @@ impl GitApp {
             RefPrompt::Publish(prompt) => prompt.fault(),
             RefPrompt::Upstream(prompt) => prompt.fault(),
             RefPrompt::Flow(prompt) => prompt.fault(&self.flow_here()),
+            RefPrompt::Lfs(prompt) => prompt.fault(),
             RefPrompt::EditRemote { was, name, .. } if name.trim() != was.name && self.has_remote(name.trim()) => {
                 taken("remote", name.trim())
             }
@@ -859,6 +909,7 @@ impl GitApp {
             ) => true,
             Some(RefPrompt::Publish(prompt)) => prompt.ready(),
             Some(RefPrompt::Flow(prompt)) => prompt.ready(&self.flow_here()),
+            Some(RefPrompt::Lfs(prompt)) => prompt.ready(),
             Some(RefPrompt::Upstream(prompt)) => prompt.ready(self.has_remote_branch(&prompt.upstream())),
         };
         complete && self.ref_prompt_fault().is_none()
@@ -1078,6 +1129,87 @@ mod tests {
             assert_eq!(running(&app), ("Delete branch on the remote".into(), command.into()));
             assert!(app.cancellable().is_some());
         }
+    }
+
+    // ── Git LFS ───────────────────────────────────────────────────────────────
+
+    fn lfs_repo(waiting: u64) -> FakeGitRepository {
+        let top = |pattern: &str, source: &str| core_domain::LfsPattern { pattern: pattern.into(), source: source.into() };
+        FakeGitRepository {
+            lfs_found: core_domain::LfsFound {
+                version: Some("3.8.1".into()),
+                set_up: false,
+                patterns: vec![top("*.psd", ".gitattributes"), top("art/*.bin", "art/.gitattributes")],
+                files: 3,
+                bytes: 4096,
+                waiting,
+            },
+            ..FakeGitRepository::ok()
+        }
+    }
+
+    fn lfs(message: LfsMessage) -> RefMessage {
+        RefMessage::Lfs(message)
+    }
+
+    #[test]
+    fn each_git_lfs_button_runs_the_one_command_it_names() {
+        let typed: fn(&mut GitApp) = |app| {
+            send(app, lfs(LfsMessage::Typed(" *.zip ".into())));
+            send(app, RefMessage::Confirm);
+        };
+        type Press = fn(&mut GitApp);
+        let cases: [(&str, &str, Press); 4] = [
+            ("Set up Git LFS", "git lfs install --local", |app| send(app, lfs(LfsMessage::SetUp))),
+            ("Track with Git LFS", "git lfs track -- \"*.zip\"", typed),
+            ("Stop tracking with Git LFS", "git lfs untrack -- \"*.psd\"", |app| send(app, lfs(LfsMessage::Stop("*.psd".into())))),
+            ("Download LFS files", "git lfs pull", |app| send(app, lfs(LfsMessage::Download))),
+        ];
+        for (title, command, press) in cases {
+            let mut app = app();
+            open(&mut app, RefQuestion::Lfs, &lfs_repo(2));
+            assert!(matches!(app.ref_prompt, Some(RefPrompt::Lfs(_))));
+            press(&mut app);
+            assert_eq!(running(&app), (title.into(), command.into()));
+        }
+    }
+
+    #[test]
+    fn git_lfs_stops_only_a_pattern_the_top_file_names_and_tracks_only_a_new_one() {
+        let mut app = app();
+        open(&mut app, RefQuestion::Lfs, &lfs_repo(0));
+        for pattern in ["art/*.bin", "*.zip"] {
+            send(&mut app, lfs(LfsMessage::Stop(pattern.into())));
+            assert!(app.activity.running().is_none(), "{pattern} is not the top file's to stop");
+        }
+        send(&mut app, lfs(LfsMessage::Typed("*.psd".into())));
+        assert_eq!(app.ref_prompt_fault().as_deref(), Some("*.psd is already tracked."));
+        send(&mut app, RefMessage::Confirm);
+        assert!(app.activity.running().is_none());
+    }
+
+    #[test]
+    fn without_git_lfs_the_dialog_opens_and_runs_nothing() {
+        let mut app = app();
+        open(&mut app, RefQuestion::Lfs, &FakeGitRepository::ok());
+        for message in [LfsMessage::SetUp, LfsMessage::Download, LfsMessage::Typed("*.zip".into())] {
+            send(&mut app, lfs(message));
+        }
+        send(&mut app, RefMessage::Confirm);
+        assert!(app.activity.running().is_none());
+        assert!(app.modal_open(), "it stays to say git-lfs is missing");
+    }
+
+    #[test]
+    fn git_lfs_says_afterwards_what_was_done_and_what_still_waits() {
+        let repo = lfs_repo(2);
+        let told = |action: RefAction| action.run(&repo).expect("runs").expect("says what it did");
+        assert_eq!(told(RefAction::LfsDownload { waiting: 5 }), "Downloaded 3 LFS files. 2 are still waiting.");
+        assert!(told(RefAction::LfsTrack("*.zip".into())).starts_with("Tracking *.zip with Git LFS.\n.gitattributes is in the changes list"));
+        assert!(told(RefAction::LfsUntrack("*.psd".into())).contains("Files already in LFS stay there."));
+        assert_eq!(told(RefAction::LfsSetUp), LFS_SET_UP);
+        let calls = repo.ref_calls.lock().expect("calls").clone();
+        assert_eq!(calls, ["lfs_download", "lfs_track *.zip", "lfs_untrack *.psd", "lfs_set_up"]);
     }
 
     // ── Git flow ──────────────────────────────────────────────────────────────

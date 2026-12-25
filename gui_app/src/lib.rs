@@ -21,6 +21,7 @@ mod history_index;
 mod git_choice;
 mod git_error;
 mod gitflow;
+mod lfs;
 mod icons;
 mod dates;
 #[cfg(feature = "design-export")]

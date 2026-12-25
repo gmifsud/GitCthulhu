@@ -21,6 +21,7 @@ mod explorer;
 mod filter_bar;
 mod gate;
 mod gitflow;
+mod lfs;
 mod history;
 mod history_scrollbar;
 mod hover_row;

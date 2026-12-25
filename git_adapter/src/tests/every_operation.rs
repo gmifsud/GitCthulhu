@@ -14,6 +14,7 @@ use core_domain::{ConflictSide, LineEnds, NewWorktree, RepositoryKey, TidyChoice
 const NAMED: &str = "[ab].txt";
 const LOOKALIKE: &str = "a.txt";
 const UNTRACKED: &str = "new.txt";
+const LFS_MARKS: &str = "git-lfs marks the config of any repository it is asked about";
 /// Well formed, and in no repository.
 const NO_COMMIT: &str = "1234567890123456789012345678901234567890";
 
@@ -149,6 +150,13 @@ const ROWS: &[Row] = &[
     }),
     Row("flow_setup", Read, |a, _| done(a.flow_setup())),
     Row("set_up_flow", Write, |a, _| a.set_up_flow(&core_domain::FlowSetup::default())),
+    // git-lfs writes its one-line mark, `lfs.repositoryformatversion`, into the repository's
+    // config on any command, a listing included. What each of these may change is in `lfs.rs`.
+    Row("lfs_found", Elsewhere(LFS_MARKS), |_, _| Ok(())),
+    Row("lfs_set_up", Elsewhere(LFS_MARKS), |_, _| Ok(())),
+    Row("lfs_track", Elsewhere(LFS_MARKS), |_, _| Ok(())),
+    Row("lfs_untrack", Elsewhere(LFS_MARKS), |_, _| Ok(())),
+    Row("lfs_download", Elsewhere(LFS_MARKS), |_, _| Ok(())),
     Row("publish", Write, |a, _| a.publish("origin")),
     Row("publish_as", Write, |a, _| a.publish_as("other", "origin", "other")),
     Row("unset_upstream", Write, |a, _| a.unset_upstream("other")),

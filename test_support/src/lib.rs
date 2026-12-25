@@ -56,6 +56,7 @@ pub struct FakeGitRepository {
     pub remote_info: core_domain::RemoteInfo,
     pub clean_up_found: core_domain::CleanUpFound,
     pub flow_setup: Option<core_domain::FlowSetup>,
+    pub lfs_found: core_domain::LfsFound,
     /// What `collect_garbage` says the store holds afterwards.
     pub store_after: core_domain::StoreSize,
     pub branch_deletion: core_domain::BranchDeletion,
@@ -178,6 +179,7 @@ impl FakeGitRepository {
             remote_info: core_domain::RemoteInfo::default(),
             clean_up_found: core_domain::CleanUpFound::default(),
             flow_setup: None,
+            lfs_found: core_domain::LfsFound::default(),
             store_after: core_domain::StoreSize::default(),
             branch_deletion: core_domain::BranchDeletion::default(),
             tidy_range: Default::default(),
@@ -442,6 +444,26 @@ impl GitRepository for FakeGitRepository {
 
     fn flow_setup(&self) -> Result<Option<core_domain::FlowSetup>, DomainError> {
         Ok(self.flow_setup.clone())
+    }
+
+    fn lfs_found(&self) -> Result<core_domain::LfsFound, DomainError> {
+        Ok(self.lfs_found.clone())
+    }
+
+    fn lfs_set_up(&self) -> Result<(), DomainError> {
+        self.ref_call("lfs_set_up", &[])
+    }
+
+    fn lfs_track(&self, pattern: &str) -> Result<(), DomainError> {
+        self.ref_call("lfs_track", &[pattern])
+    }
+
+    fn lfs_untrack(&self, pattern: &str) -> Result<(), DomainError> {
+        self.ref_call("lfs_untrack", &[pattern])
+    }
+
+    fn lfs_download(&self) -> Result<(), DomainError> {
+        self.ref_call("lfs_download", &[])
     }
 
     fn set_up_flow(&self, setup: &core_domain::FlowSetup) -> Result<(), DomainError> {
