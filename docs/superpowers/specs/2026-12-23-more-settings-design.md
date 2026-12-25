@@ -98,3 +98,4 @@ Round 1, round 2, then the pictures for round 3. One commit for each group of se
 
 - Round 3 with five themes, 2026-12-24.
 - Rounds 1 and 2 as they stand, with times in this computer's zone from the start. Nothing under "Left out" was asked for.
+- What is under "Left out" stays out, and submodules with it, 2026-12-25 ("yes the stay out can stay out").
