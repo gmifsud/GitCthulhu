@@ -31,6 +31,8 @@ pub enum Command {
     Resize(Option<Size<f32>>, Option<Size<f32>>),
     SelectStart(SelectionType, (f32, f32)),
     SelectUpdate((f32, f32)),
+    /// GitCthulhu: drop the selection, once it has been copied.
+    SelectClear,
     ProcessLink(LinkAction, Point),
     MouseReport(MouseButton, Modifiers, Point, bool),
     ProcessAlacrittyEvent(Event),
@@ -227,6 +229,9 @@ impl Backend {
             },
             Command::SelectUpdate((x, y)) => {
                 self.update_selection(&mut term, x, y);
+            },
+            Command::SelectClear => {
+                term.selection = None;
             },
             Command::ProcessLink(link_action, point) => {
                 self.process_link_action(&term, link_action, point);
@@ -482,16 +487,7 @@ impl Backend {
     }
 
     pub fn selectable_content(&self) -> String {
-        let content = self.renderable_content();
-        let mut result = String::new();
-        if let Some(range) = content.selectable_range {
-            for indexed in content.grid.display_iter() {
-                if range.contains(indexed.point) {
-                    result.push(indexed.c);
-                }
-            }
-        }
-        result
+        selection_text(&self.term.lock())
     }
 
     pub fn sync(&mut self) {
@@ -588,9 +584,29 @@ impl EventListener for EventProxy {
     }
 }
 
+/// GitCthulhu: the selected text as it should land on the clipboard.
+fn selection_text<T: EventListener>(terminal: &Term<T>) -> String {
+    terminal.selection_to_string().unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Upstream joined every selected cell: two lines came out as one, padded with the blank
+    /// cells to the right edge.
+    #[test]
+    fn a_selection_over_two_lines_is_copied_as_two_lines_without_the_blank_cells() {
+        let size = TermSize::new(20, 4);
+        let mut terminal = Term::new(term::Config::default(), &size, alacritty_terminal::event::VoidListener);
+        let mut parser: alacritty_terminal::vte::ansi::Processor = Default::default();
+        parser.advance(&mut terminal, b"ab\r\ncd");
+        let mut selection = Selection::new(SelectionType::Simple, Point::new(Line(0), Column(0)), Side::Left);
+        selection.update(Point::new(Line(1), Column(1)), Side::Right);
+        terminal.selection = Some(selection);
+
+        assert_eq!(selection_text(&terminal), "ab\ncd");
+    }
 
     /// The visible screen as text, one line per row.
     fn screen(backend: &mut Backend) -> String {

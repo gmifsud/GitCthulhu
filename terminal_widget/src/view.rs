@@ -287,6 +287,10 @@ impl<'a> TerminalView<'a> {
                 // Use the physical character key for bindings even when text is None (e.g., Ctrl/Cmd combos)
                 Key::Character(k) => {
                     let lower = k.to_ascii_lowercase();
+                    if copies_selection(&lower, state.keyboard_modifiers, last_content.selectable_range.is_some()) {
+                        clipboard.write(ClipboardKind::Standard, self.term.backend.selectable_content());
+                        return Some(Command::SelectClear);
+                    }
                     binding_action = self.term.bindings.get_action(
                         InputKind::Char(lower),
                         state.keyboard_modifiers,
@@ -338,6 +342,14 @@ impl<'a> TerminalView<'a> {
 
         None
     }
+}
+
+const COPY_KEY: &str = "c";
+
+/// GitCthulhu: Ctrl+C copies while text is selected, as in Windows Terminal; with nothing
+/// selected it stays the shell's interrupt.
+fn copies_selection(key: &str, modifiers: Modifiers, selected: bool) -> bool {
+    selected && key == COPY_KEY && modifiers == Modifiers::CTRL
 }
 
 impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
@@ -607,6 +619,16 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
             return iced::event::Status::Ignored;
         }
 
+        // GitCthulhu: a right press over selected text copies it, as in the Windows console.
+        if matches!(event, iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Right)))
+            && self.is_cursor_in_layout(cursor, layout)
+            && self.term.backend.renderable_content().selectable_range.is_some()
+        {
+            clipboard.write(ClipboardKind::Standard, self.term.backend.selectable_content());
+            shell.publish(Event::BackendCall(self.term.id, Command::SelectClear));
+            return iced::event::Status::Captured;
+        }
+
         let commands = match event {
             iced::Event::Mouse(mouse_event)
                 if self.is_cursor_in_layout(cursor, layout) =>
@@ -787,6 +809,14 @@ impl BackgroundRect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ctrl_c_copies_only_while_text_is_selected() {
+        assert!(copies_selection("c", Modifiers::CTRL, true));
+        assert!(!copies_selection("c", Modifiers::CTRL, false), "nothing selected: the shell's interrupt");
+        assert!(!copies_selection("c", Modifiers::empty(), true), "a plain c is typed");
+        assert!(!copies_selection("v", Modifiers::CTRL, true));
+    }
 
     mod handle_left_button_pressed_tests {
         use super::*;
