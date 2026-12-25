@@ -25,6 +25,7 @@ mod dates;
 #[cfg(feature = "design-export")]
 pub mod design_export;
 mod diff_folds;
+mod dock_drag;
 mod dock_tools;
 mod diff_select;
 mod diff_window;

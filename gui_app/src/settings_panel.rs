@@ -377,7 +377,8 @@ pub(crate) const SETTINGS: &[Setting] = &[
         "Fetch, Pull, Push and Stash",
         "Where the sync buttons are: in the header, on a dock that floats over the bottom of the \
          window with the terminal's switch, or hidden. The dock has a pin that puts them back in \
-         the header.",
+         the header. Drag it by the dots at its left; a double click on them puts it back at the \
+         bottom.",
     ),
     setting(
         SettingId::GraphDates,

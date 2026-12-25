@@ -1,12 +1,13 @@
 //! The floating dock: Fetch, Pull, Push and Stash with the terminal's switch, on a card over the
-//! bottom of the window. A pin puts the buttons back in the header and an eye hides the dock.
+//! bottom of the window, or where its grip was dragged to. A pin puts the buttons back in the header and an eye hides the dock.
 
 use crate::app::{GitApp, Message};
 use crate::icons::Icon;
 use crate::theme::DesignTokens;
-use core_domain::DockPlace;
-use iced::widget::{container, opaque, row, Space};
-use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Theme, Vector};
+use crate::dock_drag::{CARD_ID, MARGIN};
+use core_domain::{DockPlace, DockSpot};
+use iced::widget::{column, container, mouse_area, opaque, row, Space};
+use iced::{mouse, Alignment, Background, Border, Color, Element, Length, Shadow, Theme, Vector};
 
 use super::chrome::{icon_button, padded_button, upright_hairline, Reading};
 
@@ -16,6 +17,8 @@ const DOCK_LIFT: f32 = 64.0;
 const DOCK_PADDING: [f32; 2] = [6.0, 10.0];
 const DOCK_SPACING: f32 = 6.0;
 const RULE_HEIGHT: f32 = 18.0;
+/// Around the grip's dots, so there is enough to take hold of.
+const GRIP_PADDING: [f32; 2] = [8.0, 4.0];
 const SHADOW_ALPHA: f32 = 0.35;
 const SHADOW_DROP: f32 = 4.0;
 const SHADOW_BLUR: f32 = 16.0;
@@ -45,6 +48,21 @@ fn tools<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element
     group.into()
 }
 
+/// The dots the dock is dragged by.
+fn handle<'a>(app: &'a GitApp, tokens: DesignTokens) -> Element<'a, Message> {
+    mouse_area(container(super::settings::grip(tokens)).padding(GRIP_PADDING))
+        .on_press(Message::DockDragStarted)
+        .interaction(if app.dock.is_held() { mouse::Interaction::Grabbing } else { mouse::Interaction::Grab })
+        .into()
+}
+
+/// The room before and after the card along one axis, for a share of it. Never a portion of 0,
+/// which iced takes for "all of it".
+fn around(share: u16) -> [Length; 2] {
+    let before = share.min(DockSpot::WHOLE);
+    [before, DockSpot::WHOLE - before].map(|portion| Length::FillPortion(portion.max(1)))
+}
+
 /// The dock's layer over the window: empty unless the buttons float.
 pub(super) fn dock_layer<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     if app.settings.sync_dock != DockPlace::Floating {
@@ -53,6 +71,7 @@ pub(super) fn dock_layer<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Rea
     let rule = || container(upright_hairline(tokens)).height(Length::Fixed(RULE_HEIGHT));
     let card = container(
         row![
+            handle(app, tokens),
             super::top_bar::sync_group(app, tokens, reading),
             rule(),
             padded_button(
@@ -94,6 +113,7 @@ pub(super) fn dock_layer<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Rea
         .spacing(DOCK_SPACING)
         .align_y(Alignment::Center),
     )
+    .id(container::Id::new(CARD_ID))
     .padding(DOCK_PADDING)
     .style(move |_theme: &Theme| container::Style {
         background: Some(Background::Color(tokens.bg_raised)),
@@ -105,12 +125,16 @@ pub(super) fn dock_layer<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Rea
             blur_radius: SHADOW_BLUR,
         },
     });
+    let ([left, right], [above, below]) = match app.dock.place {
+        Some(spot) => (around(spot.across), around(spot.down)),
+        None => ([Length::Fill; 2], [Length::Fill, Length::Fixed(DOCK_LIFT - MARGIN)]),
+    };
+    let beside = |width| Space::new(width, Length::Shrink);
+    let over = |height| Space::new(Length::Shrink, height);
     // The card takes the clicks on it, gaps included; everywhere else they reach the window.
-    container(opaque(card))
+    container(column![over(above), row![beside(left), opaque(card), beside(right)], over(below)])
         .width(Length::Fill)
         .height(Length::Fill)
-        .align_x(iced::alignment::Horizontal::Center)
-        .align_y(iced::alignment::Vertical::Bottom)
-        .padding(Padding { bottom: DOCK_LIFT, ..Padding::ZERO })
+        .padding(MARGIN)
         .into()
 }

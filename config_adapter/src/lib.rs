@@ -956,6 +956,7 @@ mod tests {
                 ],
                 diff_window: true,
                 settings_panel: None,
+                dock: Some(core_domain::DockSpot { across: 2_500, down: 9_000 }),
             };
             settings.history_columns.refs = Some(200);
             settings.window_placement =

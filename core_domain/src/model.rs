@@ -789,6 +789,19 @@ pub struct PanelPlace {
     pub y: u16,
 }
 
+/// Where the floating dock is, in ten-thousandths of the room it can move in: 0 is the left or
+/// the top, [`DockSpot::WHOLE`] the right or the bottom. A share rather than pixels, so the dock
+/// is inside a window of any size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DockSpot {
+    pub across: u16,
+    pub down: u16,
+}
+
+impl DockSpot {
+    pub const WHOLE: u16 = 10_000;
+}
+
 /// How the window's panes are arranged and sized, as the user left them. Sizes are whole
 /// numbers, so saving one and reading it back gives the same.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -815,6 +828,9 @@ pub struct WindowLayout {
     /// Where the user dragged Settings to. `None` is its standard place.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings_panel: Option<PanelPlace>,
+    /// Where the user dragged the dock to. `None` is its standard place, at the bottom.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dock: Option<DockSpot>,
 }
 
 impl Default for WindowLayout {
@@ -828,6 +844,7 @@ impl Default for WindowLayout {
             splits: Vec::new(),
             diff_window: false,
             settings_panel: None,
+            dock: None,
         }
     }
 }

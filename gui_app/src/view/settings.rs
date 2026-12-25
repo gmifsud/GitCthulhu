@@ -324,7 +324,7 @@ fn title_bar<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Ele
 }
 
 /// Two columns of three dots: "take me here". The icon font has none.
-fn grip<'a>(tokens: DesignTokens) -> Element<'a, Message> {
+pub(super) fn grip<'a>(tokens: DesignTokens) -> Element<'a, Message> {
     let dot = move || {
         container(Space::new(Length::Fixed(2.0), Length::Fixed(2.0))).style(move |_theme: &Theme| container::Style {
             background: Some(Background::Color(tokens.text_muted)),

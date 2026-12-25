@@ -392,6 +392,7 @@ pub(crate) struct GitApp {
     pub(crate) error_expanded: bool,
     pub(crate) tokens: DesignTokens,
     pub(crate) settings_panel: crate::settings_panel::SettingsPanel,
+    pub(crate) dock: crate::dock_drag::DockDrag,
     /// The repository Settings shows, while it is open.
     pub(crate) repository_settings: Option<crate::repository_settings::RepositorySettings>,
     /// Paths to discard after the confirm dialog (one file, or every match under a folder).
@@ -886,6 +887,10 @@ pub(crate) enum Message {
     ChangeCheckboxesChanged(bool),
     /// The history as cards (true) or as the table.
     HistoryCardsChanged(bool),
+    /// The dock was taken by its grip; then where its card is, and where the pointer goes.
+    DockDragStarted,
+    DockMeasured(iced::Rectangle),
+    DockDragMoved(iced::Point),
     /// Fetch, Pull, Push and Stash go to the header, the floating dock, or out of sight.
     SyncDockPlaced(core_domain::DockPlace),
     /// Disk write finished. No UI effect; keeps the task from being discarded silently.
@@ -1747,6 +1752,7 @@ impl GitApp {
         let files_rail_open = saved.explorer_open;
         let inspector_open = settings.inspector_open;
         let settings_panel = crate::settings_panel::SettingsPanel { place: saved.settings_panel, ..Default::default() };
+        let dock = crate::dock_drag::DockDrag::at(saved.dock);
         // The Diff window is off until something starts it: see `start_saved_diff_window`.
         let panes = layout::new_panes(layout, &ratios[layout.index()], files_rail_open, inspector_open, true);
         let split_slots = layout::split_slots(&panes);
@@ -1880,6 +1886,7 @@ impl GitApp {
             error_expanded: false,
             tokens,
             settings_panel,
+            dock,
             repository_settings: None,
             confirm_discard: None,
             confirm_drop: None,
@@ -2157,6 +2164,7 @@ impl GitApp {
             splits: layout::saved_splits(&self.ratios),
             diff_window: self.diff_window_saved_as(),
             settings_panel: self.settings_panel.place,
+            dock: self.dock.place,
         }
     }
 
@@ -4574,6 +4582,7 @@ impl GitApp {
                 self.sidebar_drag = None;
                 self.diff_autoscroll = None;
                 self.settings_panel.drag = None;
+                self.dock.let_go();
                 // So is a pane's, the sidebar's or the terminal's size, if this release ended a
                 // drag of one.
                 let laid_out = self.remember_layout();
@@ -5401,6 +5410,21 @@ impl GitApp {
                 if let Some(front) = crate::settings_panel::section_in_front(&tops, offset, reach, panel.chosen) {
                     panel.section = front;
                 }
+                Task::none()
+            }
+            Message::DockDragStarted => {
+                let (x, y) = crate::pointer::position();
+                if self.dock.press(iced::Point::new(x, y), std::time::Instant::now(), DOUBLE_CLICK) {
+                    return self.remember_layout();
+                }
+                iced::advanced::widget::operate(crate::dock_drag::MeasureDock::default()).map(Message::DockMeasured)
+            }
+            Message::DockMeasured(card) => {
+                self.dock.take_hold(card);
+                Task::none()
+            }
+            Message::DockDragMoved(at) => {
+                self.dock.move_to(at, self.window_size());
                 Task::none()
             }
             Message::SyncDockPlaced(place) => {
@@ -10382,6 +10406,13 @@ impl GitApp {
                 _ => None,
             }));
         }
+        // And the dock, while it is held by its grip.
+        if self.dock.is_held() {
+            subscriptions.push(iced::event::listen_with(|event, _status, _id| match event {
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => Some(Message::DockDragMoved(position)),
+                _ => None,
+            }));
+        }
         // Likewise a history column's edge follows the pointer only while it is dragged.
         if self.column_drag.is_some() {
             subscriptions.push(iced::event::listen_with(|event, _status, _id| match event {
@@ -12152,6 +12183,46 @@ pub(crate) mod tests {
 
         let _ = app.update(Message::SyncDockPlaced(DockPlace::Hidden));
         assert_eq!(app.settings.sync_dock, DockPlace::Hidden);
+    }
+
+    /// Take the dock by its grip and move the pointer by `by`. Its card is 500 by 48.
+    fn drag_dock(app: &mut GitApp, by: iced::Vector) {
+        let card = iced::Rectangle::new(iced::Point::new(391.0, 720.0), iced::Size::new(500.0, 48.0));
+        let (x, y) = crate::pointer::position();
+        let _ = app.update(Message::DockDragStarted);
+        let _ = app.update(Message::DockMeasured(card));
+        let _ = app.update(Message::DockDragMoved(iced::Point::new(x, y) + by));
+    }
+
+    #[test]
+    fn a_drag_moves_the_dock_and_is_saved_when_it_ends() {
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        let _ = app.update(Message::WindowResized(iced::Size::new(1_282.0, 832.0)));
+        let _ = app.update(Message::SyncDockPlaced(core_domain::DockPlace::Floating));
+        drag_dock(&mut app, iced::Vector::new(-383.0, -712.0));
+        let corner = Some(core_domain::DockSpot { across: 0, down: 0 });
+        assert_eq!(app.dock.place, corner, "at the top left");
+        assert_eq!(app.settings.window_layout.dock, None, "not while it is held");
+
+        let _ = app.update(Message::PointerReleased);
+        assert_eq!(app.settings.window_layout.dock, corner);
+        let _ = app.update(Message::DockDragMoved(iced::Point::new(900.0, 700.0)));
+        assert_eq!(app.dock.place, corner, "let go");
+        assert_eq!(reopened_with(app.settings.clone()).dock.place, corner, "and there in the next run");
+
+        let _ = app.update(Message::DockDragStarted);
+        let _ = app.update(Message::PointerReleased);
+        let _ = app.update(Message::DockDragStarted);
+        assert_eq!((app.dock.place, app.settings.window_layout.dock), (None, None), "a double click puts it back");
+    }
+
+    #[test]
+    fn a_press_on_the_docks_grip_without_a_move_sets_no_place() {
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        let _ = app.update(Message::DockDragStarted);
+        let _ = app.update(Message::DockMeasured(iced::Rectangle::with_size(iced::Size::new(500.0, 48.0))));
+        let _ = app.update(Message::PointerReleased);
+        assert_eq!(app.dock.place, None);
     }
 
     #[test]
