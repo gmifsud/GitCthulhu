@@ -22,6 +22,29 @@ const SHADOW_BLUR: f32 = 16.0;
 const PIN_TIP_KEY: &str = "dock-pin";
 const HIDE_TIP_KEY: &str = "dock-hide";
 
+/// Create branch and the tools that are still to be built, each an icon with its name under
+/// the pointer.
+fn tools<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let mut group = row![].spacing(DOCK_SPACING).align_y(Alignment::Center);
+    for tool in crate::dock_tools::DockTool::ALL {
+        let message = tool.message();
+        let enabled = message.is_some();
+        group = group.push(icon_button(
+            tool.icon(),
+            tool.tip(),
+            tool.tip_key(),
+            app.tip_ready(tool.tip_key()),
+            // Never sent while the tool is disabled.
+            message.unwrap_or(Message::SyncDockPlaced(DockPlace::Floating)),
+            enabled,
+            false,
+            tokens,
+            reading,
+        ));
+    }
+    group.into()
+}
+
 /// The dock's layer over the window: empty unless the buttons float.
 pub(super) fn dock_layer<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     if app.settings.sync_dock != DockPlace::Floating {
@@ -42,6 +65,8 @@ pub(super) fn dock_layer<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Rea
                 tokens,
                 reading,
             ),
+            rule(),
+            tools(app, tokens, reading),
             rule(),
             icon_button(
                 Icon::Pin,

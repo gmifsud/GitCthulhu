@@ -59,5 +59,9 @@ All 55 icons come from Codicons 0.0.45 (`fonts/codicon.ttf`, © Microsoft, CC BY
 | zap | U+EA86 | A workspace's icon: Bolt |
 | beaker | U+EA79 | A workspace's icon: Beaker |
 | globe | U+EB01 | A workspace's icon: Globe |
+| flow | U+EBBA | The dock: Git flow |
+| package | U+EB29 | The dock: Git LFS |
+| bisect | U+EB4C | The dock: Bisect |
+| play-circle | U+EBA6 | The dock: Custom actions |
 
 Fold chevrons: `chevron-right` closed, `chevron-down` open. Ref pill marks in the history: Head `check` ("HEAD → name"), Local and Remote `branch`, Worktree `worktree`, Tag `tag`.

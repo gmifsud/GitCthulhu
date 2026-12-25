@@ -1,0 +1,107 @@
+//! The dock's second group of buttons: tools beyond Fetch, Pull, Push and Stash. Most are places
+//! kept for functions that are still to be built, and say so.
+
+use crate::app::Message;
+use crate::icons::Icon;
+
+/// Where a new branch starts when made from the dock: where the worktree is now.
+const HEAD: &str = "HEAD";
+/// What a tool that is still to be built says after its name.
+const NOT_BUILT: &str = "(not built yet)";
+
+/// One tool on the dock, in the order they stand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DockTool {
+    CreateBranch,
+    Gitflow,
+    Lfs,
+    Bisect,
+    CustomActions,
+    Cleanup,
+}
+
+impl DockTool {
+    pub(crate) const ALL: [DockTool; 6] = [
+        DockTool::CreateBranch,
+        DockTool::Gitflow,
+        DockTool::Lfs,
+        DockTool::Bisect,
+        DockTool::CustomActions,
+        DockTool::Cleanup,
+    ];
+
+    pub(crate) fn icon(self) -> Icon {
+        match self {
+            DockTool::CreateBranch => Icon::Branch,
+            DockTool::Gitflow => Icon::Flow,
+            DockTool::Lfs => Icon::Package,
+            DockTool::Bisect => Icon::Bisect,
+            DockTool::CustomActions => Icon::PlayCircle,
+            DockTool::Cleanup => Icon::ClearAll,
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            DockTool::CreateBranch => "Create branch…",
+            DockTool::Gitflow => "Git flow",
+            DockTool::Lfs => "Git LFS",
+            DockTool::Bisect => "Bisect",
+            DockTool::CustomActions => "Custom actions",
+            DockTool::Cleanup => "Clean up: gc and prune",
+        }
+    }
+
+    /// What the tool does when pressed; `None` while it is not built.
+    pub(crate) fn message(self) -> Option<Message> {
+        match self {
+            DockTool::CreateBranch => Some(Message::AskCreateBranchFrom(HEAD.to_string())),
+            _ => None,
+        }
+    }
+
+    /// The tip under the pointer.
+    pub(crate) fn tip(self) -> String {
+        match self.message() {
+            Some(_) => self.title().to_string(),
+            None => format!("{} {NOT_BUILT}", self.title()),
+        }
+    }
+
+    /// The key its tip is timed under.
+    pub(crate) fn tip_key(self) -> &'static str {
+        match self {
+            DockTool::CreateBranch => "dock-create-branch",
+            DockTool::Gitflow => "dock-gitflow",
+            DockTool::Lfs => "dock-lfs",
+            DockTool::Bisect => "dock-bisect",
+            DockTool::CustomActions => "dock-custom-actions",
+            DockTool::Cleanup => "dock-cleanup",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_six_tools_stand_in_the_order_asked_for_and_only_create_branch_works_yet() {
+        use DockTool::*;
+        assert_eq!(DockTool::ALL.as_slice(), [CreateBranch, Gitflow, Lfs, Bisect, CustomActions, Cleanup]);
+        assert!(matches!(CreateBranch.message(), Some(Message::AskCreateBranchFrom(from)) if from == "HEAD"));
+        for tool in &DockTool::ALL[1..] {
+            assert!(tool.message().is_none(), "{tool:?} is a place kept for later");
+            assert!(tool.tip().ends_with("(not built yet)"), "{tool:?} says so: {}", tool.tip());
+        }
+        assert_eq!(CreateBranch.tip(), "Create branch…");
+        assert_eq!(Cleanup.tip(), "Clean up: gc and prune (not built yet)");
+    }
+
+    #[test]
+    fn every_tool_has_an_icon_and_a_tip_key_of_its_own() {
+        let icons: std::collections::HashSet<_> = DockTool::ALL.iter().map(|tool| tool.icon().codepoint()).collect();
+        let keys: std::collections::HashSet<_> = DockTool::ALL.iter().map(|tool| tool.tip_key()).collect();
+        assert_eq!((icons.len(), keys.len()), (6, 6));
+    }
+}

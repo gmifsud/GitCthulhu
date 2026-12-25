@@ -84,13 +84,21 @@ pub(crate) enum Icon {
     Zap,
     Beaker,
     Globe,
+    /// Git flow: one line that branches into two.
+    Flow,
+    /// Git LFS: a package.
+    Package,
+    /// Bisect: a frame closing in on its middle.
+    Bisect,
+    /// Custom actions: a play button.
+    PlayCircle,
 }
 
 impl Icon {
     /// Every icon, in declaration order: the font test and the design system walk this.
     /// Only those two builds have it, so the window build stays free of dead-code warnings.
     #[cfg(any(test, feature = "design-export"))]
-    pub(crate) const ALL: [Icon; 55] = [
+    pub(crate) const ALL: [Icon; 59] = [
         Icon::Add,
         Icon::ArrowSmallDown, Icon::ArrowSmallUp, Icon::Branch, Icon::Check, Icon::CheckAll, Icon::ChevronDown,
         Icon::ChevronLeft, Icon::ChevronRight, Icon::CircleFilled, Icon::ClearAll, Icon::Close, Icon::Cloud,
@@ -102,6 +110,7 @@ impl Icon {
         Icon::Tag, Icon::Target, Icon::Trash, Icon::Worktree, Icon::Account,
         Icon::Gripper, Icon::StarFull, Icon::StarEmpty, Icon::Eye, Icon::EyeClosed,
         Icon::Zap, Icon::Beaker, Icon::Globe,
+        Icon::Flow, Icon::Package, Icon::Bisect, Icon::PlayCircle,
     ];
 
     pub(crate) fn codepoint(self) -> char {
@@ -161,6 +170,10 @@ impl Icon {
             Icon::Zap => '\u{EA86}',
             Icon::Beaker => '\u{EA79}',
             Icon::Globe => '\u{EB01}',
+            Icon::Flow => '\u{EBBA}',
+            Icon::Package => '\u{EB29}',
+            Icon::Bisect => '\u{EB4C}',
+            Icon::PlayCircle => '\u{EBA6}',
         }
     }
 
