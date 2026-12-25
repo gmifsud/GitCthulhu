@@ -29,10 +29,14 @@ fn unknown(why: String) -> DomainError {
 }
 
 fn found_here() -> Vec<PathBuf> {
-    let mut folders: Vec<PathBuf> =
+    let folders: Vec<PathBuf> =
         std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect()).unwrap_or_default();
+    // A new binding, not `mut`: nothing is added off Windows, where clippy would call `mut` unused.
     #[cfg(windows)]
-    folders.extend(INSTALLED.iter().filter_map(|(variable, inside)| Some(PathBuf::from(std::env::var_os(variable)?).join(inside))));
+    let folders: Vec<PathBuf> = folders
+        .into_iter()
+        .chain(INSTALLED.iter().filter_map(|(variable, inside)| Some(PathBuf::from(std::env::var_os(variable)?).join(inside))))
+        .collect();
     let mut found: Vec<PathBuf> = Vec::new();
     // A relative entry would find a git in whatever folder the app runs in.
     for git in folders.into_iter().filter(|folder| folder.is_absolute()).map(|folder| folder.join(GIT_FILE)) {
