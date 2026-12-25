@@ -237,16 +237,34 @@ pub(super) fn sync_group<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Rea
         Some(tip) => super::chrome::with_tip(fetch, tip, FETCH_TIP_KEY.to_string(), app.tip_ready(FETCH_TIP_KEY), tokens, reading),
         None => fetch,
     };
-    row![
+    let group = row![
         iced::widget::mouse_area(fetch)
             .on_right_press(Message::OpenContextMenu { target: crate::context_menu::ContextTarget::Fetch }),
         sync_button(crate::icons::Icon::Pull, pull, tokens, reading),
         sync_button(crate::icons::Icon::Push, push, tokens, reading),
-        sync_button(crate::icons::Icon::Stash, stash, tokens, reading),
     ]
     .spacing(COMMAND_SPACING)
-    .align_y(Alignment::Center)
-    .into()
+    .align_y(Alignment::Center);
+    // The count of commits ahead, as a button of its own: it opens the Outgoing window.
+    let group = match crate::tracking::review_outgoing_label(status) {
+        Some(count) => group.push(review_outgoing_button(app, count, tokens, reading)),
+        None => group,
+    };
+    group.push(sync_button(crate::icons::Icon::Stash, stash, tokens, reading)).into()
+}
+
+const REVIEW_TIP_KEY: &str = "review-outgoing";
+
+/// "↑3" beside Push: what would be pushed, in a window of its own. It only reads, so it can be
+/// pressed while git is busy.
+fn review_outgoing_button<'a>(app: &GitApp, count: String, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    use crate::outgoing_window::{OutgoingMessage, REVIEW_LABEL};
+    let control = iced::widget::button(super::chrome::counted(&count, None, true, reading.font, reading.size, tokens))
+        // As tall as Push, and narrower.
+        .padding([SYNC_PADDING[0], 6.0])
+        .on_press(Message::Outgoing(OutgoingMessage::Review { worktree: None, branch: None }))
+        .style(move |_theme, status| super::chrome::bordered_button(tokens, status, true, false));
+    super::chrome::with_tip(control, REVIEW_LABEL.to_string(), REVIEW_TIP_KEY.to_string(), app.tip_ready(REVIEW_TIP_KEY), tokens, reading)
 }
 
 /// Whether the active tab has a local branch checked out; false on a detached HEAD.

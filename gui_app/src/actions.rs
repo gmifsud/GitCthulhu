@@ -21,6 +21,8 @@ pub(crate) enum ActionId {
     Reflog,
     Pull,
     Push,
+    /// Open the Outgoing window on what the checked-out branch would push. It only reads.
+    ReviewOutgoing,
     /// Push a branch that has no upstream and track it.
     Publish,
     /// Ask, then force push with a lease. Never bound to a key that skips the dialog.
@@ -165,6 +167,7 @@ pub(crate) const ACTIONS: &[ActionSpec] = &[
     spec(ActionId::Reflog, "Reflog of this checkout", "Git", None),
     spec(ActionId::Pull, "Pull", "Git", None),
     spec(ActionId::Push, "Push", "Git", None),
+    spec(ActionId::ReviewOutgoing, crate::outgoing_window::REVIEW_LABEL, "Git", None),
     spec(ActionId::Publish, "Publish branch", "Git", None),
     spec(ActionId::ForcePush, "Force push", "Git", None),
     spec(

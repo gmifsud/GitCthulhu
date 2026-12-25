@@ -48,16 +48,23 @@ pub(crate) type Launched = (Box<dyn DiffWindowSender>, Box<dyn DiffWindowReceive
 
 /// What a launch leaves for the UI thread to take when
 /// [`crate::app::Message::DiffWindowStarted`] arrives. A message must be `Clone`; the window's
-/// ends are not.
-#[derive(Default)]
-pub(crate) struct Landing {
-    pub launched: Option<Launched>,
+/// ends are not. `L` is the pair of ends: the Diff window's unless said otherwise, the Outgoing
+/// window's in `outgoing_window.rs`.
+pub(crate) struct Landing<L = Launched> {
+    pub launched: Option<L>,
     /// After a failed launch: whether the window is still there to start, asked on the launch
     /// thread so the UI thread never looks at the disk.
     pub found: Option<bool>,
 }
 
-pub(crate) type Handoff = Arc<Mutex<Landing>>;
+// Written out: `#[derive(Default)]` would ask that `L` has a default, and a pair of ends has none.
+impl<L> Default for Landing<L> {
+    fn default() -> Self {
+        Self { launched: None, found: None }
+    }
+}
+
+pub(crate) type Handoff<L = Launched> = Arc<Mutex<Landing<L>>>;
 
 /// Where the window stands. There is one, on the app, so `On` being the large one costs nothing.
 #[allow(clippy::large_enum_variant)]
@@ -202,7 +209,7 @@ pub(crate) const NOT_LINES: &str = "git sees no change in those lines";
 /// A short commit id, as the panes' labels show it.
 const SHORT_ID: usize = 7;
 
-fn short_id(id: &str) -> String {
+pub(crate) fn short_id(id: &str) -> String {
     id.chars().take(SHORT_ID).collect()
 }
 
@@ -567,7 +574,17 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Starts the window and leaves its ends in `handoff`. Blocking: the launch waits for `hello`.
 pub(crate) fn launch_into(launcher: &dyn DiffWindowLauncher, handoff: &Handoff) -> Result<(), DomainError> {
-    match launcher.launch() {
+    land(launcher.launch(), || launcher.found(), handoff)
+}
+
+/// Leaves a launch's ends in `handoff`, or after a failed one what `found` says. Shared by both
+/// windows; called on the launch thread.
+pub(crate) fn land<L: Send + 'static>(
+    launched: Result<L, DomainError>,
+    found: impl FnOnce() -> bool,
+    handoff: &Handoff<L>,
+) -> Result<(), DomainError> {
+    match launched {
         Ok(launched) => {
             // A launch nobody took (it cannot happen while the toggle waits) is let go off this thread.
             if let Some(stale) = lock(handoff).launched.replace(launched) {
@@ -576,7 +593,7 @@ pub(crate) fn launch_into(launcher: &dyn DiffWindowLauncher, handoff: &Handoff) 
             Ok(())
         }
         Err(error) => {
-            let found = launcher.found();
+            let found = found();
             lock(handoff).found = Some(found);
             Err(error)
         }
@@ -596,45 +613,63 @@ pub(crate) async fn launch_in_background(
 }
 
 /// Drops a window's ends on a thread: the sender's drop waits for the process to exit.
-pub(crate) fn release(launched: Launched) {
+pub(crate) fn release<L: Send + 'static>(launched: L) {
     thread::spawn(move || drop(launched));
+}
+
+/// What an [`Outbox`] needs to know of the messages it queues.
+pub(crate) trait Queued {
+    /// Whether `self`, pushed now, makes `waiting` (not yet written) pointless, so that it is
+    /// dropped from the queue.
+    fn replaces(&self, waiting: &Self) -> bool;
+    /// The message that lets the window go: nothing is queued after it.
+    fn is_close(&self) -> bool;
+}
+
+impl Queued for ToWindow {
+    fn replaces(&self, waiting: &Self) -> bool {
+        let shows = |message: &Self| matches!(message, ToWindow::Show { .. } | ToWindow::Placeholder { .. });
+        shows(self) && shows(waiting)
+    }
+
+    fn is_close(&self) -> bool {
+        matches!(self, ToWindow::Close)
+    }
 }
 
 /// What waits to be written to the window. A newer `Show` or `Placeholder` replaces one still
 /// waiting, so a run of selections sends only the last; `Status`, `Settings` and `Close` keep
 /// their place.
 /// Nothing is queued after `Close`, or once the window cannot be written to.
-pub(crate) struct Outbox {
-    queue: Mutex<Queue>,
+/// `M` is the window's message type, the Diff window's unless said otherwise; which messages
+/// replace which is that type's [`Queued`].
+pub(crate) struct Outbox<M = ToWindow> {
+    queue: Mutex<Queue<M>>,
     wake: Condvar,
 }
 
-#[derive(Default)]
-struct Queue {
-    waiting: VecDeque<ToWindow>,
+struct Queue<M> {
+    waiting: VecDeque<M>,
     /// `Close` was pushed: GitCthulhu let the window go.
     closed: bool,
     /// A write failed: the window is gone.
     broken: bool,
 }
 
-impl Outbox {
+impl<M: Queued> Outbox<M> {
     pub(crate) fn new() -> Self {
-        Self { queue: Mutex::new(Queue::default()), wake: Condvar::new() }
+        Self { queue: Mutex::new(Queue { waiting: VecDeque::new(), closed: false, broken: false }), wake: Condvar::new() }
     }
 
     /// Queue `message` for the writer. Never blocks for longer than the queue's lock.
-    pub(crate) fn push(&self, message: ToWindow) {
+    pub(crate) fn push(&self, message: M) {
         let mut queue = lock(&self.queue);
         if queue.closed || queue.broken {
             return;
         }
-        match message {
-            ToWindow::Show { .. } | ToWindow::Placeholder { .. } => {
-                queue.waiting.retain(|waiting| !matches!(waiting, ToWindow::Show { .. } | ToWindow::Placeholder { .. }));
-            }
-            ToWindow::Close => queue.closed = true,
-            ToWindow::Status { .. } | ToWindow::Settings { .. } => {}
+        queue.waiting.retain(|waiting| !message.replaces(waiting));
+        if message.is_close() {
+            queue.closed = true;
         }
         queue.waiting.push_back(message);
         drop(queue);
@@ -647,7 +682,7 @@ impl Outbox {
     }
 
     /// The next message to write, waiting for one.
-    fn next(&self) -> ToWindow {
+    fn next(&self) -> M {
         let mut queue = lock(&self.queue);
         loop {
             if let Some(message) = queue.waiting.pop_front() {
@@ -666,11 +701,19 @@ impl Outbox {
 
 /// Writes what is pushed to `outbox` until `Close` is written or a write fails, then drops
 /// the sender, which closes the window's input. Blocking: the writer thread's loop.
+// Only the tests call it now: the app's writer is `spawn_writer`, which goes by `write_with`.
+#[cfg(test)]
 fn write(outbox: &Outbox, mut sender: Box<dyn DiffWindowSender>) {
+    write_with(outbox, move |message| sender.send(message));
+}
+
+/// [`write`] for either window: `send` writes one message, and owns the window's sender, which
+/// is therefore dropped on the thread this runs on.
+pub(crate) fn write_with<M: Queued>(outbox: &Outbox<M>, mut send: impl FnMut(&M) -> Result<(), DomainError>) {
     loop {
         let message = outbox.next();
-        let last = matches!(message, ToWindow::Close);
-        if sender.send(&message).is_err() {
+        let last = message.is_close();
+        if send(&message).is_err() {
             outbox.break_off();
             return;
         }
@@ -681,10 +724,17 @@ fn write(outbox: &Outbox, mut sender: Box<dyn DiffWindowSender>) {
 }
 
 /// An outbox whose writer thread owns `sender`.
-pub(crate) fn spawn_writer(sender: Box<dyn DiffWindowSender>) -> Arc<Outbox> {
+pub(crate) fn spawn_writer(mut sender: Box<dyn DiffWindowSender>) -> Arc<Outbox> {
+    spawn_writer_with(move |message| sender.send(message))
+}
+
+/// [`spawn_writer`] for either window: the writer thread owns `send`, and with it the sender.
+pub(crate) fn spawn_writer_with<M: Queued + Send + 'static>(
+    send: impl FnMut(&M) -> Result<(), DomainError> + Send + 'static,
+) -> Arc<Outbox<M>> {
     let outbox = Arc::new(Outbox::new());
     let writing = Arc::clone(&outbox);
-    thread::spawn(move || write(&writing, sender));
+    thread::spawn(move || write_with(&writing, send));
     outbox
 }
 
@@ -695,9 +745,18 @@ pub(crate) fn receiver_stream(
     mut receiver: Box<dyn DiffWindowReceiver>,
     outbox: Arc<Outbox>,
 ) -> impl iced::futures::Stream<Item = Option<Result<FromWindow, DomainError>>> {
+    receiver_stream_with(move || receiver.receive(), outbox)
+}
+
+/// [`receiver_stream`] for either window: `receive` blocks for the next thing the window says
+/// (`F`), and owns its receiver.
+pub(crate) fn receiver_stream_with<F: Send + 'static, M: Queued + Send + 'static>(
+    mut receive: impl FnMut() -> Option<Result<F, DomainError>> + Send + 'static,
+    outbox: Arc<Outbox<M>>,
+) -> impl iced::futures::Stream<Item = Option<Result<F, DomainError>>> {
     let (sender, stream) = mpsc::unbounded();
     thread::spawn(move || loop {
-        let item = receiver.receive();
+        let item = receive();
         if outbox.closed() {
             return;
         }

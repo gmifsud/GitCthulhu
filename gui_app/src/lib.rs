@@ -37,6 +37,7 @@ mod layout;
 mod log_filter;
 mod new_worktree;
 mod opening;
+mod outgoing_window;
 mod palette;
 mod perf;
 mod pointer;
@@ -111,6 +112,13 @@ pub type ActivityKeeper = Arc<dyn core_domain::ActivityStore + Send + Sync>;
 /// Finds and starts the Diff window (Cthulhu Resolve). Built by the composition root.
 pub type DiffWindowKeeper = Arc<dyn core_domain::DiffWindowLauncher>;
 
+/// Finds and starts the Outgoing window (Cthulhu Resolve). Built by the composition root.
+pub type OutgoingWindowKeeper = Arc<dyn core_domain::OutgoingWindowLauncher>;
+
+/// Opens the Outgoing window's reads for the worktree at a path. Built by the composition root,
+/// so this crate never names an adapter.
+pub type OutgoingOpenerKeeper = Arc<dyn core_domain::OutgoingOpener>;
+
 /// Starts the user's editor, for Jump to Source. Built by the composition root.
 pub type EditorKeeper = Arc<dyn core_domain::EditorLauncher>;
 
@@ -147,6 +155,8 @@ pub fn run(
     suggest_commit: CommitSuggester,
     activity: ActivityKeeper,
     diff_window: DiffWindowKeeper,
+    outgoing_window: OutgoingWindowKeeper,
+    outgoing_opener: OutgoingOpenerKeeper,
     editor: EditorKeeper,
     glancer: GlanceKeeper,
     git_programs: GitProgramKeeper,
@@ -180,6 +190,7 @@ pub fn run(
             app.glancer = Arc::clone(&glancer);
             app.git_programs = Arc::clone(&git_programs);
             app.set_diff_window_launcher(Arc::clone(&diff_window));
+            app.set_outgoing_window(Arc::clone(&outgoing_window), Arc::clone(&outgoing_opener));
             let diff_window = app.start_saved_diff_window();
             (app, Task::batch([Task::done(Message::LaunchLoad), diff_window, Task::done(Message::GlanceSidebar)]))
         })
@@ -199,6 +210,8 @@ pub fn run_welcome(
     suggest_commit: CommitSuggester,
     activity: ActivityKeeper,
     diff_window: DiffWindowKeeper,
+    outgoing_window: OutgoingWindowKeeper,
+    outgoing_opener: OutgoingOpenerKeeper,
     editor: EditorKeeper,
     glancer: GlanceKeeper,
     git_programs: GitProgramKeeper,
@@ -231,6 +244,7 @@ pub fn run_welcome(
             app.git_programs = git_programs;
             // A saved window waits for the first repository: see `start_saved_diff_window`.
             app.set_diff_window_launcher(diff_window);
+            app.set_outgoing_window(outgoing_window, outgoing_opener);
             (app, Task::done(Message::GlanceSidebar))
         })
 }

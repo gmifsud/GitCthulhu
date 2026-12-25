@@ -1,0 +1,355 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Media;
+using Resolve.App.Diff;
+using Resolve.App.Editor;
+using Resolve.Core.Diff;
+using Resolve.Core.DiffWindow;
+
+namespace Resolve.App.Shell;
+
+/// <summary>
+/// One file's comparison as a code pane shows it: the two texts (an absent side is a version that does not exist), the
+/// hunks between them, and what the headers name each side by. A hunk's actions are its buttons; none, for a pane that
+/// only reads.
+/// </summary>
+internal sealed record CodeSource(
+    string Path,
+    FileStatus Status,
+    string LeftRevision,
+    string RightRevision,
+    string LeftText,
+    string RightText,
+    bool LeftAbsent,
+    bool RightAbsent,
+    IReadOnlyList<WindowHunk> Hunks,
+    string? OldPath = null,
+    string? LeftBranch = null,
+    string? RightBranch = null);
+
+/// <summary>
+/// The code view the diff window and the Outgoing window share: a find bar while open; a header over each side, or one
+/// over a single column; a note line while there is something lasting to say; the rows in a scroller; the change marks.
+/// It holds the view's choices (mode, collapse, wrap, text size and font), the folds opened in the file on show, and
+/// find. It is hidden until the first comparison arrives. Find is in <c>CodePane.Find.cs</c>.
+/// </summary>
+internal sealed partial class CodePane : Grid
+{
+    /// <summary>The two headers, the left one as wide as the view's old side.</summary>
+    private readonly Grid _headers;
+    private CodeSource? _source;
+    private DiffMode _mode;
+    private bool _collapseUnchanged;
+    private bool _wrap;
+    /// <summary>The split a view made later starts with.</summary>
+    private readonly double _split;
+    /// <summary>The text size, kept here so a view made later takes it.</summary>
+    private double _fontSize = DiffView.DefaultFontSize;
+    private string? _textFont;
+    /// <summary>The keys of the folds opened in <see cref="_foldsPath"/>: kept across a reload of it, cleared for another path.</summary>
+    private readonly HashSet<int> _expandedFolds = [];
+    private string? _foldsPath;
+    /// <summary>The colours of the diff on show, kept so a rebuild of its rows does not highlight it again.</summary>
+    private RowHighlighter? _colours;
+
+    /// <param name="clock">What times the find bar's delay after typing.</param>
+    public CodePane(TimeProvider clock, DiffMode mode, bool collapseUnchanged, bool wrap, double split)
+    {
+        _mode = mode;
+        _collapseUnchanged = collapseUnchanged;
+        _wrap = wrap;
+        _split = split;
+        IsVisible = false;
+        RowDefinitions = new RowDefinitions("Auto,Auto,Auto,*");
+        ColumnDefinitions = new ColumnDefinitions("*,Auto");
+
+        FindBar = new FindBar(clock);
+        FindBar.SearchRequested += Search;
+        FindBar.StepRequested += StepFind;
+        FindBar.CloseRequested += CloseFind;
+        LeftHeader = new PaneHeader();
+        RightHeader = new PaneHeader();
+        _headers = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*") };
+        SetColumn(RightHeader, 1);
+        _headers.Children.Add(LeftHeader);
+        _headers.Children.Add(RightHeader);
+        var headerBar = new Border { [!Border.BackgroundProperty] = DiffPalette.Shown(nameof(DiffPalette.Gutter)) };
+        NoteLine = new TextBlock
+        {
+            [!TextBlock.ForegroundProperty] = DiffPalette.Shown(nameof(DiffPalette.AccentText)),
+            [!TextBlock.BackgroundProperty] = DiffPalette.Shown(nameof(DiffPalette.Gutter)),
+            FontSize = 12,
+            Padding = new Thickness(8, 0, 8, 4),
+            TextWrapping = TextWrapping.Wrap,
+            IsVisible = false,
+        };
+        SetColumnSpan(FindBar, 2);
+        SetRow(headerBar, 1);
+        SetColumnSpan(headerBar, 2);
+        SetRow(_headers, 1);
+        SetRow(NoteLine, 2);
+        SetColumnSpan(NoteLine, 2);
+        Children.Add(FindBar);
+        Children.Add(headerBar);
+        Children.Add(_headers);
+        Children.Add(NoteLine);
+    }
+
+    /// <summary>A hunk's button, or its key, asked for the action on the hunk.</summary>
+    public event Action<int, HunkAction>? HunkRequested;
+
+    /// <summary>Ctrl and the wheel asked for the text one point larger (+1) or smaller (-1).</summary>
+    public event Action<int>? FontSizeRequested;
+
+    /// <summary>The user moved the divider between the two sides.</summary>
+    public event Action? SplitChanged;
+
+    /// <summary>The diff view, once the first comparison has arrived.</summary>
+    internal DiffView? View { get; private set; }
+
+    /// <summary>The document the view was last given.</summary>
+    internal DiffDocument? Document { get; private set; }
+
+    /// <summary>The bar of difference marks right of the view, made with it.</summary>
+    internal RowChangeMarks? ChangeMarks { get; private set; }
+
+    /// <summary>Which code the left side is, over the old side; over both in one column.</summary>
+    internal PaneHeader LeftHeader { get; }
+
+    /// <summary>Which code the right side is, over the new side; hidden in one column.</summary>
+    internal PaneHeader RightHeader { get; }
+
+    /// <summary>Above the headers, while open (Ctrl+F): the needle, the case box, "n of m", previous, next, close.</summary>
+    internal FindBar FindBar { get; }
+
+    /// <summary>Between the headers and the code, while <see cref="SetNote"/> has something to say.</summary>
+    internal TextBlock NoteLine { get; }
+
+    /// <summary>The comparison on show; null before the first and after <see cref="Clear"/>.</summary>
+    internal CodeSource? Source => _source;
+
+    /// <summary>Why the comparison last shown is not aligned, or null.</summary>
+    internal string? AlignmentNote { get; private set; }
+
+    /// <summary>Whether the code is on show, not hidden behind a placeholder.</summary>
+    internal bool IsShowing => View is { IsVisible: true };
+
+    /// <summary>The share of the width the old side takes: the view's, or the one a view made later starts with.</summary>
+    internal double Split => View?.Split ?? _split;
+
+    /// <summary>The text size, clamped; the view takes it whether or not a comparison is on show.</summary>
+    internal double FontSize
+    {
+        get => _fontSize;
+        set
+        {
+            _fontSize = Math.Clamp(value, DiffView.MinFontSize, DiffView.MaxFontSize);
+            if (View is not null)
+            {
+                View.FontSize = _fontSize;
+            }
+        }
+    }
+
+    /// <summary>An installed font for the text; null or empty for the view's own.</summary>
+    internal string? TextFont
+    {
+        get => _textFont;
+        set
+        {
+            _textFont = value;
+            if (View is not null)
+            {
+                View.TextFont = value;
+            }
+        }
+    }
+
+    /// <summary>Shows <paramref name="source"/>: a reload of the same path keeps its open folds and its place.</summary>
+    internal void Show(CodeSource source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        _source = source;
+        var document = DiffDocument.Create(source.LeftAbsent ? null : source.LeftText, source.RightAbsent ? null : source.RightText, source.Hunks);
+        Document = document;
+        if (source.Path != _foldsPath)
+        {
+            _expandedFolds.Clear();
+            _foldsPath = source.Path;
+        }
+        _ = View ?? CreateView();
+        AlignmentNote = document.Note;
+        _colours = RowHighlighter.For(source.Path, document);
+        if (FindBar.IsVisible)
+        {
+            // The needle stays; what it finds is the new diff's, from the current row on, without going anywhere.
+            _allMatches = RowFind.All(document, FindBar.Needle, FindBar.MatchCase);
+            _currentMatch = null;
+        }
+        ShowRows();
+        SetShown(true);
+    }
+
+    /// <summary>Nothing is on show any more (a placeholder took its place): the pane hides, and its choices wait for the next comparison.</summary>
+    internal void Clear()
+    {
+        _source = null;
+        SetShown(false);
+    }
+
+    /// <summary>What stays true while the file is on show, said above the code; null or empty says nothing.</summary>
+    internal void SetNote(string? note)
+    {
+        NoteLine.Text = note ?? string.Empty;
+        NoteLine.IsVisible = !string.IsNullOrEmpty(note);
+    }
+
+    /// <summary>The view's choices, applied to the comparison on show, if any.</summary>
+    internal void SetChoices(DiffMode mode, bool collapseUnchanged, bool wrap)
+    {
+        _mode = mode;
+        _collapseUnchanged = collapseUnchanged;
+        _wrap = wrap;
+        if (View is not null)
+        {
+            View.Wrap = wrap;
+        }
+        ShowRows();
+    }
+
+    /// <summary>The palette changed: what is on show is coloured again and keeps its place.</summary>
+    internal void Rehighlight()
+    {
+        if (_source is { } source && Document is { } document)
+        {
+            _colours = RowHighlighter.For(source.Path, document);
+            ShowRows();
+        }
+    }
+
+    /// <summary>
+    /// To the first row of the difference after (or before) the one at the current row, or after (before) the current
+    /// row; past either end, wrap. It steps through the differences the toolbar counts (the display diff's runs), not
+    /// git's hunks: one hunk may hold several.
+    /// </summary>
+    internal void StepHunk(bool forward)
+    {
+        if (View is not { IsVisible: true } view)
+        {
+            return;
+        }
+        var target = view.Rows.NextDifference(view.CurrentRow, forward);
+        if (target >= 0)
+        {
+            view.GoToRow(view.Rows.FirstRowOfDifference(target));
+        }
+    }
+
+    /// <summary>Every line of the side the pointer was last in.</summary>
+    internal void SelectAll()
+    {
+        if (View is { IsVisible: true } view)
+        {
+            view.SelectAll(view.PointerSide);
+        }
+    }
+
+    /// <summary>The view's selected text onto the clipboard; whatever the clipboard throws is the caller's to report.</summary>
+    internal Task CopyAsync() => View is { IsVisible: true } view ? view.CopyAsync() : Task.CompletedTask;
+
+    /// <summary>
+    /// Builds the rows of the comparison on show with the pane's choices and open folds, and gives them to the view,
+    /// with the hunk actions, the change marks and the headers. A reload of the same file, a toggle or an opened fold
+    /// keeps the place: the view finds the top and current rows' lines in the new rows.
+    /// </summary>
+    private void ShowRows()
+    {
+        if (_source is not { } source || Document is not { } document || View is not { } view)
+        {
+            return;
+        }
+        var rows = RowBuilder.Build(document, new ViewOptions(_mode, _collapseUnchanged), _expandedFolds);
+        view.Show(document, rows, _colours);
+        view.SetHunkActions(document.Note is null ? source.Hunks : []);
+        ChangeMarks!.Set(rows);
+        SetHeaders(source, document, rows.Layout);
+        ShowFindMarks();
+    }
+
+    /// <summary>A fold was clicked (or Entered): its lines show, and stay shown across reloads of this file.</summary>
+    private void OnFoldActivated(int key)
+    {
+        if (_expandedFolds.Add(key))
+        {
+            ShowRows();
+        }
+    }
+
+    /// <summary>The view in a scroller under the headers, and the change marks right of it.</summary>
+    private DiffView CreateView()
+    {
+        var view = new DiffView { FontSize = _fontSize, TextFont = _textFont, Split = _split, Wrap = _wrap };
+        view.HunkRequested += (hunk, action) => HunkRequested?.Invoke(hunk, action);
+        view.FontSizeRequested += delta => FontSizeRequested?.Invoke(delta);
+        view.FoldActivated += OnFoldActivated;
+        view.SplitChanged += _ => SplitChanged?.Invoke();
+        // The extent, the viewport and the split all raise it: the left header stays as wide as the old side.
+        view.ScrollInvalidated += (_, _) => PlaceHeaders();
+        var scroller = new ScrollViewer { Content = view, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto };
+        ChangeMarks = new RowChangeMarks(view);
+        SetRow(scroller, 3);
+        SetRow(ChangeMarks, 3);
+        SetColumn(ChangeMarks, 1);
+        Children.Add(scroller);
+        Children.Add(ChangeMarks);
+        View = view;
+        return view;
+    }
+
+    private void PlaceHeaders()
+    {
+        var width = View?.DividerCentre is double centre ? new GridLength(centre) : new GridLength(1, GridUnitType.Star);
+        if (_headers.ColumnDefinitions[0].Width != width)
+        {
+            _headers.ColumnDefinitions[0].Width = width;
+        }
+    }
+
+    private void SetShown(bool visible)
+    {
+        if (View is not null)
+        {
+            View.IsVisible = IsVisible = visible;
+        }
+    }
+
+    /// <summary>
+    /// Two columns: each side's branch, revision and path over it. One column: one header, "branch · left → right  path",
+    /// with both branches only when they differ, or the existing side alone for a file with one side; the right header
+    /// hides. A renamed file names where it was on the left: its old path over the left side, or "old → path" in the
+    /// one header. The file's status stands after the path, once: over the newer side, or in the one header.
+    /// </summary>
+    private void SetHeaders(CodeSource source, DiffDocument document, RowLayout layout)
+    {
+        var left = HeaderSide.Of(source.LeftBranch, source.LeftRevision);
+        var right = HeaderSide.Of(source.RightBranch, source.RightRevision);
+        var oneColumn = layout == RowLayout.OneColumn;
+        if (oneColumn)
+        {
+            HeaderSide[] sides = (document.LeftAbsent, document.RightAbsent) switch
+            {
+                (true, false) => [right],
+                (false, true) => [left],
+                _ => [left, right.Branch == left.Branch ? right with { Branch = null } : right],
+            };
+            LeftHeader.Set(sides, source.OldPath is { } oldPath ? $"{oldPath} → {source.Path}" : source.Path, source.Status);
+        }
+        else
+        {
+            LeftHeader.Set([left], source.OldPath ?? source.Path);
+        }
+        RightHeader.Set([right], source.Path, source.Status);
+        SetColumnSpan(LeftHeader, oneColumn ? 2 : 1);
+        RightHeader.IsVisible = !oneColumn;
+    }
+}

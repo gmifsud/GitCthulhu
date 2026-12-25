@@ -7,6 +7,7 @@ using Resolve.App.Shell;
 using Resolve.Core.Cli;
 using Resolve.Core.DiffWindow;
 using Resolve.Core.Git;
+using Resolve.Core.OutgoingWindow;
 using Resolve.Core.Persistence;
 using Resolve.Core.Session;
 
@@ -14,8 +15,20 @@ namespace Resolve.App;
 
 internal static class Program
 {
-    /// <summary>Exactly one is set: an exit code to return now, a session to show in the merge window, or <c>DiffWindow</c> for the diff window.</summary>
-    internal sealed record Prepared(int? ExitCode, MergeToolSession? Session, bool DiffWindow);
+    /// <summary>Which window GitCthulhu feeds over stdin, if any.</summary>
+    internal enum WindowMode
+    {
+        None,
+        Diff,
+        Outgoing,
+    }
+
+    /// <summary>Exactly one is set: an exit code to return now, a session to show in the merge window, or a <c>Mode</c> for a window GitCthulhu feeds.</summary>
+    internal sealed record Prepared(int? ExitCode, MergeToolSession? Session, WindowMode Mode = WindowMode.None)
+    {
+        /// <summary>The diff window was asked for.</summary>
+        public bool DiffWindow => Mode == WindowMode.Diff;
+    }
 
     /// <summary>The window result as a process exit code; closing without a result leaves the file unresolved.</summary>
     internal static int ExitCodeOf(ExitCode? windowResult) => (int)(windowResult ?? ExitCode.Unresolved);
@@ -39,15 +52,17 @@ internal static class Program
             case ParseOutcome.Invalid invalid:
                 await stderr.WriteLineAsync(invalid.Message);
                 await stderr.WriteLineAsync(CommandLine.Usage);
-                return new Prepared((int)ExitCode.Usage, null, false);
+                return new Prepared((int)ExitCode.Usage, null);
             case ParseOutcome.Help help:
                 await stdout.WriteLineAsync(help.Text);
-                return new Prepared(0, null, false);
+                return new Prepared(0, null);
             case ParseOutcome.Version version:
                 await stdout.WriteLineAsync(version.Text);
-                return new Prepared(0, null, false);
+                return new Prepared(0, null);
             case ParseOutcome.DiffWindow:
-                return new Prepared(null, null, true);
+                return new Prepared(null, null, WindowMode.Diff);
+            case ParseOutcome.OutgoingWindow:
+                return new Prepared(null, null, WindowMode.Outgoing);
             case ParseOutcome.Parsed parsed:
                 return await OpenAsync(parsed.Arguments, stderr, runner);
             default:
@@ -81,9 +96,9 @@ internal static class Program
         try
         {
             var prepared = PrepareAsync(args, Console.Out, Console.Error).GetAwaiter().GetResult();
-            if (prepared.DiffWindow)
+            if (prepared.Mode != WindowMode.None)
             {
-                return RunDiffWindow(args);
+                return RunFedWindow(args, prepared.Mode);
             }
             return prepared.ExitCode ?? RunWindow(prepared.Session!, session => Show(args, session), Console.Error);
         }
@@ -115,11 +130,11 @@ internal static class Program
     }
 
     /// <summary>
-    /// <c>diff-window</c>: says hello on stdout, then runs the window until GitCthulhu or the user closes it (exit 0).
-    /// stdout carries protocol lines only, so the console's own writer is pointed at stderr for anything else that writes
-    /// there; both pipes are UTF-8 whatever the console's code page.
+    /// <c>diff-window</c> and <c>outgoing-window</c>: says hello on stdout, then runs the window until GitCthulhu or the
+    /// user closes it (exit 0). stdout carries protocol lines only, so the console's own writer is pointed at stderr for
+    /// anything else that writes there; both pipes are UTF-8 whatever the console's code page.
     /// </summary>
-    private static int RunDiffWindow(string[] args)
+    private static int RunFedWindow(string[] args, WindowMode mode)
     {
         var utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
         using var output = new StreamWriter(Console.OpenStandardOutput(), utf8) { AutoFlush = false };
@@ -128,7 +143,7 @@ internal static class Program
 #pragma warning restore CA2000
         Console.SetOut(Console.Error);
         // The first line, before anything else can write: GitCthulhu checks the protocol version.
-        output.Write(Protocol.Hello());
+        output.Write(mode == WindowMode.Outgoing ? OutgoingProtocol.Hello() : Protocol.Hello());
         output.Write('\n');
         output.Flush();
 
@@ -139,9 +154,16 @@ internal static class Program
         };
         BuildAvaloniaApp().SetupWithLifetime(lifetime);
 
-        DiffWindow? window = null;
-        window = new DiffWindow(input, output, message => ConfirmDialog.ShowAsync(window!, message), Console.Error, statePath: DiffWindowState.DefaultPath);
-        lifetime.MainWindow = window;
+        if (mode == WindowMode.Outgoing)
+        {
+            lifetime.MainWindow = new OutgoingWindow(input, output, Console.Error, statePath: OutgoingWindowState.DefaultPath);
+        }
+        else
+        {
+            DiffWindow? window = null;
+            window = new DiffWindow(input, output, message => ConfirmDialog.ShowAsync(window!, message), Console.Error, statePath: DiffWindowState.DefaultPath);
+            lifetime.MainWindow = window;
+        }
         lifetime.Start(args);
         return 0;
     }
@@ -156,13 +178,13 @@ internal static class Program
         catch (Exception error) when (error is Win32Exception or GitCommandException or FormatException or IOException)
         {
             await stderr.WriteLineAsync($"Could not run git: {error.Message}");
-            return new Prepared((int)ExitCode.Usage, null, false);
+            return new Prepared((int)ExitCode.Usage, null);
         }
 
         if (git < GitVersion.Minimum)
         {
             await stderr.WriteLineAsync($"git {GitVersion.Minimum.Major}.{GitVersion.Minimum.Minor} or later is required (found {git}).");
-            return new Prepared((int)ExitCode.Usage, null, false);
+            return new Prepared((int)ExitCode.Usage, null);
         }
 
         var directory = Path.GetDirectoryName(Path.GetFullPath(arguments.Merged));
@@ -175,10 +197,10 @@ internal static class Program
         switch (outcome)
         {
             case OpenOutcome.Opened opened:
-                return new Prepared(null, opened.Session, false);
+                return new Prepared(null, opened.Session);
             case OpenOutcome.Failed failed:
                 await stderr.WriteLineAsync(failed.Message);
-                return new Prepared((int)failed.Code, null, false);
+                return new Prepared((int)failed.Code, null);
             default:
                 throw new InvalidOperationException("Unhandled open outcome.");
         }

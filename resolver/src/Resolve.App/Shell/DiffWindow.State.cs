@@ -53,7 +53,7 @@ public sealed partial class DiffWindow
         {
             return;
         }
-        var state = _state with { FileListWidth = _fileListWidth, Split = View?.Split ?? _state.Split };
+        var state = _state with { FileListWidth = _fileListWidth, Split = _code.Split };
         _state = WindowState switch
         {
             WindowState.Normal => state with { Width = ClientSize.Width, Height = ClientSize.Height, X = Position.X, Y = Position.Y, Maximised = false },

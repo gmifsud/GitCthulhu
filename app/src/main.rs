@@ -85,6 +85,8 @@ fn main() -> iced::Result {
     let suggest_commit = kilo::suggester();
     let activity = activity_keeper();
     let diff_window: gui_app::DiffWindowKeeper = Arc::new(git_adapter::diff_window_launcher());
+    let outgoing_window: gui_app::OutgoingWindowKeeper = Arc::new(git_adapter::outgoing_window_launcher());
+    let outgoing_opener: gui_app::OutgoingOpenerKeeper = Arc::new(git_adapter::outgoing_opener());
     let editor: gui_app::EditorKeeper = Arc::new(editor::ProcessEditor);
     let hosts: gui_app::HostsKeeper = Arc::new(hosts::ProcessHosts);
     let glancer: gui_app::GlanceKeeper = Arc::new(git_adapter::repository_glancer());
@@ -111,6 +113,8 @@ fn main() -> iced::Result {
             suggest_commit,
             activity,
             diff_window,
+            outgoing_window,
+            outgoing_opener,
             editor,
             glancer,
             git_programs,
@@ -128,6 +132,8 @@ fn main() -> iced::Result {
             suggest_commit,
             activity,
             diff_window,
+            outgoing_window,
+            outgoing_opener,
             editor,
             glancer,
             git_programs,

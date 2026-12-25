@@ -75,6 +75,13 @@ public class CommandLineTests
     }
 
     [Fact]
+    public void OutgoingWindowParses()
+    {
+        Assert.IsType<ParseOutcome.OutgoingWindow>(CommandLine.Parse(["outgoing-window"]));
+        Assert.IsType<ParseOutcome.Invalid>(CommandLine.Parse(["outgoing-window", "extra"]));
+    }
+
+    [Fact]
     public void DiffWindowTakesNoArguments()
     {
         Assert.IsType<ParseOutcome.Invalid>(CommandLine.Parse(["diff-window", "extra"]));

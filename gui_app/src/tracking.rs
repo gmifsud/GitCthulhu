@@ -189,8 +189,9 @@ pub(crate) fn push_kind(status: Option<&RepoStatus>, remotes: &[String]) -> Resu
 ///
 /// Counts are arrows plus numbers, never colour alone. A missing status reads as loading
 /// ("…"), never as 0; a branch without an upstream says so instead of showing 0. Push turns
-/// into "Publish to <remote>" without an upstream and "Force push ↑n" once a branch you
-/// rewrote has diverged. `running` is the title of the git action in progress, which every button waits for.
+/// into "Publish to <remote>" without an upstream and "Force push" once a branch you
+/// rewrote has diverged. Its count of commits ahead is not in its label: it is a button of its
+/// own beside it, [`review_outgoing_label`]. `running` is the title of the git action in progress, which every button waits for.
 /// With no local branch checked out (`on_branch` false), Push becomes "Create branch…": git
 /// cannot push a detached HEAD, and a new branch is the way out.
 pub(crate) fn sync_buttons(
@@ -214,16 +215,14 @@ pub(crate) fn sync_buttons(
             None,
         ),
     };
-    let ahead = status.and_then(|status| status.tracking.as_ref()).map_or(0, |tracking| tracking.ahead);
     let plan = push_kind(status, remotes);
     // No remote yet: the button opens the Publish dialog, which adds one.
     let first_publish = plan == Err(NO_REMOTE_REASON);
     let (push_label, push_action) = match (plan, publish_remote(remotes)) {
         _ if first_publish => (PUBLISH_NEW_LABEL.to_string(), SyncAction::PublishNew),
         (Ok(PushKind::Publish), Some(remote)) => (format!("Publish to {remote}"), SyncAction::Publish(remote.to_string())),
-        (Ok(PushKind::ForcePush), _) => (format!("Force push ↑{ahead}"), SyncAction::ForcePush),
+        (Ok(PushKind::ForcePush), _) => ("Force push".to_string(), SyncAction::ForcePush),
         _ if status.is_none() => ("Push ↑…".to_string(), SyncAction::Push),
-        _ if ahead > 0 => (format!("Push ↑{ahead}"), SyncAction::Push),
         _ => ("Push".to_string(), SyncAction::Push),
     };
     let push_label = match running {
@@ -263,6 +262,19 @@ pub(crate) fn sync_buttons(
         },
         push,
     ]
+}
+
+/// The small button beside Push that opens the Outgoing window: "↑3" when the branch is that
+/// many commits ahead of its upstream, a bare "↑" when it has no upstream (what would go is not
+/// counted until the window reads it). `None`, and no button, when there is nothing to review:
+/// the status is not read yet, there are no commits at all, or the branch is not ahead.
+pub(crate) fn review_outgoing_label(status: Option<&RepoStatus>) -> Option<String> {
+    let status = status?;
+    match &status.tracking {
+        Some(tracking) if tracking.ahead > 0 => Some(format!("↑{}", tracking.ahead)),
+        Some(_) => None,
+        None => status.head_commit_id.is_some().then(|| "↑".to_string()),
+    }
 }
 
 /// "Stash (3 files)", or plain "Stash" with a reason when there is nothing to stash.
@@ -389,7 +401,8 @@ mod tests {
     #[test]
     fn sync_labels_show_counts_with_arrows_and_tell_loading_from_zero() {
         let [_, pull, push] = sync_buttons(Some(&born(Some(tracked(2, 0)))), &origin(), None, true);
-        assert_eq!((pull.label.as_str(), push.label.as_str()), ("Pull", "Push ↑2"));
+        assert_eq!((pull.label.as_str(), push.label.as_str()), ("Pull", "Push"));
+        assert_eq!(review_outgoing_label(Some(&born(Some(tracked(2, 0))))).as_deref(), Some("↑2"), "the count is its own button");
         assert!(pull.enabled && push.enabled);
         let [_, pull, _] = sync_buttons(Some(&born(Some(tracked(0, 5)))), &origin(), None, true);
         assert_eq!(pull.label, "Pull ↓5");
@@ -400,6 +413,18 @@ mod tests {
         let [fetch, pull, push] = sync_buttons(None, &origin(), None, true);
         assert_eq!((pull.label.as_str(), push.label.as_str()), ("Pull ↓…", "Push ↑…"));
         assert!(!fetch.enabled && !pull.enabled && !push.enabled);
+    }
+
+    #[test]
+    fn the_outgoing_count_is_a_button_whenever_there_is_something_to_review() {
+        let label = |status: Option<&RepoStatus>| review_outgoing_label(status);
+        assert_eq!(label(Some(&born(Some(tracked(3, 0))))).as_deref(), Some("↑3"));
+        assert_eq!(label(Some(&born(Some(tracked(1, 2))))).as_deref(), Some("↑1"), "diverged, and still ahead");
+        // No upstream: what would go is on no remote, and is not counted here.
+        assert_eq!(label(Some(&born(None))).as_deref(), Some("↑"));
+        assert_eq!(label(Some(&born(Some(tracked(0, 4))))), None, "nothing ahead");
+        assert_eq!(label(Some(&status(None))), None, "no commits yet");
+        assert_eq!(label(None), None, "not read yet");
     }
 
     #[test]
@@ -432,16 +457,16 @@ mod tests {
                 reason: Some("Several remotes and none is origin: publish from the terminal"),
             },
             Case { tracking: None, remotes: &[], label: "Publish…", action: SyncAction::PublishNew, reason: None },
-            Case { tracking: Some(rewritten(1, 2)), remotes: &["origin"], label: "Force push ↑1", action: SyncAction::ForcePush, reason: None },
+            Case { tracking: Some(rewritten(1, 2)), remotes: &["origin"], label: "Force push", action: SyncAction::ForcePush, reason: None },
             // A colleague pushed, you fetched and committed: the lease would pass and drop theirs.
             Case {
                 tracking: Some(tracked(1, 2)),
                 remotes: &["origin"],
-                label: "Push ↑1",
+                label: "Push",
                 action: SyncAction::Push,
                 reason: Some("Diverged: pull or rebase first"),
             },
-            Case { tracking: Some(tracked(3, 0)), remotes: &["origin"], label: "Push ↑3", action: SyncAction::Push, reason: None },
+            Case { tracking: Some(tracked(3, 0)), remotes: &["origin"], label: "Push", action: SyncAction::Push, reason: None },
             Case { tracking: Some(tracked(0, 4)), remotes: &["origin"], label: "Push", action: SyncAction::Push, reason: None },
         ];
         for case in cases {

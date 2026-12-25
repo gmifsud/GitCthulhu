@@ -14,6 +14,7 @@ using Resolve.App.Diff;
 using Resolve.App.Editor;
 using Resolve.Core.Diff;
 using Resolve.Core.DiffWindow;
+using static Resolve.App.Shell.ToolbarParts;
 
 namespace Resolve.App.Shell;
 
@@ -22,9 +23,9 @@ namespace Resolve.App.Shell;
 /// view (a find bar while open; a header over each side, or one over a single column; the rows; the change marks) or a
 /// placeholder, and a status line. It draws what it is told and sends back what the user asks for; it never runs git
 /// nor starts any program (GitCthulhu opens the editor), and it never takes focus or comes to the front when a message
-/// arrives. The toolbar is in <c>DiffWindow.Toolbar.cs</c>, find in <c>DiffWindow.Find.cs</c>, the headers in
-/// <c>DiffWindow.Headers.cs</c>, the remembered state in <c>DiffWindow.State.cs</c>, the palette over the system accent
-/// in <c>DiffWindow.Theme.cs</c>.
+/// arrives. The diff view with its find bar and headers is a <see cref="CodePane"/>, shared with the Outgoing window.
+/// The toolbar is in <c>DiffWindow.Toolbar.cs</c>, the remembered state in <c>DiffWindow.State.cs</c>, the palette over
+/// the system accent in <c>DiffWindow.Theme.cs</c>.
 /// </summary>
 public sealed partial class DiffWindow : Window
 {
@@ -38,25 +39,18 @@ public sealed partial class DiffWindow : Window
     /// <summary>How long a status stays unless something replaces it: it may stop being true without word.</summary>
     internal static readonly TimeSpan StatusLifetime = TimeSpan.FromSeconds(5);
 
-    private readonly DiffWindowLink _link;
+    private readonly WindowLink<ToWindow> _link;
     private readonly Func<string, Task<bool>> _confirm;
     private readonly TimeProvider _clock;
     private readonly Grid _body;
-    /// <summary>The headers, the view in its scroller and the change marks; made with the view.</summary>
-    private Grid? _pane;
-    /// <summary>The two headers, the left one as wide as the view's old side.</summary>
-    private readonly Grid _headers;
+    /// <summary>The find bar, the headers, the view in its scroller and the change marks.</summary>
+    private readonly CodePane _code;
     private ToWindow.Show? _show;
-    /// <summary>Why the diff on show is not aligned, or null.</summary>
-    private string? _note;
     private long? _seq;
     private string _status = string.Empty;
     /// <summary>Counts the shown status down; disposed when it goes, and when the window closes.</summary>
     private ITimer? _statusTimer;
     private long _statusNumber;
-    /// <summary>The text size, kept here so a view made later takes it.</summary>
-    private double _fontSize = DiffView.DefaultFontSize;
-    private string? _textFont;
     private bool _selecting;
     /// <summary>The key that jumped to the source, until it is let go: held down it repeats, and each jump starts an editor.</summary>
     private Key? _heldJumpKey;
@@ -68,17 +62,6 @@ public sealed partial class DiffWindow : Window
     private DiffWindowState _state;
     /// <summary>The file list's width, kept while the list hides.</summary>
     private double _fileListWidth;
-    /// <summary>The keys of the folds opened in <see cref="_foldsPath"/>: kept across a reload of it, cleared for another path.</summary>
-    private readonly HashSet<int> _expandedFolds = [];
-    private string? _foldsPath;
-    /// <summary>The colours of the diff on show, kept so a rebuild of its rows does not highlight it again.</summary>
-    private RowHighlighter? _colours;
-    /// <summary>Every match of the find bar's needle in the document on show, in <see cref="RowFind"/>'s order; empty while the bar is closed.</summary>
-    private IReadOnlyList<FindMatch> _allMatches = [];
-    /// <summary>The matches as the rows on show have them, in row order: in one column, an equal line's match once.</summary>
-    private List<FindMatch> _shownMatches = [];
-    /// <summary>The current match, kept by value so a rebuild of the rows finds it again; null for none.</summary>
-    private FindMatch? _currentMatch;
 
     /// <param name="diagnostics">Where bad lines and broken pipes are reported; standard error when null.</param>
     /// <param name="clock">What times a status out; the system clock when null.</param>
@@ -95,7 +78,7 @@ public sealed partial class DiffWindow : Window
         ArgumentNullException.ThrowIfNull(output);
         ArgumentNullException.ThrowIfNull(confirm);
         _clock = clock ?? TimeProvider.System;
-        _link = new DiffWindowLink(input, output, diagnostics ?? Console.Error);
+        _link = new WindowLink<ToWindow>("diff-window", Protocol.Parse, input, output, diagnostics ?? Console.Error);
         _confirm = confirm;
         _statePath = statePath;
         _state = statePath is null ? new DiffWindowState() : DiffWindowState.Load(statePath);
@@ -154,12 +137,10 @@ public sealed partial class DiffWindow : Window
             IsVisible = false,
         };
         StatusLine = new TextBlock { Margin = new Thickness(0, Gap, 0, 0), TextWrapping = TextWrapping.Wrap };
-        LeftHeader = new PaneHeader();
-        RightHeader = new PaneHeader();
-        _headers = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*") };
-        Grid.SetColumn(RightHeader, 1);
-        _headers.Children.Add(LeftHeader);
-        _headers.Children.Add(RightHeader);
+        _code = new CodePane(_clock, _state.Mode, _state.CollapseUnchanged, _state.Wrap, _state.Split);
+        _code.HunkRequested += (hunk, action) => _ = RequestAsync(hunk, action);
+        _code.FontSizeRequested += ChangeFontSize;
+        _code.SplitChanged += SaveState;
 
         // The list, its splitter, then the diff or the placeholder.
         _body = new Grid
@@ -178,14 +159,11 @@ public sealed partial class DiffWindow : Window
         Place(PlaceholderText, 2, 0);
         Place(StatusLine, 0, 1);
         Grid.SetColumnSpan(StatusLine, 3);
-        FindBar = new FindBar(_clock);
-        FindBar.SearchRequested += Search;
-        FindBar.StepRequested += StepFind;
-        FindBar.CloseRequested += CloseFind;
+        Place(_code, 2, 0);
         ShowFileList(false);
 
-        PreviousChangeButton = ToolbarButton(Icons.ArrowUp, "Previous change", "Previous change (Shift+F7)", () => StepHunk(forward: false));
-        NextChangeButton = ToolbarButton(Icons.ArrowDown, "Next change", "Next change (F7)", () => StepHunk(forward: true));
+        PreviousChangeButton = ToolbarButton(Icons.ArrowUp, "Previous change", "Previous change (Shift+F7)", () => _code.StepHunk(forward: false));
+        NextChangeButton = ToolbarButton(Icons.ArrowDown, "Next change", "Next change (F7)", () => _code.StepHunk(forward: true));
         JumpToSourceButton = ToolbarButton(Icons.Pencil, "Jump to Source", "Open the working copy in your editor (F4)", JumpToSource);
         PreviousFileButton = ToolbarButton(Icons.ArrowLeft, "Previous file", "Previous file (Shift+F8)", () => StepFile(forward: false));
         NextFileButton = ToolbarButton(Icons.ArrowRight, "Next file", "Next file (F8)", () => StepFile(forward: true));
@@ -235,19 +213,19 @@ public sealed partial class DiffWindow : Window
     }
 
     /// <summary>The diff view, once the first diff has arrived.</summary>
-    internal DiffView? View { get; private set; }
+    internal DiffView? View => _code.View;
 
     /// <summary>The document the view was last given.</summary>
-    internal DiffDocument? Document { get; private set; }
+    internal DiffDocument? Document => _code.Document;
 
     /// <summary>The bar of difference marks right of the view, made with it.</summary>
-    internal RowChangeMarks? ChangeMarks { get; private set; }
+    internal RowChangeMarks? ChangeMarks => _code.ChangeMarks;
 
     /// <summary>Which code the left side is, over the old side; over both in one column.</summary>
-    internal PaneHeader LeftHeader { get; }
+    internal PaneHeader LeftHeader => _code.LeftHeader;
 
     /// <summary>Which code the right side is, over the new side; hidden in one column.</summary>
-    internal PaneHeader RightHeader { get; }
+    internal PaneHeader RightHeader => _code.RightHeader;
 
     /// <summary>The files of the diff on show, as <see cref="WindowFile"/>s drawn by <see cref="FileListRow"/>.</summary>
     internal ListBox FileList { get; }
@@ -263,7 +241,7 @@ public sealed partial class DiffWindow : Window
     internal TextBlock StatusLine { get; }
 
     /// <summary>Above the view, while open (Ctrl+F): the needle, the case box, "n of m", previous, next, close.</summary>
-    internal FindBar FindBar { get; }
+    internal FindBar FindBar => _code.FindBar;
 
     private void Place(Control control, int column, int row)
     {
@@ -292,8 +270,8 @@ public sealed partial class DiffWindow : Window
                 SetStatus(status.Text);
                 break;
             case ToWindow.Settings settings:
-                SetFontSize(settings.FontSize);
-                SetTextFont(settings.FontFamily);
+                _code.FontSize = settings.FontSize;
+                _code.TextFont = settings.FontFamily;
                 SetColours(settings.Colours);
                 break;
             case ToWindow.Close:
@@ -308,57 +286,24 @@ public sealed partial class DiffWindow : Window
         _show = show;
         var branch = show.RightBranch ?? show.LeftBranch;
         Title = $"{RepositoryFolder(show.Repository)}{(branch is null ? string.Empty : $" · {branch}")} — {show.Path}";
-        var document = DiffDocument.Create(show.LeftAbsent ? null : show.LeftText, show.RightAbsent ? null : show.RightText, show.Hunks);
-        Document = document;
-        if (show.Path != _foldsPath)
-        {
-            _expandedFolds.Clear();
-            _foldsPath = show.Path;
-        }
-        _ = View ?? CreateView();
-        _note = document.Note;
-        _colours = RowHighlighter.For(show.Path, document);
-        if (FindBar.IsVisible)
-        {
-            // The needle stays; what it finds is the new diff's, from the current row on, without going anywhere.
-            _allMatches = RowFind.All(document, FindBar.Needle, FindBar.MatchCase);
-            _currentMatch = null;
-        }
-        ShowRows();
-        ShowView(true);
+        _code.Show(new CodeSource(
+            show.Path,
+            show.Status,
+            show.LeftRevision,
+            show.RightRevision,
+            show.LeftText,
+            show.RightText,
+            show.LeftAbsent,
+            show.RightAbsent,
+            show.Hunks,
+            show.OldPath,
+            show.LeftBranch,
+            show.RightBranch));
         PlaceholderText.IsVisible = false;
         ListFiles(show);
         UpdateStatus();
         UpdateToolbar();
         KeepKeysWorking();
-    }
-
-    /// <summary>
-    /// Builds the rows of the diff on show with the window's choices and open folds, and gives them to the view, with
-    /// the hunk actions, the change marks and the headers. A reload of the same file, a toggle or an opened fold keeps
-    /// the place: the view finds the top and current rows' lines in the new rows.
-    /// </summary>
-    private void ShowRows()
-    {
-        if (_show is not { } show || Document is not { } document || View is not { } view)
-        {
-            return;
-        }
-        var rows = RowBuilder.Build(document, new ViewOptions(_state.Mode, _state.CollapseUnchanged), _expandedFolds);
-        view.Show(document, rows, _colours);
-        view.SetHunkActions(document.Note is null ? show.Hunks : []);
-        ChangeMarks!.Set(rows);
-        SetHeaders(show, document, rows.Layout);
-        ShowFindMarks();
-    }
-
-    /// <summary>A fold was clicked (or Entered): its lines show, and stay shown across reloads of this file.</summary>
-    private void OnFoldActivated(int key)
-    {
-        if (_expandedFolds.Add(key))
-        {
-            ShowRows();
-        }
     }
 
     private void OnPlaceholder(ToWindow.Placeholder placeholder)
@@ -367,79 +312,12 @@ public sealed partial class DiffWindow : Window
         // No diff on show: nothing to act on, and no list of files that belongs to it.
         _show = null;
         Title = AppTitle;
-        ShowView(false);
+        _code.Clear();
         PlaceholderText.Text = placeholder.Text;
         PlaceholderText.IsVisible = true;
         ShowFileList(false);
         UpdateStatus();
         UpdateToolbar();
-    }
-
-    /// <summary>The view in a scroller, with the find bar and the headers above it and the change marks right of it.</summary>
-    private DiffView CreateView()
-    {
-        var view = new DiffView { FontSize = _fontSize, TextFont = _textFont, Split = _state.Split, Wrap = _state.Wrap };
-        view.HunkRequested += (hunk, action) => _ = RequestAsync(hunk, action);
-        view.FontSizeRequested += ChangeFontSize;
-        view.FoldActivated += OnFoldActivated;
-        view.SplitChanged += _ => SaveState();
-        // The extent, the viewport and the split all raise it: the left header stays as wide as the old side.
-        view.ScrollInvalidated += (_, _) => PlaceHeaders();
-        var scroller = new ScrollViewer { Content = view, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto };
-        ChangeMarks = new RowChangeMarks(view);
-        var headerBar = new Border { [!Border.BackgroundProperty] = DiffPalette.Shown(nameof(DiffPalette.Gutter)) };
-        _pane = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*"), ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        Grid.SetColumnSpan(FindBar, 2);
-        Grid.SetRow(headerBar, 1);
-        Grid.SetColumnSpan(headerBar, 2);
-        Grid.SetRow(_headers, 1);
-        Grid.SetRow(scroller, 2);
-        Grid.SetRow(ChangeMarks, 2);
-        Grid.SetColumn(ChangeMarks, 1);
-        _pane.Children.Add(FindBar);
-        _pane.Children.Add(headerBar);
-        _pane.Children.Add(_headers);
-        _pane.Children.Add(scroller);
-        _pane.Children.Add(ChangeMarks);
-        Place(_pane, 2, 0);
-        View = view;
-        return view;
-    }
-
-    /// <summary>The size GitCthulhu holds, clamped; the view takes it whether or not a diff is on show.</summary>
-    private void SetFontSize(double size)
-    {
-        _fontSize = Math.Clamp(size, DiffView.MinFontSize, DiffView.MaxFontSize);
-        if (View is not null)
-        {
-            View.FontSize = _fontSize;
-        }
-    }
-
-    private void SetTextFont(string? font)
-    {
-        _textFont = font;
-        if (View is not null)
-        {
-            View.TextFont = font;
-        }
-    }
-
-    private void PlaceHeaders()
-    {
-        var width = View?.DividerCentre is double centre ? new GridLength(centre) : new GridLength(1, GridUnitType.Star);
-        if (_headers.ColumnDefinitions[0].Width != width)
-        {
-            _headers.ColumnDefinitions[0].Width = width;
-        }
-    }
-
-    private void ShowView(bool visible)
-    {
-        if (View is not null && _pane is not null)
-        {
-            View.IsVisible = _pane.IsVisible = visible;
-        }
     }
 
     /// <summary>A status belongs to the diff it was sent with: a different diff drops it.</summary>
@@ -458,7 +336,7 @@ public sealed partial class DiffWindow : Window
         DropStatus();
         _status = text;
         var number = _statusNumber;
-        // The timer fires off the UI thread, so the dispatcher is taken here (see DiffWindowLink.Start); a status
+        // The timer fires off the UI thread, so the dispatcher is taken here (see WindowLink.Start); a status
         // replaced meanwhile has another number and stays.
         var dispatcher = Dispatcher.UIThread;
         _statusTimer = _clock.CreateTimer(
@@ -498,7 +376,7 @@ public sealed partial class DiffWindow : Window
     /// <summary>The status while there is one, as it answers what the user just did; otherwise the note, which stays true.</summary>
     private void UpdateStatus()
     {
-        var note = View is { IsVisible: true } ? _note : null;
+        var note = _code.IsShowing ? _code.AlignmentNote : null;
         StatusLine.Text = _status.Length > 0 ? _status : note ?? string.Empty;
     }
 
@@ -609,16 +487,16 @@ public sealed partial class DiffWindow : Window
     }
 
     /// <summary>One point larger (+1) or smaller (-1).</summary>
-    private void ChangeFontSize(int delta) => RequestFontSize(_fontSize + delta);
+    private void ChangeFontSize(int delta) => RequestFontSize(_code.FontSize + delta);
 
     /// <summary>The size asked for, at once, within the limits; GitCthulhu is told only of a change.</summary>
     private void RequestFontSize(double size)
     {
-        var before = _fontSize;
-        SetFontSize(size);
-        if (_fontSize != before && !_closed)
+        var before = _code.FontSize;
+        _code.FontSize = size;
+        if (_code.FontSize != before && !_closed)
         {
-            _link.Send(Protocol.SetFontSize((int)_fontSize));
+            _link.Send(Protocol.SetFontSize((int)_code.FontSize));
         }
     }
 
@@ -683,10 +561,10 @@ public sealed partial class DiffWindow : Window
         switch (command)
         {
             case DiffCommand.NextHunk:
-                StepHunk(forward: true);
+                _code.StepHunk(forward: true);
                 break;
             case DiffCommand.PreviousHunk:
-                StepHunk(forward: false);
+                _code.StepHunk(forward: false);
                 break;
             case DiffCommand.NextFile:
                 StepFile(forward: true);
@@ -713,22 +591,19 @@ public sealed partial class DiffWindow : Window
                 _ = CopyAsync();
                 break;
             case DiffCommand.SelectAll:
-                if (View is { IsVisible: true } view)
-                {
-                    view.SelectAll(view.PointerSide);
-                }
+                _code.SelectAll();
                 break;
             case DiffCommand.Find:
-                OpenFind();
+                _code.OpenFind();
                 break;
             case DiffCommand.FindNext:
-                StepFind(forward: true);
+                _code.StepFind(forward: true);
                 break;
             case DiffCommand.FindPrevious:
-                StepFind(forward: false);
+                _code.StepFind(forward: false);
                 break;
             case DiffCommand.CloseFind:
-                CloseFind();
+                _code.CloseFind();
                 break;
         }
     }
@@ -736,37 +611,15 @@ public sealed partial class DiffWindow : Window
     /// <summary>The view's selected text onto the clipboard; a clipboard that fails is diagnosed, and the window carries on.</summary>
     private async Task CopyAsync()
     {
-        if (View is not { IsVisible: true } view)
-        {
-            return;
-        }
         try
         {
-            await view.CopyAsync();
+            await _code.CopyAsync();
         }
 #pragma warning disable CA1031 // Whatever the clipboard throws, nothing is lost: the text is still selected.
         catch (Exception error)
 #pragma warning restore CA1031
         {
             _link.Diagnose($"The copy failed: {error.Message}");
-        }
-    }
-
-    /// <summary>
-    /// To the first row of the difference after (or before) the one at the current row, or after (before) the current
-    /// row; past either end, wrap. It steps through the differences the toolbar counts (the display diff's runs), not
-    /// git's hunks: one hunk may hold several.
-    /// </summary>
-    private void StepHunk(bool forward)
-    {
-        if (View is not { IsVisible: true } view)
-        {
-            return;
-        }
-        var target = view.Rows.NextDifference(view.CurrentRow, forward);
-        if (target >= 0)
-        {
-            view.GoToRow(view.Rows.FirstRowOfDifference(target));
         }
     }
 

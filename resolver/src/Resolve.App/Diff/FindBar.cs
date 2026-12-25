@@ -129,7 +129,7 @@ public sealed class FindBar : Border
         }
 
         var number = _searchNumber;
-        // The timer fires off the UI thread, so the dispatcher is taken here (see DiffWindowLink.Start); a search
+        // The timer fires off the UI thread, so the dispatcher is taken here (see WindowLink.Start); a search
         // started or cancelled meanwhile has another number.
         var dispatcher = Dispatcher.UIThread;
         _searchTimer = _clock.CreateTimer(

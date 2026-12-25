@@ -15,6 +15,8 @@ mod gitflow;
 mod lfs;
 mod glance;
 mod operation;
+mod outgoing;
+mod outgoing_window;
 mod reflog;
 mod remote;
 mod remote_admin;
@@ -286,11 +288,21 @@ pub fn diff_window_launcher() -> impl core_domain::DiffWindowLauncher {
     diff_window::launcher_for(bundled_resolver())
 }
 
+/// Starts the Outgoing window: Cthulhu Resolve in `outgoing-window` mode, found the same way.
+pub fn outgoing_window_launcher() -> impl core_domain::OutgoingWindowLauncher {
+    outgoing_window::launcher_for(bundled_resolver())
+}
+
 pub use git_programs::{use_git_at_start, ChosenGit};
 
 /// Reads the branch and linked worktrees of repositories that are not open, from files alone.
 pub fn repository_glancer() -> impl core_domain::RepositoryGlancer {
     glance::FileGlancer
+}
+
+/// Opens the Outgoing window's reads for the worktree it is asked for.
+pub fn outgoing_opener() -> impl core_domain::OutgoingOpener {
+    outgoing::Opener
 }
 
 /// The same, for the resolver at `path`; tests use it so they never depend on what is built.

@@ -9,6 +9,11 @@ use core_domain::{
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 
+mod outgoing;
+mod outgoing_window;
+pub use outgoing::{AskedSides, FakeOutgoingOpener, FakeOutgoingReads};
+pub use outgoing_window::{FakeOutgoingWindow, OutgoingInbox};
+
 /// Pre-configured fake that implements [`GitRepository`].
 ///
 /// All methods return clones of the stored `Result` fields, so each call

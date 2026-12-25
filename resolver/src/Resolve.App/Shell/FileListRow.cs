@@ -68,7 +68,8 @@ internal sealed class FileListRow : DockPanel
         return cut < 0 ? (path, string.Empty) : (path[(cut + 1)..], path[..cut]);
     }
 
-    private static string Letter(FileStatus status) => status switch
+    /// <summary>The status as one letter, for where there is room for no more.</summary>
+    internal static string Letter(FileStatus status) => status switch
     {
         FileStatus.Added => "A",
         FileStatus.Modified => "M",

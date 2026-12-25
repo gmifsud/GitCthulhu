@@ -1,4 +1,8 @@
 //! Starts `cthulhu-resolve diff-window` and talks to it in JSON lines over its stdin and stdout.
+//!
+//! The process code (start, hello within a time, lines in and out, a bounded exit) is shared
+//! with the Outgoing window (`outgoing_window.rs`): it takes the window's [`WindowKind`] and
+//! functions that turn its messages into lines and back.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -14,17 +18,36 @@ use core_domain::{
 pub(crate) const WINDOW_OUT_OF_DATE: &str = "Cthulhu Resolve is out of date: rebuild it";
 /// How long a window gets to say hello before it is given up on.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
-/// Said when the window never says hello.
-pub(crate) const WINDOW_DID_NOT_START: &str = "The diff window did not start";
+/// The diff window's mode on the resolver's command line, and its name in messages.
+const DIFF_WINDOW: WindowKind = WindowKind { mode: "diff-window", name: "diff window" };
 /// How long a closed window gets to exit before it is killed.
 const EXIT_GRACE: Duration = Duration::from_secs(2);
 
-/// Runs the resolver at `resolver` in its `diff-window` mode; with no path, nothing is found.
+/// Which of Cthulhu Resolve's windows a process is.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WindowKind {
+    /// The first argument the resolver is started with.
+    pub mode: &'static str,
+    /// What messages call the window, after "the".
+    pub name: &'static str,
+}
+
+/// Turns one line the window wrote into its message. A plain function pointer, written
+/// `|text| serde_json::from_str(text)` where the message type is known, so this file needs to
+/// name neither the type nor serde's traits.
+pub(crate) type Decode<F> = fn(&str) -> serde_json::Result<F>;
+
+/// A started window: what writes to it, what reads from it, and the first thing it said
+/// (`None`: its output ended before it said anything).
+pub(crate) type Started<F> = (ProcessSender, ProcessReceiver, Option<Result<F, DomainError>>);
+
+/// Runs the resolver at `resolver` as one of its windows; with no path, nothing is found.
+/// As a [`DiffWindowLauncher`] it starts the `diff-window` mode.
 pub(crate) struct ProcessLauncher {
     resolver: Option<PathBuf>,
-    hello_timeout: Duration,
+    pub(crate) hello_timeout: Duration,
     #[cfg(test)]
-    env: Vec<(String, String)>,
+    pub(crate) env: Vec<(String, String)>,
 }
 
 impl ProcessLauncher {
@@ -38,16 +61,21 @@ impl ProcessLauncher {
     }
 }
 
-impl DiffWindowLauncher for ProcessLauncher {
-    fn found(&self) -> bool {
+impl ProcessLauncher {
+    /// Whether the resolver is there to start.
+    pub(crate) fn resolver_found(&self) -> bool {
         self.resolver.as_ref().is_some_and(|path| path.is_file())
     }
 
-    fn launch(&self) -> Result<(Box<dyn DiffWindowSender>, Box<dyn DiffWindowReceiver>), DomainError> {
+    /// Starts the resolver as `kind` and waits, for a bounded time, for the first line it
+    /// writes, which the caller checks is the hello it expects. `F` is the type of what that
+    /// window says (generic, so both windows share this); `decode` reads one line of it.
+    pub(crate) fn start<F: Send + 'static>(&self, kind: WindowKind, decode: Decode<F>) -> Result<Started<F>, DomainError> {
+        let name = kind.name;
         let resolver = self.resolver.as_ref().ok_or_else(|| unknown("Cthulhu Resolve is not built".to_string()))?;
         let mut command = Command::new(resolver);
         command
-            .arg("diff-window")
+            .arg(kind.mode)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
@@ -70,23 +98,34 @@ impl DiffWindowLauncher for ProcessLauncher {
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(unknown("could not connect to the diff window".to_string()));
+            return Err(unknown(format!("could not connect to the {name}")));
         };
         // From here the sender owns the child, so every early return stops and reaps it.
-        let mut sender = ProcessSender { child, stdin: Some(stdin) };
-        let mut receiver = ProcessReceiver { reader: BufReader::new(stdout), finished: false };
+        let mut sender = ProcessSender { child, stdin: Some(stdin), name };
+        let mut receiver = ProcessReceiver { reader: BufReader::new(stdout), finished: false, name };
         // The hello is read on a helper thread so a window that never speaks cannot block us.
         // The thread hands the receiver back, so the same line stream carries on afterwards.
         let (hand_back, hello) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let first = receiver.receive();
+            let first = receiver.read(decode);
             let _ = hand_back.send((receiver, first));
         });
         let Ok((receiver, first)) = hello.recv_timeout(self.hello_timeout) else {
             // Killing the child ends its output, which lets the helper thread finish.
             sender.kill();
-            return Err(unknown(WINDOW_DID_NOT_START.to_string()));
+            return Err(unknown(format!("The {name} did not start")));
         };
+        Ok((sender, receiver, first))
+    }
+}
+
+impl DiffWindowLauncher for ProcessLauncher {
+    fn found(&self) -> bool {
+        self.resolver_found()
+    }
+
+    fn launch(&self) -> Result<(Box<dyn DiffWindowSender>, Box<dyn DiffWindowReceiver>), DomainError> {
+        let (mut sender, receiver, first) = self.start::<FromWindow>(DIFF_WINDOW, |text| serde_json::from_str(text))?;
         match first {
             Some(Ok(FromWindow::Hello { protocol })) if protocol == DIFF_WINDOW_PROTOCOL => {
                 Ok((Box::new(sender), Box::new(receiver)))
@@ -99,7 +138,7 @@ impl DiffWindowLauncher for ProcessLauncher {
     }
 }
 
-fn unknown(text: String) -> DomainError {
+pub(crate) fn unknown(text: String) -> DomainError {
     DomainError::Unknown(text)
 }
 
@@ -108,15 +147,30 @@ pub(crate) fn launcher_for(resolver: Option<PathBuf>) -> ProcessLauncher {
     ProcessLauncher::new(resolver)
 }
 
-struct ProcessSender {
+/// The window's process and its input. Dropping it closes the window.
+pub(crate) struct ProcessSender {
     child: Child,
     stdin: Option<ChildStdin>,
+    name: &'static str,
 }
 
 impl ProcessSender {
+    /// Writes one message as a line. `line` is the message already encoded
+    /// (`serde_json::to_string(message)`), or why it could not be.
+    pub(crate) fn write_line(&mut self, line: serde_json::Result<String>) -> Result<(), DomainError> {
+        let name = self.name;
+        let stdin = self.stdin.as_mut().ok_or_else(|| unknown(format!("The {name} stopped: its input is closed")))?;
+        let mut line = line.map_err(|error| unknown(format!("could not encode the message: {error}")))?;
+        line.push('\n');
+        stdin
+            .write_all(line.as_bytes())
+            .and_then(|()| stdin.flush())
+            .map_err(|error| unknown(format!("The {name} stopped: {error}")))
+    }
+
     /// Why the window is gone, for a message. Its output ended, but it may still run: it gets
     /// the usual grace to exit and is killed after that.
-    fn exit_reason(&mut self) -> String {
+    pub(crate) fn exit_reason(&mut self) -> String {
         match self.stop() {
             Some(status) => format!("it exited with {status} before saying hello"),
             None => "it did not exit and was killed".to_string(),
@@ -148,13 +202,7 @@ impl ProcessSender {
 
 impl DiffWindowSender for ProcessSender {
     fn send(&mut self, message: &ToWindow) -> Result<(), DomainError> {
-        let stdin = self.stdin.as_mut().ok_or_else(|| unknown("The diff window stopped: its input is closed".to_string()))?;
-        let mut line = serde_json::to_string(message).map_err(|error| unknown(format!("could not encode the message: {error}")))?;
-        line.push('\n');
-        stdin
-            .write_all(line.as_bytes())
-            .and_then(|()| stdin.flush())
-            .map_err(|error| unknown(format!("The diff window stopped: {error}")))
+        self.write_line(serde_json::to_string(message))
     }
 }
 
@@ -165,13 +213,23 @@ impl Drop for ProcessSender {
     }
 }
 
-struct ProcessReceiver {
+/// The window's output, read a line at a time.
+pub(crate) struct ProcessReceiver {
     reader: BufReader<ChildStdout>,
     finished: bool,
+    name: &'static str,
 }
 
 impl DiffWindowReceiver for ProcessReceiver {
     fn receive(&mut self) -> Option<Result<FromWindow, DomainError>> {
+        self.read(|text| serde_json::from_str(text))
+    }
+}
+
+impl ProcessReceiver {
+    /// Blocks for the next line and reads it with `decode`; `None` at the end of the output.
+    pub(crate) fn read<F>(&mut self, decode: Decode<F>) -> Option<Result<F, DomainError>> {
+        let name = self.name;
         loop {
             if self.finished {
                 return None;
@@ -188,13 +246,12 @@ impl DiffWindowReceiver for ProcessReceiver {
                         continue;
                     }
                     return Some(
-                        serde_json::from_str(text)
-                            .map_err(|error| unknown(format!("The diff window sent something unreadable: {error}"))),
+                        decode(text).map_err(|error| unknown(format!("The {name} sent something unreadable: {error}"))),
                     );
                 }
                 Err(error) => {
                     self.finished = true;
-                    return Some(Err(unknown(format!("The diff window stopped: {error}"))));
+                    return Some(Err(unknown(format!("The {name} stopped: {error}"))));
                 }
             }
         }

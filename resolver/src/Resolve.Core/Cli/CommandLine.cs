@@ -39,6 +39,9 @@ public abstract record ParseOutcome
     /// <summary><c>cthulhu-resolve diff-window</c>: the diff window, fed by GitCthulhu over stdin.</summary>
     public sealed record DiffWindow : ParseOutcome;
 
+    /// <summary><c>cthulhu-resolve outgoing-window</c>: the Outgoing window, fed by GitCthulhu over stdin.</summary>
+    public sealed record OutgoingWindow : ParseOutcome;
+
     public sealed record Invalid(string Message) : ParseOutcome;
 }
 
@@ -54,6 +57,7 @@ public static class CommandLine
         "                        [--label-base <s>] [--label-local <s>] [--label-remote <s>]\n" +
         "                        [--repo <dir>] [--no-repo-context] [--wait]\n" +
         "  cthulhu-resolve diff-window\n" +
+        "  cthulhu-resolve outgoing-window\n" +
         "  cthulhu-resolve --version | --help\n" +
         "\n" +
         "A path beginning with '-' must be given as --merged=<file> or after '--' (--merged -- <file>).\n" +
@@ -83,6 +87,9 @@ public static class CommandLine
             "diff-window" => args.Count == 1
                 ? new ParseOutcome.DiffWindow()
                 : new ParseOutcome.Invalid("diff-window takes no arguments.\n" + Usage),
+            "outgoing-window" => args.Count == 1
+                ? new ParseOutcome.OutgoingWindow()
+                : new ParseOutcome.Invalid("outgoing-window takes no arguments.\n" + Usage),
             _ when NotYetCommands.Contains(command, StringComparer.Ordinal) => new ParseOutcome.Invalid($"'{command}' {NotYet}."),
             _ => new ParseOutcome.Invalid($"Unknown command '{command}'.\n" + Usage),
         };

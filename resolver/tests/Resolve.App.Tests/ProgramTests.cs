@@ -103,6 +103,19 @@ public sealed class ProgramTests
         Assert.Empty(err);
     }
 
+    [Fact]
+    public async Task OutgoingWindowPreparesTheWindowAndWritesNothing()
+    {
+        var (prepared, output, err) = await PrepareAsync("outgoing-window");
+
+        Assert.Equal(Program.WindowMode.Outgoing, prepared.Mode);
+        Assert.False(prepared.DiffWindow);
+        Assert.Null(prepared.ExitCode);
+        Assert.Null(prepared.Session);
+        Assert.Empty(output);
+        Assert.Empty(err);
+    }
+
     private sealed class FakeGit(Func<GitResult> respond) : IGitRunner
     {
         public Task<GitResult> RunAsync(GitInvocation invocation, CancellationToken cancellationToken) => Task.FromResult(respond());

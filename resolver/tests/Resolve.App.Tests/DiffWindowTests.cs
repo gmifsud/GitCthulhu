@@ -218,17 +218,7 @@ public sealed class DiffWindowTests : IDisposable
     }
 
     /// <summary>Runs the UI thread's jobs until <paramref name="done"/> holds: the link posts from its own thread.</summary>
-    private static void Pump(Func<bool> done)
-    {
-        var clock = Stopwatch.StartNew();
-        while (!done())
-        {
-            Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), "Timed out waiting for the diff window.");
-            Dispatcher.UIThread.RunJobs();
-            Thread.Sleep(1);
-        }
-        Dispatcher.UIThread.RunJobs();
-    }
+    private static void Pump(Func<bool> done) => WindowTesting.Pump(done);
 
     /// <summary>A window showing <paramref name="lines"/>, whose input then stays open until the reader is disposed.</summary>
     private (DiffWindow Window, OpenReader Input) Showing(StringWriter output, Func<string, Task<bool>>? confirm, params string[] lines) =>
@@ -1360,18 +1350,8 @@ public sealed class DiffWindowTests : IDisposable
     /// Presses and lets go of a key, then runs what it posted. The key goes to the element focused in this window (the
     /// view when none is), focused again first: a key goes to the focused element of any open window.
     /// </summary>
-    private static void Press(DiffWindow window, PhysicalKey key, RawInputModifiers modifiers = RawInputModifiers.None)
-    {
-        var target = window.FocusManager?.GetFocusedElement() as Control is { } focused && TopLevel.GetTopLevel(focused) == window
-            ? focused
-            : window.View!;
-        target.Focus();
-        var name = target == window.View ? "view" : target.GetType().Name;
-        Assert.True(target.IsFocused, $"The {name} is not focused before the key press: focus was taken by another window's element.");
-        window.KeyPressQwerty(key, modifiers);
-        window.KeyReleaseQwerty(key, modifiers);
-        Dispatcher.UIThread.RunJobs();
-    }
+    private static void Press(DiffWindow window, PhysicalKey key, RawInputModifiers modifiers = RawInputModifiers.None) =>
+        WindowTesting.Press(window, window.View!, key, modifiers);
 
     /// <summary>Lets the find bar's typing delay pass, once the box has told it of the typing (it posts that).</summary>
     private static void PassSearchDelay(FakeTimeProvider clock)
@@ -1907,7 +1887,7 @@ public sealed class DiffWindowTests : IDisposable
     }
 
     /// <summary>What a header draws, after its trimming: each text with its brush, left to right, none over another.</summary>
-    private static List<(string Text, IBrush? Ink)> Drawn(DiffWindow.PaneHeader header)
+    private static List<(string Text, IBrush? Ink)> Drawn(PaneHeader header)
     {
         header.UpdateLayout();
         var texts = header.Children.OfType<TextBlock>().Where(text => text.Bounds.Width > 0).ToList();
@@ -1948,7 +1928,7 @@ public sealed class DiffWindowTests : IDisposable
     }
 
     /// <summary>The status a header draws after its path: the word and its ink, or null when it names none.</summary>
-    private static (string Word, IBrush? Ink)? StatusOf(DiffWindow.PaneHeader header)
+    private static (string Word, IBrush? Ink)? StatusOf(PaneHeader header)
     {
         if (header.Status is not { Child: TextBlock word } mark)
         {
@@ -2796,26 +2776,8 @@ public sealed class DiffWindowTests : IDisposable
         }
     }
 
-    /// <summary>A state file's path in a temp folder of its own, removed on dispose: tests never touch the real one.</summary>
-    private sealed class TempState : IDisposable
-    {
-        private readonly string _directory = Directory.CreateTempSubdirectory("cthulhu-diff-window-").FullName;
-
-        public string Path => System.IO.Path.Join(_directory, "diff-window.json");
-
-        public void Dispose() => Directory.Delete(_directory, recursive: true);
-    }
-
     /// <summary>Presses at <paramref name="from"/>, moves by <paramref name="dx"/> and lets go there.</summary>
-    private static void Drag(DiffWindow window, Point from, double dx)
-    {
-        window.MouseDown(from, MouseButton.Left);
-        window.MouseMove(from + new Point(dx / 2, 0));
-        window.MouseMove(from + new Point(dx, 0));
-        window.MouseUp(from + new Point(dx, 0), MouseButton.Left);
-        window.UpdateLayout();
-        Dispatcher.UIThread.RunJobs();
-    }
+    private static void Drag(DiffWindow window, Point from, double dx) => WindowTesting.Drag(window, from, dx);
 
     private static Point SplitterCentre(DiffWindow window) =>
         window.FileListSplitter.TranslatePoint(new Point(window.FileListSplitter.Bounds.Width / 2, window.FileListSplitter.Bounds.Height / 2), window)!.Value;
@@ -2963,54 +2925,6 @@ public sealed class DiffWindowTests : IDisposable
             Assert.Equal(260, plain.FileListColumnWidth, 1);
             Assert.Equal(0.5, plain.View!.Split, 6);
             plain.Close();
-        }
-    }
-
-    /// <summary>Hands out its lines, and any fed later, blocking as an open pipe would until disposed, when it ends.</summary>
-    private sealed class OpenReader(IEnumerable<string> lines) : TextReader
-    {
-        private readonly Queue<string> _lines = new(lines);
-        private bool _ended;
-
-        public void Feed(string line)
-        {
-            lock (_lines)
-            {
-                _lines.Enqueue(line);
-                Monitor.PulseAll(_lines);
-            }
-        }
-
-        public override string? ReadLine()
-        {
-            lock (_lines)
-            {
-                while (true)
-                {
-                    if (_lines.TryDequeue(out var line))
-                    {
-                        return line;
-                    }
-                    if (_ended)
-                    {
-                        return null;
-                    }
-                    Monitor.Wait(_lines);
-                }
-            }
-        }
-
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing)
-            {
-                lock (_lines)
-                {
-                    _ended = true;
-                    Monitor.PulseAll(_lines);
-                }
-            }
-            base.Dispose(disposing);
         }
     }
 }

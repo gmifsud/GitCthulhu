@@ -1,15 +1,17 @@
 using Avalonia.Threading;
-using Resolve.Core.DiffWindow;
 
 namespace Resolve.App.Shell;
 
 /// <summary>
-/// The diff window's two pipes. A background thread reads GitCthulhu's lines and posts each message to the UI thread;
-/// writes go one whole line at a time under a lock. Only protocol lines ever reach the output: every diagnostic goes to
-/// <c>diagnostics</c> (standard error in the real process), and a bad line never stops the reading.
+/// The two pipes of a window GitCthulhu feeds. A background thread reads GitCthulhu's lines and posts each message to
+/// the UI thread; writes go one whole line at a time under a lock. Only protocol lines ever reach the output: every
+/// diagnostic goes to <c>diagnostics</c> (standard error in the real process), and a bad line never stops the reading.
 /// </summary>
-internal sealed class DiffWindowLink
+/// <typeparam name="TMessage">What GitCthulhu sends this window.</typeparam>
+internal sealed class WindowLink<TMessage> where TMessage : class
 {
+    private readonly string _name;
+    private readonly Func<string, TMessage?> _parse;
     private readonly TextReader _input;
     private readonly TextWriter _output;
     private readonly TextWriter _diagnostics;
@@ -17,8 +19,14 @@ internal sealed class DiffWindowLink
     private readonly Lock _diagnosing = new();
     private int _started;
 
-    public DiffWindowLink(TextReader input, TextWriter output, TextWriter diagnostics)
+    /// <param name="name">The window's mode, as diagnostics name it: <c>diff-window</c>.</param>
+    /// <param name="parse">Reads one line: null for a type it does not know, <see cref="FormatException"/> for a bad line.</param>
+    public WindowLink(string name, Func<string, TMessage?> parse, TextReader input, TextWriter output, TextWriter diagnostics)
     {
+        ArgumentNullException.ThrowIfNull(name);
+        ArgumentNullException.ThrowIfNull(parse);
+        _name = name;
+        _parse = parse;
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(output);
         ArgumentNullException.ThrowIfNull(diagnostics);
@@ -31,7 +39,7 @@ internal sealed class DiffWindowLink
     /// Starts reading (once). <paramref name="received"/> runs on the UI thread for each message, in order, and
     /// <paramref name="ended"/> runs there once after the last, when the input ends or fails.
     /// </summary>
-    public void Start(Action<ToWindow> received, Action ended)
+    public void Start(Action<TMessage> received, Action ended)
     {
         ArgumentNullException.ThrowIfNull(received);
         ArgumentNullException.ThrowIfNull(ended);
@@ -43,7 +51,7 @@ internal sealed class DiffWindowLink
         // (between headless tests) makes the reader thread the UI thread, and the next test's platform fails to start.
         var dispatcher = Dispatcher.UIThread;
         // A background thread: a pipe that never closes must not keep the process alive after the window.
-        new Thread(() => Read(dispatcher, received, ended)) { IsBackground = true, Name = "diff-window input" }.Start();
+        new Thread(() => Read(dispatcher, received, ended)) { IsBackground = true, Name = $"{_name} input" }.Start();
     }
 
     /// <summary>Writes one protocol line and flushes it. A closed pipe is reported as a diagnostic, never thrown.</summary>
@@ -73,7 +81,7 @@ internal sealed class DiffWindowLink
         {
             try
             {
-                _diagnostics.WriteLine($"cthulhu-resolve diff-window: {message}");
+                _diagnostics.WriteLine($"cthulhu-resolve {_name}: {message}");
                 _diagnostics.Flush();
             }
             catch (Exception error) when (error is IOException or ObjectDisposedException)
@@ -83,7 +91,7 @@ internal sealed class DiffWindowLink
         }
     }
 
-    private void Read(Dispatcher dispatcher, Action<ToWindow> received, Action ended)
+    private void Read(Dispatcher dispatcher, Action<TMessage> received, Action ended)
     {
         try
         {
@@ -93,10 +101,10 @@ internal sealed class DiffWindowLink
                 {
                     continue;
                 }
-                ToWindow? message;
+                TMessage? message;
                 try
                 {
-                    message = Protocol.Parse(line);
+                    message = _parse(line);
                 }
                 catch (FormatException error)
                 {

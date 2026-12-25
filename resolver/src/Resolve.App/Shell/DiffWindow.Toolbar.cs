@@ -9,6 +9,7 @@ using Avalonia.Media;
 using Avalonia.Styling;
 using Resolve.App.Editor;
 using Resolve.Core.Diff;
+using static Resolve.App.Shell.ToolbarParts;
 
 namespace Resolve.App.Shell;
 
@@ -19,21 +20,6 @@ namespace Resolve.App.Shell;
 /// </summary>
 public sealed partial class DiffWindow
 {
-    private const double ToolbarButtonWidth = 26;
-    private const double ToolbarButtonHeight = 24;
-
-    // Why a button cannot be pressed, for its tool tip.
-    private const string NoDiffReason = "No diff on show";
-    private const string NoChangesReason = "No changes in this file";
-    private const string OneFileReason = "Only one file";
-    private const string OneSideReason = "This file has only one side";
-    private const string NoUnchangedReason = "This file has no unchanged lines";
-    private const string NotAlignedReason = "The two sides could not be lined up";
-    /// <summary>For a file GitCthulhu says cannot be opened, without saying why.</summary>
-    private const string CannotOpenReason = "This file cannot be opened";
-
-    private const string NamedKeyClass = "named-key";
-
     internal Control Toolbar { get; }
 
     internal Button PreviousChangeButton { get; }
@@ -86,71 +72,6 @@ public sealed partial class DiffWindow
             KeepKeysWorking();
         };
         return button;
-    }
-
-    /// <summary>Gives a button its icon, its size, its name and its tool tip (the name when null), which shows while disabled too.</summary>
-    private static T ToolbarControl<T>(T button, Geometry icon, string name, string? tip = null) where T : Button
-    {
-        button.Content = Icons.Line(icon);
-        button.Width = ToolbarButtonWidth;
-        button.Height = ToolbarButtonHeight;
-        button.Padding = default;
-        button.HorizontalContentAlignment = HorizontalAlignment.Center;
-        button.VerticalContentAlignment = VerticalAlignment.Center;
-        AutomationProperties.SetName(button, name);
-        // Kept for when the button is enabled again: disabled, it says why instead (EnableUnless).
-        button.Tag = tip ?? name;
-        ToolTip.SetTip(button, button.Tag);
-        ToolTip.SetShowOnDisabled(button, true);
-        return button;
-    }
-
-    /// <summary>Enables the button, or disables it with <paramref name="reason"/> as its tool tip when there is one.</summary>
-    private static void EnableUnless(string? reason, params ReadOnlySpan<Button> buttons)
-    {
-        foreach (var button in buttons)
-        {
-            button.IsEnabled = reason is null;
-            ToolTip.SetTip(button, reason ?? button.Tag);
-        }
-    }
-
-    private static TextBlock ToolbarText(string colour) => new()
-    {
-        [!TextBlock.ForegroundProperty] = DiffPalette.Shown(colour),
-        FontSize = 12,
-        VerticalAlignment = VerticalAlignment.Center,
-        Margin = new Thickness(4, 0),
-    };
-
-    private static Border ToolbarSeparator() => new()
-    {
-        Width = 1,
-        Height = 16,
-        [!Border.BackgroundProperty] = DiffPalette.Shown(nameof(DiffPalette.Separator)),
-        VerticalAlignment = VerticalAlignment.Center,
-        Margin = new Thickness(4, 0),
-    };
-
-    /// <summary>A menu item that changes the text size, showing the key that does the same, if one does.</summary>
-    private static MenuItem TextSizeItem(string header, char? key, Action act)
-    {
-        var item = new MenuItem { Header = header };
-        if (key is { } chord)
-        {
-            var name = Keymap.CommandKeyName(chord, Keymap.Current);
-            // The gesture is only shown: the window's own keys act. It would name the = key "+", so its text is laid over.
-            item.InputGesture = new KeyGesture(chord == '-' ? Key.OemMinus : Key.OemPlus, KeyModifiers.Control);
-            // A style beats what the template binds only when it depends on a class.
-            item.Classes.Add(NamedKeyClass);
-            item.Styles.Add(new Style(x => x.OfType<MenuItem>().Class(NamedKeyClass).Template().OfType<TextBlock>().Name("PART_InputGestureText"))
-            {
-                Setters = { new Setter(TextBlock.TextProperty, name) },
-            });
-            AutomationProperties.SetAcceleratorKey(item, name);
-        }
-        item.Click += (_, _) => act();
-        return item;
     }
 
     private MenuFlyout CreateSettingsMenu()
@@ -211,42 +132,16 @@ public sealed partial class DiffWindow
         return toolbar;
     }
 
-    /// <summary>Flat at rest; a quiet surface under the pointer; the palette's blue while on. Later styles win.</summary>
-    private static void StyleToolbarButtons(Styles styles)
-    {
-        void Paint(Func<Selector, Selector> state, object background, string foreground) =>
-            styles.Add(new Style(x => state(x.Is<Button>()).Template().OfType<ContentPresenter>().Name("PART_ContentPresenter"))
-            {
-                Setters =
-                {
-                    new Setter(ContentPresenter.BackgroundProperty, background),
-                    new Setter(ContentPresenter.ForegroundProperty, DiffPalette.Shown(foreground)),
-                },
-            });
-
-        // At rest on the button itself, whose template takes them from it.
-        styles.Add(new Style(x => x.Is<Button>())
-        {
-            Setters = { new Setter(BackgroundProperty, Brushes.Transparent), new Setter(ForegroundProperty, DiffPalette.Shown(nameof(DiffPalette.Text))) },
-        });
-        Paint(button => button.Class(":pointerover"), DiffPalette.Shown(nameof(DiffPalette.Hover)), nameof(DiffPalette.Text));
-        Paint(button => button.Class(":pressed"), DiffPalette.Shown(nameof(DiffPalette.Pressed)), nameof(DiffPalette.Text));
-        Paint(button => button.Class(":disabled"), Brushes.Transparent, nameof(DiffPalette.DisabledIcon));
-        Paint(button => button.Class(":checked"), DiffPalette.Shown(nameof(DiffPalette.Accent)), nameof(DiffPalette.OnAccent));
-        Paint(button => button.Class(":checked").Class(":pointerover"), DiffPalette.Shown(nameof(DiffPalette.AccentHover)), nameof(DiffPalette.OnAccent));
-        Paint(button => button.Class(":checked").Class(":pressed"), DiffPalette.Shown(nameof(DiffPalette.AccentPressed)), nameof(DiffPalette.OnAccent));
-        Paint(button => button.Class(":checked").Class(":disabled"), DiffPalette.Shown(nameof(DiffPalette.Hover)), nameof(DiffPalette.DisabledIcon));
-    }
-
     /// <summary>The toolbar's counts, and which buttons can act or why not, for the diff on show (none for a placeholder).</summary>
     private void UpdateToolbar()
     {
         var view = _show is not null && View is { IsVisible: true } shown ? shown : null;
         var noDiff = view is null ? NoDiffReason : null;
         var differences = view?.Rows.DifferenceCount ?? 0;
+        var note = _code.AlignmentNote;
         // Under a note the sides are not aligned, so there is no count to give: the status line says why.
-        DifferencesText.Text = view is null || _note is not null ? string.Empty : differences == 1 ? "1 difference" : $"{differences} differences";
-        EnableUnless(noDiff ?? _note ?? (differences == 0 ? NoChangesReason : null), PreviousChangeButton, NextChangeButton);
+        DifferencesText.Text = view is null || note is not null ? string.Empty : differences == 1 ? "1 difference" : $"{differences} differences";
+        EnableUnless(noDiff ?? note ?? (differences == 0 ? NoChangesReason : null), PreviousChangeButton, NextChangeButton);
 
         var files = _show?.Files ?? [];
         var index = _show is { } show ? files.Select(file => file.Path).ToList().IndexOf(show.Path) : -1;
@@ -258,7 +153,7 @@ public sealed partial class DiffWindow
         // A file with one side is one column of changes, and one under a note is plain pairs, whatever is chosen: the
         // buttons keep showing the choice, which applies to the next file.
         var oneSided = Document is { LeftAbsent: true } or { RightAbsent: true };
-        var notAligned = _note is null ? null : NotAlignedReason;
+        var notAligned = note is null ? null : NotAlignedReason;
         EnableUnless(noDiff ?? (oneSided ? NoUnchangedReason : notAligned), CollapseButton);
         EnableUnless(noDiff ?? (oneSided ? OneSideReason : notAligned), SideBySideButton, UnifiedSwitchButton);
     }
@@ -276,40 +171,10 @@ public sealed partial class DiffWindow
             CollapseUnchanged = CollapseButton.IsChecked == true,
             Wrap = WrapItem.IsChecked,
         };
-        if (View is not null)
-        {
-            View.Wrap = _state.Wrap;
-        }
-        ShowRows();
+        _code.SetChoices(_state.Mode, _state.CollapseUnchanged, _state.Wrap);
         UpdateToolbar();
         SaveState();
         KeepKeysWorking();
     }
 
-    /// <summary>One part of a switch: pressing it turns it on and the part beside it off; pressing the one already on does nothing.</summary>
-    private sealed class SwitchButton : RadioButton
-    {
-        /// <summary>It looks like a toggle button, not a radio button.</summary>
-        protected override Type StyleKeyOverride => typeof(ToggleButton);
-    }
-
-    /// <summary>Its child at the right, or nothing when there is no room for all of it: part of a number reads as another number.</summary>
-    private sealed class WholeOrHidden : Decorator
-    {
-        public WholeOrHidden() => ClipToBounds = true;
-
-        protected override Size MeasureOverride(Size availableSize)
-        {
-            Child!.Measure(Size.Infinity);
-            return new Size(Math.Min(Child.DesiredSize.Width, availableSize.Width), Child.DesiredSize.Height);
-        }
-
-        protected override Size ArrangeOverride(Size finalSize)
-        {
-            var width = Child!.DesiredSize.Width;
-            // Hidden is out of sight past the edge, not invisible: a screen reader still finds it.
-            Child.Arrange(new Rect(width <= finalSize.Width ? finalSize.Width - width : finalSize.Width, 0, width, finalSize.Height));
-            return finalSize;
-        }
-    }
 }

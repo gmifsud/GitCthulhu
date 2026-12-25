@@ -361,6 +361,9 @@ pub(crate) struct GitApp {
     /// must never do (ADR 0007).
     pub(crate) diff_window_found: bool,
     pub(crate) diff_window: crate::diff_window::DiffWindowState,
+    /// The Outgoing window, with what starts and feeds it. Nothing to start until the
+    /// composition root sets it.
+    pub(crate) outgoing: crate::outgoing_window::OutgoingWindow,
     /// Starts the user's editor for Jump to Source. None until the composition root sets one.
     pub(crate) editor: crate::EditorKeeper,
     /// Makes a repository on a host, for the Publish dialog. None until the composition root sets one.
@@ -989,6 +992,8 @@ pub(crate) enum Message {
     },
     /// Jump to Source started the user's editor, or why not, ready to show.
     EditorOpened(Result<(), String>),
+    /// The Outgoing window: opening it, what it says, and what was read for it.
+    Outgoing(crate::outgoing_window::OutgoingMessage),
     /// Jump to the next (true) or previous difference.
     StepDiffChange(bool),
     AskDiscard,
@@ -1871,6 +1876,7 @@ impl GitApp {
             diff_window_launcher: Arc::new(crate::diff_window::NoDiffWindow),
             diff_window_found: false,
             diff_window: crate::diff_window::DiffWindowState::Off,
+            outgoing: Default::default(),
             editor: Arc::new(crate::diff_window::NoEditor),
             hosts: Arc::new(crate::publishing::NoHosts),
             glancer: Arc::new(crate::sidebar::NoGlancer),
@@ -2342,9 +2348,8 @@ impl GitApp {
             // The window shows `size` already: it is told only when it asked for more than it may have.
             Some(Ok(FromWindow::SetFontSize { size })) => {
                 let saved = self.store_diff_window_font_size(size);
-                if self.settings.diff_window_font_size != size {
-                    self.tell_diff_window_settings();
-                }
+                // The Outgoing window shares the size, and has not heard of it.
+                self.tell_window_settings(self.settings.diff_window_font_size != size, true);
                 saved
             }
             Some(Ok(FromWindow::Closed)) => self.diff_window_off(None),
@@ -2989,12 +2994,24 @@ impl GitApp {
         )
     }
 
-    /// Tell the Diff window its text size and font, if it is on.
+    /// Tell the Diff window and the Outgoing window their text size and font, if they are on.
     fn tell_diff_window_settings(&self) {
+        self.tell_window_settings(true, true);
+    }
+
+    /// The same, for the Diff window (`diff`), the Outgoing window (`outgoing`) or both: a
+    /// window that chose a size itself shows it already, and is not told it back.
+    pub(crate) fn tell_window_settings(&self, diff: bool, outgoing: bool) {
         let installed = crate::appearance::installed();
         let chosen = installed.find(&self.settings.code_font).or_else(|| installed.find(&self.settings.text_font));
         let font = chosen.map_or("", |font| font.name);
-        self.diff_window.send_settings(self.settings.diff_window_font_size, font, self.tokens.window_colours());
+        let size = self.settings.diff_window_font_size;
+        if diff {
+            self.diff_window.send_settings(size, font, self.tokens.window_colours());
+        }
+        if outgoing {
+            self.outgoing.send_settings(size, font, self.tokens.window_colours());
+        }
     }
 
     /// A font or the text size changed: show it everywhere and save it.
@@ -3067,7 +3084,7 @@ impl GitApp {
 
     /// Keep the Diff window's text size, clamped, and save it when it changed. Telling the
     /// window is the caller's choice.
-    fn store_diff_window_font_size(&mut self, size: u8) -> Task<Message> {
+    pub(crate) fn store_diff_window_font_size(&mut self, size: u8) -> Task<Message> {
         let size = size.clamp(AppSettings::MIN_DIFF_WINDOW_FONT_SIZE, AppSettings::MAX_DIFF_WINDOW_FONT_SIZE);
         if size == self.settings.diff_window_font_size {
             return Task::none();
@@ -3152,11 +3169,16 @@ impl GitApp {
             let lane = crate::activity::Lane::Worktree(key.path.clone());
             self.activity.restate_running(&lane, |record| crate::activity::record_force_guard(record, *guard));
         }
-        let saved = match finished_outcome(&message) {
+        let finished = finished_outcome(&message);
+        let git_action_ended = finished.is_some();
+        let saved = match finished {
             Some((lane, outcome)) => self.finish_activity(&lane, outcome),
             None => Task::none(),
         };
         let handled = self.handle(message);
+        // A git action may have moved what a branch would push: the Outgoing window, if it is
+        // on, reads its list again, and sends it only if it changed.
+        let outgoing = if git_action_ended { self.read_outgoing_list() } else { Task::none() };
         // A parked repository's failure held while the worktree dialog was open: its turn now.
         if self.worktree_prompt.is_none() {
             if let Some(held) = self.parked_error.take() {
@@ -3217,7 +3239,7 @@ impl GitApp {
         } else {
             Task::none()
         };
-        Task::batch([saved, handled, followed, strip_followed, closed, remembered, previewed, shown, probes, loaded, reread, configured, restored])
+        Task::batch([saved, handled, outgoing, followed, strip_followed, closed, remembered, previewed, shown, probes, loaded, reread, configured, restored])
     }
 
     /// Scroll the tab strip to the tab in front when that is another tab than the one it was last
@@ -3559,6 +3581,7 @@ impl GitApp {
             Message::DiffWindowEvent(event) => self.diff_window_event(event),
             Message::DiffTextsLoaded { session, generation, result } => self.diff_texts_loaded(&session, generation, result),
             Message::EditorOpened(result) => self.editor_opened(result),
+            Message::Outgoing(message) => self.on_outgoing(message),
             Message::ClearError => {
                 self.error = None;
                 self.error_expanded = false;
@@ -8161,7 +8184,7 @@ impl GitApp {
     }
 
     /// [`Self::repository_root`] without a copy, for code that runs per row in `view`.
-    fn repository_root_path(&self) -> Option<&str> {
+    pub(crate) fn repository_root_path(&self) -> Option<&str> {
         if self.sessions.is_empty() {
             return None;
         }
@@ -8433,6 +8456,8 @@ impl GitApp {
         let diff_window_found = self.diff_window_found;
         let diff_window = std::mem::replace(&mut self.diff_window, crate::diff_window::DiffWindowState::Off);
         let diff_window_handoff = Arc::clone(&self.diff_window_handoff);
+        // So is the Outgoing window, which stays on the worktree it was opened for.
+        let outgoing = std::mem::take(&mut self.outgoing);
         let editor = Arc::clone(&self.editor);
         let hosts = Arc::clone(&self.hosts);
         let glancer = Arc::clone(&self.glancer);
@@ -8514,6 +8539,7 @@ impl GitApp {
         self.diff_window_found = diff_window_found;
         self.diff_window = diff_window;
         self.diff_window_handoff = diff_window_handoff;
+        self.outgoing = outgoing;
         self.editor = editor;
         self.hosts = hosts;
         self.glancer = glancer;
@@ -10123,6 +10149,9 @@ impl GitApp {
             Kind::Tidy { ask, id } => self.on_tidy(crate::tidy::TidyMessage::Ask { ask, id }),
             Kind::CopyText { text } => iced::clipboard::write(text),
             Kind::OpenWorktreeTab { path } => self.update(Message::OpenWorktree(path)),
+            Kind::ReviewOutgoing { worktree, branch } => {
+                self.on_outgoing(crate::outgoing_window::OutgoingMessage::Review { worktree, branch })
+            }
             Kind::NewWorktree { repository, set } => self.ask_create_worktree(Some(repository), set, None),
             Kind::Upkeep { repository, path, upkeep } => self.run_upkeep(repository, path, upkeep),
             Kind::RemoveWorktree { path } => self.update(Message::AskRemoveWorktree { path }),
@@ -11011,6 +11040,9 @@ impl GitApp {
             ActionId::Reflog => Message::FileHistory(crate::file_history::FileHistoryMessage::OpenReflog { branch: None }),
             ActionId::Pull => Message::Pull,
             ActionId::Push => Message::Push,
+            ActionId::ReviewOutgoing => {
+                Message::Outgoing(crate::outgoing_window::OutgoingMessage::Review { worktree: None, branch: None })
+            }
             ActionId::Publish => Message::Publish(
                 self.active_session()
                     .and_then(|session| crate::tracking::publish_remote(&session.state.remotes))

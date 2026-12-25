@@ -95,7 +95,7 @@ internal static class DiffPalette
     internal static IBrush FindMatch => Of();
     // The match find went to: another hue than the others, no lighter, so every syntax colour reads on it as well.
     internal static IBrush FindCurrent => Of();
-    // In place of the system accent (DiffWindow.Theme.cs): a checked toggle's or box's fill, at rest, under the pointer
+    // In place of the system accent (WindowTheme.cs): a checked toggle's or box's fill, at rest, under the pointer
     // and pressed (the selection's blue; white text on each is above 4.5:1), a focused box's border, and accent text.
     internal static IBrush Accent => Of();
     internal static IBrush AccentHover => Of();

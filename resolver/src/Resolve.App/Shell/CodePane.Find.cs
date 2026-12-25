@@ -7,13 +7,20 @@ namespace Resolve.App.Shell;
 /// Find: the find bar's opening and closing, the search over the diff on show, stepping through the matches (opening
 /// the fold that hides one), and the marks the view draws for them.
 /// </summary>
-public sealed partial class DiffWindow
+internal sealed partial class CodePane
 {
+    /// <summary>Every match of the find bar's needle in the document on show, in <see cref="RowFind"/>'s order; empty while the bar is closed.</summary>
+    private IReadOnlyList<FindMatch> _allMatches = [];
+    /// <summary>The matches as the rows on show have them, in row order: in one column, an equal line's match once.</summary>
+    private List<FindMatch> _shownMatches = [];
+    /// <summary>The current match, kept by value so a rebuild of the rows finds it again; null for none.</summary>
+    private FindMatch? _currentMatch;
+
     /// <summary>
     /// Opens the find bar with its box focused and its text selected, and searches at once. A selection within one line
     /// becomes the needle; otherwise the last needle stays. In the box already, Ctrl+F selects its text.
     /// </summary>
-    private void OpenFind()
+    internal void OpenFind()
     {
         if (View is not { IsVisible: true } view)
         {
@@ -35,7 +42,7 @@ public sealed partial class DiffWindow
     }
 
     /// <summary>Closes the find bar: its marks go and the view has the focus; the needle stays for the next time.</summary>
-    private void CloseFind()
+    internal void CloseFind()
     {
         FindBar.IsVisible = false;
         FindBar.CancelPendingSearch();
@@ -72,7 +79,7 @@ public sealed partial class DiffWindow
     /// To the next (or previous) match, wrapping. A search still waiting for typing to pause runs first and goes to its
     /// first match. With the bar closed (F3), the bar opens and the last needle is searched for.
     /// </summary>
-    private void StepFind(bool forward)
+    internal void StepFind(bool forward)
     {
         if (View is not { IsVisible: true })
         {
