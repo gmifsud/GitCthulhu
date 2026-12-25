@@ -4,6 +4,7 @@ use core_domain::NewWorktree;
 
 mod blame;
 mod branch_deletion;
+mod cleanup;
 mod file_history;
 mod glance;
 mod hunks;

@@ -2,7 +2,7 @@
 
 use crate::app::{GitApp, Message};
 use crate::opening::redact;
-use crate::ref_admin::{RefMessage, RefPrompt, REF_NAME_ID};
+use crate::ref_admin::{counted, store_words, RefMessage, RefPrompt, REF_NAME_ID};
 use crate::selection::short_hash;
 use crate::theme::DesignTokens;
 use iced::widget::{column, row, text, text_input};
@@ -10,6 +10,13 @@ use iced::{Alignment, Color, Element};
 
 use super::chrome::{accent_button, command_button, field_style, tick_box, Reading};
 use super::confirm::{heading, modal};
+
+const CLEAN_UP_DOES: &str = "Packs the objects, and drops those nothing points at once they are two weeks old (git gc). \
+     Undo and lost stashes go on working.";
+const CLEAN_UP_COVERS: &str = "Every worktree of this repository shares these objects, so this is for all of them.";
+const STALE_STAYS: &str = "Nothing changes on the server. Local branches stay, and the note afterwards says where each copy was.";
+/// How many stale branches the dialog lists before it counts the rest.
+const STALE_LISTED: usize = 10;
 
 pub(super) fn ref_prompt<'a>(app: &GitApp, prompt: &'a RefPrompt, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     // These two have their own cards: more fields, and buttons of their own.
@@ -115,6 +122,27 @@ pub(super) fn ref_prompt<'a>(app: &GitApp, prompt: &'a RefPrompt, tokens: Design
             }))
             .push_maybe(push.map(|push| plain(format!("Pushes go to {}, which stays as it is.", redact(push)))));
             (card, "Save")
+        }
+        RefPrompt::CleanUp { found, drop_stale } => {
+            let card = column![
+                heading("Clean up this repository".to_string(), tokens, reading),
+                in_mono(&store_words(found.size), tokens.accent_primary, reading),
+                plain(CLEAN_UP_DOES.to_string()),
+                plain(CLEAN_UP_COVERS.to_string()),
+            ];
+            let card = match &found.stale {
+                Ok(stale) if stale.is_empty() => card.push(plain("No remote branch here is gone from its remote.".to_string())),
+                Ok(stale) => {
+                    let gone = counted(stale.len() as u64, "branch that is", "branches that are");
+                    let lines: Vec<String> =
+                        stale.iter().take(STALE_LISTED).map(|branch| format!("{} {}", short_hash(&branch.tip), branch.name)).collect();
+                    card.push(tick(format!("Also drop the local copy of {gone} gone from the remote"), *drop_stale, tokens, reading))
+                        .push(commits(&lines, stale.len(), tokens, reading))
+                        .push(plain(STALE_STAYS.to_string()))
+                }
+                Err(why) => card.push(plain(format!("Remote branches are left as they are: {why}"))),
+            };
+            (card, "Clean up")
         }
         RefPrompt::Publish(_) | RefPrompt::Upstream(_) => unreachable!("drawn above"),
         RefPrompt::RemoveRemote(was) => {

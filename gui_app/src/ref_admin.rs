@@ -10,7 +10,7 @@ use crate::selection::short_hash;
 use crate::session::SessionKey;
 use crate::publishing::{HostNote, PublishField, PublishPrompt, UpstreamPrompt};
 use std::sync::Arc;
-use core_domain::{BranchDeletion, Creation, DomainError, GitRepository, Host, RemoteBranchDeletion, RemoteInfo, Transport, Visibility};
+use core_domain::{BranchDeletion, CleanUpFound, Creation, StaleBranch, StoreSize, DomainError, GitRepository, Host, RemoteBranchDeletion, RemoteInfo, Transport, Visibility};
 use iced::Task;
 
 /// The name field of these dialogs, which has the keyboard when one opens.
@@ -24,6 +24,7 @@ const HOST_INTERRUPTED: &str = "Asking the host was interrupted.";
 const PUBLISH: &str = "Publish";
 const SET_UPSTREAM: &str = "Set upstream";
 const STOP_TRACKING: &str = "Stop tracking";
+const CLEAN_UP: &str = "Clean up";
 
 /// What [`redact`] leaves where a password or a token was.
 const HIDDEN_PART: &str = "***@";
@@ -45,6 +46,36 @@ pub(crate) enum RefPrompt {
     /// `address` starts as [`redact`] shows the one the remote has.
     EditRemote { was: RemoteInfo, name: String, address: String },
     RemoveRemote(RemoteInfo),
+    /// `drop_stale` also drops the local copies of remote branches that `found` lists.
+    CleanUp { found: CleanUpFound, drop_stale: bool },
+}
+
+/// How many KiB a size is given in up to, and how many of one unit make the next.
+const UNIT_STEP: u64 = 1024;
+
+/// A size for reading: "512 KB", "38.2 MB", "1.4 GB".
+pub(crate) fn size_words(kib: u64) -> String {
+    let step = UNIT_STEP as f64;
+    match kib {
+        small if small < UNIT_STEP => format!("{small} KB"),
+        medium if medium < UNIT_STEP * UNIT_STEP => format!("{:.1} MB", medium as f64 / step),
+        large => format!("{:.1} GB", large as f64 / (step * step)),
+    }
+}
+
+/// "1 pack", "3 packs".
+pub(crate) fn counted(count: u64, one: &str, many: &str) -> String {
+    if count == 1 { format!("1 {one}") } else { format!("{count} {many}") }
+}
+
+/// What the object store holds, in words.
+pub(crate) fn store_words(size: StoreSize) -> String {
+    format!(
+        "{}, {}, {}",
+        counted(size.loose, "loose object", "loose objects"),
+        size_words(size.kib),
+        counted(size.packs, "pack", "packs")
+    )
 }
 
 /// A dialog that git is asked about before it opens.
@@ -58,6 +89,8 @@ pub(crate) enum RefQuestion {
     RemoveRemote(String),
     /// The upstream of a local branch.
     Upstream(String),
+    /// The object store, and the remote branches that are gone. Asks the remotes.
+    CleanUp,
 }
 
 impl RefQuestion {
@@ -85,6 +118,12 @@ impl RefQuestion {
                 Ok(RefPrompt::EditRemote { name: was.name.clone(), address: redact(&was.address), was })
             }
             Self::RemoveRemote(name) => repo.remote_info(name).map(RefPrompt::RemoveRemote),
+            Self::CleanUp => {
+                let mut found = repo.clean_up_found()?;
+                // git's own words may carry the remote's address.
+                found.stale = found.stale.map_err(|why| redact(&why));
+                Ok(RefPrompt::CleanUp { found, drop_stale: false })
+            }
             Self::Upstream(name) => {
                 let remotes = repo.remotes()?;
                 if remotes.is_empty() {
@@ -155,6 +194,8 @@ pub(crate) enum RefAction {
     PublishAs { branch: String, remote: String, name: String },
     SetUpstream { branch: String, upstream: String },
     StopTracking { branch: String },
+    /// `git gc`, then drop `stale`. `before` is what the store held when it was asked.
+    CleanUp { before: StoreSize, stale: Vec<StaleBranch> },
 }
 
 impl RefAction {
@@ -235,6 +276,29 @@ impl RefAction {
             Self::PublishAs { branch, remote, name } => repo.publish_as(branch, remote, name).map(|()| None),
             Self::SetUpstream { branch, upstream } => repo.set_upstream(branch, upstream).map(|()| None),
             Self::StopTracking { branch } => repo.unset_upstream(branch).map(|()| None),
+            // The objects first: a branch dropped after it keeps its commits out of this gc, and
+            // git keeps them two weeks from the next one.
+            Self::CleanUp { before, stale } => {
+                let after = repo.collect_garbage()?;
+                // A first line short enough for the status bar; the rest unfolds under it.
+                let mut told = format!(
+                    "Cleaned up: {} before, {} now.\nBefore: {}.\nNow: {}.",
+                    size_words(before.kib),
+                    size_words(after.kib),
+                    store_words(*before),
+                    store_words(after)
+                );
+                if !stale.is_empty() {
+                    repo.drop_stale_branches(stale).map_err(|error| {
+                        let reason = error_message(&error);
+                        DomainError::Unknown(format!("{told}\nNo remote branch was dropped.\n{reason}"))
+                    })?;
+                    let dropped: Vec<String> =
+                        stale.iter().map(|branch| format!("{} (was at {})", branch.name, short_hash(&branch.tip))).collect();
+                    told.push_str(&format!("\nDropped here: {}.", dropped.join(", ")));
+                }
+                Ok(Some(told))
+            }
         }
     }
 
@@ -314,6 +378,18 @@ impl RefAction {
             ),
             Self::StopTracking { branch } => {
                 Action::new(STOP_TRACKING, branch.clone(), format!("git branch --unset-upstream {branch}"))
+            }
+            Self::CleanUp { stale, .. } => {
+                let drops = stale
+                    .iter()
+                    // The whole commit id: the Activity log is where a dropped copy is found again.
+                    .map(|branch| format!("git update-ref -d refs/remotes/{} {}", branch.name, branch.tip));
+                let command = std::iter::once("git gc".to_string()).chain(drops).collect::<Vec<_>>().join(" && ");
+                let detail = match stale.len() {
+                    0 => "the object store".to_string(),
+                    count => format!("the object store, and {}", counted(count as u64, "stale remote branch", "stale remote branches")),
+                };
+                Action::new(CLEAN_UP, detail, command)
             }
         }
     }
@@ -486,6 +562,10 @@ impl GitApp {
                 {
                     *ticked = on;
                 }
+                // Only what the dialog lists can be asked for.
+                if let Some(RefPrompt::CleanUp { found, drop_stale }) = &mut self.ref_prompt {
+                    *drop_stale = on && found.stale.as_ref().is_ok_and(|stale| !stale.is_empty());
+                }
                 Task::none()
             }
             RefMessage::Confirm => self.confirm_ref(),
@@ -569,6 +649,10 @@ impl GitApp {
                 self.run_ref(RefAction::EditRemote { name: was.name, new_name: name.trim().to_string(), address })
             }
             RefPrompt::RemoveRemote(was) => self.run_ref(RefAction::RemoveRemote { name: was.name }),
+            RefPrompt::CleanUp { found, drop_stale } => {
+                let stale = found.stale.ok().filter(|_| drop_stale).unwrap_or_default();
+                self.run_ref(RefAction::CleanUp { before: found.size, stale })
+            }
             RefPrompt::Publish(prompt) => {
                 let Some(address) = prompt.built_address() else {
                     return Task::none();
@@ -678,7 +762,8 @@ impl GitApp {
                 RefPrompt::DeleteTag { .. }
                 | RefPrompt::DeleteBranch { .. }
                 | RefPrompt::DeleteRemoteBranch { .. }
-                | RefPrompt::RemoveRemote(_),
+                | RefPrompt::RemoveRemote(_)
+                | RefPrompt::CleanUp { .. },
             ) => true,
             Some(RefPrompt::Publish(prompt)) => prompt.ready(),
             Some(RefPrompt::Upstream(prompt)) => prompt.ready(self.has_remote_branch(&prompt.upstream())),
@@ -900,6 +985,95 @@ mod tests {
             assert_eq!(running(&app), ("Delete branch on the remote".into(), command.into()));
             assert!(app.cancellable().is_some());
         }
+    }
+
+    // ── Clean up ──────────────────────────────────────────────────────────────
+
+    fn gone() -> StaleBranch {
+        StaleBranch { name: "origin/gone".into(), tip: HEAD.into() }
+    }
+
+    fn store(loose: u64, packs: u64, kib: u64) -> StoreSize {
+        StoreSize { loose, packs, kib }
+    }
+
+    fn cleaning(stale: Result<Vec<StaleBranch>, String>) -> FakeGitRepository {
+        FakeGitRepository {
+            clean_up_found: CleanUpFound { size: store(4210, 7, 39_117), stale },
+            store_after: store(0, 1, 21_504),
+            ..FakeGitRepository::ok()
+        }
+    }
+
+    #[test]
+    fn sizes_and_counts_read_as_words() {
+        assert_eq!(size_words(512), "512 KB");
+        assert_eq!(size_words(39_117), "38.2 MB");
+        assert_eq!(size_words(3 * 1024 * 1024 / 2), "1.5 GB");
+        assert_eq!(store_words(store(1, 1, 4)), "1 loose object, 4 KB, 1 pack");
+        assert_eq!(store_words(store(4210, 7, 39_117)), "4210 loose objects, 38.2 MB, 7 packs");
+    }
+
+    #[test]
+    fn clean_up_leaves_the_remote_branches_unless_ticked() {
+        for (ticked, command, called) in [
+            (false, "git gc", vec!["collect_garbage"]),
+            (
+                true,
+                "git gc && git update-ref -d refs/remotes/origin/gone 1111111111111111111111111111111111111111",
+                vec!["collect_garbage", "drop_stale_branches origin/gone"],
+            ),
+        ] {
+            let mut app = app();
+            let repo = cleaning(Ok(vec![gone()]));
+            open(&mut app, RefQuestion::CleanUp, &repo);
+            let Some(RefPrompt::CleanUp { found, drop_stale: false }) = app.ref_prompt.clone() else {
+                panic!("the dialog opens with the box unticked: {:?}", app.ref_prompt);
+            };
+            assert!(app.ref_prompt_ready());
+            send(&mut app, RefMessage::BoxToggled(ticked));
+            send(&mut app, RefMessage::Confirm);
+            assert_eq!(running(&app), ("Clean up".into(), command.into()));
+            assert!(app.cancellable().is_none(), "nothing waits on a server");
+
+            let stale = if ticked { vec![gone()] } else { vec![] };
+            let told = RefAction::CleanUp { before: found.size, stale }.run(&repo).expect("runs").expect("says what it did");
+            let figures = "Cleaned up: 38.2 MB before, 21.0 MB now.\n\
+                 Before: 4210 loose objects, 38.2 MB, 7 packs.\nNow: 0 loose objects, 21.0 MB, 1 pack.";
+            assert!(told.starts_with(figures), "{told}");
+            assert_eq!(told.contains("Dropped here: origin/gone (was at 1111111)."), ticked, "{told}");
+            assert_eq!(calls(&repo), called);
+        }
+    }
+
+    #[test]
+    fn the_box_does_nothing_when_no_branch_is_listed() {
+        for stale in [Ok(vec![]), Err("origin could not be asked.\nfatal: https://bob:hunter2@example.com/a.git".to_string())] {
+            let mut app = app();
+            let repo = cleaning(stale);
+            open(&mut app, RefQuestion::CleanUp, &repo);
+            if let Some(RefPrompt::CleanUp { found, .. }) = &app.ref_prompt {
+                assert!(!format!("{:?}", found.stale).contains("hunter2"), "no password on the screen");
+            }
+            send(&mut app, RefMessage::BoxToggled(true));
+            assert!(matches!(app.ref_prompt, Some(RefPrompt::CleanUp { drop_stale: false, .. })));
+            send(&mut app, RefMessage::Confirm);
+            assert_eq!(running(&app).1, "git gc");
+        }
+    }
+
+    #[test]
+    fn a_branch_that_could_not_be_dropped_is_told_with_what_was_done() {
+        let repo = FakeGitRepository { ..failing("drop_stale_branches") };
+        let action = RefAction::CleanUp { before: store(9, 0, 40), stale: vec![gone()] };
+        let told = error_message(&action.run(&repo).expect_err("half done"));
+        assert!(told.starts_with("Cleaned up: "), "{told}");
+        assert!(told.ends_with("No remote branch was dropped.\ndrop_stale_branches refused"), "{told}");
+
+        // gc refused: no branch is touched.
+        let repo = failing("collect_garbage");
+        action.run(&repo).expect_err("refused");
+        assert_eq!(calls(&repo), ["collect_garbage"]);
     }
 
     #[test]

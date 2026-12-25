@@ -3,6 +3,7 @@
 
 use crate::app::Message;
 use crate::icons::Icon;
+use crate::ref_admin::{RefMessage, RefQuestion};
 
 /// Where a new branch starts when made from the dock: where the worktree is now.
 const HEAD: &str = "HEAD";
@@ -48,7 +49,7 @@ impl DockTool {
             DockTool::Lfs => "Git LFS",
             DockTool::Bisect => "Bisect",
             DockTool::CustomActions => "Custom actions",
-            DockTool::Cleanup => "Clean up: gc and prune",
+            DockTool::Cleanup => "Clean up: gc and prune…",
         }
     }
 
@@ -56,6 +57,7 @@ impl DockTool {
     pub(crate) fn message(self) -> Option<Message> {
         match self {
             DockTool::CreateBranch => Some(Message::AskCreateBranchFrom(HEAD.to_string())),
+            DockTool::Cleanup => Some(Message::Refs(RefMessage::Ask(RefQuestion::CleanUp))),
             _ => None,
         }
     }
@@ -86,16 +88,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_six_tools_stand_in_the_order_asked_for_and_only_create_branch_works_yet() {
+    fn the_six_tools_stand_in_the_order_asked_for_and_the_built_ones_work() {
         use DockTool::*;
         assert_eq!(DockTool::ALL.as_slice(), [CreateBranch, Gitflow, Lfs, Bisect, CustomActions, Cleanup]);
         assert!(matches!(CreateBranch.message(), Some(Message::AskCreateBranchFrom(from)) if from == "HEAD"));
-        for tool in &DockTool::ALL[1..] {
+        assert!(matches!(Cleanup.message(), Some(Message::Refs(RefMessage::Ask(RefQuestion::CleanUp)))));
+        for tool in &DockTool::ALL[1..5] {
             assert!(tool.message().is_none(), "{tool:?} is a place kept for later");
             assert!(tool.tip().ends_with("(not built yet)"), "{tool:?} says so: {}", tool.tip());
         }
         assert_eq!(CreateBranch.tip(), "Create branch…");
-        assert_eq!(Cleanup.tip(), "Clean up: gc and prune (not built yet)");
+        assert_eq!(Cleanup.tip(), "Clean up: gc and prune…");
+        assert_eq!(Bisect.tip(), "Bisect (not built yet)");
     }
 
     #[test]

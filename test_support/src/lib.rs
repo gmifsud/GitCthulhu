@@ -54,6 +54,9 @@ pub struct FakeGitRepository {
     pub remote_has_tag: bool,
     pub remote_branch_deletion: core_domain::RemoteBranchDeletion,
     pub remote_info: core_domain::RemoteInfo,
+    pub clean_up_found: core_domain::CleanUpFound,
+    /// What `collect_garbage` says the store holds afterwards.
+    pub store_after: core_domain::StoreSize,
     pub branch_deletion: core_domain::BranchDeletion,
     pub tidy_range: core_domain::TidyRange,
     /// Every plan `tidy_commits` was given, oldest first.
@@ -172,6 +175,8 @@ impl FakeGitRepository {
             remote_has_tag: true,
             remote_branch_deletion: core_domain::RemoteBranchDeletion::default(),
             remote_info: core_domain::RemoteInfo::default(),
+            clean_up_found: core_domain::CleanUpFound::default(),
+            store_after: core_domain::StoreSize::default(),
             branch_deletion: core_domain::BranchDeletion::default(),
             tidy_range: Default::default(),
             tidy_plans: Default::default(),
@@ -418,6 +423,19 @@ impl GitRepository for FakeGitRepository {
 
     fn fetch_all(&self, prune: bool) -> Result<(), DomainError> {
         self.ref_call("fetch_all", &[if prune { "prune" } else { "" }])
+    }
+
+    fn clean_up_found(&self) -> Result<core_domain::CleanUpFound, DomainError> {
+        Ok(self.clean_up_found.clone())
+    }
+
+    fn collect_garbage(&self) -> Result<core_domain::StoreSize, DomainError> {
+        self.ref_call("collect_garbage", &[]).map(|()| self.store_after)
+    }
+
+    fn drop_stale_branches(&self, stale: &[core_domain::StaleBranch]) -> Result<(), DomainError> {
+        let names: Vec<&str> = stale.iter().map(|branch| branch.name.as_str()).collect();
+        self.ref_call("drop_stale_branches", &names)
     }
 
     fn cherry_pick(&self, _commit_id: &str) -> Result<(), DomainError> {

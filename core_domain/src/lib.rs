@@ -2,6 +2,7 @@
 
 mod blame;
 mod chosen_lines;
+mod cleanup;
 mod diff_window;
 mod editor;
 mod file_history;
@@ -24,6 +25,7 @@ mod working_set;
 
 pub use blame::*;
 pub use chosen_lines::{ChosenHunk, HunkBase, LineChoice};
+pub use cleanup::*;
 pub use diff_window::*;
 pub use editor::*;
 pub use file_history::*;

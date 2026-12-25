@@ -1,4 +1,4 @@
-use super::{MergePreview, TidyOutcome, TidyPlan, TidyRange,
+use super::{CleanUpFound, MergePreview, StaleBranch, StoreSize, TidyOutcome, TidyPlan, TidyRange,
     ActivityRecord, AppSettings, Blame, Branch, BranchDeletion, BranchRemoval, Commit, ConflictSide, DagNode, DomainError, FileDisposition, ForceGuard, FileHistoryCursor, HistoryRoots, Hunk, DiffSource, DiffTexts, LineCounts, LineEnds, LostStash, Patch,
     PullMode, ReflogEntry, RepositoryConfig, RepositoryKey, RemoteBranch, RemoteBranchDeletion, RemoteInfo, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
     MissingWorktree, NewWorktree, WorktreeChoices, WorktreeFault, WorktreeLosses, WorktreeRemoval,
@@ -327,6 +327,23 @@ pub trait GitRepository {
     fn fetch_all(&self, prune: bool) -> Result<(), DomainError> {
         let _ = prune;
         Err(DomainError::Unknown("this repository cannot fetch every remote".to_string()))
+    }
+    /// What Clean up would work on: the size of the object store, and the local copies of
+    /// remote branches that are gone from their remote. Each remote is asked; nothing changes.
+    fn clean_up_found(&self) -> Result<CleanUpFound, DomainError> {
+        Err(DomainError::Unknown("this repository cannot be cleaned up".to_string()))
+    }
+    /// `git gc`: pack the objects and drop the unreachable ones that are older than git's two
+    /// weeks. Never `--prune=now` and never `--aggressive`: what undo and the lost stashes are
+    /// found by stays. Says what the store holds afterwards.
+    fn collect_garbage(&self) -> Result<StoreSize, DomainError> {
+        Err(DomainError::Unknown("this repository cannot be cleaned up".to_string()))
+    }
+    /// Drop these local copies of remote branches, each only while it is still at the commit
+    /// given. Nothing changes on a server, and nothing unless all of them can go.
+    fn drop_stale_branches(&self, stale: &[StaleBranch]) -> Result<(), DomainError> {
+        let _ = stale;
+        Err(DomainError::Unknown("this repository cannot be cleaned up".to_string()))
     }
     /// `git push --set-upstream -- <remote> HEAD`: send the current branch to `remote` under
     /// its own name and track it from now on. Refuses an empty or option-like remote.

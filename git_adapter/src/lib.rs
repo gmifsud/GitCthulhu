@@ -3,6 +3,7 @@
 
 mod blame;
 mod branch_removal;
+mod cleanup;
 mod command;
 mod diff;
 mod diff_window;
@@ -1205,6 +1206,21 @@ impl GitRepository for GitoxideAdapter {
     fn fetch_all(&self, prune: bool) -> Result<(), DomainError> {
         self.open_repo()?;
         self.fetch_every_remote(prune)
+    }
+
+    fn clean_up_found(&self) -> Result<core_domain::CleanUpFound, DomainError> {
+        self.open_repo()?;
+        self.read_clean_up()
+    }
+
+    fn collect_garbage(&self) -> Result<core_domain::StoreSize, DomainError> {
+        self.open_repo()?;
+        self.gc()
+    }
+
+    fn drop_stale_branches(&self, stale: &[core_domain::StaleBranch]) -> Result<(), DomainError> {
+        self.open_repo()?;
+        self.drop_stale(stale)
     }
 
     /// `git push --set-upstream -- <remote> HEAD`. The `--` keeps the remote a remote.
