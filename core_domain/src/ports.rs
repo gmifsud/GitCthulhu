@@ -252,6 +252,11 @@ pub trait GitRepository {
     fn remotes(&self) -> Result<Vec<String>, DomainError> {
         Err(DomainError::Unknown("this repository cannot list remotes".to_string()))
     }
+    /// When anything was last fetched into this repository, from any of its worktrees, in
+    /// seconds since 1970. `None` when nothing has been yet. The network is not asked.
+    fn last_fetch(&self) -> Result<Option<i64>, DomainError> {
+        Ok(None)
+    }
     /// The remote branch that `branch` stands for, read from the configuration and the refs of the
     /// last fetch; the network is not asked. `None` when there is none. With `is_remote`, `branch`
     /// is a remote-tracking name such as `origin/feature/x`, which stands for itself. A local

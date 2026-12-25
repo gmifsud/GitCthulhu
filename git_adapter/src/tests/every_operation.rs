@@ -129,6 +129,7 @@ const ROWS: &[Row] = &[
     Row("push", Write, |a, _| a.push()),
     Row("push_to_upstream", Write, |a, _| a.push_to_upstream("origin/other")),
     Row("remotes", Read, |a, _| done(a.remotes())),
+    Row("last_fetch", Read, |a, _| done(a.last_fetch())),
     Row("remote_branch", Read, |a, _| done(a.remote_branch("other", false))),
     Row("remote_branch_deletion", Read, |a, _| done(a.remote_branch_deletion("origin/other"))),
     Row("delete_remote_branch", Write, |a, given| a.delete_remote_branch("origin", "other", &given.other)),

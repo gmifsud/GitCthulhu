@@ -133,6 +133,20 @@ pub(crate) struct SyncButton {
     pub(crate) action: SyncAction,
 }
 
+/// What the Fetch button says under the pointer: how old the remote's branches are here.
+/// `None` without a remote, where there is nothing to fetch.
+pub(crate) fn fetch_tip(last_fetch: Option<i64>, now: i64, remotes: &[String], dates: &crate::dates::Dates) -> Option<String> {
+    if remotes.is_empty() {
+        return None;
+    }
+    Some(match last_fetch {
+        Some(then) => format!("Last fetched {}", dates.ago(now, then)),
+        None => NOT_FETCHED_YET.to_string(),
+    })
+}
+
+const NOT_FETCHED_YET: &str = "Not fetched yet";
+
 /// Which of the three pushes the branch is ready for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PushKind {
@@ -281,6 +295,18 @@ pub(crate) fn stash_button(status: Option<&RepoStatus>, running: Option<&str>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_fetch_button_says_how_long_ago_the_repository_was_fetched() {
+        const NOW: i64 = 1_800_000_000;
+        let dates = crate::dates::Dates::of(Default::default());
+        let origin = ["origin".to_string()];
+        let tip = |last: Option<i64>, remotes: &[String]| fetch_tip(last, NOW, remotes, &dates);
+        assert_eq!(tip(Some(NOW - 12 * 60), &origin).as_deref(), Some("Last fetched 12 minutes ago"));
+        assert_eq!(tip(Some(NOW - 5), &origin).as_deref(), Some("Last fetched just now"));
+        assert_eq!(tip(None, &origin).as_deref(), Some("Not fetched yet"));
+        assert_eq!(tip(Some(NOW - 60), &[]), None, "nothing to fetch from");
+    }
 
     #[test]
     fn counts_are_cut_out_of_a_line_with_their_arrows() {

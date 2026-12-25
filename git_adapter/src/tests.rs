@@ -3570,6 +3570,23 @@ fn clone_of_a_hosted_origin() -> (TestRepo, tempfile::TempDir) {
 
 const HOSTED: &str = "https://github.com/acme/tool.git";
 
+#[test]
+fn the_last_fetch_is_the_newest_one_made_from_any_worktree() {
+    let (origin, dest) = clone_of_a_hosted_origin();
+    git_in(dest.path(), &["remote", "set-url", "origin", origin.workdir().to_str().expect("utf-8 path")]);
+    let read = |dir: &std::path::Path| GitoxideAdapter::new(dir.to_str().expect("utf-8 path")).last_fetch().expect("read");
+    assert_eq!(read(dest.path()), None, "a clone is not a fetch");
+
+    let place = tempfile::tempdir().expect("worktree parent");
+    let linked = place.path().join("linked");
+    git_in(dest.path(), &["worktree", "add", "-b", "linked", linked.to_str().expect("utf-8 path"), "origin/feature/x"]);
+    let before = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("a clock").as_secs() as i64;
+    git_in(&linked, &["fetch", "origin"]);
+    let fetched = read(dest.path()).expect("fetched from the linked worktree");
+    assert!((before - 2..=before + 60).contains(&fetched), "{fetched} against {before}");
+    assert_eq!(read(&linked), Some(fetched), "one answer for the whole repository");
+}
+
 /// "remote/name" of the branch on a remote that `branch` stands for.
 fn stands_for(dir: &std::path::Path, branch: &str, is_remote: bool) -> Option<String> {
     let adapter = GitoxideAdapter::new(dir.to_str().expect("utf-8 clone"));

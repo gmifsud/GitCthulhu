@@ -75,6 +75,7 @@ pub(crate) fn load_repository_up_to(repo: &dyn GitRepository, limit: usize, at: 
         read_unpushed(repo, at),
         line_counts,
         read_remotes(repo, at),
+        read_fetched(repo, at),
     ]
 }
 
@@ -109,7 +110,7 @@ pub(crate) fn load_part(repo: &dyn GitRepository, part: LoadPart, limit: usize, 
             let (status, line_counts) = read_changes(repo, at);
             vec![status, line_counts]
         }
-        LoadPart::Extras => vec![read_stashes(repo, at), read_unpushed(repo, at), read_remotes(repo, at)],
+        LoadPart::Extras => vec![read_stashes(repo, at), read_unpushed(repo, at), read_remotes(repo, at), read_fetched(repo, at)],
     }
 }
 
@@ -145,6 +146,12 @@ fn read_tags(repo: &dyn GitRepository, at: &str) -> ViewEvent {
 
 fn read_unpushed(repo: &dyn GitRepository, at: &str) -> ViewEvent {
     event(timed("unpushed", at, || repo.unpushed_commits()), ViewEvent::UnpushedUpdated)
+}
+
+fn read_fetched(repo: &dyn GitRepository, at: &str) -> ViewEvent {
+    // A hint, not a part of the load: a failure reads as "not known", and the reads beside it
+    // say what is wrong with the repository.
+    ViewEvent::FetchedAt(timed("last_fetch", at, || repo.last_fetch()).ok().flatten())
 }
 
 fn read_remotes(repo: &dyn GitRepository, at: &str) -> ViewEvent {
@@ -1883,7 +1890,8 @@ mod tests {
     #[test]
     fn load_repository_reports_status_log_and_branches_in_order() {
         let events = load_repository(&populated_repo());
-        assert_eq!(events.len(), 8);
+        assert_eq!(events.len(), 9);
+        assert!(matches!(&events[8], ViewEvent::FetchedAt(None)));
         assert!(matches!(&events[0], ViewEvent::StatusUpdated(_)));
         assert!(
             matches!(&events[1], ViewEvent::LogUpdated(commits) if commits.len() == 2 && commits[0].id == "aaaaaaa1")
@@ -1927,8 +1935,10 @@ mod tests {
             ..FakeGitRepository::ok()
         };
         let events = load_repository(&repo);
-        assert_eq!(events.len(), 8);
-        assert!(events.iter().all(|event| matches!(
+        assert_eq!(events.len(), 9);
+        // The last fetch is a hint: it is never an error of its own.
+        assert!(matches!(&events[8], ViewEvent::FetchedAt(None)));
+        assert!(events[..8].iter().all(|event| matches!(
             event,
             ViewEvent::ErrorOccurred(DomainError::RepositoryNotFound)
         )));
@@ -1963,10 +1973,11 @@ mod tests {
     #[test]
     fn the_extras_part_reads_stashes_unpushed_and_remotes() {
         let events = load_in_background(LoadPart::Extras);
-        assert_eq!(events.len(), 3);
+        assert_eq!(events.len(), 4);
         assert!(matches!(&events[0], ViewEvent::StashesUpdated(stashes) if stashes.is_empty()));
         assert!(matches!(&events[1], ViewEvent::UnpushedUpdated(_)));
         assert!(matches!(&events[2], ViewEvent::RemotesUpdated(_)));
+        assert!(matches!(&events[3], ViewEvent::FetchedAt(_)));
     }
 
     #[test]

@@ -1119,6 +1119,22 @@ impl GitRepository for GitoxideAdapter {
         Ok(listed.lines().map(str::trim).filter(|name| !name.is_empty()).map(str::to_string).collect())
     }
 
+    /// The newest `FETCH_HEAD` of the repository: git writes one in the worktree a fetch or pull
+    /// was run from, also when nothing new came. No git process: files' times only.
+    fn last_fetch(&self) -> Result<Option<i64>, DomainError> {
+        let repo = gix::open_opts(&self.repo_path, whoever_owns_it()).map_err(open_error)?;
+        let common = repo.common_dir();
+        let mut places = vec![repo.git_dir().join(FETCH_HEAD), common.join(FETCH_HEAD)];
+        if let Ok(linked) = std::fs::read_dir(common.join(LINKED_WORKTREES)) {
+            places.extend(linked.flatten().map(|worktree| worktree.path().join(FETCH_HEAD)));
+        }
+        let written = |place: &std::path::PathBuf| {
+            let at = std::fs::metadata(place).ok()?.modified().ok()?;
+            Some(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64)
+        };
+        Ok(places.iter().filter_map(written).max())
+    }
+
     /// Read through `gix`, with no git process: someone is waiting on a menu. As elsewhere here,
     /// a remote's branches are looked for under `refs/remotes/<remote>/`.
     fn remote_branch(&self, branch: &str, is_remote: bool) -> Result<Option<RemoteBranch>, DomainError> {
@@ -1832,6 +1848,10 @@ fn validate_clone_url(url: &str) -> Result<(), DomainError> {
     }
 }
 
+/// The file git writes what a fetch brought into, in the git folder of the worktree it ran from.
+const FETCH_HEAD: &str = "FETCH_HEAD";
+/// The folder, in the repository's own git folder, that holds each linked worktree's git folder.
+const LINKED_WORKTREES: &str = "worktrees";
 /// git's last lines kept to explain a failed clone.
 const CLONE_ERROR_LINES: usize = 12;
 

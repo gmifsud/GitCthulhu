@@ -181,6 +181,7 @@ fn repository_label<'a>(name: &str, tokens: DesignTokens, reading: Reading) -> E
 }
 
 const FLOAT_TIP_KEY: &str = "sync-float";
+const FETCH_TIP_KEY: &str = "sync-fetch";
 const SHOW_TIP_KEY: &str = "sync-show";
 
 /// What stands in the header where the sync buttons are by default: the buttons with a switch
@@ -228,8 +229,16 @@ pub(super) fn sync_group<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Rea
     let running = running_in(app).or(session.state.loading.then_some("Refresh"));
     let [fetch, pull, push] = crate::tracking::sync_buttons(status, &session.state.remotes, running, on_branch(app));
     let stash = crate::tracking::stash_button(status, running);
+    // A greyed Fetch says why instead; the tip is for the one that can be pressed.
+    let fetched = crate::tracking::fetch_tip(session.state.last_fetch, crate::activity::unix_now(), &session.state.remotes, &reading.dates())
+        .filter(|_| fetch.enabled);
+    let fetch = sync_button(crate::icons::Icon::Fetch, fetch, tokens, reading);
+    let fetch = match fetched {
+        Some(tip) => super::chrome::with_tip(fetch, tip, FETCH_TIP_KEY.to_string(), app.tip_ready(FETCH_TIP_KEY), tokens, reading),
+        None => fetch,
+    };
     row![
-        iced::widget::mouse_area(sync_button(crate::icons::Icon::Fetch, fetch, tokens, reading))
+        iced::widget::mouse_area(fetch)
             .on_right_press(Message::OpenContextMenu { target: crate::context_menu::ContextTarget::Fetch }),
         sync_button(crate::icons::Icon::Pull, pull, tokens, reading),
         sync_button(crate::icons::Icon::Push, push, tokens, reading),

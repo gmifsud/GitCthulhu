@@ -17,6 +17,8 @@ pub enum ViewEvent {
     ErrorOccurred(DomainError),
     LineCountsUpdated(LineCounts),
     RemotesUpdated(Vec<String>),
+    /// When the repository was last fetched: see `GitRepository::last_fetch`.
+    FetchedAt(Option<i64>),
 }
 
 /// Repository view state. `apply_event` is the only writer.
@@ -33,6 +35,8 @@ pub struct AppState {
     pub line_counts: LineCounts,
     /// The remotes' names (see `GitRepository::remotes`).
     pub remotes: Vec<String>,
+    /// When the repository was last fetched, in seconds since 1970. `None` when never, or not read yet.
+    pub last_fetch: Option<i64>,
     pub loading: bool,
     pub settings: AppSettings,
 }
@@ -49,6 +53,7 @@ impl AppState {
             unpushed: Default::default(),
             line_counts: LineCounts::default(),
             remotes: vec![],
+            last_fetch: None,
             loading: false,
             settings: AppSettings::default(),
         }
@@ -97,6 +102,8 @@ impl AppState {
                 self.remotes = remotes;
                 self.loading = false;
             }
+            // Read beside the remotes, which end the loading: this only records.
+            ViewEvent::FetchedAt(at) => self.last_fetch = at,
         }
     }
 
@@ -163,5 +170,14 @@ mod tests {
         state.apply_details([ViewEvent::RemotesUpdated(vec![])]);
 
         assert!(!state.loading);
+    }
+
+    #[test]
+    fn the_last_fetch_is_kept_as_it_is_read() {
+        let mut state = AppState::new();
+        state.apply_event(ViewEvent::FetchedAt(Some(1_800_000_000)));
+        assert_eq!(state.last_fetch, Some(1_800_000_000));
+        state.apply_event(ViewEvent::FetchedAt(None));
+        assert_eq!(state.last_fetch, None);
     }
 }
