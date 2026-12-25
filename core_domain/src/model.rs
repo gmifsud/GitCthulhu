@@ -858,6 +858,9 @@ pub struct AppSettings {
     /// The changes list shows Unversioned Files (true), or leaves them out and says how many
     /// it left out. Under Settings → Changes, and on the changes toolbar.
     pub show_untracked: bool,
+    /// Each row of the changes list starts with a box to mark it (true), or has none and is
+    /// marked with Ctrl-click and Shift-click alone. Under Settings → Changes.
+    pub change_checkboxes: bool,
     /// Where the window was when it was last closed. `None` opens it at its standard size.
     pub window_placement: Option<WindowPlacement>,
     /// How the window's panes are arranged and sized.
@@ -1129,6 +1132,7 @@ impl Default for AppSettings {
             repositories_pinned: true,
             workspace_tabs: Vec::new(),
             show_untracked: true,
+            change_checkboxes: true,
             window_placement: None,
             window_layout: WindowLayout::default(),
             inspector_open: true,

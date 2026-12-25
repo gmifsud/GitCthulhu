@@ -885,6 +885,7 @@ pub(crate) enum Message {
     /// Show (true) or hide Unversioned Files in the changes list: Settings → Changes, or the
     /// Hide / Show links in the list itself.
     ShowUntrackedChanged(bool),
+    ChangeCheckboxesChanged(bool),
     /// Disk write finished. No UI effect; keeps the task from being discarded silently.
     SettingsSaved,
     /// A warm return's repository was stored as the one reopened at launch. No UI effect.
@@ -5427,6 +5428,11 @@ impl GitApp {
                     panel.section = front;
                 }
                 Task::none()
+            }
+            Message::ChangeCheckboxesChanged(show) => {
+                self.settings.change_checkboxes = show;
+                self.apply_settings_to_sessions();
+                self.persist_settings(self.settings.clone())
             }
             Message::ShowUntrackedChanged(show) => {
                 self.settings.show_untracked = show;
@@ -12123,6 +12129,19 @@ pub(crate) mod tests {
             conflicted_files: vec![],
             rebase: None,
         }
+    }
+
+    #[test]
+    fn the_boxes_of_the_changes_list_can_be_hidden_and_marks_are_kept() {
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        app.session_mut().state.current_status = Some(status_with(&[], &["a.rs"], &[], &[]));
+        let _ = app.update(Message::SelectAllFiles);
+        assert!(app.settings.change_checkboxes, "shown until one says otherwise");
+
+        let _ = app.update(Message::ChangeCheckboxesChanged(false));
+
+        assert!(!app.settings.change_checkboxes);
+        assert_eq!(app.session().marked_files.len(), 1, "what was marked stays marked");
     }
 
     #[test]

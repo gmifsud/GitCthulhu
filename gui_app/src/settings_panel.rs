@@ -236,6 +236,7 @@ pub(crate) enum SettingId {
     OwnPullMode,
     OwnPrune,
     ShowUnversioned,
+    ChangeCheckboxes,
     LineEnds,
     SummaryGuide,
     KeepTab,
@@ -529,6 +530,15 @@ pub(crate) const SETTINGS: &[Setting] = &[
          list switch the same setting.",
     ),
     setting(
+        SettingId::ChangeCheckboxes,
+        SettingsSection::Changes,
+        None,
+        "Checkboxes in the changes list",
+        "When off, files and folders have no box to tick. A click picks a file, Ctrl-click adds \
+         or drops one and Shift-click takes a run, and the toolbar and the right-click menu \
+         stage what is picked.",
+    ),
+    setting(
         SettingId::LineEnds,
         SettingsSection::Changes,
         Some("Diffs"),
@@ -663,6 +673,7 @@ mod tests {
         assert_eq!(ids("graph font"), [SettingId::GraphFont]);
         assert_eq!(ids("code theme"), [SettingId::CodeTheme]);
         assert_eq!(ids("monokai"), [SettingId::CodeTheme], "by a theme's name");
+        assert_eq!(ids("checkboxes"), [SettingId::ChangeCheckboxes]);
     }
 
     #[test]

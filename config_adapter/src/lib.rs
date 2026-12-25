@@ -59,6 +59,9 @@ struct AppSettingsDto {
     /// Absent in settings written before Unversioned Files could be hidden.
     #[serde(default = "default_show_untracked")]
     pub show_untracked: bool,
+    /// Absent in settings written before the boxes of the changes list could be hidden.
+    #[serde(default = "default_show_untracked")]
+    pub change_checkboxes: bool,
     /// Absent until the user drags a history column's edge.
     /// Absent until the window is closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -162,6 +165,7 @@ impl Default for AppSettingsDto {
             repositories_pinned: default_repositories_pinned(),
             workspace_tabs: Vec::new(),
             show_untracked: default_show_untracked(),
+            change_checkboxes: true,
             window_placement: None,
             window_layout: WindowLayout::default(),
             inspector_open: default_inspector_open(),
@@ -206,6 +210,7 @@ impl From<AppSettingsDto> for AppSettings {
             repositories_pinned: dto.repositories_pinned,
             workspace_tabs: dto.workspace_tabs,
             show_untracked: dto.show_untracked,
+            change_checkboxes: dto.change_checkboxes,
             window_placement: dto.window_placement,
             window_layout: dto.window_layout,
             inspector_open: dto.inspector_open,
@@ -250,6 +255,7 @@ impl From<&AppSettings> for AppSettingsDto {
             repositories_pinned: domain.repositories_pinned,
             workspace_tabs: domain.workspace_tabs.clone(),
             show_untracked: domain.show_untracked,
+            change_checkboxes: domain.change_checkboxes,
             window_placement: domain.window_placement,
             window_layout: domain.window_layout.clone(),
             inspector_open: domain.inspector_open,
@@ -871,6 +877,8 @@ mod tests {
             let mut settings = store.load_settings().expect("default");
             assert!(settings.show_untracked);
             settings.show_untracked = false;
+            assert!(settings.change_checkboxes, "an old file keeps the boxes");
+            settings.change_checkboxes = false;
             settings.inspector_open = false;
             store.save_settings(&settings).expect("save");
             assert_eq!(store.load_settings().expect("reload"), settings);

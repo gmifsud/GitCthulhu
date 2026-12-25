@@ -730,6 +730,9 @@ fn control<'a>(app: &'a GitApp, id: SettingId, tokens: DesignTokens, reading: Re
                 Message::RepositoryChoicesChosen(RepositoryChoices { fetch_prune: choice.0, ..mine.clone() })
             }))
         }
+        SettingId::ChangeCheckboxes => {
+            Control::Tick(settings.change_checkboxes, Box::new(Message::ChangeCheckboxesChanged(!settings.change_checkboxes)))
+        }
         SettingId::ShowUnversioned => {
             Control::Tick(settings.show_untracked, Box::new(Message::ShowUntrackedChanged(!settings.show_untracked)))
         },

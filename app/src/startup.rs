@@ -83,6 +83,7 @@ pub fn merge_window_settings(stored: &mut AppSettings, incoming: AppSettings) {
     stored.recent_repositories = incoming.recent_repositories;
     stored.workspace_tabs = incoming.workspace_tabs;
     stored.show_untracked = incoming.show_untracked;
+    stored.change_checkboxes = incoming.change_checkboxes;
     stored.history_columns = incoming.history_columns;
     stored.inspector_open = incoming.inspector_open;
     stored.window_layout = incoming.window_layout;
@@ -189,6 +190,7 @@ mod tests {
             repositories_pinned: true,
             workspace_tabs: Vec::new(),
             show_untracked: true,
+            change_checkboxes: true,
             window_placement: None,
             window_layout: Default::default(),
             inspector_open: true,
@@ -219,6 +221,7 @@ mod tests {
         incoming.recent_repositories = vec![r"D:\last".to_string()];
         incoming.theme = "Ignored".to_string();
         incoming.show_untracked = false;
+        incoming.change_checkboxes = false;
         incoming.history_columns.date = Some(90);
         incoming.inspector_open = false;
         incoming.window_layout.explorer_px = Some(333);
@@ -256,6 +259,7 @@ mod tests {
         assert!(stored.window_layout.diff_window, "the Diff window choice is kept");
         assert!(stored.window_placement.is_some_and(|placement| placement.maximised));
         assert!(!stored.show_untracked, "hiding Unversioned Files is kept");
+        assert!(!stored.change_checkboxes, "hiding the boxes is kept");
         assert_eq!(stored.git.pull_mode, core_domain::PullMode::Rebase, "Settings → Git is kept");
         assert_eq!(stored.git.auto_fetch_minutes, 5);
         assert!(stored.git.push_rewritten_without_asking);

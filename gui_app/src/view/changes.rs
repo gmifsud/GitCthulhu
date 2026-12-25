@@ -27,8 +27,11 @@ use super::commands::can_commit;
 /// layout. "Select all" still covers every file; only the drawing is bounded.
 const FILE_ROWS_SHOWN: usize = 500;
 const INDENT: f32 = 14.0;
-const CHECK_SIZE: f32 = 14.0;
-const ROW_PAD: [f32; 2] = [1.0, 4.0];
+const CHECK_SIZE: f32 = 16.0;
+/// Round a row's line: high enough to hit without aiming.
+const ROW_PAD: [f32; 2] = [4.0, 6.0];
+/// Between the parts of a row.
+const ROW_GAP: f32 = 6.0;
 const PANEL_PAD: [f32; 2] = [4.0, 8.0];
 
 /// ✦ has something to describe: what Commit would commit. Cheap, as the view asks on every rebuild.
@@ -284,7 +287,7 @@ fn link<'a>(value: &'static str, message: Message, tokens: DesignTokens, reading
     button(text(value).font(reading.font).size(reading.size).style(move |_| text::Style { color: Some(tokens.accent_primary) }))
         .padding([0.0, 4.0])
         .on_press(message)
-        .style(move |_theme, status| row_style(tokens, status, false))
+        .style(move |_theme, status| row_style(tokens, status, false, false))
         .into()
 }
 
@@ -493,21 +496,22 @@ fn change_line<'a>(
         ChangeRow::Directory { depth, .. } | ChangeRow::File { depth, .. } => *depth,
     };
     let indent = Space::with_width(Length::Fixed(INDENT * (depth as f32 + 1.0)));
+    let boxes = app.settings.change_checkboxes;
     match row_item {
         ChangeRow::Directory { name, prefix, hidden, files, .. } => {
             let folded = *hidden > 0;
             let target = crate::context_menu::ContextTarget::ChangePath { path: prefix.clone(), place, is_dir: true };
             let total = totals.get(prefix).copied().unwrap_or_default();
-            let mut line = row![
-                indent,
-                check_box(total.ticked(), Message::ToggleFolderMark { prefix: prefix.clone(), place }, tokens, &reading),
+            let mut line = row![indent].spacing(ROW_GAP).align_y(Alignment::Center);
+            if boxes {
+                line = line.push(check_box(total.ticked(), Message::ToggleFolderMark { prefix: prefix.clone(), place }, tokens, &reading));
+            }
+            line = line.extend([
                 glyph(Icon::fold(!folded), reading.size, tokens.text_muted, &reading),
                 glyph(if folded { Icon::Folder } else { Icon::FolderOpened }, reading.size, tokens.text_muted, &reading),
                 label(name, tokens.text_secondary, reading),
                 label(&count_label(*files), tokens.text_muted, reading),
-            ]
-            .spacing(5)
-            .align_y(Alignment::Center);
+            ]);
             if total.added > 0 || total.removed > 0 {
                 line = line.push(label(&format!("+{}", total.added), tokens.added, reading));
                 line = line.push(label(&format!("\u{2212}{}", total.removed), tokens.removed, reading));
@@ -517,7 +521,7 @@ fn change_line<'a>(
                 .padding(ROW_PAD)
                 .width(Length::Fill)
                 .on_press(Message::ToggleChangeDir { prefix: prefix.clone(), place })
-                .style(move |_theme, status| row_style(tokens, status, false)),
+                .style(move |_theme, status| row_style(tokens, status, false, false)),
             )
             .on_right_press(Message::OpenContextMenu { target })
             .into()
@@ -537,14 +541,11 @@ fn change_line<'a>(
             } else {
                 name.rsplit_once('/').map_or((name.as_str(), ""), |(folder, file)| (file, folder))
             };
-            let mut line = row![
-                indent,
-                check_box(Some(marked), Message::ToggleFileMark { path: path.clone(), place: *place }, tokens, &reading),
-                kind_badge(kind, tokens, reading),
-                label(file_name, tokens.change_ink(kind), reading),
-            ]
-            .spacing(5)
-            .align_y(Alignment::Center);
+            let mut line = row![indent].spacing(ROW_GAP).align_y(Alignment::Center);
+            if boxes {
+                line = line.push(check_box(Some(marked), Message::ToggleFileMark { path: path.clone(), place: *place }, tokens, &reading));
+            }
+            line = line.push(kind_badge(kind, tokens, reading)).push(label(file_name, tokens.change_ink(kind), reading));
             if let Some((added, removed)) = session.state.line_counts.of(*place, path) {
                 line = line.push(label(&format!("+{added}"), tokens.added, reading));
                 line = line.push(label(&format!("\u{2212}{removed}"), tokens.removed, reading));
@@ -559,7 +560,7 @@ fn change_line<'a>(
                     .padding(ROW_PAD)
                     .width(Length::Fill)
                     .on_press(Message::FileRowClicked { path: path.clone(), place: *place })
-                    .style(move |_theme, status| row_style(tokens, status, focused || marked)),
+                    .style(move |_theme, status| row_style(tokens, status, focused || marked, focused)),
             )
             .on_right_press(Message::ChangeContextMenu { path: path.clone(), place: *place });
             // The whole path, however much of it the row had room for, and what the letter means.
@@ -604,7 +605,9 @@ fn check_box<'a>(ticked: Option<bool>, message: Message, tokens: DesignTokens, r
         .into()
 }
 
-fn row_style(tokens: DesignTokens, status: Status, selected: bool) -> iced::widget::button::Style {
+/// A row's fill: `selected` is marked or shown, `shown` is the one file whose diff is open,
+/// which is outlined in the accent so it is found at a glance.
+fn row_style(tokens: DesignTokens, status: Status, selected: bool, shown: bool) -> iced::widget::button::Style {
     let hot = matches!(status, Status::Hovered | Status::Pressed);
     iced::widget::button::Style {
         background: Some(Background::Color(if selected {
@@ -615,7 +618,11 @@ fn row_style(tokens: DesignTokens, status: Status, selected: bool) -> iced::widg
             Color::TRANSPARENT
         })),
         text_color: tokens.text_secondary,
-        border: Border { radius: tokens.radius.row.into(), ..Border::default() },
+        border: Border {
+            color: if shown { tokens.accent_primary } else { Color::TRANSPARENT },
+            width: if shown { 1.0 } else { 0.0 },
+            radius: tokens.radius.row.into(),
+        },
         shadow: Shadow::default(),
     }
 }
