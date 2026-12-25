@@ -20,6 +20,7 @@ const BAR_PADDING: [f32; 2] = [4.0, 8.0];
 /// nothing on a narrow window. Long names clip inside.
 const PICK_WIDTH: f32 = 130.0;
 const FOCUS_TIP_KEY: &str = "graph-focus";
+const CARDS_TIP_KEY: &str = "history-cards";
 
 pub(super) fn filter_bar<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let session = app.session();
@@ -29,6 +30,7 @@ pub(super) fn filter_bar<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Rea
         .author_filter
         .clone()
         .map_or(LogChoice::All, LogChoice::Named);
+    let cards = app.settings.history_cards;
     let bar = row![
         search_field(&app.history_query, tokens, reading),
         picker("Branch", branch_choices(&session.state.branches), branch, Message::BranchChoicePicked, tokens, reading),
@@ -42,6 +44,17 @@ pub(super) fn filter_bar<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Rea
             Message::ToggleFocusCurrentBranch,
             true,
             focus,
+            tokens,
+            reading,
+        ),
+        icon_button(
+            Icon::ListFlat,
+            if cards { "Show the history as a table" } else { "Show the history as cards" },
+            CARDS_TIP_KEY,
+            app.tip_ready(CARDS_TIP_KEY),
+            Message::HistoryCardsChanged(!cards),
+            true,
+            cards,
             tokens,
             reading,
         ),

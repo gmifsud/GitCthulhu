@@ -886,6 +886,8 @@ pub(crate) enum Message {
     /// Hide / Show links in the list itself.
     ShowUntrackedChanged(bool),
     ChangeCheckboxesChanged(bool),
+    /// The history as cards (true) or as the table.
+    HistoryCardsChanged(bool),
     /// Disk write finished. No UI effect; keeps the task from being discarded silently.
     SettingsSaved,
     /// A warm return's repository was stored as the one reopened at launch. No UI effect.
@@ -5429,6 +5431,14 @@ impl GitApp {
                 }
                 Task::none()
             }
+            Message::HistoryCardsChanged(cards) => {
+                self.settings.history_cards = cards;
+                // Every row has a new height: lay each tab's history out again.
+                for session in &mut self.sessions {
+                    session.history_generation = session.history_generation.wrapping_add(1);
+                }
+                self.persist_settings(self.settings.clone())
+            }
             Message::ChangeCheckboxesChanged(show) => {
                 self.settings.change_checkboxes = show;
                 self.apply_settings_to_sessions();
@@ -8721,12 +8731,21 @@ impl GitApp {
         Task::batch([selected, self.reveal_commit(&id)])
     }
 
+    /// How high a commit is in the history as it is drawn now.
+    pub(crate) fn history_row_height(&self) -> f32 {
+        if self.settings.history_cards {
+            crate::commit_graph::CARD_HEIGHT
+        } else {
+            crate::commit_graph::ROW_HEIGHT
+        }
+    }
+
     /// Scroll the graph so that the commit `id` is in view.
     pub(crate) fn reveal_commit(&mut self, id: &str) -> Task<Message> {
         let Some(session) = self.active_session() else {
             return Task::none();
         };
-        let row_height = crate::commit_graph::ROW_HEIGHT;
+        let row_height = self.history_row_height();
         let layout = session.history_layout.borrow();
         // Just loaded and not drawn yet: its place in whole rows, which only an unfiltered graph has.
         let unfiltered = session.branch_filter.is_none() && session.author_filter.is_none() && self.history_query.trim().is_empty();
@@ -8738,7 +8757,7 @@ impl GitApp {
         drop(layout);
         // The graph says how tall it is once it is scrolled: until then it is taken to be short.
         let height = if self.history_viewport > 0.0 { self.history_viewport } else { UNSCROLLED_ROWS * row_height };
-        let Some(y) = top.and_then(|top| reveal_offset(top, self.history_scroll, height)) else {
+        let Some(y) = top.and_then(|top| reveal_offset_for(top, self.history_scroll, height, row_height)) else {
             return Task::none();
         };
         // The same bookkeeping as a wheel scroll, then move the list itself. The index and its
@@ -10707,7 +10726,11 @@ fn vertical_key(step: i32) -> ListKeyName {
 /// own top when it is above the view, or far enough that it ends the view when it is below.
 /// `None` when it already shows. With no pane height known only the upward case scrolls.
 pub(crate) fn reveal_offset(top: f32, scroll: f32, viewport: f32) -> Option<f32> {
-    let row = crate::commit_graph::ROW_HEIGHT;
+    reveal_offset_for(top, scroll, viewport, crate::commit_graph::ROW_HEIGHT)
+}
+
+/// [`reveal_offset`] for rows `row` high.
+pub(crate) fn reveal_offset_for(top: f32, scroll: f32, viewport: f32, row: f32) -> Option<f32> {
     if top < scroll {
         Some(top)
     } else if viewport > 0.0 && top + row > scroll + viewport {
@@ -12129,6 +12152,21 @@ pub(crate) mod tests {
             conflicted_files: vec![],
             rebase: None,
         }
+    }
+
+    #[test]
+    fn the_history_can_be_cards_and_a_commit_is_then_higher_and_still_revealed() {
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        assert_eq!(app.history_row_height(), crate::commit_graph::ROW_HEIGHT, "the table first");
+        let before = app.session().history_generation;
+
+        let _ = app.update(Message::HistoryCardsChanged(true));
+
+        assert!(app.settings.history_cards);
+        assert_eq!(app.history_row_height(), crate::commit_graph::CARD_HEIGHT);
+        assert_ne!(app.session().history_generation, before, "the rows are laid out again at their new height");
+        let card = crate::commit_graph::CARD_HEIGHT;
+        assert_eq!(reveal_offset_for(10.0 * card, 0.0, 10.0 * card, card), Some(card), "a card below the view ends it");
     }
 
     #[test]

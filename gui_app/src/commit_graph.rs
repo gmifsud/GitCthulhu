@@ -12,6 +12,8 @@ use iced::{mouse, Color, Point, Rectangle, Renderer, Size, Theme};
 
 /// Height of every commit row: one line of text.
 pub(crate) const ROW_HEIGHT: f32 = 25.0;
+/// Height of a commit in the Cards view: its summary over a line of chips, and the gap to the next.
+pub(crate) const CARD_HEIGHT: f32 = 52.0;
 /// Horizontal distance between lane centres.
 const LANE_SPACING: f32 = 19.0;
 /// From the column's left edge to the first lane's centre.

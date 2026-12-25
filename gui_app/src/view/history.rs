@@ -5,7 +5,7 @@
 //! The top-bar search narrows the table to matching loaded commits.
 
 use crate::app::{GitApp, HistoryColumn, Message};
-use crate::commit_graph::{graph_rows, graph_width, lane_colour, row_inks, GraphCell, GraphRow, LeaderLine, NodeMark, RowInks, ROW_HEIGHT};
+use crate::commit_graph::{graph_rows, graph_width, lane_colour, row_inks, GraphCell, GraphRow, LeaderLine, NodeMark, RowInks, CARD_HEIGHT, ROW_HEIGHT};
 use crate::worktree_ink::WorktreeInks;
 use crate::context_menu::ContextTarget;
 use crate::palette::commit_matches;
@@ -139,6 +139,7 @@ pub(super) fn history_table<'a>(
         commit_rows = commit_rows.push(search_summary(index.rows.len(), session.state.dag_nodes.len(), tokens, reading));
     }
 
+    let cards = app.settings.history_cards;
     let inspecting = app.inspected_path().is_some();
     let worktree_inks = &app.sidebar.inks;
     for wip in &wip_rows {
@@ -224,6 +225,26 @@ pub(super) fn history_table<'a>(
         // Pills without a worktree of their own match the line their commit sits on.
         let line = row.inks.dot.unwrap_or_else(|| lane_colour(&tokens.lanes, row.graph.lane));
         let leader = (!row.pills.is_empty()).then_some(Color { a: LEADER_ALPHA, ..tokens.text_muted });
+        if cards {
+            let graph = canvas(GraphCell { row: row.graph.clone(), mark, inks: row.inks.clone(), lanes: tokens.lanes, leader: None })
+                .width(Length::Fixed(graph_w))
+                .height(Length::Fixed(row.height));
+            let id = row.commit_id.clone();
+            let right_target = ContextTarget::Commit { id: row.commit_id.clone(), subject: subject_of(&row.subject).to_string(), parents: row.parents };
+            let card = button(card_face(row, line, now, tokens, reading))
+                .width(Length::Fill)
+                .height(Length::Fixed(row.height - CARD_GAP))
+                .padding(CARD_PADDING)
+                .on_press(Message::Select(Selection::Commit { id }))
+                .style(move |_theme, status| card_style(tokens, status, selected));
+            commit_rows = commit_rows.push(
+                row![graph, mouse_area(card).on_right_press(Message::OpenContextMenu { target: right_target })]
+                    .spacing(COL_GAP)
+                    .align_y(Alignment::Center)
+                    .height(Length::Fixed(row.height)),
+            );
+            continue;
+        }
         let label = history_row(
             refs_cell(app, row, line, leader, worktree_inks, columns.refs, tokens, reading),
             canvas(GraphCell { row: row.graph.clone(), mark, inks: row.inks.clone(), lanes: tokens.lanes, leader })
@@ -329,11 +350,13 @@ pub(super) fn history_table<'a>(
     // history. Sideways they go where the list went; a list that now fits has nowhere to go.
     let x = app.history_x.min(content_width - width).max(0.0);
     let headings = container(column_headers(columns, x, tokens, reading)).padding([0.0, LIST_PAD_X]).clip(true);
-    let table = column![headings, list].width(Length::Fill).height(Length::Fill);
+    // Cards name their own facts: the table's headings would stand over nothing.
+    let head_height = if cards { 0.0 } else { HEADER_HEIGHT };
+    let table = if cards { column![list] } else { column![headings, list] }.width(Length::Fill).height(Length::Fill);
     let on_scroll = |to: ScrolledTo| Message::HistoryScrollTo { offset: to.offset, end: to.end, height: to.height, content: to.content };
     // Beside the rows only: level with the list, not with the headings or the sideways bar.
     let bar = column![
-        Space::with_height(Length::Fixed(HEADER_HEIGHT)),
+        Space::with_height(Length::Fixed(head_height)),
         canvas(HistoryScrollbar { content, scroll, tokens, on_scroll }).width(Length::Fixed(BAR_WIDTH)).height(Length::Fill),
         Space::with_height(Length::Fixed(side_bar)),
     ]
@@ -344,6 +367,68 @@ pub(super) fn history_table<'a>(
     .height(Length::Fill)
     .style(move |_theme: &Theme| panel_style(tokens, false))
     .into()
+}
+
+/// Between one card and the next, and inside a card's border.
+const CARD_GAP: f32 = 6.0;
+const CARD_PADDING: [f32; 2] = [4.0, 10.0];
+const CARD_CHIP_GAP: f32 = 10.0;
+/// The most of a card's line one ref takes.
+const CARD_PILL_ROOM: f32 = 220.0;
+
+/// A commit as a card: its summary, and under it its hash, author, date and refs as chips.
+fn card_face<'a>(row: &crate::history_index::IndexRow, lane: Color, now: i64, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let dates = reading.dates();
+    let when = match reading.dates.graph {
+        GraphDates::DateAndTime => dates.log_datetime(row.timestamp),
+        GraphDates::HowLongAgo => dates.ago(now, row.timestamp),
+    };
+    let small = crate::appearance::step_down(reading.size, 1.0, 11.0);
+    let fact = |icon: Icon, value: String, ink: Color| -> Element<'a, Message> {
+        row![
+            glyph(icon, small, ink, &reading),
+            text(value).font(reading.font).size(small).wrapping(Wrapping::None).style(move |_| text::Style { color: Some(ink) }),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center)
+        .into()
+    };
+    let hash_ink = if row.unpushed { tokens.outgoing } else { tokens.text_muted };
+    let mut facts = row![
+        fact(if row.unpushed { Icon::ArrowSmallUp } else { Icon::Commit }, short_hash(&row.commit_id).to_string(), hash_ink),
+        fact(Icon::Account, row.author.clone(), tokens.text_secondary),
+        fact(Icon::Target, when, tokens.text_muted),
+    ]
+    .spacing(CARD_CHIP_GAP)
+    .align_y(Alignment::Center);
+    for pill in &row.pills {
+        facts = facts.push(ref_pill(pill, lane, CARD_PILL_ROOM, tokens, reading));
+    }
+    column![
+        text(row.subject.clone())
+            .font(reading.font)
+            .size(reading.size)
+            .wrapping(Wrapping::None)
+            .style(move |_| text::Style { color: Some(tokens.text_primary) }),
+        container(facts).clip(true),
+    ]
+    .spacing(3)
+    .into()
+}
+
+/// A card's fill and border: the accent round the one that is looked at and under the pointer.
+fn card_style(tokens: DesignTokens, status: Status, selected: bool) -> iced::widget::button::Style {
+    let hot = matches!(status, Status::Hovered | Status::Pressed);
+    iced::widget::button::Style {
+        background: Some(Background::Color(if selected { tokens.bg_raised } else { tokens.bg_sidebar })),
+        text_color: tokens.text_secondary,
+        border: Border {
+            color: if selected || hot { tokens.accent_primary } else { tokens.border },
+            width: 1.0,
+            radius: tokens.radius.card.into(),
+        },
+        shadow: Shadow::default(),
+    }
 }
 
 /// Thickness of the bar that scrolls the columns sideways, shown only when they do not fit.
@@ -478,8 +563,8 @@ fn build_index(
             }
         }
         let subject = subject_of(&commit.message).to_string();
-        // One line each: nothing is measured, so building the index is cheap at any size.
-        let height = ROW_HEIGHT;
+        // One height each: nothing is measured, so building the index is cheap at any size.
+        let height = if app.settings.history_cards { CARD_HEIGHT } else { ROW_HEIGHT };
         out.push(crate::history_index::IndexRow {
             commit_id: commit.id.clone(),
             subject,

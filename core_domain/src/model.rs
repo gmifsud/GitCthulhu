@@ -861,6 +861,9 @@ pub struct AppSettings {
     /// Each row of the changes list starts with a box to mark it (true), or has none and is
     /// marked with Ctrl-click and Shift-click alone. Under Settings → Changes.
     pub change_checkboxes: bool,
+    /// The history is drawn as cards, a commit's facts as chips under its summary (true), or as
+    /// the table (false, and the first choice: more commits fit).
+    pub history_cards: bool,
     /// Where the window was when it was last closed. `None` opens it at its standard size.
     pub window_placement: Option<WindowPlacement>,
     /// How the window's panes are arranged and sized.
@@ -1133,6 +1136,7 @@ impl Default for AppSettings {
             workspace_tabs: Vec::new(),
             show_untracked: true,
             change_checkboxes: true,
+            history_cards: false,
             window_placement: None,
             window_layout: WindowLayout::default(),
             inspector_open: true,
