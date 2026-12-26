@@ -26,6 +26,8 @@ fn small_mono(reading: Reading) -> f32 {
     crate::appearance::step_down(reading.mono_size, 1.0, 10.0)
 }
 const DURATION_WIDTH: f32 = 76.0;
+/// How many lines of an entry's kept output a row shows: the last ones.
+const OUTPUT_LINES_SHOWN: usize = 12;
 
 pub(super) fn activity_list<'a>(app: &'a GitApp, background: Color, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let small = crate::appearance::step_down(reading.size, 1.0, 10.0);
@@ -147,6 +149,20 @@ fn entry_row<'a>(entry: &'a Entry, now: i64, small: f32, tokens: DesignTokens, r
                     .font(reading.mono)
                     .size(small_mono)
                     .style(move |_| text::Style { color: Some(tokens.removed) }),
+            )
+            .padding(iced::Padding::ZERO.left(indent)),
+        );
+    }
+    // What a custom action printed: the end of it, since that is where the result is.
+    if !record.output.is_empty() {
+        let lines: Vec<&str> = record.output.lines().collect();
+        let shown = lines[lines.len().saturating_sub(OUTPUT_LINES_SHOWN)..].join("\n");
+        block = block.push(
+            container(
+                text(shown)
+                    .font(reading.mono)
+                    .size(small_mono)
+                    .style(move |_| text::Style { color: Some(tokens.text_secondary) }),
             )
             .padding(iced::Padding::ZERO.left(indent)),
         );

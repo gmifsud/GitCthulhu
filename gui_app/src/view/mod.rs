@@ -14,12 +14,14 @@ mod clone;
 mod commands;
 mod confirm;
 mod context_overlay;
+mod custom_actions;
 mod diff_marks;
 mod diff_overlay;
 mod dock;
 mod explorer;
 mod filter_bar;
 mod gate;
+mod bisect;
 mod gitflow;
 mod lfs;
 mod history;
@@ -231,6 +233,9 @@ impl GitApp {
         }
         if let Some(prompt) = &self.ref_prompt {
             return Some(ref_prompt::ref_prompt(self, prompt, tokens, reading));
+        }
+        if let Some(page) = &self.custom_actions.page {
+            return Some(custom_actions::custom_actions_dialog(self, page, tokens, reading));
         }
         if let Some(dialog) = &self.tidy {
             return Some(tidy::tidy_dialog(self, dialog, tokens, reading));

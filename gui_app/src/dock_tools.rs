@@ -47,8 +47,8 @@ impl DockTool {
             DockTool::CreateBranch => "Create branch…",
             DockTool::Gitflow => "Git flow…",
             DockTool::Lfs => "Git LFS…",
-            DockTool::Bisect => "Bisect",
-            DockTool::CustomActions => "Custom actions",
+            DockTool::Bisect => "Bisect…",
+            DockTool::CustomActions => "Custom actions…",
             DockTool::Cleanup => "Clean up: gc and prune…",
         }
     }
@@ -59,8 +59,9 @@ impl DockTool {
             DockTool::CreateBranch => Some(Message::AskCreateBranchFrom(HEAD.to_string())),
             DockTool::Gitflow => Some(Message::Refs(RefMessage::AskFlow)),
             DockTool::Lfs => Some(Message::Refs(RefMessage::Ask(RefQuestion::Lfs))),
+            DockTool::Bisect => Some(Message::Refs(RefMessage::Ask(RefQuestion::Bisect { good: String::new() }))),
             DockTool::Cleanup => Some(Message::Refs(RefMessage::Ask(RefQuestion::CleanUp))),
-            _ => None,
+            DockTool::CustomActions => Some(Message::Custom(crate::custom_actions::CustomMessage::Open)),
         }
     }
 
@@ -97,13 +98,12 @@ mod tests {
         assert!(matches!(Cleanup.message(), Some(Message::Refs(RefMessage::Ask(RefQuestion::CleanUp)))));
         assert!(matches!(Gitflow.message(), Some(Message::Refs(RefMessage::AskFlow))));
         assert_eq!(Gitflow.tip(), "Git flow…");
-        for tool in &DockTool::ALL[3..5] {
-            assert!(tool.message().is_none(), "{tool:?} is a place kept for later");
-            assert!(tool.tip().ends_with("(not built yet)"), "{tool:?} says so: {}", tool.tip());
-        }
+        assert!(matches!(CustomActions.message(), Some(Message::Custom(crate::custom_actions::CustomMessage::Open))));
+        assert_eq!(CustomActions.tip(), "Custom actions…");
         assert_eq!(CreateBranch.tip(), "Create branch…");
         assert_eq!(Cleanup.tip(), "Clean up: gc and prune…");
-        assert_eq!(Bisect.tip(), "Bisect (not built yet)");
+        assert!(matches!(Bisect.message(), Some(Message::Refs(RefMessage::Ask(RefQuestion::Bisect { good }))) if good.is_empty()));
+        assert_eq!(Bisect.tip(), "Bisect…");
     }
 
     #[test]

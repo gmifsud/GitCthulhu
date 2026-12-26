@@ -124,6 +124,7 @@ mod tests {
             command: "git push".to_string(),
             worktree: String::new(),
             outcome,
+            output: String::new(),
         }
     }
 
@@ -151,6 +152,25 @@ mod tests {
         store.clear_activity(r"D:\Repos\A").unwrap();
         assert!(store.load_activity(r"D:\Repos\A", 10).unwrap().is_empty());
         assert!(store.load_activity(r"D:\Repos\None", 10).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn the_output_of_an_action_is_kept_and_a_line_written_before_there_was_one_still_loads() {
+        let (store, folder) = store("output");
+        let printed = ActivityRecord { output: "Compiling app\nerror: \"it\" failed\n".into(), ..record("Custom action", ActivityOutcome::Succeeded) };
+        store.append_activity("/r", &printed).unwrap();
+        store.append_activity("/r", &record("Push", ActivityOutcome::Succeeded)).unwrap();
+        // Take the field out of the second line, as a log written by an older build has it.
+        const EMPTY_OUTPUT: &str = r#","output":"""#;
+        let file = store.file_for("/r");
+        let written = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(written.matches(EMPTY_OUTPUT).count(), 1, "{written}");
+        std::fs::write(&file, written.replace(EMPTY_OUTPUT, "")).unwrap();
+
+        let loaded = store.load_activity("/r", 10).unwrap();
+        assert_eq!(loaded[0], printed);
+        assert_eq!((loaded[1].title.as_str(), loaded[1].output.as_str()), ("Push", ""));
         let _ = std::fs::remove_dir_all(folder);
     }
 

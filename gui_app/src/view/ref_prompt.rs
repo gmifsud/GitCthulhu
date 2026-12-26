@@ -25,6 +25,7 @@ pub(super) fn ref_prompt<'a>(app: &GitApp, prompt: &'a RefPrompt, tokens: Design
         RefPrompt::Upstream(upstream) => return super::publishing::upstream_dialog(app, upstream, tokens, reading),
         RefPrompt::Flow(flow) => return super::gitflow::flow_dialog(app, flow, tokens, reading),
         RefPrompt::Lfs(lfs) => return super::lfs::lfs_dialog(app, lfs, tokens, reading),
+        RefPrompt::Bisect(bisect) => return super::bisect::bisect_dialog(app, bisect, tokens, reading),
         other => other,
     };
     let remote = app.publish_box_remote();
@@ -146,7 +147,7 @@ pub(super) fn ref_prompt<'a>(app: &GitApp, prompt: &'a RefPrompt, tokens: Design
             };
             (card, "Clean up")
         }
-        RefPrompt::Publish(_) | RefPrompt::Upstream(_) | RefPrompt::Flow(_) | RefPrompt::Lfs(_) => unreachable!("drawn above"),
+        RefPrompt::Publish(_) | RefPrompt::Upstream(_) | RefPrompt::Flow(_) | RefPrompt::Lfs(_) | RefPrompt::Bisect(_) => unreachable!("drawn above"),
         RefPrompt::RemoveRemote(was) => {
             let leaving = match was.branches {
                 0 => "Nothing on the server changes.".to_string(),

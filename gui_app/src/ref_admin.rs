@@ -9,10 +9,11 @@ use crate::opening::redact;
 use crate::selection::short_hash;
 use crate::session::SessionKey;
 use crate::publishing::{HostNote, PublishField, PublishPrompt, UpstreamPrompt};
+use crate::bisect::{next_note, stopped_note as bisect_stopped_note, BisectMessage, BisectPrompt, BROKEN};
 use crate::gitflow::{finished_note, trimmed, FlowHere, FlowMessage, FlowPrompt};
 use crate::lfs::{downloaded_note, stopped_note, tracked_note, LfsMessage, LfsPrompt};
 use std::sync::Arc;
-use core_domain::{BranchDeletion, CleanUpFound, Creation, FlowFinish, FlowKind, FlowSetup, FlowStep, StaleBranch, StoreSize, DomainError, GitRepository, Host, RemoteBranchDeletion, RemoteInfo, Transport, Visibility};
+use core_domain::{BisectMark, BranchDeletion, CleanUpFound, Creation, FlowFinish, FlowKind, FlowSetup, FlowStep, StaleBranch, StoreSize, DomainError, GitRepository, Host, RemoteBranchDeletion, RemoteInfo, Transport, Visibility};
 use iced::Task;
 
 /// The name field of these dialogs, which has the keyboard when one opens.
@@ -53,6 +54,7 @@ pub(crate) enum RefPrompt {
     CleanUp { found: CleanUpFound, drop_stale: bool },
     Flow(FlowPrompt),
     Lfs(LfsPrompt),
+    Bisect(BisectPrompt),
 }
 
 /// How many KiB a size is given in up to, and how many of one unit make the next.
@@ -100,6 +102,8 @@ pub(crate) enum RefQuestion {
     Flow(FlowHere),
     /// How Git LFS stands here. Asks git-lfs, not a server.
     Lfs,
+    /// The bisect under way, if any. `good` fills the field for a commit that still worked.
+    Bisect { good: String },
 }
 
 impl RefQuestion {
@@ -129,6 +133,7 @@ impl RefQuestion {
             Self::RemoveRemote(name) => repo.remote_info(name).map(RefPrompt::RemoveRemote),
             Self::Flow(here) => Ok(RefPrompt::Flow(FlowPrompt::new(repo.flow_setup()?, here))),
             Self::Lfs => Ok(RefPrompt::Lfs(LfsPrompt::new(repo.lfs_found()?))),
+            Self::Bisect { good } => Ok(RefPrompt::Bisect(BisectPrompt { run: repo.bisect_state()?, good: good.clone() })),
             Self::CleanUp => {
                 let mut found = repo.clean_up_found()?;
                 // git's own words may carry the remote's address.
@@ -178,6 +183,7 @@ pub(crate) enum RefMessage {
     AskFlow,
     Flow(FlowMessage),
     Lfs(LfsMessage),
+    Bisect(BisectMessage),
     Read(SessionKey, Result<RefPrompt, DomainError>),
     FetchAll,
     NameChanged(String),
@@ -220,6 +226,10 @@ pub(crate) enum RefAction {
     LfsUntrack(String),
     /// `waiting` is how many files were pointers when it was asked.
     LfsDownload { waiting: u64 },
+    /// Bisect between where the working tree is and `good`.
+    BisectStart { good: String },
+    BisectMark(BisectMark),
+    BisectStop,
 }
 
 impl RefAction {
@@ -301,6 +311,19 @@ impl RefAction {
             Self::SetUpstream { branch, upstream } => repo.set_upstream(branch, upstream).map(|()| None),
             Self::StopTracking { branch } => repo.unset_upstream(branch).map(|()| None),
             Self::SetUpFlow(setup) => repo.set_up_flow(setup).map(|()| None),
+            Self::BisectStart { good } => {
+                repo.bisect_start(BROKEN, good)?;
+                Ok(next_note(repo.bisect_state()?.as_ref()))
+            }
+            Self::BisectMark(mark) => {
+                repo.bisect_mark(*mark)?;
+                Ok(next_note(repo.bisect_state()?.as_ref()))
+            }
+            Self::BisectStop => {
+                let was = repo.bisect_state()?;
+                let kept = repo.bisect_stop()?;
+                Ok(Some(bisect_stopped_note(was.as_ref(), &kept)))
+            }
             Self::LfsSetUp => repo.lfs_set_up().map(|()| Some(LFS_SET_UP.to_string())),
             Self::LfsTrack(pattern) => repo.lfs_track(pattern).map(|()| Some(tracked_note(pattern))),
             Self::LfsUntrack(pattern) => repo.lfs_untrack(pattern).map(|()| Some(stopped_note(pattern))),
@@ -415,6 +438,12 @@ impl RefAction {
             Self::StopTracking { branch } => {
                 Action::new(STOP_TRACKING, branch.clone(), format!("git branch --unset-upstream {branch}"))
             }
+            Self::BisectStart { good } => Action::new("Start bisect", format!("{good} worked"), format!("git bisect start {BROKEN} {good}")),
+            Self::BisectMark(mark) => {
+                let word = mark.label().to_lowercase();
+                Action::new(format!("Bisect: {word}"), "the commit checked out", format!("git bisect {word}"))
+            }
+            Self::BisectStop => Action::new("Stop bisect", "back to where it started", "git bisect reset"),
             Self::LfsSetUp => Action::new("Set up Git LFS", "this repository", "git lfs install --local"),
             Self::LfsTrack(pattern) => Action::new("Track with Git LFS", pattern.clone(), format!("git lfs track -- {pattern:?}")),
             Self::LfsUntrack(pattern) => Action::new("Stop tracking with Git LFS", pattern.clone(), format!("git lfs untrack -- {pattern:?}")),
@@ -473,6 +502,7 @@ impl GitApp {
             RefMessage::AskFlow => self.read_for(RefQuestion::Flow(self.flow_here())),
             RefMessage::Flow(message) => self.on_flow_message(message),
             RefMessage::Lfs(message) => self.on_lfs_message(message),
+            RefMessage::Bisect(message) => self.on_bisect_message(message),
             RefMessage::Read(key, result) => {
                 // The user has gone on to something else.
                 if self.active_session().map(|session| session.key()) != Some(key) || self.modal_open() {
@@ -715,6 +745,7 @@ impl GitApp {
                 self.run_ref(RefAction::CleanUp { before: found.size, stale })
             }
             RefPrompt::Lfs(prompt) => self.run_ref(RefAction::LfsTrack(prompt.pattern.trim().to_string())),
+            RefPrompt::Bisect(prompt) => self.run_ref(RefAction::BisectStart { good: prompt.good.trim().to_string() }),
             RefPrompt::Flow(FlowPrompt::SetUp(setup)) => self.run_ref(RefAction::SetUpFlow(trimmed(&setup))),
             RefPrompt::Flow(FlowPrompt::Use(used)) => {
                 self.run_ref(RefAction::StartFlow { setup: used.setup, kind: used.kind, name: used.name.trim().to_string() })
@@ -835,6 +866,25 @@ impl GitApp {
         Task::none()
     }
 
+    fn on_bisect_message(&mut self, message: BisectMessage) -> Task<Message> {
+        let Some(RefPrompt::Bisect(prompt)) = &mut self.ref_prompt else {
+            return Task::none();
+        };
+        let found = prompt.run.as_ref().and_then(|run| run.first_bad.clone());
+        let action = match (message, &prompt.run) {
+            (BisectMessage::Typed(typed), _) => {
+                prompt.good = typed;
+                return Task::none();
+            }
+            (BisectMessage::CopyFound, _) => return found.map_or_else(Task::none, |found| iced::clipboard::write(found.id)),
+            // Once the answer is there, another mark would spoil it.
+            (BisectMessage::Mark(mark), Some(_)) if found.is_none() => RefAction::BisectMark(mark),
+            (BisectMessage::Stop, Some(_)) => RefAction::BisectStop,
+            _ => return Task::none(),
+        };
+        self.run_ref(action)
+    }
+
     fn on_lfs_message(&mut self, message: LfsMessage) -> Task<Message> {
         let Some(RefPrompt::Lfs(prompt)) = &mut self.ref_prompt else {
             return Task::none();
@@ -877,6 +927,7 @@ impl GitApp {
             RefPrompt::Upstream(prompt) => prompt.fault(),
             RefPrompt::Flow(prompt) => prompt.fault(&self.flow_here()),
             RefPrompt::Lfs(prompt) => prompt.fault(),
+            RefPrompt::Bisect(prompt) => prompt.fault(self.flow_here().dirty),
             RefPrompt::EditRemote { was, name, .. } if name.trim() != was.name && self.has_remote(name.trim()) => {
                 taken("remote", name.trim())
             }
@@ -910,6 +961,7 @@ impl GitApp {
             Some(RefPrompt::Publish(prompt)) => prompt.ready(),
             Some(RefPrompt::Flow(prompt)) => prompt.ready(&self.flow_here()),
             Some(RefPrompt::Lfs(prompt)) => prompt.ready(),
+            Some(RefPrompt::Bisect(prompt)) => prompt.ready(),
             Some(RefPrompt::Upstream(prompt)) => prompt.ready(self.has_remote_branch(&prompt.upstream())),
         };
         complete && self.ref_prompt_fault().is_none()
@@ -1129,6 +1181,89 @@ mod tests {
             assert_eq!(running(&app), ("Delete branch on the remote".into(), command.into()));
             assert!(app.cancellable().is_some());
         }
+    }
+
+    // ── Bisect ────────────────────────────────────────────────────────────────
+
+    fn bisecting(first_bad: Option<&str>) -> FakeGitRepository {
+        let commit = |id: &str, subject: &str| core_domain::BisectCommit { id: id.repeat(40), subject: subject.into() };
+        FakeGitRepository {
+            bisect: Some(core_domain::BisectRun {
+                started_on: "main".into(),
+                testing: commit("a", "add the cache"),
+                steps_left: Some(2),
+                marked: vec![(BisectMark::Bad, commit("c", "tip")), (BisectMark::Good, commit("d", "root"))],
+                first_bad: first_bad.map(|id| commit(id, "drop the lock")),
+            }),
+            ..FakeGitRepository::ok()
+        }
+    }
+
+    fn ask_bisect(app: &mut GitApp, repo: &FakeGitRepository, good: &str) {
+        open(app, RefQuestion::Bisect { good: good.into() }, repo);
+    }
+
+    fn bisect(message: BisectMessage) -> RefMessage {
+        RefMessage::Bisect(message)
+    }
+
+    #[test]
+    fn bisect_starts_from_here_against_the_commit_typed_and_not_over_changes() {
+        let mut app = app();
+        ask_bisect(&mut app, &FakeGitRepository::ok(), "");
+        send(&mut app, RefMessage::Confirm);
+        assert!(app.activity.running().is_none(), "no commit that worked is named");
+        send(&mut app, bisect(BisectMessage::Typed(" v0 ".into())));
+        for message in [BisectMessage::Mark(BisectMark::Good), BisectMessage::Stop, BisectMessage::CopyFound] {
+            send(&mut app, bisect(message));
+            assert!(app.activity.running().is_none(), "there is no bisect to mark or stop");
+        }
+        send(&mut app, RefMessage::Confirm);
+        assert_eq!(running(&app), ("Start bisect".into(), "git bisect start HEAD v0".into()));
+
+        let mut dirty = flow_app("main");
+        let mut status = FakeGitRepository::ok().status().expect("status");
+        status.unstaged_files = vec!["a.txt".into()];
+        dirty.session_mut().state.current_status = Some(status);
+        ask_bisect(&mut dirty, &FakeGitRepository::ok(), "v0");
+        assert_eq!(dirty.ref_prompt_fault().as_deref(), Some(crate::bisect::CHANGES_FIRST));
+        send(&mut dirty, RefMessage::Confirm);
+        assert!(dirty.activity.running().is_none());
+    }
+
+    #[test]
+    fn a_bisect_under_way_is_marked_or_stopped_and_a_found_one_only_stopped() {
+        for (message, title, command) in [
+            (BisectMessage::Mark(BisectMark::Good), "Bisect: good", "git bisect good"),
+            (BisectMessage::Mark(BisectMark::Skip), "Bisect: skip", "git bisect skip"),
+            (BisectMessage::Stop, "Stop bisect", "git bisect reset"),
+        ] {
+            let mut app = app();
+            ask_bisect(&mut app, &bisecting(None), "");
+            send(&mut app, RefMessage::Confirm);
+            assert!(app.activity.running().is_none(), "a second bisect is not started over the first");
+            send(&mut app, bisect(message));
+            assert_eq!(running(&app), (title.into(), command.into()));
+        }
+        let mut app = app();
+        ask_bisect(&mut app, &bisecting(Some("b")), "");
+        send(&mut app, bisect(BisectMessage::Mark(BisectMark::Bad)));
+        assert!(app.activity.running().is_none(), "the answer is not spoiled");
+        send(&mut app, bisect(BisectMessage::Stop));
+        assert_eq!(running(&app).0, "Stop bisect");
+    }
+
+    #[test]
+    fn bisect_says_afterwards_what_to_test_and_where_the_log_is() {
+        let repo = bisecting(Some("b"));
+        let told = |action: RefAction| action.run(&repo).expect("runs").expect("says what it did");
+        assert!(told(RefAction::BisectMark(BisectMark::Bad)).starts_with("First bad commit: bbbbbbb."));
+        let stopped = told(RefAction::BisectStop);
+        assert!(stopped.starts_with("Bisect stopped. You are back on main.\nIts log is kept in .git/gitcthulhu-bisect.log"), "{stopped}");
+        assert!(stopped.contains(&"b".repeat(40)), "{stopped}");
+        assert!(told(RefAction::BisectStart { good: "v0".into() }).starts_with("First bad commit"), "the fake is already at its answer");
+        let calls = repo.ref_calls.lock().expect("calls").clone();
+        assert_eq!(calls, ["bisect_mark Bad", "bisect_stop", "bisect_start HEAD v0"]);
     }
 
     // ── Git LFS ───────────────────────────────────────────────────────────────

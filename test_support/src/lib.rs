@@ -62,6 +62,7 @@ pub struct FakeGitRepository {
     pub clean_up_found: core_domain::CleanUpFound,
     pub flow_setup: Option<core_domain::FlowSetup>,
     pub lfs_found: core_domain::LfsFound,
+    pub bisect: Option<core_domain::BisectRun>,
     /// What `collect_garbage` says the store holds afterwards.
     pub store_after: core_domain::StoreSize,
     pub branch_deletion: core_domain::BranchDeletion,
@@ -185,6 +186,7 @@ impl FakeGitRepository {
             clean_up_found: core_domain::CleanUpFound::default(),
             flow_setup: None,
             lfs_found: core_domain::LfsFound::default(),
+            bisect: None,
             store_after: core_domain::StoreSize::default(),
             branch_deletion: core_domain::BranchDeletion::default(),
             tidy_range: Default::default(),
@@ -469,6 +471,22 @@ impl GitRepository for FakeGitRepository {
 
     fn lfs_download(&self) -> Result<(), DomainError> {
         self.ref_call("lfs_download", &[])
+    }
+
+    fn bisect_state(&self) -> Result<Option<core_domain::BisectRun>, DomainError> {
+        Ok(self.bisect.clone())
+    }
+
+    fn bisect_start(&self, bad: &str, good: &str) -> Result<(), DomainError> {
+        self.ref_call("bisect_start", &[bad, good])
+    }
+
+    fn bisect_mark(&self, mark: core_domain::BisectMark) -> Result<(), DomainError> {
+        self.ref_call("bisect_mark", &[mark.label()])
+    }
+
+    fn bisect_stop(&self) -> Result<String, DomainError> {
+        self.ref_call("bisect_stop", &[]).map(|()| ".git/gitcthulhu-bisect.log".to_string())
     }
 
     fn set_up_flow(&self, setup: &core_domain::FlowSetup) -> Result<(), DomainError> {

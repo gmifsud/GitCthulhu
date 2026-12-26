@@ -1,4 +1,4 @@
-use super::{CleanUpFound, FlowSetup, LfsFound, MergePreview, StaleBranch, StoreSize, TidyOutcome, TidyPlan, TidyRange,
+use super::{BisectMark, BisectRun, CleanUpFound, FlowSetup, LfsFound, MergePreview, StaleBranch, StoreSize, TidyOutcome, TidyPlan, TidyRange,
     ActivityRecord, AppSettings, Blame, Branch, BranchDeletion, BranchRemoval, Commit, ConflictSide, DagNode, DomainError, FileDisposition, ForceGuard, FileHistoryCursor, HistoryRoots, Hunk, DiffSource, DiffTexts, LineCounts, LineEnds, LostStash, Patch,
     PullMode, ReflogEntry, RepositoryConfig, RepositoryKey, RemoteBranch, RemoteBranchDeletion, RemoteInfo, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
     MissingWorktree, NewWorktree, WorktreeChoices, WorktreeFault, WorktreeLosses, WorktreeRemoval,
@@ -381,6 +381,29 @@ pub trait GitRepository {
     /// `git lfs pull`: download the files of the checked out commit that are still pointers.
     fn lfs_download(&self) -> Result<(), DomainError> {
         Err(DomainError::Unknown("this repository cannot use Git LFS".to_string()))
+    }
+    /// The bisect under way in this working tree, or `None`. Read from what git keeps, so one
+    /// started in a terminal is seen too. Nothing changes.
+    fn bisect_state(&self) -> Result<Option<BisectRun>, DomainError> {
+        Ok(None)
+    }
+    /// `git bisect start <bad> <good>`. Refused, changing nothing, while a bisect is under way,
+    /// while tracked files have uncommitted changes, or when either is not a commit here. A
+    /// start git refuses half way is taken back.
+    fn bisect_start(&self, bad: &str, good: &str) -> Result<(), DomainError> {
+        let _ = (bad, good);
+        Err(DomainError::Unknown("this repository cannot bisect".to_string()))
+    }
+    /// `git bisect good`, `bad` or `skip` for the commit checked out. Refused when no bisect is
+    /// under way or when the first bad commit is already found.
+    fn bisect_mark(&self, mark: BisectMark) -> Result<(), DomainError> {
+        let _ = mark;
+        Err(DomainError::Unknown("this repository cannot bisect".to_string()))
+    }
+    /// Keep the bisect's log in a file in the git folder, then `git bisect reset` to go back to
+    /// where it started. Says where the log is. Nothing is reset when the log cannot be kept.
+    fn bisect_stop(&self) -> Result<String, DomainError> {
+        Err(DomainError::Unknown("this repository cannot bisect".to_string()))
     }
     /// `git push --set-upstream -- <remote> HEAD`: send the current branch to `remote` under
     /// its own name and track it from now on. Refuses an empty or option-like remote.

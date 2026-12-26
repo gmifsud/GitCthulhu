@@ -406,6 +406,9 @@ pub(crate) struct GitApp {
     pub(crate) confirm_forget: Option<String>,
     pub(crate) branch_prompt: Option<BranchPrompt>,
     pub(crate) ref_prompt: Option<crate::ref_admin::RefPrompt>,
+    /// The Custom actions dialog, and the action that is running. Not a tab's: an action goes
+    /// on running when another tab is chosen.
+    pub(crate) custom_actions: crate::custom_actions::CustomActions,
     /// The dialog that changes commits, while it is open.
     pub(crate) tidy: Option<crate::tidy::TidyDialog>,
     pub(crate) history_prompt: Option<HistoryPrompt>,
@@ -1082,6 +1085,8 @@ pub(crate) enum Message {
     BranchFinished(SessionKey, Result<(), DomainError>),
     /// Everything about tags.
     Refs(crate::ref_admin::RefMessage),
+    /// Custom actions on the dock: the dialog, and what a running action reports.
+    Custom(crate::custom_actions::CustomMessage),
     /// The history of one file, in place of the graph.
     FileHistory(crate::file_history::FileHistoryMessage),
     Blame(crate::blame::BlameMessage),
@@ -1899,6 +1904,7 @@ impl GitApp {
             confirm_forget: None,
             branch_prompt: None,
             ref_prompt: None,
+            custom_actions: crate::custom_actions::CustomActions::default(),
             tidy: None,
             history_prompt: None,
             merge_preview: None,
@@ -5898,6 +5904,7 @@ impl GitApp {
             }
             Message::ConfirmBranch => self.confirm_branch(),
             Message::Refs(message) => self.on_ref_message(message),
+            Message::Custom(message) => self.on_custom_message(message),
             Message::FileHistory(message) => self.on_file_history(message),
             Message::Blame(message) => self.on_blame(message),
             Message::BranchRemoval(message) => self.on_branch_removal(message),
@@ -8305,7 +8312,7 @@ impl GitApp {
         self.begin_activity_in(worktree, crate::activity::Lane::Worktree(worktree.to_string()), action);
     }
 
-    fn begin_activity_in(&mut self, worktree: &str, lane: crate::activity::Lane, action: crate::activity::Action) {
+    pub(crate) fn begin_activity_in(&mut self, worktree: &str, lane: crate::activity::Lane, action: crate::activity::Action) {
         let Some(repository) = self.repository_root() else {
             return;
         };
@@ -8313,7 +8320,7 @@ impl GitApp {
     }
 
     /// Close the running entry in `lane` and save it with its repository's log.
-    fn finish_activity(&mut self, lane: &crate::activity::Lane, outcome: core_domain::ActivityOutcome) -> Task<Message> {
+    pub(crate) fn finish_activity(&mut self, lane: &crate::activity::Lane, outcome: core_domain::ActivityOutcome) -> Task<Message> {
         let Some((repository, record)) = self.activity.finish(lane, outcome) else {
             return Task::none();
         };
@@ -8723,6 +8730,7 @@ impl GitApp {
             || self.confirm_forget.is_some()
             || self.branch_prompt.is_some()
             || self.ref_prompt.is_some()
+            || self.custom_actions.is_open()
             || self.tidy.is_some()
             || self.history_prompt.is_some()
             || self.stash_prompt.is_some()
@@ -10561,6 +10569,9 @@ impl GitApp {
         }
         if self.ref_prompt.is_some() {
             return Some(self.update(Message::Refs(crate::ref_admin::RefMessage::Cancel)));
+        }
+        if self.custom_actions.is_open() {
+            return Some(self.update(Message::Custom(crate::custom_actions::CustomMessage::Back)));
         }
         if self.tidy.is_some() {
             return Some(self.update(Message::Tidy(crate::tidy::TidyMessage::Cancel)));
@@ -18901,6 +18912,7 @@ pub(crate) mod tests {
             command: "git pull".into(),
             worktree: String::new(),
             outcome: core_domain::ActivityOutcome::Succeeded,
+            output: String::new(),
         };
         let _ = app.update(Message::ActivityLoaded(first.clone(), vec![saved]));
         assert_eq!(app.activity.for_repository(&first).len(), 1);

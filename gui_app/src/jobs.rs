@@ -345,9 +345,30 @@ pub(crate) fn shell_stream(
     receiver
 }
 
+/// [`shell_stream`] with `environment` set on the shell's process, added to what it inherits.
+/// A custom action's values go in this way, so that they are never part of the script.
+pub(crate) fn shell_stream_with_environment(
+    cwd: String,
+    command: String,
+    environment: Vec<(String, String)>,
+) -> impl iced::futures::Stream<Item = ShellEvent> {
+    let (sender, receiver) = iced::futures::channel::mpsc::unbounded();
+    thread::spawn(move || run_shell_with_environment(&cwd, &command, &environment, sender));
+    receiver
+}
+
 fn run_shell(
     cwd: &str,
     command: &str,
+    sender: iced::futures::channel::mpsc::UnboundedSender<ShellEvent>,
+) {
+    run_shell_with_environment(cwd, command, &[], sender);
+}
+
+fn run_shell_with_environment(
+    cwd: &str,
+    command: &str,
+    environment: &[(String, String)],
     sender: iced::futures::channel::mpsc::UnboundedSender<ShellEvent>,
 ) {
     use std::io::BufRead;
@@ -357,6 +378,7 @@ fn run_shell(
         let _ = sender.unbounded_send(event);
     };
     let mut child = match shell_command(cwd, command)
+        .envs(environment.iter().map(|(name, value)| (name.as_str(), value.as_str())))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1727,6 +1749,27 @@ mod tests {
             "{cwd} vs {}",
             root.display()
         );
+    }
+
+    /// A value that would run a second command if it were ever pasted into the script.
+    #[test]
+    fn a_custom_action_value_in_the_environment_reaches_the_command_as_text_and_is_not_run() {
+        const HOSTILE: &str = "x; echo INJECTED; $(echo INJECTED) `echo INJECTED` \"'";
+        let folder = std::env::temp_dir();
+        let run = core_domain::action_run(
+            "echo {branch}",
+            &core_domain::ActionValues { branch: HOSTILE.into(), ..Default::default() },
+            core_domain::ActionShell::here(),
+        );
+        let (sender, mut receiver) = iced::futures::channel::mpsc::unbounded();
+        run_shell_with_environment(&folder.to_string_lossy(), &run.script, &run.environment, sender);
+        let mut printed = Vec::new();
+        while let Ok(event) = receiver.try_recv() {
+            if let ShellEvent::Line { error: false, text } = event {
+                printed.push(text);
+            }
+        }
+        assert_eq!(printed, vec![HOSTILE.to_string()], "one line, the name itself");
     }
 
     #[test]

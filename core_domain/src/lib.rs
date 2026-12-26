@@ -2,7 +2,9 @@
 
 mod blame;
 mod chosen_lines;
+mod bisect;
 mod cleanup;
+mod custom_actions;
 mod diff_window;
 mod editor;
 mod file_history;
@@ -29,7 +31,9 @@ mod working_set;
 
 pub use blame::*;
 pub use chosen_lines::{ChosenHunk, HunkBase, LineChoice};
+pub use bisect::*;
 pub use cleanup::*;
+pub use custom_actions::*;
 pub use diff_window::*;
 pub use editor::*;
 pub use file_history::*;

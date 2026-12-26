@@ -21,6 +21,11 @@ pub(crate) enum Lane {
     Terminal,
     /// Adding or removing a worktree, one at a time for the whole window.
     Worktrees,
+    /// A custom action from the dock, one at a time for the whole window.
+    CustomAction,
+    /// A custom action being removed from the list. It is its own lane so that recording it
+    /// does not close the entry of an action that is still running.
+    CustomActionRemoved,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -113,6 +118,7 @@ impl ActivityLog {
                 command: action.command,
                 worktree,
                 outcome: ActivityOutcome::Succeeded,
+                output: String::new(),
             },
             running: Some((lane, Instant::now())),
             finished_at: None,
@@ -513,6 +519,7 @@ mod tests {
             command: "git fetch".into(),
             worktree: String::new(),
             outcome: ActivityOutcome::Succeeded,
+            output: String::new(),
         };
         log.restore("d:/repos/isl/", vec![saved.clone()]);
         log.restore(REPO, vec![saved]);
@@ -564,6 +571,7 @@ mod tests {
             command: String::new(),
             worktree: String::new(),
             outcome: ActivityOutcome::Succeeded,
+            output: String::new(),
         }), "Push: development…");
     }
 }

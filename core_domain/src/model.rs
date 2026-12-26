@@ -986,6 +986,9 @@ pub struct AppSettings {
     /// The repositories that pull or fetch their own way. Change it with
     /// [`Self::set_repository_choices`].
     pub repository_choices: Vec<RepositoryChoices>,
+    /// The commands saved under Custom actions on the dock, in the order they were added. The
+    /// user's own, the same in every repository; never read from a file in a repository.
+    pub custom_actions: Vec<crate::CustomAction>,
 }
 
 impl AppSettings {
@@ -1196,6 +1199,10 @@ pub struct ActivityRecord {
     #[serde(default)]
     pub worktree: String,
     pub outcome: ActivityOutcome,
+    /// The last part of what it printed, for an action that prints: a custom action. Empty
+    /// for the rest, and absent in logs written before there were any.
+    #[serde(default)]
+    pub output: String,
 }
 
 impl Default for AppSettings {
@@ -1242,6 +1249,7 @@ impl Default for AppSettings {
             git_program: String::new(),
             sidebar: SidebarSettings::default(),
             repository_choices: Vec::new(),
+            custom_actions: Vec::new(),
         }
     }
 }

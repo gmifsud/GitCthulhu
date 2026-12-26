@@ -116,6 +116,20 @@ struct AppSettingsDto {
     /// Absent in settings written before a repository could have its own.
     #[serde(default)]
     pub repository_choices: Vec<RepositoryChoices>,
+    /// Absent in settings written before there were custom actions.
+    #[serde(default)]
+    pub custom_actions: Vec<CustomActionDto>,
+}
+
+/// One custom action as it is written in the settings file.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CustomActionDto {
+    pub name: String,
+    pub command: String,
+    /// The command as it stood when the user last agreed to run it. Absent until then, and in
+    /// an action typed into the file by hand, which is then asked about before its first run.
+    #[serde(default)]
+    pub accepted: String,
 }
 
 fn default_diff_window_font_size() -> u8 {
@@ -194,6 +208,7 @@ impl Default for AppSettingsDto {
             git_program: String::new(),
             sidebar: SidebarSettings::default(),
             repository_choices: Vec::new(),
+            custom_actions: Vec::new(),
         }
     }
 }
@@ -242,6 +257,11 @@ impl From<AppSettingsDto> for AppSettings {
             git_program: dto.git_program,
             sidebar: dto.sidebar,
             repository_choices: dto.repository_choices,
+            custom_actions: dto
+                .custom_actions
+                .into_iter()
+                .map(|action| core_domain::CustomAction { name: action.name, command: action.command, accepted: action.accepted })
+                .collect(),
         }
     }
 }
@@ -290,6 +310,15 @@ impl From<&AppSettings> for AppSettingsDto {
             git_program: domain.git_program.clone(),
             sidebar: domain.sidebar.clone(),
             repository_choices: domain.repository_choices.clone(),
+            custom_actions: domain
+                .custom_actions
+                .iter()
+                .map(|action| CustomActionDto {
+                    name: action.name.clone(),
+                    command: action.command.clone(),
+                    accepted: action.accepted.clone(),
+                })
+                .collect(),
         }
     }
 }
@@ -488,6 +517,38 @@ mod tests {
             settings.git_program = r"D:\Git\cmd\git.exe".to_string();
             store.save_settings(&settings).expect("save");
             assert_eq!(store.load_settings().expect("reload"), settings);
+        });
+    }
+
+    #[test]
+    fn custom_actions_survive_save_and_load_with_the_command_that_was_agreed_to() {
+        with_store("custom-actions", |store| {
+            let path = store.path().expect("config path");
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("config dir");
+            }
+            std::fs::write(&path, "theme = \"DeepFocus\"\nrepository_shortcuts = []\n").expect("write old settings");
+            let mut settings = store.load_settings().expect("load old settings");
+            assert_eq!(settings.custom_actions, [], "an old file has none");
+
+            settings.custom_actions = vec![
+                core_domain::CustomAction {
+                    name: "Build".into(),
+                    command: r#"cargo build --manifest-path "{repo}\Cargo.toml""#.into(),
+                    accepted: r#"cargo build --manifest-path "{repo}\Cargo.toml""#.into(),
+                },
+                core_domain::CustomAction { name: "Log 'it'".into(), command: "git log {branch}".into(), accepted: String::new() },
+            ];
+            store.save_settings(&settings).expect("save");
+            assert_eq!(store.load_settings().expect("reload"), settings);
+
+            // An action typed into the file by hand has no accepted command, so it is asked about.
+            let mut written = std::fs::read_to_string(&path).expect("read");
+            written.push_str("\n[[custom_actions]]\nname = \"By hand\"\ncommand = \"echo hi\"\n");
+            std::fs::write(&path, written).expect("write by hand");
+            let by_hand = store.load_settings().expect("reload").custom_actions.pop().expect("the third");
+            assert_eq!((by_hand.name.as_str(), by_hand.accepted.as_str()), ("By hand", ""));
+            assert!(by_hand.needs_confirmation());
         });
     }
 

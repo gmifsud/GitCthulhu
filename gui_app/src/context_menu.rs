@@ -399,6 +399,11 @@ pub(crate) fn context_actions(
                     }),
                 ),
                 action("New tag here…", idle, ContextActionKind::NewTag { commit_id: id.clone() }),
+                action(
+                    "Start bisect: this one worked…",
+                    idle && !on_head,
+                    ContextActionKind::AskRef(RefQuestion::Bisect { good: id.clone() }),
+                ),
                 action("Detach HEAD here", idle && !on_head, ContextActionKind::DetachHead { commit_id: id.clone() }),
                 action("Merge into current…", idle && !on_head, ContextActionKind::MergeCommit { id: id.clone() }),
                 action("Cherry-pick onto current…", idle && !on_head, ContextActionKind::CherryPick { id: id.clone() }),

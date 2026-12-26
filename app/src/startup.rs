@@ -196,6 +196,7 @@ mod tests {
             change_checkboxes: true,
             history_cards: false,
             sync_dock: core_domain::DockPlace::Bar,
+            custom_actions: Vec::new(),
             change_folds: core_domain::ChangeFolds::default(),
             window_placement: None,
             window_layout: Default::default(),

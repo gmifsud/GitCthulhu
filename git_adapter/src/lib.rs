@@ -3,6 +3,7 @@
 
 mod blame;
 mod branch_removal;
+mod bisect;
 mod cleanup;
 mod command;
 mod diff;
@@ -1270,6 +1271,26 @@ impl GitRepository for GitoxideAdapter {
     fn lfs_download(&self) -> Result<(), DomainError> {
         self.open_repo()?;
         self.lfs_pull()
+    }
+
+    fn bisect_state(&self) -> Result<Option<core_domain::BisectRun>, DomainError> {
+        self.open_repo()?;
+        self.read_bisect()
+    }
+
+    fn bisect_start(&self, bad: &str, good: &str) -> Result<(), DomainError> {
+        self.open_repo()?;
+        self.start_bisect(bad, good)
+    }
+
+    fn bisect_mark(&self, mark: core_domain::BisectMark) -> Result<(), DomainError> {
+        self.open_repo()?;
+        self.mark_bisect(mark)
+    }
+
+    fn bisect_stop(&self) -> Result<String, DomainError> {
+        self.open_repo()?;
+        self.stop_bisect()
     }
 
     /// `git push --set-upstream -- <remote> HEAD`. The `--` keeps the remote a remote.
