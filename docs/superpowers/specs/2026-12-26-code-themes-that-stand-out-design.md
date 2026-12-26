@@ -1,6 +1,6 @@
 # Code themes that stand out
 
-2026-12-26. Approved by G the same day and built on main (not pushed). The palettes were entered from memory: comparing them with their sources and naming their licences is still owed.
+2026-12-26. Approved by G the same day and built on main (not pushed). The palettes were then compared with each theme's published source and corrected; the sources and licences are named in `gui_app/src/code_themes.rs`.
 
 G: "im not sure why the code themes are not grabbing me. Can we add more code themes to the list and somehow make them the style more pronounced and dont allow for light code themes when using a dark theme and vice versa"
 
