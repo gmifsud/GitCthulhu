@@ -457,6 +457,7 @@ fn index_key(app: &GitApp, session: &WorktreeSession, reading: Reading) -> crate
         author: session.author_filter.clone(),
         branch_filter: session.branch_filter.clone(),
         focus: session.focus_current_branch,
+        cards: app.settings.history_cards,
         theme: app.tokens.theme,
         worktrees: crate::worktree_ink::catalogue_fingerprint(&app.worktree_catalogue),
         head_counts,
@@ -1318,6 +1319,29 @@ mod measured_rows_tests {
                 drop(history_table(&app, &selection, width, app.tokens, reading()));
             }
         }
+    }
+
+    /// A tab that was not in front when the history changed between cards and the table: a tab
+    /// of a repository left for another has no part in what `update` does to the open ones.
+    #[test]
+    fn rows_laid_out_for_the_table_are_laid_out_again_when_the_tab_is_shown_as_cards() {
+        let mut app = GitApp::with_repo(std::sync::Arc::new(test_support::FakeGitRepository::ok()));
+        let commits = (0..3)
+            .map(|at| Commit { id: format!("{at:040x}"), parent_ids: vec![], author: "a".into(), message: format!("subject {at}"), timestamp: 0 })
+            .collect();
+        let _ = app.update(Message::RepositoryLoaded(app.active_key(), vec![core_domain::ViewEvent::LogUpdated(commits)]));
+        let selection = Selection::Branch { name: "main".into(), current: true };
+        let heights = |app: &GitApp| {
+            drop(history_table(app, &selection, 900.0, app.tokens, reading()));
+            let index = app.session().history_index.borrow();
+            index.as_ref().expect("an index").rows.iter().map(|row| row.height).collect::<Vec<_>>()
+        };
+        assert_eq!(heights(&app), vec![ROW_HEIGHT; 3], "the table first");
+
+        // The setting alone, as a tab that was away finds it on its return.
+        app.settings.history_cards = true;
+
+        assert_eq!(heights(&app), vec![CARD_HEIGHT; 3], "a card has room for its two lines");
     }
 
     #[test]
