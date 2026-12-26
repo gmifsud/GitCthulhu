@@ -1,6 +1,6 @@
 # Code themes that stand out
 
-2026-12-26. Waiting for G's approval. Nothing is built.
+2026-12-26. Approved by G the same day and built on main (not pushed). The palettes were entered from memory: comparing them with their sources and naming their licences is still owed.
 
 G: "im not sure why the code themes are not grabbing me. Can we add more code themes to the list and somehow make them the style more pronounced and dont allow for light code themes when using a dark theme and vice versa"
 
