@@ -40,6 +40,33 @@ pub(crate) enum Ink {
     Field,
     Tag,
     Attribute,
+    /// The name of a class, a struct, an interface, a namespace.
+    Type,
+    /// A variable or a parameter, where the grammar tells one from other words.
+    Variable,
+    /// A named constant, and `true`, `false` and `null`.
+    Constant,
+    Operator,
+    Punctuation,
+}
+
+impl Ink {
+    pub(crate) const ALL: [Self; 14] = [
+        Self::Keyword,
+        Self::Text,
+        Self::Comment,
+        Self::Number,
+        Self::Directive,
+        Self::Call,
+        Self::Field,
+        Self::Tag,
+        Self::Attribute,
+        Self::Type,
+        Self::Variable,
+        Self::Constant,
+        Self::Operator,
+        Self::Punctuation,
+    ];
 }
 
 /// Characters `from..to` of a line, as it is drawn.
@@ -158,11 +185,22 @@ fn inks() -> &'static [(Scope, Option<Ink>)] {
         // The first that fits counts, so the narrower ones are first.
         let table = [
             ("constant.numeric", Some(Ink::Number)),
-            ("constant.language", Some(Ink::Keyword)),
+            ("constant.language", Some(Ink::Constant)),
             ("constant.character.escape", Some(Ink::Keyword)),
             ("constant.character", Some(Ink::Text)),
+            ("constant.other", Some(Ink::Constant)),
+            ("support.constant", Some(Ink::Constant)),
+            ("entity.name.constant", Some(Ink::Constant)),
+            ("variable.other.constant", Some(Ink::Constant)),
             ("variable.language", Some(Ink::Keyword)),
             ("storage", Some(Ink::Keyword)),
+            ("keyword.operator", Some(Ink::Operator)),
+            // A quote is part of its string, and the mark before a variable part of its name.
+            ("punctuation.definition.string", Some(Ink::Text)),
+            ("punctuation.definition.variable", Some(Ink::Variable)),
+            ("punctuation.definition.keyword", Some(Ink::Keyword)),
+            ("punctuation.definition.heading", Some(Ink::Keyword)),
+            ("punctuation", Some(Ink::Punctuation)),
             ("meta.preprocessor", Some(Ink::Directive)),
             ("meta.annotation", Some(Ink::Directive)),
             ("variable.annotation", Some(Ink::Directive)),
@@ -177,8 +215,20 @@ fn inks() -> &'static [(Scope, Option<Ink>)] {
             ("entity.name.function", Some(Ink::Call)),
             ("variable.function", Some(Ink::Call)),
             ("support.function", Some(Ink::Call)),
+            ("variable.parameter", Some(Ink::Variable)),
+            ("variable.other", Some(Ink::Variable)),
             ("entity.name.tag", Some(Ink::Tag)),
             ("support.class.component", Some(Ink::Tag)),
+            ("entity.name.class", Some(Ink::Type)),
+            ("entity.name.struct", Some(Ink::Type)),
+            ("entity.name.enum", Some(Ink::Type)),
+            ("entity.name.interface", Some(Ink::Type)),
+            ("entity.name.trait", Some(Ink::Type)),
+            ("entity.name.type", Some(Ink::Type)),
+            ("entity.name.namespace", Some(Ink::Type)),
+            ("entity.other.inherited-class", Some(Ink::Type)),
+            ("support.type", Some(Ink::Type)),
+            ("support.class", Some(Ink::Type)),
             ("entity.other.attribute-name", Some(Ink::Attribute)),
             ("markup.heading", Some(Ink::Keyword)),
             ("markup.raw", Some(Ink::Text)),
@@ -205,7 +255,15 @@ fn ink_of(scopes: &[Scope], text: &str) -> Option<Ink> {
     }
     let ink = scopes.iter().rev().find_map(|scope| inks().iter().find(|(start, _)| start.is_prefix_of(*scope)))?.1;
     // To a grammar `=>` and `+` are keywords as `new` and `is` are, and `[` is part of an attribute.
-    ink.filter(|ink| !matches!(ink, Ink::Keyword | Ink::Directive) || text.contains(char::is_alphanumeric))
+    if text.contains(char::is_alphanumeric) {
+        // And `new`, `is` and `typeof` are operators to it: here they are keywords.
+        return if ink == Some(Ink::Operator) { Some(Ink::Keyword) } else { ink };
+    }
+    match ink? {
+        Ink::Keyword => Some(Ink::Operator),
+        Ink::Directive => Some(Ink::Punctuation),
+        other => Some(other),
+    }
 }
 
 /// Reads code a line at a time. A copy goes on from the same place.
@@ -322,7 +380,7 @@ fn colours(patch: &Patch, file: Option<&[String]>, tab: usize, stop: &AtomicBool
 
 /// The inks by the names the Diff and Outgoing windows know them by: those of the syntax
 /// colours they are sent with their settings.
-const WINDOW_INKS: [(Ink, &str); 9] = [
+const WINDOW_INKS: [(Ink, &str); 14] = [
     (Ink::Keyword, "keyword"),
     (Ink::Text, "string_literal"),
     (Ink::Comment, "comment"),
@@ -332,6 +390,11 @@ const WINDOW_INKS: [(Ink, &str); 9] = [
     (Ink::Field, "field_name"),
     (Ink::Tag, "tag_name"),
     (Ink::Attribute, "attribute_name"),
+    (Ink::Type, "type_name"),
+    (Ink::Variable, "variable"),
+    (Ink::Constant, "constant"),
+    (Ink::Operator, "operator"),
+    (Ink::Punctuation, "punctuation"),
 ];
 
 /// The colours of both whole versions of the file at `path`, for a window to draw: the same
@@ -557,15 +620,21 @@ pub(crate) mod tests {
         assert_eq!(colours.left.len(), 2, "a line for each line, the last line end making none");
         assert_eq!(colours.right.len(), 2, "and one for a last line that has no end");
         assert_eq!(window_words(&colours, &colours.left, left, 0), [said("// old", "comment")], "without the line's \\r");
-        assert_eq!(window_words(&colours, &colours.left, left, 1), [said("let", "keyword"), said("1", "number")]);
+        assert_eq!(
+            window_words(&colours, &colours.left, left, 1),
+            [said("let", "keyword"), said("=", "operator"), said("1", "number"), said(";", "punctuation")]
+        );
         // The face is two UTF-16 units and one character: what follows it is still found.
         assert_eq!(
             window_words(&colours, &colours.right, right, 0),
-            [said("let", "keyword"), said("\"\u{1F600}\"", "string_literal"), said("// \u{e9}", "comment")]
+            [said("let", "keyword"), said("=", "operator"), said("\"\u{1F600}\"", "string_literal"), said(";", "punctuation"), said("// \u{e9}", "comment")]
         );
-        assert_eq!(window_words(&colours, &colours.right, right, 1), [said("fn", "keyword"), said("go", "method_call")]);
+        assert_eq!(
+            window_words(&colours, &colours.right, right, 1),
+            [said("fn", "keyword"), said("go", "method_call"), said("() {}", "punctuation")]
+        );
         // The same words in the same inks as the pane gives the line.
-        assert_eq!(words("src/a.rs", "fn go() {}"), [word("fn", Ink::Keyword), word("go", Ink::Call)]);
+        assert_eq!(words("src/a.rs", "fn go() {}"), [word("fn", Ink::Keyword), word("go", Ink::Call), word("() {}", Ink::Punctuation)]);
     }
 
     #[test]
@@ -582,6 +651,28 @@ pub(crate) mod tests {
         }
     }
 
+    /// The words of `text` in `ink`, read as line 1 of a file called `path`.
+    fn words_in(path: &str, text: &str, ink: Ink) -> Vec<String> {
+        words(path, text).into_iter().filter(|(_, of)| *of == ink).map(|(word, _)| word).collect()
+    }
+
+    #[test]
+    fn types_constants_operators_and_punctuation_have_inks_of_their_own() {
+        let line = "public class OrderService : IOrderService { bool ok = a == null; }";
+        assert_eq!(words_in("a.cs", line, Ink::Type), ["OrderService", "IOrderService"]);
+        assert_eq!(words_in("a.cs", line, Ink::Constant), ["null"]);
+        assert!(words_in("a.cs", line, Ink::Operator).iter().any(|word| word == "=="), "{:?}", words("a.cs", line));
+        assert!(words_in("a.cs", line, Ink::Punctuation).iter().any(|word| word.contains('{')), "{:?}", words("a.cs", line));
+        // A quote stays with its string.
+        assert_eq!(words_in("a.cs", r#"var s = "a b";"#, Ink::Text), [r#""a b""#]);
+        let rust = "fn take(path: String) -> Option<u32> { None }";
+        assert!(words_in("a.rs", rust, Ink::Variable).contains(&"path".to_string()), "{:?}", words("a.rs", rust));
+        assert!(!words_in("a.rs", rust, Ink::Type).is_empty(), "{:?}", words("a.rs", rust));
+        for ink in Ink::ALL {
+            assert!(WINDOW_INKS.iter().any(|(of, _)| *of == ink), "{ink:?} has no name for the windows");
+        }
+    }
+
     #[test]
     fn csharp_has_its_words_coloured() {
         assert_eq!(
@@ -589,16 +680,38 @@ pub(crate) mod tests {
             [
                 word("public static int", Ink::Keyword),
                 word("Count", Ink::Call),
+                word("(", Ink::Punctuation),
                 word("string", Ink::Keyword),
+                word("é", Ink::Variable),
+                word(")", Ink::Punctuation),
+                word("=>", Ink::Operator),
                 word("Find", Ink::Call),
+                word("(", Ink::Punctuation),
                 word("\"a b\"", Ink::Text),
+                word(",", Ink::Punctuation),
                 word("12", Ink::Number),
+                word(");", Ink::Punctuation),
                 word("// all", Ink::Comment),
             ],
             "counted in characters, not bytes"
         );
-        assert_eq!(words("a.cs", "var x = new Order();"), [word("var", Ink::Keyword), word("new", Ink::Keyword)]);
-        assert_eq!(words("a.cs", "[Fact] class A : B { }"), [word("Fact", Ink::Directive), word("class", Ink::Keyword)]);
+        assert_eq!(
+            words("a.cs", "var x = new Order();"),
+            [word("var", Ink::Keyword), word("x", Ink::Variable), word("=", Ink::Operator), word("new", Ink::Keyword), word("Order", Ink::Type), word("();", Ink::Punctuation)]
+        );
+        assert_eq!(
+            words("a.cs", "[Fact] class A : B { }"),
+            [
+                word("[", Ink::Punctuation),
+                word("Fact", Ink::Directive),
+                word("]", Ink::Punctuation),
+                word("class", Ink::Keyword),
+                word("A", Ink::Type),
+                word(":", Ink::Punctuation),
+                word("B", Ink::Type),
+                word("{ }", Ink::Punctuation),
+            ]
+        );
         assert_eq!(words("a.cs", "public record Order(int Id);")[0], word("public record", Ink::Keyword));
     }
 
@@ -608,7 +721,8 @@ pub(crate) mod tests {
         assert!(found.contains(&word("const", Ink::Keyword)), "{found:?}");
         assert!(found.contains(&word("Button", Ink::Tag)), "{found:?}");
         assert!(found.contains(&word("title", Ink::Attribute)), "{found:?}");
-        assert!(!found.iter().any(|(text, _)| text.contains("count") || text.contains("don")), "{found:?}");
+        assert!(found.contains(&word("count", Ink::Variable)), "code inside a string is code: {found:?}");
+        assert!(!found.iter().any(|(text, ink)| *ink == Ink::Text && text.contains("count") || text.contains("don")), "{found:?}");
     }
 
     #[test]
@@ -641,7 +755,7 @@ pub(crate) mod tests {
         let patch = patch("a.cs", &[("@@ -1,2 +1,2 @@", &[(R, "/* open"), (A, "int a;"), (C, "int b;")])]);
         let found = colours(&patch, None, 4, &AtomicBool::new(false)).expect("not stopped");
         assert_eq!(inked("/* open", found.line(Some(1), true)), [word("/* open", Ink::Comment)]);
-        assert_eq!(inked("int b;", found.line(Some(2), false)), [word("int", Ink::Keyword)]);
+        assert_eq!(inked("int b;", found.line(Some(2), false))[0], word("int", Ink::Keyword));
     }
 
     #[test]

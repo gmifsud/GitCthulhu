@@ -305,9 +305,12 @@ pub(crate) const SETTINGS: &[Setting] = &[
         SettingsSection::Appearance,
         None,
         "Code theme",
-        "The colours of code in the Diff pane and of the whole Diff window: VS Dark, VS Light, Monokai, \
-         Dracula, Night Owl, Nord, GitHub Dark, GitHub Light, Solarized Light, Solarized Dark, Tomorrow \
-         Night or Oceanic Next. As the window keeps those of the theme above.",
+        "The colours of code in the Diff pane and of the whole Diff window. A dark window is offered the \
+         dark ones: VS Dark, Monokai, Dracula, Night Owl, Nord, GitHub Dark, Solarized Dark, Tomorrow \
+         Night, Oceanic Next, One Dark Pro, Tokyo Night, Catppuccin Mocha, Gruvbox Dark, Ayu Dark, Cobalt2 \
+         and Synthwave '84. A light window is offered the light ones: VS Light, GitHub Light, Solarized \
+         Light, One Light, Catppuccin Latte, Gruvbox Light, Ayu Light and Quiet Light. Each kind of window \
+         keeps its own choice. As the window keeps the colours of the theme above.",
     ),
     setting(
         SettingId::UiFont,

@@ -48,10 +48,22 @@ pub enum CodeTheme {
     OceanicNext,
     SolarizedDark,
     GithubLight,
+    OneDarkPro,
+    TokyoNight,
+    CatppuccinMocha,
+    GruvboxDark,
+    AyuDark,
+    Cobalt2,
+    Synthwave84,
+    OneLight,
+    CatppuccinLatte,
+    GruvboxLight,
+    AyuLight,
+    QuietLight,
 }
 
 impl CodeTheme {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 25] = [
         Self::AsWindow,
         Self::VsDark,
         Self::VsLight,
@@ -65,6 +77,18 @@ impl CodeTheme {
         Self::OceanicNext,
         Self::SolarizedDark,
         Self::GithubLight,
+        Self::OneDarkPro,
+        Self::TokyoNight,
+        Self::CatppuccinMocha,
+        Self::GruvboxDark,
+        Self::AyuDark,
+        Self::Cobalt2,
+        Self::Synthwave84,
+        Self::OneLight,
+        Self::CatppuccinLatte,
+        Self::GruvboxLight,
+        Self::AyuLight,
+        Self::QuietLight,
     ];
 
     /// As Settings names it.
@@ -83,7 +107,45 @@ impl CodeTheme {
             Self::OceanicNext => "Oceanic Next",
             Self::SolarizedDark => "Solarized Dark",
             Self::GithubLight => "GitHub Light",
+            Self::OneDarkPro => "One Dark Pro",
+            Self::TokyoNight => "Tokyo Night",
+            Self::CatppuccinMocha => "Catppuccin Mocha",
+            Self::GruvboxDark => "Gruvbox Dark",
+            Self::AyuDark => "Ayu Dark",
+            Self::Cobalt2 => "Cobalt2",
+            Self::Synthwave84 => "Synthwave '84",
+            Self::OneLight => "One Light",
+            Self::CatppuccinLatte => "Catppuccin Latte",
+            Self::GruvboxLight => "Gruvbox Light",
+            Self::AyuLight => "Ayu Light",
+            Self::QuietLight => "Quiet Light",
         }
+    }
+
+    /// Whether its ground is a light one. `None` for `AsWindow`, which is the window's own.
+    pub const fn is_light(self) -> Option<bool> {
+        match self {
+            Self::AsWindow => None,
+            Self::VsLight
+            | Self::SolarizedLight
+            | Self::GithubLight
+            | Self::OneLight
+            | Self::CatppuccinLatte
+            | Self::GruvboxLight
+            | Self::AyuLight
+            | Self::QuietLight => Some(true),
+            _ => Some(false),
+        }
+    }
+
+    /// Whether it can be chosen while the window's theme is a light one, or is not.
+    pub fn fits(self, light_window: bool) -> bool {
+        self.is_light().is_none_or(|light| light == light_window)
+    }
+
+    /// Those that fit such a window, `AsWindow` first, in the order of [`Self::ALL`].
+    pub fn fitting(light_window: bool) -> Vec<Self> {
+        Self::ALL.into_iter().filter(|theme| theme.fits(light_window)).collect()
     }
 
     /// The one after this in [`Self::ALL`], the first after the last.
@@ -95,13 +157,16 @@ impl CodeTheme {
 
 /// A choice missing from the settings file has its default.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(from = "LookFile")]
 pub struct LookChoices {
     pub theme: ThemeChoice,
     pub accent: AccentChoice,
     /// As typed, so it may be half a colour. Read it through [`Self::own_accent_rgb`].
     pub own_accent: String,
-    pub code_theme: CodeTheme,
+    /// The code theme while the window's theme is a dark one, and the one while it is light: each
+    /// is kept while the other is on show. Read them through [`Self::code_theme`].
+    pub code_theme_dark: CodeTheme,
+    pub code_theme_light: CodeTheme,
     /// Code keeps its scroll bars on show: the one under the Diff pane and Compare, and both
     /// in the Diff and Outgoing windows. Off, those windows' bars hide until the pointer nears.
     pub static_scroll_bars: bool,
@@ -117,9 +182,57 @@ impl Default for LookChoices {
             theme: ThemeChoice::default(),
             accent: AccentChoice::default(),
             own_accent: String::new(),
-            code_theme: CodeTheme::default(),
+            code_theme_dark: CodeTheme::default(),
+            code_theme_light: CodeTheme::default(),
             static_scroll_bars: true,
             wrap_code: false,
+        }
+    }
+}
+
+/// [`LookChoices`] as a settings file has it. One from before there were two code themes has one,
+/// `code_theme`: it is kept, for the windows it fits.
+#[derive(Deserialize)]
+#[serde(default)]
+struct LookFile {
+    theme: ThemeChoice,
+    accent: AccentChoice,
+    own_accent: String,
+    code_theme: Option<CodeTheme>,
+    code_theme_dark: Option<CodeTheme>,
+    code_theme_light: Option<CodeTheme>,
+    static_scroll_bars: bool,
+    wrap_code: bool,
+}
+
+impl Default for LookFile {
+    fn default() -> Self {
+        let look = LookChoices::default();
+        Self {
+            theme: look.theme,
+            accent: look.accent,
+            own_accent: look.own_accent,
+            code_theme: None,
+            code_theme_dark: None,
+            code_theme_light: None,
+            static_scroll_bars: look.static_scroll_bars,
+            wrap_code: look.wrap_code,
+        }
+    }
+}
+
+impl From<LookFile> for LookChoices {
+    fn from(file: LookFile) -> Self {
+        let older = file.code_theme.unwrap_or_default();
+        let side = |own: Option<CodeTheme>, light: bool| own.unwrap_or(if older.is_light() == Some(light) { older } else { CodeTheme::AsWindow });
+        Self {
+            theme: file.theme,
+            accent: file.accent,
+            own_accent: file.own_accent,
+            code_theme_dark: side(file.code_theme_dark, false),
+            code_theme_light: side(file.code_theme_light, true),
+            static_scroll_bars: file.static_scroll_bars,
+            wrap_code: file.wrap_code,
         }
     }
 }
@@ -135,6 +248,28 @@ pub(crate) fn is_yes(value: &bool) -> bool {
 }
 
 impl LookChoices {
+    /// The code theme for a window whose theme is light, or is not. One that does not fit such a
+    /// window (a settings file changed by hand) counts as `AsWindow`, and is left in the file.
+    pub fn code_theme(&self, light_window: bool) -> CodeTheme {
+        let chosen = if light_window { self.code_theme_light } else { self.code_theme_dark };
+        if chosen.fits(light_window) {
+            chosen
+        } else {
+            CodeTheme::AsWindow
+        }
+    }
+
+    /// These choices with `theme` for such a window. The other window's is kept.
+    #[must_use]
+    pub fn with_code_theme(mut self, light_window: bool, theme: CodeTheme) -> Self {
+        if light_window {
+            self.code_theme_light = theme;
+        } else {
+            self.code_theme_dark = theme;
+        }
+        self
+    }
+
     /// The typed colour as `0xRRGGBB`: six hexadecimal digits, with or without a `#`.
     pub fn own_accent_rgb(&self) -> Option<u32> {
         let typed = self.own_accent.trim();
@@ -156,8 +291,43 @@ mod tests {
         }
         assert_eq!(seen, CodeTheme::ALL);
         assert_eq!(seen[seen.len() - 1].next(), CodeTheme::AsWindow);
-        assert!(CodeTheme::ALL.len() >= 13, "the eight first ones and four more");
+        assert!(CodeTheme::ALL.len() >= 25, "the first twelve and twelve more");
         assert_eq!(CodeTheme::NightOwl.name(), "Night Owl");
+    }
+
+    #[test]
+    fn a_window_is_offered_only_the_code_themes_of_its_side() {
+        let (dark, light) = (CodeTheme::fitting(false), CodeTheme::fitting(true));
+        assert_eq!((dark[0], light[0]), (CodeTheme::AsWindow, CodeTheme::AsWindow));
+        assert!(dark.contains(&CodeTheme::Dracula) && !dark.contains(&CodeTheme::GithubLight));
+        assert!(light.contains(&CodeTheme::GithubLight) && !light.contains(&CodeTheme::Dracula));
+        assert_eq!(dark.len() + light.len(), CodeTheme::ALL.len() + 1, "each is on one side, As the window on both");
+        assert!(dark.len() >= 17 && light.len() >= 9);
+    }
+
+    #[test]
+    fn each_side_keeps_its_own_code_theme() {
+        let look = LookChoices::default().with_code_theme(false, CodeTheme::Dracula).with_code_theme(true, CodeTheme::OneLight);
+        assert_eq!((look.code_theme(false), look.code_theme(true)), (CodeTheme::Dracula, CodeTheme::OneLight));
+        let again: LookChoices = serde_json::from_str(&serde_json::to_string(&look).expect("writes")).expect("reads");
+        assert_eq!(again, look);
+        // One that does not fit is not shown, and is not thrown away either.
+        let wrong = LookChoices { code_theme_dark: CodeTheme::VsLight, ..Default::default() };
+        assert_eq!(wrong.code_theme(false), CodeTheme::AsWindow);
+        assert_eq!(wrong.code_theme_dark, CodeTheme::VsLight);
+    }
+
+    #[test]
+    fn a_settings_file_with_one_code_theme_keeps_it_on_its_side() {
+        let dark: LookChoices = serde_json::from_str(r#"{"theme":"light","code_theme":"dracula"}"#).expect("an older file");
+        assert_eq!((dark.code_theme_dark, dark.code_theme_light), (CodeTheme::Dracula, CodeTheme::AsWindow));
+        assert_eq!(dark.theme, ThemeChoice::Light);
+        let light: LookChoices = serde_json::from_str(r#"{"code_theme":"solarized_light"}"#).expect("an older file");
+        assert_eq!((light.code_theme_dark, light.code_theme_light), (CodeTheme::AsWindow, CodeTheme::SolarizedLight));
+        // A newer file's own choices count, whatever an older line beside them says.
+        let both: LookChoices =
+            serde_json::from_str(r#"{"code_theme":"nord","code_theme_dark":"monokai","code_theme_light":"one_light"}"#).expect("parses");
+        assert_eq!((both.code_theme_dark, both.code_theme_light), (CodeTheme::Monokai, CodeTheme::OneLight));
     }
 
     #[test]

@@ -545,9 +545,13 @@ fn control<'a>(app: &'a GitApp, id: SettingId, tokens: DesignTokens, reading: Re
             )
         }
         SettingId::CodeTheme => {
-            let themes = CodeTheme::ALL.map(|theme| Named(theme, theme.name()));
-            Control::Below(pick.list(themes, chosen(&themes, look.code_theme), move |choice: Named<CodeTheme>| {
-                Message::LookChosen(LookChoices { code_theme: choice.0, ..look.clone() })
+            // Only those of the window's side: a dark code theme goes with a dark window. The
+            // other side's choice is kept, and is back when the window's theme is.
+            let light = tokens.is_light();
+            let themes: Vec<Named<CodeTheme>> = CodeTheme::fitting(light).into_iter().map(|theme| Named(theme, theme.name())).collect();
+            let now = chosen(&themes, look.code_theme(light));
+            Control::Below(pick.list(themes, now, move |choice: Named<CodeTheme>| {
+                Message::LookChosen(look.clone().with_code_theme(light, choice.0))
             }))
         }
         SettingId::UiFont => Control::Below(font_entry(app, id, FontRole::Ui, tokens, reading)),

@@ -12532,7 +12532,7 @@ pub(crate) mod tests {
         use core_domain::{CodeTheme, LookChoices};
         let mut app = app_with_settings();
         let before = app.tokens;
-        let nord = LookChoices { code_theme: CodeTheme::Nord, ..Default::default() };
+        let nord = LookChoices::default().with_code_theme(false, CodeTheme::Nord);
 
         let _ = app.update(Message::LookChosen(nord.clone()));
 
@@ -20624,7 +20624,7 @@ mod diff_window_tests {
         // What the background job the show started comes back with.
         let colours = crate::code_colours::window_colours("a.rs", "fn a() {}\n", "fn b() {}\n");
         let colours = colours.expect("rust has a grammar");
-        assert_eq!(colours.left, [[0, 3, 0, 3, 1, 5]], "fn is a keyword and a is a call");
+        assert_eq!(colours.left[0][..6], [0, 3, 0, 3, 1, 5], "fn is a keyword and a is a call");
         let _ = app.update(Message::WindowColoursRead { seq: 2, colours: Some(colours.clone()) });
         let wanted = ToWindow::Colours { seq: 2, colours: colours.clone() };
         let sent = sent_once(&window, &wanted);

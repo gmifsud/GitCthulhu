@@ -8,6 +8,7 @@
 
 use crate::app::{GitApp, Message, COMPARE_DIFF_SCROLL_ID, DIFF_SCROLL_ID};
 use crate::code_colours::{FileColours, Ink, Run};
+use crate::code_themes::On;
 use crate::diff_view::{self, Cell, Line, Side, FILE_HEIGHT, NOTE_HEIGHT};
 use crate::icons::Icon;
 use crate::theme::DesignTokens;
@@ -771,26 +772,13 @@ fn words(pieces: &[diff_view::Piece], first: usize, runs: &[Run]) -> Vec<Word> {
     words
 }
 
-fn ink_colour(ink: Option<Ink>, tokens: DesignTokens) -> Color {
-    match ink {
-        None => tokens.diff_text,
-        Some(Ink::Keyword) => tokens.code_keyword,
-        Some(Ink::Text) => tokens.code_text,
-        Some(Ink::Comment) => tokens.code_comment,
-        Some(Ink::Number) => tokens.code_number,
-        Some(Ink::Directive) => tokens.code_directive,
-        Some(Ink::Call) => tokens.code_call,
-        Some(Ink::Field) => tokens.code_field,
-        Some(Ink::Tag) => tokens.code_tag,
-        Some(Ink::Attribute) => tokens.code_attribute,
-    }
-}
-
-/// A line of code, from character `first_col` on.
+/// A line of code, from character `first_col` on. `changed_line` for one on a wash.
+#[allow(clippy::too_many_arguments)]
 fn code<'a>(
     pieces: &[diff_view::Piece],
     first_col: usize,
     runs: &[Run],
+    changed_line: bool,
     word_wash: Color,
     measures: Measures,
     tokens: DesignTokens,
@@ -802,7 +790,12 @@ fn code<'a>(
     // everything after the change.
     let mut drawn = row![].height(height).align_y(Alignment::Center);
     for word in words(&from_column(pieces, first_col), first_col, runs) {
-        let ink = ink_colour(word.ink, tokens);
+        let on = match (word.changed, changed_line) {
+            (true, _) => On::Word,
+            (false, true) => On::Line,
+            (false, false) => On::Ground,
+        };
+        let ink = tokens.ink(word.ink, on);
         let words = text(word.text)
             .font(reading.mono)
             .size(reading.mono_size)
@@ -830,7 +823,7 @@ fn side_cell<'a>(
     let height = Length::Fixed(measures.row);
     row![
         line_number(side.number, side.cell != Cell::Context, measures, tokens, reading),
-        container(code(&side.pieces, first_col, runs, word_wash, measures, tokens, reading))
+        container(code(&side.pieces, first_col, runs, side.cell != Cell::Context, word_wash, measures, tokens, reading))
             .width(Length::Fill)
             .height(height)
             .align_y(Alignment::Center)
@@ -903,7 +896,7 @@ fn unified_row<'a>(
     line.push(
         container(row![
             container(mark).width(Length::Fixed(MARK_WIDTH)).align_x(Alignment::Center),
-            code(&pieces, first_col, runs, Color::TRANSPARENT, measures, tokens, reading),
+            code(&pieces, first_col, runs, changed, Color::TRANSPARENT, measures, tokens, reading),
         ])
         .width(Length::Fill)
         .height(height)
@@ -1100,7 +1093,8 @@ mod tests {
         use core_domain::{CodeTheme, LookChoices, ThemeChoice};
         let themes = [ThemeChoice::Dark, ThemeChoice::Slate, ThemeChoice::Smoke, ThemeChoice::Light, ThemeChoice::WarmLight];
         for (theme, code_theme) in themes.into_iter().flat_map(|theme| CodeTheme::ALL.map(|code| (theme, code))) {
-            let tokens = DesignTokens::for_look(&LookChoices { theme, code_theme, ..Default::default() }, false);
+            let look = LookChoices { theme, ..Default::default() };
+            let tokens = DesignTokens::for_look(&look.clone().with_code_theme(false, code_theme).with_code_theme(true, code_theme), false);
             // Which way a wash leans from the code's ground: a theme's ground has a colour of its own.
             let lean = |colour: Color| {
                 let ground = tokens.diff_bg;

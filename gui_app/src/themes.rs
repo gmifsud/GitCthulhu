@@ -105,7 +105,7 @@ impl DesignTokens {
         tokens.on_accent = on_fill(tokens.accent_primary);
         tokens.worktrees = WORKTREE_COLOURS.map(|hex| readable(hex_color(hex), ground));
         tokens.lanes = LANE_COLOURS.map(|hex| readable(hex_color(hex), ground));
-        tokens.wear(look.code_theme);
+        tokens.wear(look.code_theme(tokens.is_light()));
         tokens
     }
 
@@ -234,6 +234,11 @@ impl DesignTokens {
             ("field_name", self.code_field),
             ("tag_name", self.code_tag),
             ("attribute_name", self.code_attribute),
+            ("type_name", self.code_type),
+            ("variable", self.code_variable),
+            ("constant", self.code_constant),
+            ("operator", self.code_operator),
+            ("punctuation", self.code_punctuation),
         ]
         .into_iter()
         .map(|(name, colour)| (name.to_string(), css_hex(colour)))
@@ -289,6 +294,12 @@ impl DesignTokens {
             code_field: hex_color(0xE6AFDE),
             code_tag: hex_color(0xE5CB92),
             code_attribute: hex_color(0xD2D2D2),
+            code_type: hex_color(0x8FD8CC),
+            code_variable: of(0xE2E6EA, 0xE6E6E7),
+            code_constant: hex_color(0xE6AFDE),
+            code_operator: of(0xE2E6EA, 0xE6E6E7),
+            code_punctuation: of(0xE2E6EA, 0xE6E6E7),
+            code_on_wash: None,
             incoming: hex_color(0x8CC4FF),
             outgoing: hex_color(0xD0B4FF),
             ..Self::deep_focus()
@@ -345,6 +356,12 @@ impl DesignTokens {
             code_field: hex_color(0x871094),
             code_tag: hex_color(0x0033B3),
             code_attribute: hex_color(0x174AD4),
+            code_type: hex_color(0x00627A),
+            code_variable: text_primary,
+            code_constant: hex_color(0x871094),
+            code_operator: text_primary,
+            code_punctuation: text_primary,
+            code_on_wash: None,
             added_mark: hex_color(0x4CAF5B),
             modified_mark: hex_color(0x5A8DD6),
             removed_mark: hex_color(0xD64545),
@@ -452,6 +469,11 @@ mod tests {
                 ("field", t.code_field),
                 ("tag", t.code_tag),
                 ("attribute", t.code_attribute),
+                ("type", t.code_type),
+                ("variable", t.code_variable),
+                ("constant", t.code_constant),
+                ("operator", t.code_operator),
+                ("punctuation", t.code_punctuation),
             ] {
                 check(what, ink, &code, READABLE);
                 check(what, ink, &words, 3.0);
@@ -480,7 +502,7 @@ mod tests {
         let mut faint = Vec::new();
         for theme in &THEMES[1..] {
             let colours = tokens(*theme).window_colours();
-            assert_eq!(colours.len(), 42, "each colour the window has: DiffWindowTests lists them");
+            assert_eq!(colours.len(), 47, "each colour the window has: DiffWindowTests lists them");
             let of = |name: &str| hex_color(u32::from_str_radix(&colours[name][1..], 16).expect("hex"));
             let mut check = |ink: &str, grounds: &[&str], least: f32| {
                 for ground in grounds {

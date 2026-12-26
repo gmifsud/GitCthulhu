@@ -59,6 +59,11 @@ internal static class DiffPalette
         [nameof(FieldName)] = Brush("#C77DBB"),
         [nameof(TagName)] = Brush("#D5B778"),
         [nameof(AttributeName)] = Brush("#BABABA"),
+        [nameof(TypeName)] = Brush("#5FBFB0"),
+        [nameof(Variable)] = Brush("#BCBEC4"),
+        [nameof(Constant)] = Brush("#C77DBB"),
+        [nameof(Operator)] = Brush("#BCBEC4"),
+        [nameof(Punctuation)] = Brush("#BCBEC4"),
     };
 
     /// <summary>Each colour's name on the wire, such as "editor_background", to its name here.</summary>
@@ -121,6 +126,12 @@ internal static class DiffPalette
     private static IBrush FieldName => Of();
     private static IBrush TagName => Of();
     private static IBrush AttributeName => Of();
+    // Kinds of word only GitCthulhu's colouring tells apart: the window's own highlighting has none of them.
+    private static IBrush TypeName => Of();
+    private static IBrush Variable => Of();
+    private static IBrush Constant => Of();
+    private static IBrush Operator => Of();
+    private static IBrush Punctuation => Of();
 
     /// <summary>Goes up with every change of the colours, for what keeps them.</summary>
     internal static int Version { get; private set; }
@@ -199,6 +210,7 @@ internal static class DiffPalette
     [
         nameof(Keyword), nameof(StringLiteral), nameof(Comment), nameof(Number), nameof(Preprocessor),
         nameof(MethodCall), nameof(FieldName), nameof(TagName), nameof(AttributeName),
+        nameof(TypeName), nameof(Variable), nameof(Constant), nameof(Operator), nameof(Punctuation),
     ];
 
     /// <summary>

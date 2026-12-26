@@ -921,7 +921,8 @@ mod tests {
                     theme: ThemeChoice::WarmLight,
                     accent: AccentChoice::Own,
                     own_accent: "2A74D8".to_string(),
-                    code_theme: core_domain::CodeTheme::Dracula,
+                    code_theme_dark: core_domain::CodeTheme::Dracula,
+                    code_theme_light: core_domain::CodeTheme::OneLight,
                     static_scroll_bars: false,
                     wrap_code: true,
                 };

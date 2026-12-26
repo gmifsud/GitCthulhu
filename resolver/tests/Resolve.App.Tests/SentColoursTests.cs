@@ -32,6 +32,23 @@ public class SentColoursTests
     }
 
     [AvaloniaFact]
+    public void TheKindsOfWordOnlyGitCthulhuTellsApartHaveColoursToo()
+    {
+        var document = Document("class A {}\n", "class A {}\n");
+        string[] inks = ["type_name", "variable", "constant", "operator", "punctuation"];
+        var sent = new CodeColours(inks, [[6, 1, 0, 8, 2, 4]], [[0, 1, 1, 1, 1, 2, 2, 1, 3]]);
+        var colours = SentColours.For(sent, document, null);
+
+        Assert.NotNull(colours);
+        Assert.Equal(
+            [new ColourSpan(6, 1, Color.Parse("#5FBFB0")), new ColourSpan(8, 2, Color.Parse("#BCBEC4"))],
+            colours.ColoursOf(DiffSide.Old, 0));
+        Assert.Equal(
+            [new ColourSpan(0, 1, Color.Parse("#BCBEC4")), new ColourSpan(1, 1, Color.Parse("#C77DBB")), new ColourSpan(2, 1, Color.Parse("#BCBEC4"))],
+            colours.ColoursOf(DiffSide.New, 0));
+    }
+
+    [AvaloniaFact]
     public void ASideThatDoesNotFitItsLinesIsLeftToTheWindowsOwnColours()
     {
         var document = Document("class A {}\n", "class B {}\nclass C {}\n");

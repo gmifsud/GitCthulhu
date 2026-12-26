@@ -132,6 +132,14 @@ pub(crate) struct DesignTokens {
     pub code_field: Color,
     pub code_tag: Color,
     pub code_attribute: Color,
+    pub code_type: Color,
+    pub code_variable: Color,
+    pub code_constant: Color,
+    pub code_operator: Color,
+    pub code_punctuation: Color,
+    /// With a code theme, the code's colours on a changed line's wash and on a changed word's:
+    /// the theme's own, but for one that would not read there. Read them through `ink`.
+    pub code_on_wash: Option<[crate::code_themes::WashedInks; 2]>,
     /// The marks beside the scrollbar.
     pub added_mark: Color,
     pub modified_mark: Color,
@@ -202,6 +210,12 @@ impl DesignTokens {
             code_field: hex_color(0xC77DBB),
             code_tag: hex_color(0xD5B778),
             code_attribute: hex_color(0xBABABA),
+            code_type: hex_color(0x5FBFB0),
+            code_variable: hex_color(0xBCBEC4),
+            code_constant: hex_color(0xC77DBB),
+            code_operator: hex_color(0xBCBEC4),
+            code_punctuation: hex_color(0xBCBEC4),
+            code_on_wash: None,
             added_mark: hex_color(0x5FB865),
             modified_mark: hex_color(0x5A8DD6),
             removed_mark: hex_color(0xE06C66),

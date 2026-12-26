@@ -1,20 +1,25 @@
 //! The code themes one can choose: the colours of code in the Diff pane and of the whole Diff
-//! window, whatever the window's own theme is.
+//! window. A dark one goes with a dark window, a light one with a light window.
 //!
-//! The colours are those of the Monaco editor's themes of the same names. Those have none for a
-//! changed line, so the washes are mixed here from the theme's ground and one green, blue and grey.
+//! The colours are each theme's own, as its author has them. None has colours for a changed
+//! line, so the washes are mixed here from the theme's ground and one green, blue and red; where a
+//! theme's colour would not read on a wash, the wash is weakened, not the colour.
 
+use crate::code_colours::Ink;
 use crate::theme::{hex_color, DesignTokens};
 use crate::themes::{contrast, luminance, shade, READABLE};
 use core_domain::CodeTheme;
 use iced::Color;
 
-/// Least contrast for what is read at a glance: line numbers, marks, code on a changed word.
+/// Least contrast for what is read at a glance: line numbers, marks, code on a changed line.
 const GLANCE: f32 = 3.0;
 /// A ground brighter than this is a light one.
 const LIGHT_GROUND: f32 = 0.18;
-/// How much of the change's colour a changed line has, and at most a changed word.
+/// How much of the change's colour a changed line has at most and at least, and at most a
+/// changed word. A line's wash is weakened by `LINE_STEP` until the theme's colours read on it.
 const LINE_WASH: f32 = 0.22;
+const LEAST_LINE_WASH: f32 = 0.14;
+const LINE_STEP: f32 = 0.02;
 const WORD_WASH: f32 = 0.45;
 /// A word's wash is weakened by this until the text reads on it, but stays stronger than its line's.
 const WASH_STEP: f32 = 0.03;
@@ -33,7 +38,7 @@ const FOLD_HOVER: f32 = 0.12;
 /// Added, changed, removed: on a light ground and on a dark one.
 const CHANGE_INKS: [(u32, u32); 3] = [(0x2E9E4F, 0x5FB865), (0x3B78D8, 0x5A8DD6), (0xD64545, 0xE06C66)];
 
-/// A theme as the editor has it, each colour `0xRRGGBB`.
+/// A theme as its author has it, each colour `0xRRGGBB`.
 pub(crate) struct EditorColours {
     ground: u32,
     text: u32,
@@ -46,31 +51,52 @@ pub(crate) struct EditorColours {
     tag: u32,
     attribute: u32,
     pub(crate) selection: u32,
+    type_name: u32,
+    variable: u32,
+    constant: u32,
+    operator: u32,
+    punctuation: u32,
+    field: u32,
 }
 
 /// In the order of [`EditorColours`]' fields.
-const fn editor(colours: [u32; 11]) -> EditorColours {
-    let [ground, text, comment, keyword, string, number, call, directive, tag, attribute, selection] = colours;
-    EditorColours { ground, text, comment, keyword, string, number, call, directive, tag, attribute, selection }
+const fn editor(colours: [u32; 17]) -> EditorColours {
+    let [ground, text, comment, keyword, string, number, call, directive, tag, attribute, selection, type_name, variable, constant, operator, punctuation, field] =
+        colours;
+    EditorColours { ground, text, comment, keyword, string, number, call, directive, tag, attribute, selection, type_name, variable, constant, operator, punctuation, field }
 }
 
-/// `theme`'s colours, none for `AsWindow`.
+/// `theme`'s colours, none for `AsWindow`. Each row: ground, text, comment, keyword, string,
+/// number, call, directive, tag, attribute, selection, then type, variable, constant, operator,
+/// punctuation, field.
 #[rustfmt::skip]
 pub(crate) fn colours(theme: CodeTheme) -> Option<EditorColours> {
     Some(editor(match theme {
         CodeTheme::AsWindow => return None,
-        CodeTheme::VsDark => [0x1E1E1E, 0xD4D4D4, 0x608B4E, 0x569CD6, 0xCE9178, 0xB5CEA8, 0xDCDCAA, 0xC586C0, 0x569CD6, 0x9CDCFE, 0x264F78],
-        CodeTheme::VsLight => [0xFFFFFF, 0x000000, 0x008000, 0x0000FF, 0xA31515, 0x098658, 0x795E26, 0xAF00DB, 0x800000, 0xE50000, 0xADD6FF],
-        CodeTheme::Monokai => [0x272822, 0xF8F8F2, 0x75715E, 0xF92672, 0xE6DB74, 0xAE81FF, 0xA6E22E, 0x66D9EF, 0xF92672, 0xA6E22E, 0x49483E],
-        CodeTheme::Dracula => [0x282A36, 0xF8F8F2, 0x6272A4, 0xFF79C6, 0xF1FA8C, 0xBD93F9, 0x50FA7B, 0x8BE9FD, 0xFF79C6, 0x50FA7B, 0x44475A],
-        CodeTheme::NightOwl => [0x011627, 0xD6DEEB, 0x637777, 0xC792EA, 0xADDB67, 0xF78C6C, 0x82AAFF, 0x7FDBCA, 0x7FDBCA, 0xADDB67, 0x1D3B53],
-        CodeTheme::Nord => [0x2E3440, 0xD8DEE9, 0x616E88, 0x81A1C1, 0xA3BE8C, 0xB48EAD, 0x88C0D0, 0x8FBCBB, 0x81A1C1, 0x8FBCBB, 0x434C5E],
-        CodeTheme::GithubDark => [0x24292E, 0xF6F8FA, 0x959DA5, 0xEA4A5A, 0x79B8FF, 0xC8E1FF, 0xB392F0, 0xFB8532, 0x7BCC72, 0xB392F0, 0x4C2889],
-        CodeTheme::SolarizedLight => [0xFDF6E3, 0x586E75, 0x93A1A1, 0x859900, 0x2AA198, 0xD33682, 0x268BD2, 0xB58900, 0x268BD2, 0x93A1A1, 0xEEE8D5],
-        CodeTheme::TomorrowNight => [0x1D1F21, 0xC5C8C6, 0x969896, 0xB294BB, 0xB5BD68, 0xDE935F, 0x81A2BE, 0xF0C674, 0xCC6666, 0xCC6666, 0x373B41],
-        CodeTheme::OceanicNext => [0x1B2B34, 0xCDD3DE, 0x65737E, 0xC594C5, 0x99C794, 0xF99157, 0x6699CC, 0xFAC863, 0xEB606B, 0xBB80B3, 0x4F5B66],
-        CodeTheme::SolarizedDark => [0x002B36, 0x839496, 0x586E75, 0x859900, 0x2AA198, 0xD33682, 0x268BD2, 0xB58900, 0x268BD2, 0x93A1A1, 0x073642],
-        CodeTheme::GithubLight => [0xFFFFFF, 0x24292E, 0x6A737D, 0xD73A49, 0x032F62, 0x005CC5, 0x6F42C1, 0xE36209, 0x22863A, 0x6F42C1, 0xC8C8FA],
+        CodeTheme::VsDark => [0x1E1E1E, 0xD4D4D4, 0x608B4E, 0x569CD6, 0xCE9178, 0xB5CEA8, 0xDCDCAA, 0xC586C0, 0x569CD6, 0x9CDCFE, 0x264F78, 0x4EC9B0, 0x9CDCFE, 0x4FC1FF, 0xD4D4D4, 0xD4D4D4, 0x9CDCFE],
+        CodeTheme::VsLight => [0xFFFFFF, 0x000000, 0x008000, 0x0000FF, 0xA31515, 0x098658, 0x795E26, 0xAF00DB, 0x800000, 0xE50000, 0xADD6FF, 0x267F99, 0x001080, 0x0070C1, 0x000000, 0x000000, 0x001080],
+        CodeTheme::Monokai => [0x272822, 0xF8F8F2, 0x75715E, 0xF92672, 0xE6DB74, 0xAE81FF, 0xA6E22E, 0x66D9EF, 0xF92672, 0xA6E22E, 0x49483E, 0x66D9EF, 0xFD971F, 0xAE81FF, 0xF92672, 0xF8F8F2, 0xA6E22E],
+        CodeTheme::Dracula => [0x282A36, 0xF8F8F2, 0x6272A4, 0xFF79C6, 0xF1FA8C, 0xBD93F9, 0x50FA7B, 0x8BE9FD, 0xFF79C6, 0x50FA7B, 0x44475A, 0x8BE9FD, 0xFFB86C, 0xBD93F9, 0xFF79C6, 0xF8F8F2, 0x50FA7B],
+        CodeTheme::NightOwl => [0x011627, 0xD6DEEB, 0x637777, 0xC792EA, 0xECC48D, 0xF78C6C, 0x82AAFF, 0x7FDBCA, 0x7FDBCA, 0xADDB67, 0x1D3B53, 0xFFCB8B, 0xC5E478, 0x82AAFF, 0xC792EA, 0xD6DEEB, 0x7FDBCA],
+        CodeTheme::Nord => [0x2E3440, 0xD8DEE9, 0x616E88, 0x81A1C1, 0xA3BE8C, 0xB48EAD, 0x88C0D0, 0xD08770, 0x81A1C1, 0x8FBCBB, 0x434C5E, 0x8FBCBB, 0xD8DEE9, 0x81A1C1, 0x81A1C1, 0xECEFF4, 0x8FBCBB],
+        CodeTheme::GithubDark => [0x24292E, 0xF6F8FA, 0x959DA5, 0xEA4A5A, 0x79B8FF, 0xC8E1FF, 0xB392F0, 0xFB8532, 0x7BCC72, 0xB392F0, 0x4C2889, 0xB392F0, 0xFFAB70, 0x79B8FF, 0xEA4A5A, 0xF6F8FA, 0x79B8FF],
+        CodeTheme::SolarizedLight => [0xFDF6E3, 0x586E75, 0x93A1A1, 0x859900, 0x2AA198, 0xD33682, 0x268BD2, 0xB58900, 0x268BD2, 0x93A1A1, 0xEEE8D5, 0xCB4B16, 0x268BD2, 0x6C71C4, 0x859900, 0x586E75, 0x268BD2],
+        CodeTheme::TomorrowNight => [0x1D1F21, 0xC5C8C6, 0x969896, 0xB294BB, 0xB5BD68, 0xDE935F, 0x81A2BE, 0xF0C674, 0xCC6666, 0xCC6666, 0x373B41, 0xF0C674, 0xCC6666, 0xDE935F, 0x8ABEB7, 0xC5C8C6, 0xCC6666],
+        CodeTheme::OceanicNext => [0x1B2B34, 0xCDD3DE, 0x65737E, 0xC594C5, 0x99C794, 0xF99157, 0x6699CC, 0xFAC863, 0xEB606B, 0xBB80B3, 0x4F5B66, 0xFAC863, 0xF99157, 0xF99157, 0x5FB3B3, 0x5FB3B3, 0xBB80B3],
+        CodeTheme::SolarizedDark => [0x002B36, 0x839496, 0x586E75, 0x859900, 0x2AA198, 0xD33682, 0x268BD2, 0xB58900, 0x268BD2, 0x93A1A1, 0x073642, 0xCB4B16, 0x268BD2, 0x6C71C4, 0x859900, 0x839496, 0x268BD2],
+        CodeTheme::GithubLight => [0xFFFFFF, 0x24292E, 0x6A737D, 0xD73A49, 0x032F62, 0x005CC5, 0x6F42C1, 0xE36209, 0x22863A, 0x6F42C1, 0xC8C8FA, 0x6F42C1, 0xE36209, 0x005CC5, 0xD73A49, 0x24292E, 0x005CC5],
+        CodeTheme::OneDarkPro => [0x282C34, 0xABB2BF, 0x7F848E, 0xC678DD, 0x98C379, 0xD19A66, 0x61AFEF, 0x56B6C2, 0xE06C75, 0xD19A66, 0x3E4451, 0xE5C07B, 0xE06C75, 0xD19A66, 0x56B6C2, 0xABB2BF, 0xE06C75],
+        CodeTheme::TokyoNight => [0x1A1B26, 0xA9B1D6, 0x565F89, 0xBB9AF7, 0x9ECE6A, 0xFF9E64, 0x7AA2F7, 0xE0AF68, 0xF7768E, 0xBB9AF7, 0x283457, 0x2AC3DE, 0xC0CAF5, 0xFF9E64, 0x89DDFF, 0x89DDFF, 0x73DACA],
+        CodeTheme::CatppuccinMocha => [0x1E1E2E, 0xCDD6F4, 0x6C7086, 0xCBA6F7, 0xA6E3A1, 0xFAB387, 0x89B4FA, 0xF5C2E7, 0x89B4FA, 0xF9E2AF, 0x45475A, 0xF9E2AF, 0xEBA0AC, 0xFAB387, 0x89DCEB, 0x9399B2, 0xB4BEFE],
+        CodeTheme::GruvboxDark => [0x282828, 0xEBDBB2, 0x928374, 0xFB4934, 0xB8BB26, 0xD3869B, 0x8EC07C, 0xFE8019, 0x83A598, 0xFABD2F, 0x504945, 0xFABD2F, 0x83A598, 0xD3869B, 0xFE8019, 0xA89984, 0x83A598],
+        CodeTheme::AyuDark => [0x0B0E14, 0xBFBDB6, 0x626A73, 0xFF8F40, 0xAAD94C, 0xD2A6FF, 0xFFB454, 0xE6B673, 0x39BAE6, 0xFFB454, 0x1B3A5B, 0x59C2FF, 0xD2A6FF, 0xD2A6FF, 0xF29668, 0xBFBDB6, 0xF07178],
+        CodeTheme::Cobalt2 => [0x193549, 0xFFFFFF, 0x0088FF, 0xFF9D00, 0xA5FF90, 0xFF628C, 0xFFC600, 0xFB94FF, 0x9EFFFF, 0xFFC600, 0x0050A4, 0x80FFBB, 0x9EFFFF, 0xFF628C, 0xFF9D00, 0xE1EFFF, 0x9EFFFF],
+        CodeTheme::Synthwave84 => [0x262335, 0xFFFFFF, 0x848BBD, 0xFEDE5D, 0xFF8B39, 0xF97E72, 0x36F9F6, 0x72F1B8, 0x72F1B8, 0xFEDE5D, 0x463465, 0xFE4450, 0xFF7EDB, 0xF97E72, 0xFEDE5D, 0xBBBBBB, 0x2EE2FA],
+        CodeTheme::OneLight => [0xFAFAFA, 0x383A42, 0xA0A1A7, 0xA626A4, 0x50A14F, 0x986801, 0x4078F2, 0x0184BC, 0xE45649, 0x986801, 0xE5E5E6, 0xC18401, 0xE45649, 0x986801, 0x0184BC, 0x383A42, 0xE45649],
+        CodeTheme::CatppuccinLatte => [0xEFF1F5, 0x4C4F69, 0x9CA0B0, 0x8839EF, 0x40A02B, 0xFE640B, 0x1E66F5, 0xEA76CB, 0x1E66F5, 0xDF8E1D, 0xBCC0CC, 0xDF8E1D, 0xE64553, 0xFE640B, 0x04A5E5, 0x7C7F93, 0x7287FD],
+        CodeTheme::GruvboxLight => [0xFBF1C7, 0x3C3836, 0x928374, 0x9D0006, 0x79740E, 0x8F3F71, 0x427B58, 0xAF3A03, 0x076678, 0xB57614, 0xD5C4A1, 0xB57614, 0x076678, 0x8F3F71, 0xAF3A03, 0x7C6F64, 0x076678],
+        CodeTheme::AyuLight => [0xFCFCFC, 0x5C6166, 0x8A9199, 0xFA8D3E, 0x86B300, 0xA37ACC, 0xF2AE49, 0xE6BA7E, 0x55B4D4, 0xF2AE49, 0xD3E1F2, 0x399EE6, 0xA37ACC, 0xA37ACC, 0xED9366, 0x5C6166, 0xF07171],
+        CodeTheme::QuietLight => [0xF5F5F5, 0x333333, 0xAAAAAA, 0x4B69C6, 0x448C27, 0x9C5D27, 0xAA3731, 0xAB6526, 0x4B69C6, 0x8190A0, 0xC9D0D9, 0x7A3E9D, 0x7A3E9D, 0x9C5D27, 0x777777, 0x777777, 0x9C5D27],
     }))
 }
 
@@ -80,10 +106,50 @@ pub(crate) fn mix(from: Color, to: Color, part: f32) -> Color {
     Color { r: of(from.r, to.r), g: of(from.g, to.g), b: of(from.b, to.b), a: from.a }
 }
 
+/// The code's colours on a wash: the text, then each ink in the order of [`Ink::ALL`].
+pub(crate) type WashedInks = [Color; 1 + Ink::ALL.len()];
+
+/// What a piece of code is drawn on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum On {
+    /// An unchanged line.
+    Ground,
+    /// A changed line's wash.
+    Line,
+    /// The stronger wash of a changed word.
+    Word,
+}
+
 impl DesignTokens {
-    /// Whether the code is on a light ground, which the window need not be.
+    /// Whether the code is on a light ground.
     pub(crate) fn code_is_light(&self) -> bool {
         luminance(self.diff_bg) > LIGHT_GROUND
+    }
+
+    /// The colour of a piece of code: `None` is plain text. On a wash a code theme's colour may
+    /// be a shade lighter or darker than the theme has it, so it reads there.
+    pub(crate) fn ink(&self, ink: Option<Ink>, on: On) -> Color {
+        if let (Some([line, word]), true) = (self.code_on_wash, on != On::Ground) {
+            let at = ink.map_or(0, |ink| 1 + Ink::ALL.iter().position(|one| *one == ink).unwrap_or(0));
+            return if on == On::Word { word[at] } else { line[at] };
+        }
+        match ink {
+            None => self.diff_text,
+            Some(Ink::Keyword) => self.code_keyword,
+            Some(Ink::Text) => self.code_text,
+            Some(Ink::Comment) => self.code_comment,
+            Some(Ink::Number) => self.code_number,
+            Some(Ink::Directive) => self.code_directive,
+            Some(Ink::Call) => self.code_call,
+            Some(Ink::Field) => self.code_field,
+            Some(Ink::Tag) => self.code_tag,
+            Some(Ink::Attribute) => self.code_attribute,
+            Some(Ink::Type) => self.code_type,
+            Some(Ink::Variable) => self.code_variable,
+            Some(Ink::Constant) => self.code_constant,
+            Some(Ink::Operator) => self.code_operator,
+            Some(Ink::Punctuation) => self.code_punctuation,
+        }
     }
 
     /// A note among the code, and what stands out in it (the caret, a side's version): the window's
@@ -125,28 +191,62 @@ impl DesignTokens {
         self.code_theme = theme;
         let ground = hex_color(editor.ground);
         self.diff_bg = ground;
+        let text = hex_color(editor.text);
+        self.diff_text = text;
+        self.code_keyword = hex_color(editor.keyword);
+        self.code_text = hex_color(editor.string);
+        self.code_comment = hex_color(editor.comment);
+        self.code_number = hex_color(editor.number);
+        self.code_directive = hex_color(editor.directive);
+        self.code_call = hex_color(editor.call);
+        self.code_field = hex_color(editor.field);
+        self.code_tag = hex_color(editor.tag);
+        self.code_attribute = hex_color(editor.attribute);
+        self.code_type = hex_color(editor.type_name);
+        self.code_variable = hex_color(editor.variable);
+        self.code_constant = hex_color(editor.constant);
+        self.code_operator = hex_color(editor.operator);
+        self.code_punctuation = hex_color(editor.punctuation);
+        let inks = Ink::ALL.map(|ink| self.ink(Some(ink), On::Ground));
+
         let [added, changed, removed] =
             CHANGE_INKS.map(|(light, dark)| hex_color(if self.code_is_light() { light } else { dark }));
-        self.added_bg = mix(ground, added, LINE_WASH);
-        self.modified_bg = mix(ground, changed, LINE_WASH);
-        self.removed_line_bg = mix(ground, removed, LINE_WASH);
-        let lines = [ground, self.added_bg, self.modified_bg, self.removed_line_bg];
-        let text = shade(hex_color(editor.text), &lines, READABLE);
-        // As strong as the text allows: the text is the theme's, the wash is ours.
+        let washes = |part: f32| [mix(ground, added, part), mix(ground, changed, part), mix(ground, removed, part)];
+        let reads = |ink: Color, grounds: &[Color]| grounds.iter().all(|ground| contrast(ink, *ground) >= GLANCE);
+        // The theme's colours are its own, the washes are ours: a wash gives way to a colour that
+        // would not read on it. One too faint for any wash (a comment, often) does not count.
+        let mut part = LINE_WASH;
+        while part > LEAST_LINE_WASH
+            && inks.iter().any(|ink| reads(*ink, &washes(LEAST_LINE_WASH)) && !reads(*ink, &washes(part)))
+        {
+            part -= LINE_STEP;
+        }
+        let part = part.max(LEAST_LINE_WASH);
+        [self.added_bg, self.modified_bg, self.removed_line_bg] = washes(part);
+        let lines = [self.added_bg, self.modified_bg, self.removed_line_bg];
+        let text_on_change = shade(text, &lines, READABLE);
+        // As strong as the text allows.
         let word = |ink: Color| {
-            let mut part = WORD_WASH;
-            while part > LINE_WASH + WORD_OVER_LINE && contrast(text, mix(ground, ink, part)) < READABLE {
-                part -= WASH_STEP;
+            let mut word_part = WORD_WASH;
+            while word_part > part + WORD_OVER_LINE && contrast(text_on_change, mix(ground, ink, word_part)) < READABLE {
+                word_part -= WASH_STEP;
             }
-            mix(ground, ink, part)
+            mix(ground, ink, word_part)
         };
         self.added_word_bg = word(added);
         self.modified_word_bg = word(changed);
         self.removed_word_bg = word(removed);
         let words = [self.added_word_bg, self.modified_word_bg, self.removed_word_bg];
-        // Where the weakest wash a word can have is still too strong for it, the text gives way.
-        let text = shade(text, &words, READABLE);
-        self.diff_text = text;
+        // Where the weakest wash is still too strong for a colour, the colour gives way, and only
+        // on that wash.
+        let washed = |grounds: [Color; 3]| {
+            let mut on: WashedInks = [shade(text, &grounds, READABLE); 1 + Ink::ALL.len()];
+            for (at, ink) in inks.iter().enumerate() {
+                on[at + 1] = shade(*ink, &grounds, GLANCE);
+            }
+            on
+        };
+        self.code_on_wash = Some([washed(lines), washed(words)]);
 
         self.diff_gutter = mix(ground, text, GUTTER);
         self.diff_filler = mix(ground, text, FILLER);
@@ -159,49 +259,83 @@ impl DesignTokens {
         self.added_mark = mark(added);
         self.modified_mark = mark(changed);
         self.removed_mark = mark(removed);
-
-        let code = |hex: u32| shade(shade(hex_color(hex), &lines, READABLE), &words, GLANCE);
-        self.code_keyword = code(editor.keyword);
-        self.code_text = code(editor.string);
-        self.code_comment = code(editor.comment);
-        self.code_number = code(editor.number);
-        self.code_directive = code(editor.directive);
-        self.code_call = code(editor.call);
-        self.code_field = code(editor.attribute);
-        self.code_tag = code(editor.tag);
-        self.code_attribute = code(editor.attribute);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::{colours, On, WashedInks};
+    use crate::code_colours::Ink;
     use crate::theme::{hex_color, DesignTokens};
     use crate::themes::contrast;
     use core_domain::{CodeTheme, LookChoices, ThemeChoice};
     use iced::Color;
 
+    /// `code_theme` on a window of `theme`, which must be of its side.
     fn tokens(theme: ThemeChoice, code_theme: CodeTheme) -> DesignTokens {
-        DesignTokens::for_look(&LookChoices { theme, code_theme, ..Default::default() }, false)
+        let light = matches!(theme, ThemeChoice::Light | ThemeChoice::WarmLight);
+        DesignTokens::for_look(&LookChoices { theme, ..Default::default() }.with_code_theme(light, code_theme), false)
+    }
+
+    /// `code_theme` on a window it fits.
+    fn worn(code_theme: CodeTheme) -> DesignTokens {
+        tokens(if code_theme.is_light() == Some(true) { ThemeChoice::Light } else { ThemeChoice::Dark }, code_theme)
+    }
+
+    fn washed(t: &DesignTokens) -> [WashedInks; 2] {
+        t.code_on_wash.expect("a code theme has colours for a changed line and a changed word")
     }
 
     #[test]
     fn a_code_theme_colours_the_code_and_leaves_the_window() {
-        let plain = tokens(ThemeChoice::Light, CodeTheme::AsWindow);
-        let worn = tokens(ThemeChoice::Light, CodeTheme::Dracula);
+        let plain = tokens(ThemeChoice::Slate, CodeTheme::AsWindow);
+        let worn = tokens(ThemeChoice::Slate, CodeTheme::Dracula);
         assert_eq!(worn.diff_bg, hex_color(0x282A36));
         assert_eq!(worn.diff_text, hex_color(0xF8F8F2));
         assert_eq!(worn.code_theme, CodeTheme::Dracula);
         assert_eq!((worn.bg_app, worn.text_primary), (plain.bg_app, plain.text_primary));
         assert_ne!(worn.added_bg, plain.added_bg);
-        assert_eq!(tokens(ThemeChoice::Slate, CodeTheme::VsLight).diff_bg, Color::WHITE);
+        assert_eq!(tokens(ThemeChoice::WarmLight, CodeTheme::VsLight).diff_bg, Color::WHITE);
     }
 
     #[test]
-    fn everything_reads_in_every_code_theme() {
+    fn a_window_wears_only_a_code_theme_of_its_side() {
+        let look = LookChoices::default().with_code_theme(false, CodeTheme::Dracula).with_code_theme(true, CodeTheme::OneLight);
+        let on = |theme: ThemeChoice, system_light: bool| DesignTokens::for_look(&LookChoices { theme, ..look.clone() }, system_light).code_theme;
+        for dark in [ThemeChoice::Dark, ThemeChoice::Slate, ThemeChoice::Smoke] {
+            assert_eq!(on(dark, false), CodeTheme::Dracula, "{dark:?}");
+        }
+        for light in [ThemeChoice::Light, ThemeChoice::WarmLight] {
+            assert_eq!(on(light, false), CodeTheme::OneLight, "{light:?}");
+        }
+        assert_eq!(on(ThemeChoice::System, false), CodeTheme::Dracula);
+        assert_eq!(on(ThemeChoice::System, true), CodeTheme::OneLight, "and back again, each kept");
+        for theme in &CodeTheme::ALL[1..] {
+            let light = worn(*theme).code_is_light();
+            assert_eq!(theme.is_light(), Some(light), "{theme:?} is listed on the side its ground is of");
+        }
+    }
+
+    #[test]
+    fn on_an_unchanged_line_every_colour_is_the_themes_own() {
+        for theme in &CodeTheme::ALL[1..] {
+            let (t, own) = (worn(*theme), colours(*theme).expect("colours"));
+            let drawn = [None, Some(Ink::Keyword), Some(Ink::Text), Some(Ink::Comment), Some(Ink::Type), Some(Ink::Variable), Some(Ink::Operator)]
+                .map(|ink| t.ink(ink, On::Ground));
+            let theirs = [own.text, own.keyword, own.string, own.comment, own.type_name, own.variable, own.operator].map(hex_color);
+            assert_eq!(drawn, theirs, "{theme:?}");
+            assert_eq!(t.diff_bg, hex_color(own.ground), "{theme:?}");
+        }
+        // The pink Monokai is known by, not a paler one.
+        assert_eq!(worn(CodeTheme::Monokai).code_keyword, hex_color(0xF92672));
+    }
+
+    #[test]
+    fn code_reads_on_a_changed_line_in_every_code_theme() {
         let mut faint = Vec::new();
         for theme in &CodeTheme::ALL[1..] {
-            let t = tokens(ThemeChoice::Dark, *theme);
-            let code = [t.diff_bg, t.added_bg, t.modified_bg, t.removed_line_bg];
+            let t = worn(*theme);
+            let lines = [t.added_bg, t.modified_bg, t.removed_line_bg];
             let words = [t.added_word_bg, t.modified_word_bg, t.removed_word_bg];
             let mut check = |what: &str, ink: Color, grounds: &[Color], least: f32| {
                 let low = grounds.iter().map(|ground| contrast(ink, *ground)).fold(f32::MAX, f32::min);
@@ -209,25 +343,19 @@ mod tests {
                     faint.push(format!("{theme:?} {what} {low:.2}, wanted {least}"));
                 }
             };
-            check("text", t.diff_text, &code, 4.5);
-            check("text on a word", t.diff_text, &words, 4.5);
+            let [on_line, on_word] = washed(&t);
+            check("text", on_line[0], &lines, 4.5);
+            check("text on a word", on_word[0], &words, 4.5);
+            assert_eq!((t.ink(None, On::Line), t.ink(None, On::Word)), (on_line[0], on_word[0]), "{theme:?}");
+            for (at, ink) in Ink::ALL.iter().enumerate() {
+                check(&format!("{ink:?}"), on_line[at + 1], &lines, 3.0);
+                check(&format!("{ink:?} on a word"), on_word[at + 1], &words, 3.0);
+                assert_eq!(t.ink(Some(*ink), On::Line), on_line[at + 1], "{theme:?} {ink:?}");
+                assert_eq!(t.ink(Some(*ink), On::Word), on_word[at + 1], "{theme:?} {ink:?}");
+            }
             check("fold", t.diff_quiet, &[t.diff_bg, t.diff_gutter], 4.5);
             check("line number", t.diff_number, &[t.diff_bg, t.diff_gutter], 3.0);
             check("changed line number", t.diff_number_changed, &[t.diff_gutter, t.added_bg, t.modified_bg], 3.0);
-            for (what, ink) in [
-                ("keyword", t.code_keyword),
-                ("string", t.code_text),
-                ("comment", t.code_comment),
-                ("number", t.code_number),
-                ("directive", t.code_directive),
-                ("call", t.code_call),
-                ("field", t.code_field),
-                ("tag", t.code_tag),
-                ("attribute", t.code_attribute),
-            ] {
-                check(what, ink, &code, 4.5);
-                check(what, ink, &words, 3.0);
-            }
             for (what, mark) in [("added", t.added_mark), ("changed", t.modified_mark), ("removed", t.removed_mark)] {
                 check(what, mark, &[t.diff_gutter], 3.0);
             }
@@ -236,9 +364,28 @@ mod tests {
     }
 
     #[test]
+    fn a_colour_that_reads_on_a_wash_is_the_themes_own_there_too() {
+        // Most colours need no help: the wash gave way, so they are the theme's on a changed line.
+        let (mut same, mut all) = (0, 0);
+        for theme in &CodeTheme::ALL[1..] {
+            let t = worn(*theme);
+            let [on_line, _] = washed(&t);
+            for (at, ink) in Ink::ALL.iter().enumerate() {
+                all += 1;
+                same += usize::from(on_line[at + 1] == t.ink(Some(*ink), On::Ground));
+            }
+        }
+        assert!(same * 10 >= all * 8, "{same} of {all} colours are the theme's own on a changed line");
+        // As the window has none of its own for a wash: its colours read everywhere.
+        let plain = tokens(ThemeChoice::Dark, CodeTheme::AsWindow);
+        assert_eq!(plain.code_on_wash, None);
+        assert_eq!(plain.ink(Some(Ink::Keyword), On::Word), plain.code_keyword);
+    }
+
+    #[test]
     fn the_scroll_thumb_stands_out_from_what_is_behind_it() {
-        for window in [ThemeChoice::Dark, ThemeChoice::Slate, ThemeChoice::Smoke, ThemeChoice::Light, ThemeChoice::WarmLight] {
-            for theme in CodeTheme::ALL {
+        for theme in CodeTheme::ALL {
+            for window in [ThemeChoice::Dark, ThemeChoice::Slate, ThemeChoice::Smoke, ThemeChoice::Light, ThemeChoice::WarmLight] {
                 let t = tokens(window, theme);
                 for ground in [t.diff_bg, t.diff_gutter] {
                     let rest = contrast(t.code_scroller(false), ground);
@@ -266,22 +413,30 @@ mod tests {
     #[test]
     fn washes_tell_the_three_kinds_of_change_apart() {
         for theme in &CodeTheme::ALL[1..] {
-            let t = tokens(ThemeChoice::Dark, *theme);
+            let t = worn(*theme);
             let washes = [t.diff_bg, t.added_bg, t.modified_bg, t.removed_line_bg];
             for (at, one) in washes.iter().enumerate() {
                 for other in &washes[at + 1..] {
                     assert_ne!(one, other, "{theme:?}");
                 }
             }
-            assert!(t.added_bg.g > t.added_bg.r && t.added_bg.g > t.added_bg.b, "{theme:?}: added is green");
-            assert!(t.modified_bg.b > t.modified_bg.r, "{theme:?}: changed is blue");
             // Measured from the ground: on Night Owl's deep blue even a red wash has more blue in it.
-            let (wash, ground) = (t.removed_line_bg, t.diff_bg);
-            let towards = |of: fn(Color) -> f32| of(wash) - of(ground);
-            assert!(
-                towards(|c| c.r) > towards(|c| c.g) && towards(|c| c.r) > towards(|c| c.b),
-                "{theme:?}: removed is red"
-            );
+            // (On a light ground a wash takes colour away, and least of its own.)
+            let ground = t.diff_bg;
+            let towards = |wash: Color, of: fn(Color) -> f32| of(wash) - of(ground);
+            type Part = fn(Color) -> f32;
+            let [red, green, blue]: [Part; 3] = [|c| c.r, |c| c.g, |c| c.b];
+            let most = |wash: Color, own: fn(Color) -> f32, others: [fn(Color) -> f32; 2]| {
+                others.iter().all(|other| towards(wash, own) > towards(wash, *other))
+            };
+            // A wash that gave way to the theme's colours is still plain to see.
+            let far = |wash: Color| [red, green, blue].iter().map(|of| towards(wash, *of).abs()).fold(0.0, f32::max);
+            for wash in [t.added_bg, t.modified_bg, t.removed_line_bg] {
+                assert!(far(wash) >= 0.04, "{theme:?}: a wash {:.3} from the ground", far(wash));
+            }
+            assert!(most(t.added_bg, green, [red, blue]), "{theme:?}: added is green");
+            assert!(most(t.removed_line_bg, red, [green, blue]), "{theme:?}: removed is red");
+            assert!(towards(t.modified_bg, blue) > towards(t.modified_bg, red), "{theme:?}: changed is blue");
         }
     }
 
@@ -289,11 +444,13 @@ mod tests {
     fn the_diff_window_wears_it_whatever_the_windows_theme() {
         assert!(tokens(ThemeChoice::Dark, CodeTheme::AsWindow).window_colours().is_empty());
         let names: Vec<String> = tokens(ThemeChoice::Light, CodeTheme::AsWindow).window_colours().into_keys().collect();
-        for window in [ThemeChoice::Dark, ThemeChoice::Light] {
+        for window in [ThemeChoice::Dark, ThemeChoice::Smoke] {
             let sent = tokens(window, CodeTheme::Monokai).window_colours();
             assert_eq!(sent.keys().cloned().collect::<Vec<_>>(), names, "every colour, so none is left from another theme");
             assert_eq!(sent["editor_background"], "#272822");
             assert_eq!(sent["selection"], "#49483e");
+            assert_eq!(sent["keyword"], "#f92672", "the theme's own pink");
+            assert_eq!(sent["type_name"], "#66d9ef");
             let ground = |name: &str| hex_color(u32::from_str_radix(&sent[name][1..], 16).expect("a colour"));
             assert!(contrast(ground("text"), ground("file_list")) >= 4.5, "the file list is the theme's too");
             assert!(contrast(ground("text"), ground("hover")) >= 4.5);
