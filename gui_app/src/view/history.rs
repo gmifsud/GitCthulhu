@@ -127,9 +127,8 @@ pub(super) fn history_table<'a>(
     let columns = Columns::for_space(space, fit, &widths_with_room(&app.settings.history_columns, reading));
     let graph_w = columns.graph;
     let now = crate::activity::unix_now();
-    // Half a pixel of slack, so rounding never calls for a scrollbar.
-    let overflows = columns.total() > space + 0.5;
-    let content_width = columns.total().max(space) + LIST_PAD_X * 2.0;
+    let cards = app.settings.history_cards;
+    let (overflows, content_width) = list_extent(cards, columns.total(), space);
 
     let mut commit_rows = column![].width(Length::Fill);
     if let Some(name) = &index.filter {
@@ -139,7 +138,6 @@ pub(super) fn history_table<'a>(
         commit_rows = commit_rows.push(search_summary(index.rows.len(), session.state.dag_nodes.len(), tokens, reading));
     }
 
-    let cards = app.settings.history_cards;
     let inspecting = app.inspected_path().is_some();
     let worktree_inks = &app.sidebar.inks;
     for wip in &wip_rows {
@@ -367,6 +365,16 @@ pub(super) fn history_table<'a>(
     .height(Length::Fill)
     .style(move |_theme: &Theme| panel_style(tokens, false))
     .into()
+}
+
+/// Whether the list scrolls sideways, and how wide what is in it is, paddings included, for
+/// `space` px between them and columns `columns` px wide in all. Cards have no columns: they are
+/// as wide as the pane, so a card's right edge is never out of view.
+fn list_extent(cards: bool, columns: f32, space: f32) -> (bool, f32) {
+    // Half a pixel of slack, so rounding never calls for a scrollbar.
+    let overflows = !cards && columns > space + 0.5;
+    let width = if overflows { columns } else { space };
+    (overflows, width + LIST_PAD_X * 2.0)
 }
 
 /// Between one card and the next, and inside a card's border.
@@ -1319,6 +1327,14 @@ mod measured_rows_tests {
                 drop(history_table(&app, &selection, width, app.tokens, reading()));
             }
         }
+    }
+
+    #[test]
+    fn cards_are_as_wide_as_the_pane_and_only_the_table_scrolls_sideways() {
+        let pane = 600.0 + LIST_PAD_X * 2.0;
+        assert_eq!(list_extent(false, 900.0, 600.0), (true, 900.0 + LIST_PAD_X * 2.0), "columns wider than the pane scroll");
+        assert_eq!(list_extent(false, 500.0, 600.0), (false, pane), "columns that fit fill it");
+        assert_eq!(list_extent(true, 900.0, 600.0), (false, pane), "a card has no columns to scroll to");
     }
 
     /// A tab that was not in front when the history changed between cards and the table: a tab
