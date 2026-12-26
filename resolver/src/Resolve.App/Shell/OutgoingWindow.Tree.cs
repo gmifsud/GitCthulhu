@@ -190,7 +190,7 @@ public sealed partial class OutgoingWindow
                 Text = FileListRow.Letter(file.Status),
                 [!TextBlock.ForegroundProperty] = DiffPalette.Shown(FileListRow.Ink(file.Status)),
                 FontWeight = FontWeight.Bold,
-                Width = 14,
+                MinWidth = 14,
                 Margin = new Thickness(0, 0, 4, 0),
                 VerticalAlignment = VerticalAlignment.Center,
             };

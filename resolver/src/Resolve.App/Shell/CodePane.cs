@@ -89,7 +89,7 @@ internal sealed partial class CodePane : Grid
         {
             [!TextBlock.ForegroundProperty] = DiffPalette.Shown(nameof(DiffPalette.AccentText)),
             [!TextBlock.BackgroundProperty] = DiffPalette.Shown(nameof(DiffPalette.Gutter)),
-            FontSize = 12,
+            [!TextBlock.FontSizeProperty] = UiText.Small,
             Padding = new Thickness(8, 0, 8, 4),
             TextWrapping = TextWrapping.Wrap,
             IsVisible = false,

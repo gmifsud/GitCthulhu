@@ -125,6 +125,26 @@ public class CommandLineTests
     }
 
     [Fact]
+    public void The_look_is_read_as_GitCthulhu_writes_it()
+    {
+        // The words of core_domain's MergeToolLook::arguments, after the four paths.
+        var parsed = Assert.IsType<ParseOutcome.Parsed>(
+            CommandLine.Parse(Merge([.. FourPaths, "--ui-size", "16", "--code-size", "11", "--code-font=-Odd \"Mono\"", "--wrap"]))).Arguments;
+        Assert.Equal(new MergeLook(16, 11, "-Odd \"Mono\"", Wrap: true), parsed.Look);
+
+        // Nothing said: the window's own look, and each part on its own.
+        Assert.Null(Assert.IsType<ParseOutcome.Parsed>(CommandLine.Parse(Merge(FourPaths))).Arguments.Look);
+        var wrapOnly = Assert.IsType<ParseOutcome.Parsed>(CommandLine.Parse(Merge([.. FourPaths, "--wrap"]))).Arguments.Look;
+        Assert.Equal(new MergeLook(Wrap: true), wrapOnly);
+
+        // A size out of range is held to the nearest allowed; one that is no number is refused.
+        var held = Assert.IsType<ParseOutcome.Parsed>(CommandLine.Parse(Merge([.. FourPaths, "--ui-size", "99", "--code-size", "1"]))).Arguments.Look;
+        Assert.Equal((MergeLook.MaxSize, MergeLook.MinSize), (held!.UiSize, held.CodeSize));
+        Assert.IsType<ParseOutcome.Invalid>(CommandLine.Parse(Merge([.. FourPaths, "--ui-size", "big"])));
+        Assert.IsType<ParseOutcome.Invalid>(CommandLine.Parse(Merge([.. FourPaths, "--wrap=yes"])));
+    }
+
+    [Fact]
     public void Help_and_version()
     {
         var help = Assert.IsType<ParseOutcome.Help>(CommandLine.Parse(["--help"]));

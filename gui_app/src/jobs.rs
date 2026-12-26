@@ -1477,6 +1477,7 @@ pub(crate) fn merge_preview_in_background(
 pub(crate) fn history_in_background(
     repo: SharedRepository,
     action: HistoryAction,
+    look: core_domain::MergeToolLook,
 ) -> impl Future<Output = Result<(), DomainError>> {
     in_background(
         move || match action {
@@ -1489,9 +1490,9 @@ pub(crate) fn history_in_background(
             HistoryAction::Skip(operation) => repo.skip_operation(operation),
             HistoryAction::Resolve { path, side, .. } => repo.resolve_conflict(&path, side),
             HistoryAction::Rebase { name } => repo.rebase_onto(&name),
-            HistoryAction::MergeTool { path, tool } => repo.run_merge_tool(&path, &tool),
+            HistoryAction::MergeTool { path, tool } => repo.run_merge_tool(&path, &tool, &look),
             HistoryAction::ResolveInTool { path } => match repo.merge_tool()? {
-                Some(tool) => repo.run_merge_tool(&path, &tool),
+                Some(tool) => repo.run_merge_tool(&path, &tool, &look),
                 None => Err(DomainError::Unknown(
                     "No merge tool to open: Cthulhu Resolve is not built beside the app, and git has no merge.tool set."
                         .to_string(),

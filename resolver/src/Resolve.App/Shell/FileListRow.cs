@@ -24,7 +24,8 @@ internal sealed class FileListRow : DockPanel
             Text = Letter(file.Status),
             [!TextBlock.ForegroundProperty] = DiffPalette.Shown(Ink(file.Status)),
             FontWeight = FontWeight.Bold,
-            Width = 14,
+            // At least a letter of the default size: a larger one takes what it needs.
+            MinWidth = 14,
             // A bold "M" fills the letter's width: without a gap it runs into the name.
             Margin = new Thickness(0, 0, 4, 0),
             VerticalAlignment = VerticalAlignment.Center,

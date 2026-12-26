@@ -7,7 +7,6 @@
 //! thread: the launch, the list and each comparison are read on threads, and an answer for a
 //! list, a selection or a file that is no longer the current one is dropped when it lands.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -394,9 +393,9 @@ impl Default for OutgoingWindow {
 
 impl OutgoingWindow {
     /// Tell the window its text size, font and colours, if it is on.
-    pub(crate) fn send_settings(&self, font_size: u8, font: &str, colours: BTreeMap<String, String>, static_scroll_bars: bool) {
+    pub(crate) fn send_settings(&self, settings: core_domain::WindowSettings) {
         if let OutgoingWindowState::On(on) = &self.state {
-            on.outbox.push(ToOutgoing::Settings { font_size, font_family: font.to_string(), colours, static_scroll_bars });
+            on.outbox.push(ToOutgoing::Settings(settings));
         }
     }
 
@@ -657,13 +656,9 @@ impl GitApp {
                 Task::perform(opening, |result| Message::Outgoing(OutgoingMessage::EditorOpened(result)))
             }
             Some(Ok(FromOutgoing::Refresh)) => self.read_outgoing_list(),
-            // The size is the Diff window's too, which is told. This window shows `size`
-            // already: it is told only when it asked for more than it may have.
-            Some(Ok(FromOutgoing::SetFontSize { size })) => {
-                let saved = self.store_diff_window_font_size(size);
-                self.tell_window_settings(true, self.settings.diff_window_font_size != size);
-                saved
-            }
+            // Only a window of before each file had its own zoom says this: zooming changes no setting.
+            Some(Ok(FromOutgoing::SetFontSize { .. })) => Task::none(),
+            Some(Ok(FromOutgoing::SetWrap { wrap })) => self.window_chose_wrap(wrap, false),
             Some(Ok(FromOutgoing::Closed)) => self.outgoing_off(None),
             // `hello` was read by the launch; another is nothing to act on.
             Some(Ok(FromOutgoing::Hello { .. })) => Task::none(),
@@ -813,7 +808,7 @@ mod tests {
             let sent = fixture.window.sent.lock().expect("unpoisoned").clone();
             if sent.contains(&marker) {
                 let is_marker = |message: &ToOutgoing| matches!(message, ToOutgoing::Status { text } if text.starts_with("marker "));
-                return sent.into_iter().filter(|message| !is_marker(message) && !matches!(message, ToOutgoing::Settings { .. })).collect();
+                return sent.into_iter().filter(|message| !is_marker(message) && !matches!(message, ToOutgoing::Settings(_))).collect();
             }
             assert!(std::time::Instant::now() < deadline, "the writer never caught up: {sent:?}");
             std::thread::yield_now();
@@ -851,7 +846,7 @@ mod tests {
         // The tab in front, and what is checked out there.
         assert_eq!(*fixture.opener.opened.lock().expect("unpoisoned"), vec![std::path::PathBuf::from(&worktree)]);
         assert_eq!(*fixture.opener.reads.outgoing_asks.lock().expect("unpoisoned"), vec![None]);
-        assert!(fixture.window.sent.lock().expect("unpoisoned").iter().any(|message| matches!(message, ToOutgoing::Settings { .. })));
+        assert!(fixture.window.sent.lock().expect("unpoisoned").iter().any(|message| matches!(message, ToOutgoing::Settings(_))));
     }
 
     #[test]
@@ -1169,11 +1164,22 @@ mod tests {
     }
 
     #[test]
-    fn a_text_size_chosen_in_the_window_is_kept() {
+    fn wrap_flipped_in_the_window_is_the_one_choice_of_settings() {
         let mut fixture = opened();
-        let size = fixture.app.settings.diff_window_font_size + 1;
-        hear(&mut fixture.app, FromOutgoing::SetFontSize { size });
-        assert_eq!(fixture.app.settings.diff_window_font_size, size);
+        assert!(!fixture.app.settings.look.wrap_code, "off until chosen");
+        hear(&mut fixture.app, FromOutgoing::SetWrap { wrap: true });
+        assert!(fixture.app.settings.look.wrap_code);
+        assert!(fixture.app.session().state.settings.look.wrap_code, "kept with the settings");
+        hear(&mut fixture.app, FromOutgoing::SetWrap { wrap: false });
+        assert!(!fixture.app.settings.look.wrap_code);
+    }
+
+    #[test]
+    fn zooming_in_a_window_of_before_changes_no_setting() {
+        let mut fixture = opened();
+        let before = fixture.app.settings.clone();
+        hear(&mut fixture.app, FromOutgoing::SetFontSize { size: 20 });
+        assert_eq!(fixture.app.settings, before);
     }
 
     #[test]

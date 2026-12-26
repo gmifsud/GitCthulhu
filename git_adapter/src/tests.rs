@@ -2215,7 +2215,7 @@ fn a_merge_tool_that_saves_the_file_resolves_and_stages_it() {
     git_in(fixture.workdir(), &["config", "mergetool.fixture.trustExitCode", "true"]);
     git_in(fixture.workdir(), &["config", "mergetool.keepBackup", "false"]);
 
-    adapter.run_merge_tool("a.txt", "fixture").expect("the tool saved the merge");
+    adapter.run_merge_tool("a.txt", "fixture", &Default::default()).expect("the tool saved the merge");
 
     assert_eq!(fixture.read_file("a.txt").as_deref(), Some("theirs\n"));
     assert!(adapter.status().expect("status").conflicted_files.is_empty(), "git staged the result");
@@ -2234,6 +2234,7 @@ fn the_built_in_resolver_runs_with_nothing_in_git_config() {
         "#!/bin/sh
 [ \"$1\" = merge ] || exit 2
 shift
+for word in \"$@\"; do printf '%s\\n' \"$word\"; done > \"$(dirname \"$0\")/words\"
 while [ $# -gt 1 ]; do case \"$1\" in --remote) remote=\"$2\";; --merged) merged=\"$2\";; esac; shift 2; done
 cp \"$remote\" \"$merged\"
 ",
@@ -2247,8 +2248,14 @@ cp \"$remote\" \"$merged\"
     std::env::set_var("GITCTHULHU_RESOLVER", &stand_in);
 
     assert_eq!(adapter.merge_tool(), Ok(Some(BUILTIN_MERGE_TOOL.into())), "no merge.tool: the built-in one");
-    let ran = adapter.run_merge_tool("a.txt", BUILTIN_MERGE_TOOL);
+    // A font may be called anything: its name reaches the window as one word, and runs nothing.
+    let look = core_domain::MergeToolLook { ui_size: 15, code_size: 11, code_font: "O'Mono $(touch pwned) \"x\"".into(), wrap: true };
+    let ran = adapter.run_merge_tool("a.txt", BUILTIN_MERGE_TOOL, &look);
     std::env::remove_var("GITCTHULHU_RESOLVER");
+    let words = std::fs::read_to_string(tools.path().join("words")).expect("the stand-in's words");
+    let look_words: Vec<&str> = words.lines().skip(8).collect();
+    assert_eq!(look_words, ["--ui-size", "15", "--code-size", "11", "--code-font=O'Mono $(touch pwned) \"x\"", "--wrap"]);
+    assert!(!fixture.workdir().join("pwned").exists(), "nothing in a font's name is run");
 
     ran.expect("the resolver saved the merge");
     assert_eq!(fixture.read_file("a.txt").as_deref(), Some("theirs
@@ -2266,9 +2273,9 @@ fn a_merge_tool_that_exits_unresolved_leaves_the_conflict() {
     git_in(fixture.workdir(), &["config", "mergetool.quitter.trustExitCode", "true"]);
     git_in(fixture.workdir(), &["config", "mergetool.keepBackup", "false"]);
 
-    assert!(adapter.run_merge_tool("a.txt", "quitter").is_err());
+    assert!(adapter.run_merge_tool("a.txt", "quitter", &Default::default()).is_err());
     assert_eq!(adapter.status().expect("status").conflicted_files, vec!["a.txt".to_string()]);
-    assert!(adapter.run_merge_tool("a.txt", "--tool=x").is_err(), "an option-like name is refused");
+    assert!(adapter.run_merge_tool("a.txt", "--tool=x", &Default::default()).is_err(), "an option-like name is refused");
 }
 
 #[test]

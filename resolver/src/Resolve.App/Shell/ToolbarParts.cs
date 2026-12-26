@@ -62,7 +62,7 @@ internal static class ToolbarParts
     internal static TextBlock ToolbarText(string colour) => new()
     {
         [!TextBlock.ForegroundProperty] = DiffPalette.Shown(colour),
-        FontSize = 12,
+        [!TextBlock.FontSizeProperty] = UiText.Small,
         VerticalAlignment = VerticalAlignment.Center,
         Margin = new Thickness(4, 0),
     };

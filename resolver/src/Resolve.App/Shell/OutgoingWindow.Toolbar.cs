@@ -166,7 +166,7 @@ public sealed partial class OutgoingWindow
         TitleText = new TextBlock
         {
             [!TextBlock.ForegroundProperty] = DiffPalette.Shown(nameof(DiffPalette.Text)),
-            FontSize = 13,
+            [!TextBlock.FontSizeProperty] = UiText.Label,
             FontWeight = FontWeight.SemiBold,
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
@@ -176,7 +176,7 @@ public sealed partial class OutgoingWindow
         RefreshButton = new Button
         {
             Content = "Refresh",
-            FontSize = 12,
+            [!Button.FontSizeProperty] = UiText.Small,
             Padding = new Thickness(10, 3),
             VerticalAlignment = VerticalAlignment.Center,
         };
@@ -249,6 +249,7 @@ public sealed partial class OutgoingWindow
         {
             return;
         }
+        var wrapChosen = _state.Wrap != WrapItem.IsChecked && _sharesWrap && !_followingWrap;
         _state = _state with
         {
             Mode = UnifiedSwitchButton.IsChecked == true ? DiffMode.Unified : DiffMode.SideBySide,
@@ -258,7 +259,51 @@ public sealed partial class OutgoingWindow
         _code.SetChoices(_state.Mode, _state.CollapseUnchanged, _state.Wrap);
         UpdateToolbar();
         SaveState();
-        KeepKeysWorking();
+        if (wrapChosen)
+        {
+            // One choice for GitCthulhu's settings and its other windows.
+            _link.Send(OutgoingProtocol.SetWrap(_state.Wrap));
+        }
+        if (!_followingWrap)
+        {
+            KeepKeysWorking();
+        }
+    }
+
+    /// <summary>GitCthulhu has said its wrap setting: from then on the menu's Wrap is that setting, and a change is sent.</summary>
+    private bool _sharesWrap;
+
+    /// <summary>Wrap is changing because GitCthulhu said so: not a choice to send back.</summary>
+    private bool _followingWrap;
+
+    /// <summary>GitCthulhu's wrap setting, when it says one (<see cref="SharedWrap"/>).</summary>
+    private void FollowWrap(bool? said)
+    {
+        if (said is not bool wrap || _closed)
+        {
+            return;
+        }
+        _sharesWrap = true;
+        var (shown, offer) = SharedWrap.Follow(wrap, _state.Wrap, _state.WrapShared);
+        _state = _state with { WrapShared = true };
+        if (offer)
+        {
+            _link.Send(OutgoingProtocol.SetWrap(true));
+        }
+        if (WrapItem.IsChecked == shown)
+        {
+            SaveState();
+            return;
+        }
+        _followingWrap = true;
+        try
+        {
+            WrapItem.IsChecked = shown;
+        }
+        finally
+        {
+            _followingWrap = false;
+        }
     }
 
     /// <summary>GitCthulhu's theme, or null for the dark colours: what is on show changes at once and keeps its place.</summary>

@@ -9,6 +9,7 @@ using Avalonia.Media;
 using Avalonia.Styling;
 using Resolve.App.Editor;
 using Resolve.Core.Diff;
+using Resolve.Core.DiffWindow;
 using static Resolve.App.Shell.ToolbarParts;
 
 namespace Resolve.App.Shell;
@@ -172,6 +173,7 @@ public sealed partial class DiffWindow
         {
             return;
         }
+        var wrapChosen = _state.Wrap != WrapItem.IsChecked && _sharesWrap && !_followingWrap;
         _state = _state with
         {
             Mode = UnifiedSwitchButton.IsChecked == true ? DiffMode.Unified : DiffMode.SideBySide,
@@ -181,7 +183,51 @@ public sealed partial class DiffWindow
         _code.SetChoices(_state.Mode, _state.CollapseUnchanged, _state.Wrap);
         UpdateToolbar();
         SaveState();
-        KeepKeysWorking();
+        if (wrapChosen)
+        {
+            // One choice for GitCthulhu's settings and its other windows.
+            _link.Send(Protocol.SetWrap(_state.Wrap));
+        }
+        if (!_followingWrap)
+        {
+            KeepKeysWorking();
+        }
+    }
+
+    /// <summary>GitCthulhu has said its wrap setting: from then on the menu's Wrap is that setting, and a change is sent.</summary>
+    private bool _sharesWrap;
+
+    /// <summary>Wrap is changing because GitCthulhu said so: not a choice to send back.</summary>
+    private bool _followingWrap;
+
+    /// <summary>GitCthulhu's wrap setting, when it says one (<see cref="SharedWrap"/>).</summary>
+    private void FollowWrap(bool? said)
+    {
+        if (said is not bool wrap || _closed)
+        {
+            return;
+        }
+        _sharesWrap = true;
+        var (shown, offer) = SharedWrap.Follow(wrap, _state.Wrap, _state.WrapShared);
+        _state = _state with { WrapShared = true };
+        if (offer)
+        {
+            _link.Send(Protocol.SetWrap(true));
+        }
+        if (WrapItem.IsChecked == shown)
+        {
+            SaveState();
+            return;
+        }
+        _followingWrap = true;
+        try
+        {
+            WrapItem.IsChecked = shown;
+        }
+        finally
+        {
+            _followingWrap = false;
+        }
     }
 
 }

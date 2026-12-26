@@ -23,7 +23,22 @@ public sealed record MergeToolArguments(
     string? LabelLocal,
     string? LabelRemote,
     string? Repo,
-    bool NoRepoContext);
+    bool NoRepoContext,
+    MergeLook? Look = null);
+
+/// <summary>
+/// How the merge window is to draw, as whoever started it said on the command line: GitCthulhu's sizes, code font
+/// and Wrap choice. A part not said is the window's own.
+/// </summary>
+/// <param name="UiSize">The size of everything that is not code.</param>
+/// <param name="CodeSize">The size of the code in the three panes.</param>
+/// <param name="CodeFont">An installed font for the code.</param>
+/// <param name="Wrap">Whether long lines of code wrap.</param>
+public sealed record MergeLook(int? UiSize = null, int? CodeSize = null, string? CodeFont = null, bool Wrap = false)
+{
+    /// <summary>The sizes a text may have: GitCthulhu's own range.</summary>
+    public const int MinSize = 6, MaxSize = 24;
+}
 
 /// <summary>What the command line asked for. Parsing never exits, prints or touches the file system.</summary>
 public abstract record ParseOutcome
@@ -56,6 +71,7 @@ public static class CommandLine
         "  cthulhu-resolve merge --base <file> --local <file> --remote <file> --merged <file>\n" +
         "                        [--label-base <s>] [--label-local <s>] [--label-remote <s>]\n" +
         "                        [--repo <dir>] [--no-repo-context] [--wait]\n" +
+        "                        [--ui-size <points>] [--code-size <points>] [--code-font <name>] [--wrap]\n" +
         "  cthulhu-resolve diff-window\n" +
         "  cthulhu-resolve outgoing-window\n" +
         "  cthulhu-resolve --version | --help\n" +
@@ -68,7 +84,7 @@ public static class CommandLine
     private static readonly string[] NotYetCommands = ["repo", "diff"];
     private static readonly string[] NotYetFlags = ["--no-wait", "--reuse-window", "--readonly-sources"];
     private static readonly string[] ValuedOptions =
-        ["--base", "--local", "--remote", "--merged", "--label-base", "--label-local", "--label-remote", "--repo"];
+        ["--base", "--local", "--remote", "--merged", "--label-base", "--label-local", "--label-remote", "--repo", "--ui-size", "--code-size", "--code-font"];
 
     public static ParseOutcome Parse(IReadOnlyList<string> args)
     {
@@ -108,6 +124,7 @@ public static class CommandLine
     {
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
         var noRepoContext = false;
+        var wrap = false;
         for (var index = 1; index < args.Count; index++)
         {
             var token = args[index];
@@ -130,6 +147,9 @@ public static class CommandLine
                     continue; // the default; accepted so callers can be explicit
                 case "--no-repo-context" when inline is null:
                     noRepoContext = true;
+                    continue;
+                case "--wrap" when inline is null:
+                    wrap = true;
                     continue;
             }
 
@@ -179,6 +199,23 @@ public static class CommandLine
             return new ParseOutcome.Invalid($"Missing required option(s): {string.Join(", ", missing)}.\n" + Usage);
         }
 
+        int? uiSize = null, codeSize = null;
+        foreach (var (option, set) in new (string, Action<int>)[] { ("--ui-size", size => uiSize = size), ("--code-size", size => codeSize = size) })
+        {
+            if (!values.TryGetValue(option, out var text))
+            {
+                continue;
+            }
+            if (!int.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var size))
+            {
+                return new ParseOutcome.Invalid($"{option} needs a whole number of points.");
+            }
+            // A size out of range is held to the nearest allowed: how the window looks never stops a merge.
+            set(Math.Clamp(size, MergeLook.MinSize, MergeLook.MaxSize));
+        }
+        var codeFont = values.GetValueOrDefault("--code-font");
+        var look = uiSize is null && codeSize is null && codeFont is null && !wrap ? null : new MergeLook(uiSize, codeSize, codeFont, wrap);
+
         return new ParseOutcome.Parsed(new MergeToolArguments(
             values["--base"],
             values["--local"],
@@ -188,6 +225,7 @@ public static class CommandLine
             values.GetValueOrDefault("--label-local"),
             values.GetValueOrDefault("--label-remote"),
             values.GetValueOrDefault("--repo"),
-            noRepoContext));
+            noRepoContext,
+            look));
     }
 }

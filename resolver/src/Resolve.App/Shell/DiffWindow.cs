@@ -201,6 +201,7 @@ public sealed partial class DiffWindow : Window
         root.Children.Add(_body);
         this[!BackgroundProperty] = DiffPalette.Shown(nameof(DiffPalette.EditorBackground));
         LayPalette();
+        UiText.Lay(this, SettingsButton.Resources, said: null);
         UpdateToolbar();
         Content = root;
 
@@ -295,6 +296,8 @@ public sealed partial class DiffWindow : Window
                 _code.TextFont = settings.FontFamily;
                 _code.StaticScrollBars = settings.StaticScrollBars;
                 SetColours(settings.Colours);
+                UiText.Lay(this, SettingsButton.Resources, settings.UiSize);
+                FollowWrap(settings.Wrap);
                 break;
             case ToWindow.Close:
                 CloseFromLink();

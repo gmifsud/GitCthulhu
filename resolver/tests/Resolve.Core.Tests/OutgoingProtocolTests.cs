@@ -130,6 +130,9 @@ public class OutgoingProtocolTests
         var full = Assert.IsType<ToOutgoing.Settings>(OutgoingProtocol.Parse(
             "{\"type\":\"settings\",\"font_size\":11,\"font_family\":\"Consolas\",\"colours\":{\"text\":\"#ffffff\"}}"));
         Assert.Equal("Consolas", full.FontFamily);
+        Assert.Equal((null, null), (bare.UiSize, bare.Wrap));               // nor these: the window keeps its own
+        var sized = Assert.IsType<ToOutgoing.Settings>(OutgoingProtocol.Parse("{\"type\":\"settings\",\"font_size\":13,\"ui_size\":16,\"wrap\":true}"));
+        Assert.Equal((16, true), (sized.UiSize, sized.Wrap));
         Assert.Equal("#ffffff", full.Colours!["text"]);
 
         Assert.IsType<ToOutgoing.Close>(OutgoingProtocol.Parse("{\"type\":\"close\"}"));
@@ -159,7 +162,7 @@ public class OutgoingProtocolTests
         Assert.Equal("{\"type\":\"pick_file\",\"list\":3,\"selection\":5,\"path\":\"src/a b.cs\"}", OutgoingProtocol.PickFile(3, 5, "src/a b.cs"));
         Assert.Equal("{\"type\":\"open_file\",\"path\":\"src/a.cs\",\"line\":12}", OutgoingProtocol.OpenFile("src/a.cs", 12));
         Assert.Equal("{\"type\":\"refresh\"}", OutgoingProtocol.Refresh());
-        Assert.Equal("{\"type\":\"set_font_size\",\"size\":13}", OutgoingProtocol.SetFontSize(13));
+        Assert.Equal("{\"type\":\"set_wrap\",\"wrap\":true}", OutgoingProtocol.SetWrap(true));
         Assert.Equal("{\"type\":\"closed\"}", OutgoingProtocol.Closed());
     }
 }

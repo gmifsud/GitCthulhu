@@ -921,8 +921,6 @@ pub(crate) enum Message {
     SettingsSizeSubmitted,
     /// A font's own size, or `None` to follow the UI size.
     FontSizeChosen { role: crate::appearance::FontRole, size: Option<u8> },
-    /// The Diff window's text size, chosen under Appearance.
-    DiffWindowFontSizeChosen(u8),
     /// The user picked a worktree tab retention mode in Settings.
     WorktreeRetentionChosen(WorktreeTabRetention),
     /// A choice under Settings → Git changed; the whole group as it now stands.
@@ -2346,7 +2344,7 @@ impl GitApp {
     }
 
     /// What the window said: a hunk request, a file picked from its list or to open in the editor,
-    /// a new text size, or its going away.
+    /// its Wrap flipped, or its going away.
     fn diff_window_event(&mut self, event: Option<Result<core_domain::FromWindow, DomainError>>) -> Task<Message> {
         use crate::diff_window::{stopped, DiffWindowState, IT_CLOSED};
         use core_domain::FromWindow;
@@ -2363,13 +2361,9 @@ impl GitApp {
             }
             Some(Ok(FromWindow::PickFile { .. })) => Task::none(),
             Some(Ok(FromWindow::OpenFile { seq, path, line })) => self.open_in_editor(seq, &path, line),
-            // The window shows `size` already: it is told only when it asked for more than it may have.
-            Some(Ok(FromWindow::SetFontSize { size })) => {
-                let saved = self.store_diff_window_font_size(size);
-                // The Outgoing window shares the size, and has not heard of it.
-                self.tell_window_settings(self.settings.diff_window_font_size != size, true);
-                saved
-            }
+            // Only a window of before each file had its own zoom says this: zooming changes no setting.
+            Some(Ok(FromWindow::SetFontSize { .. })) => Task::none(),
+            Some(Ok(FromWindow::SetWrap { wrap })) => self.window_chose_wrap(wrap, true),
             Some(Ok(FromWindow::Closed)) => self.diff_window_off(None),
             // `hello` was read by the launch; another is nothing to act on.
             Some(Ok(FromWindow::Hello { .. })) => Task::none(),
@@ -3048,25 +3042,59 @@ impl GitApp {
         )
     }
 
-    /// Tell the Diff window and the Outgoing window their text size and font, if they are on.
+    /// Tell the Diff window and the Outgoing window their sizes, font, colours and choices, if
+    /// they are on.
     fn tell_diff_window_settings(&self) {
         self.tell_window_settings(true, true);
     }
 
     /// The same, for the Diff window (`diff`), the Outgoing window (`outgoing`) or both: a
-    /// window that chose a size itself shows it already, and is not told it back.
+    /// window that made a choice itself shows it already, and is not told it back.
     pub(crate) fn tell_window_settings(&self, diff: bool, outgoing: bool) {
+        use crate::appearance::FontRole;
         let installed = crate::appearance::installed();
         let chosen = installed.find(&self.settings.code_font).or_else(|| installed.find(&self.settings.text_font));
-        let font = chosen.map_or("", |font| font.name);
-        let size = self.settings.diff_window_font_size;
-        let bars = self.settings.look.static_scroll_bars;
+        let settings = core_domain::WindowSettings {
+            // One code size everywhere: a window draws it times the zoom of the file on show.
+            font_size: whole_size(FontRole::Code.size(&self.settings)),
+            ui_size: whole_size(FontRole::Ui.size(&self.settings)),
+            font_family: chosen.map_or("", |font| font.name).to_string(),
+            colours: self.tokens.window_colours(),
+            static_scroll_bars: self.settings.look.static_scroll_bars,
+            wrap: self.settings.look.wrap_code,
+        };
         if diff {
-            self.diff_window.send_settings(size, font, self.tokens.window_colours(), bars);
+            self.diff_window.send_settings(settings.clone());
         }
         if outgoing {
-            self.outgoing.send_settings(size, font, self.tokens.window_colours(), bars);
+            self.outgoing.send_settings(settings);
         }
+    }
+
+    /// How the merge window is to draw, for when `git mergetool` starts it: it has no line to
+    /// GitCthulhu, so it is told once.
+    pub(crate) fn merge_tool_look(&self) -> core_domain::MergeToolLook {
+        use crate::appearance::FontRole;
+        let installed = crate::appearance::installed();
+        let chosen = installed.find(&self.settings.code_font).or_else(|| installed.find(&self.settings.text_font));
+        core_domain::MergeToolLook {
+            ui_size: whole_size(FontRole::Ui.size(&self.settings)),
+            code_size: whole_size(FontRole::Code.size(&self.settings)),
+            code_font: chosen.map_or("", |font| font.name).to_string(),
+            wrap: self.settings.look.wrap_code,
+        }
+    }
+
+    /// Wrap was flipped in the Diff window (`in_diff_window`) or the Outgoing window, which
+    /// wraps already as it says: the one choice is kept, and the other window told.
+    pub(crate) fn window_chose_wrap(&mut self, wrap: bool, in_diff_window: bool) -> Task<Message> {
+        if self.settings.look.wrap_code == wrap {
+            return Task::none();
+        }
+        self.settings.look.wrap_code = wrap;
+        self.apply_settings_to_sessions();
+        self.tell_window_settings(!in_diff_window, in_diff_window);
+        self.persist_settings(self.settings.clone())
     }
 
     /// A font or the text size changed: show it everywhere and save it.
@@ -3118,7 +3146,6 @@ impl GitApp {
     fn set_size(&mut self, id: crate::settings_panel::SettingId, size: u8) -> Task<Message> {
         match (id, id.font_role()) {
             (_, Some(role)) => self.update(Message::FontSizeChosen { role, size: Some(size) }),
-            (crate::settings_panel::SettingId::DiffTextSize, None) => self.update(Message::DiffWindowFontSizeChosen(size)),
             _ => Task::none(),
         }
     }
@@ -3135,17 +3162,6 @@ impl GitApp {
             }
             Err(_) => Task::none(),
         }
-    }
-
-    /// Keep the Diff window's text size, clamped, and save it when it changed. Telling the
-    /// window is the caller's choice.
-    pub(crate) fn store_diff_window_font_size(&mut self, size: u8) -> Task<Message> {
-        let size = size.clamp(AppSettings::MIN_DIFF_WINDOW_FONT_SIZE, AppSettings::MAX_DIFF_WINDOW_FONT_SIZE);
-        if size == self.settings.diff_window_font_size {
-            return Task::none();
-        }
-        self.settings.diff_window_font_size = size;
-        self.persist_settings(self.settings.clone())
     }
 
     #[cfg(test)]
@@ -5604,13 +5620,9 @@ impl GitApp {
                 if role.own_size(&self.settings) == before {
                     return Task::none();
                 }
-                self.appearance_changed()
-            }
-            Message::DiffWindowFontSizeChosen(size) => {
-                self.settings_panel.size_draft = None;
-                let saved = self.store_diff_window_font_size(size);
+                // The windows draw their code at the code size and the rest at the UI size.
                 self.tell_diff_window_settings();
-                saved
+                self.appearance_changed()
             }
             Message::WorktreeRetentionChosen(mode) => {
                 self.settings.worktree_tab_retention = mode;
@@ -9794,7 +9806,8 @@ impl GitApp {
         self.session_mut().state.loading = true;
         self.error = None;
         self.begin_activity(&path, crate::activity::history_action(&action));
-        Task::perform(history_in_background(repo, action), move |result| {
+        let look = self.merge_tool_look();
+        Task::perform(history_in_background(repo, action, look), move |result| {
             Message::HistoryFinished(key.clone(), result)
         })
     }
@@ -10799,13 +10812,14 @@ pub(crate) enum KeyFocus {
 }
 
 /// The sizes a size setting can have.
-fn size_range(id: crate::settings_panel::SettingId) -> std::ops::RangeInclusive<u8> {
-    match id {
-        crate::settings_panel::SettingId::DiffTextSize => {
-            AppSettings::MIN_DIFF_WINDOW_FONT_SIZE..=AppSettings::MAX_DIFF_WINDOW_FONT_SIZE
-        }
-        _ => AppSettings::MIN_UI_SIZE..=AppSettings::MAX_UI_SIZE,
-    }
+fn size_range(_id: crate::settings_panel::SettingId) -> std::ops::RangeInclusive<u8> {
+    AppSettings::MIN_UI_SIZE..=AppSettings::MAX_UI_SIZE
+}
+
+/// A size as the windows are told it: a whole number of points. The sizes of Settings are whole
+/// already, but for the terminal's eased one, which no window is told.
+fn whole_size(size: f32) -> u8 {
+    size.round().clamp(f32::from(AppSettings::MIN_UI_SIZE), f32::from(AppSettings::MAX_UI_SIZE)) as u8
 }
 
 /// Scroll Settings' page to `top` pixels from its start, or as near as it goes.
@@ -12800,7 +12814,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_size_can_be_typed() {
-        use crate::settings_panel::SettingId::{DiffTextSize, UiFont};
+        use crate::settings_panel::SettingId::{CodeFont, UiFont};
         let mut app = app_with_settings();
         let typed = |app: &mut GitApp, id, text: &str| drop(app.update(Message::SettingsSizeTyped(id, text.into())));
         typed(&mut app, UiFont, "1");
@@ -12809,7 +12823,7 @@ pub(crate) mod tests {
         typed(&mut app, UiFont, "10px");
         assert_eq!(app.settings.ui_size, 10);
         assert_eq!(app.settings_panel.size_shown(UiFont, 10), "10");
-        assert_eq!(app.settings_panel.size_shown(DiffTextSize, 12), "12", "the other box is its own");
+        assert_eq!(app.settings_panel.size_shown(CodeFont, 12), "12", "the other box is its own");
 
         typed(&mut app, UiFont, "99");
         assert_eq!(app.settings.ui_size, 10);
@@ -12817,12 +12831,12 @@ pub(crate) mod tests {
         assert_eq!(app.settings.ui_size, AppSettings::MAX_UI_SIZE, "Enter takes the nearest allowed");
         assert_eq!(app.settings_panel.size_shown(UiFont, 18), "18");
 
-        typed(&mut app, DiffTextSize, "3");
+        typed(&mut app, CodeFont, "3");
         let _ = app.press_at(app.settings_rect().center());
-        assert_eq!(app.settings_panel.size_shown(DiffTextSize, 12), "3", "a press may be to move the caret");
+        assert_eq!(app.settings_panel.size_shown(CodeFont, 12), "3", "a press may be to move the caret");
         let _ = app.press_at(iced::Point::new(100.0, 400.0));
-        assert_eq!(app.settings.diff_window_font_size, 12, "half typed is not chosen");
-        assert_eq!(app.settings_panel.size_shown(DiffTextSize, 12), "12");
+        assert_eq!(app.settings.code_size, None, "half typed is not chosen");
+        assert_eq!(app.settings_panel.size_shown(CodeFont, 12), "12");
     }
 
     #[test]
@@ -20256,38 +20270,132 @@ mod diff_window_tests {
         assert!(!shows_the_diff_pane(&app));
     }
 
-    // ---- The window's text size ----
+    // ---- The window's sizes and choices ----
+
+    /// What a window is told with nothing chosen, but for `change`.
+    fn told(change: impl FnOnce(&mut core_domain::WindowSettings)) -> ToWindow {
+        let mut settings = core_domain::WindowSettings::default();
+        change(&mut settings);
+        ToWindow::Settings(settings)
+    }
+
+    fn settings_sent(sent: &[ToWindow]) -> Vec<ToWindow> {
+        sent.iter().filter(|line| matches!(line, ToWindow::Settings(_))).cloned().collect()
+    }
 
     #[test]
     fn settings_are_sent_after_launch() {
+        use crate::appearance::FontRole;
         let window = Arc::new(FakeDiffWindow::new(true));
         let mut app = app_with(&window);
-        app.settings.diff_window_font_size = 15;
+        FontRole::Ui.choose_size(&mut app.settings, Some(16));
+        FontRole::Code.choose_size(&mut app.settings, Some(11));
         let _ = app.update(Message::ToggleDiffWindow);
         finish_launch(&mut app);
 
         let placeholder = ToWindow::Placeholder { seq: 1, text: crate::diff_window::PLACEHOLDER.into() };
         let sent = sent_once(&window, &placeholder);
-        assert_eq!(sent, vec![ToWindow::Settings { font_size: 15, font_family: String::new(), colours: Default::default(), static_scroll_bars: true }, placeholder], "the size comes first");
+        let sizes = told(|settings| (settings.font_size, settings.ui_size) = (11, 16));
+        assert_eq!(sent, vec![sizes, placeholder], "the sizes come first: the code's, and the UI's for the rest");
         assert!(matches!(app.diff_window, DiffWindowState::On { seq: 1, .. }), "settings take no number");
     }
 
     #[test]
-    fn changing_the_setting_sends_settings() {
+    fn the_windows_code_is_the_size_of_the_code_in_settings() {
+        use crate::appearance::FontRole;
         let window = Arc::new(FakeDiffWindow::new(true));
         let mut app = app_with(&window);
         // Off: it is only saved.
-        let _ = app.update(Message::DiffWindowFontSizeChosen(10));
-        assert_eq!(app.settings.diff_window_font_size, 10);
+        let _ = app.update(Message::FontSizeChosen { role: FontRole::Code, size: Some(10) });
+        assert_eq!(app.settings.code_size, Some(10));
 
         let _ = app.update(Message::ToggleDiffWindow);
         finish_launch(&mut app);
-        let _ = app.update(Message::DiffWindowFontSizeChosen(16));
-        assert_eq!(app.settings.diff_window_font_size, 16);
-        let sent = sent_once(&window, &ToWindow::Settings { font_size: 16, font_family: String::new(), colours: Default::default(), static_scroll_bars: true });
-        assert_eq!(sent.last(), Some(&ToWindow::Settings { font_size: 16, font_family: String::new(), colours: Default::default(), static_scroll_bars: true }));
-        assert_eq!(sent.first(), Some(&ToWindow::Settings { font_size: 10, font_family: String::new(), colours: Default::default(), static_scroll_bars: true }), "the saved size went at launch");
+        let _ = app.update(Message::FontSizeChosen { role: FontRole::Code, size: Some(16) });
+        let sixteen = told(|settings| settings.font_size = 16);
+        let sent = sent_once(&window, &sixteen);
+        assert_eq!(sent.last(), Some(&sixteen));
+        assert_eq!(sent.first(), Some(&told(|settings| settings.font_size = 10)), "the saved size went at launch");
         assert!(matches!(app.diff_window, DiffWindowState::On { seq: 1, .. }), "settings take no number");
+
+        // Code with no size of its own follows the UI size, in the windows as in the pane.
+        let _ = app.update(Message::FontSizeChosen { role: FontRole::Code, size: None });
+        let _ = app.update(Message::FontSizeChosen { role: FontRole::Ui, size: Some(9) });
+        let nine = told(|settings| (settings.font_size, settings.ui_size) = (9, 9));
+        assert_eq!(sent_once(&window, &nine).last(), Some(&nine));
+        assert_eq!(
+            app.settings.diff_window_font_size,
+            AppSettings::DEFAULT_DIFF_WINDOW_FONT_SIZE,
+            "the size the windows had of their own is left as it was"
+        );
+    }
+
+    #[test]
+    fn the_windows_toolbars_and_lists_are_the_ui_size() {
+        use crate::appearance::FontRole;
+        let window = Arc::new(FakeDiffWindow::new(true));
+        let mut app = app_with(&window);
+        FontRole::Code.choose_size(&mut app.settings, Some(12));
+        let _ = app.update(Message::ToggleDiffWindow);
+        finish_launch(&mut app);
+        let _ = app.update(Message::FontSizeChosen { role: FontRole::Ui, size: Some(17) });
+        let seventeen = told(|settings| (settings.font_size, settings.ui_size) = (12, 17));
+        assert_eq!(sent_once(&window, &seventeen).last(), Some(&seventeen), "the code keeps its own size");
+    }
+
+    #[test]
+    fn zooming_in_a_window_of_before_changes_no_setting() {
+        let window = Arc::new(FakeDiffWindow::new(true));
+        let mut app = app_with(&window);
+        let _ = app.update(Message::ToggleDiffWindow);
+        finish_launch(&mut app);
+        let before = app.settings.clone();
+        let _ = app.update(Message::DiffWindowEvent(Some(Ok(core_domain::FromWindow::SetFontSize { size: 30 }))));
+        assert_eq!(app.settings, before);
+        let _ = app.update(Message::ToggleDiffWindow);
+        let sent = sent_once(&window, &ToWindow::Close);
+        assert_eq!(settings_sent(&sent).len(), 1, "told once, at launch: {sent:?}");
+    }
+
+    #[test]
+    fn wrap_is_one_choice_for_settings_and_the_windows() {
+        use core_domain::LookChoices;
+        let window = Arc::new(FakeDiffWindow::new(true));
+        let mut app = app_with(&window);
+        let _ = app.update(Message::ToggleDiffWindow);
+        finish_launch(&mut app);
+
+        // Ticked in Settings: the window is told.
+        let _ = app.update(Message::LookChosen(LookChoices { wrap_code: true, ..Default::default() }));
+        let wrapping = told(|settings| settings.wrap = true);
+        assert_eq!(sent_once(&window, &wrapping).last(), Some(&wrapping));
+        assert!(app.session().state.settings.look.wrap_code, "kept with the settings");
+
+        // Flipped in the window, which shows it already: kept, and not said back.
+        let _ = app.update(Message::DiffWindowEvent(Some(Ok(core_domain::FromWindow::SetWrap { wrap: false }))));
+        assert!(!app.settings.look.wrap_code);
+        assert!(!app.session().state.settings.look.wrap_code);
+        let _ = app.update(Message::ToggleDiffWindow);
+        let sent = sent_once(&window, &ToWindow::Close);
+        assert_eq!(settings_sent(&sent), [told(|_| {}), wrapping], "{sent:?}");
+    }
+
+    #[test]
+    fn the_merge_window_is_started_with_the_sizes_the_font_and_wrap() {
+        use crate::appearance::{installed, FontRole};
+        let font = installed().fonts().last().expect("a font").name;
+        let repo = Arc::new(FakeGitRepository::ok());
+        let mut app = GitApp::with_repo(repo.clone());
+        FontRole::Ui.choose_size(&mut app.settings, Some(16));
+        FontRole::Code.choose_size(&mut app.settings, Some(11));
+        FontRole::Code.choose(&mut app.settings, font);
+        app.settings.look.wrap_code = true;
+        let look = core_domain::MergeToolLook { ui_size: 16, code_size: 11, code_font: font.to_string(), wrap: true };
+        assert_eq!(app.merge_tool_look(), look);
+
+        let action = crate::jobs::HistoryAction::MergeTool { path: "a.txt".into(), tool: "cthulhu-resolve".into() };
+        iced::futures::executor::block_on(crate::jobs::history_in_background(repo.clone(), action, app.merge_tool_look())).expect("ran");
+        assert_eq!(*repo.merge_tool_looks.lock().expect("unpoisoned"), [look]);
     }
 
     #[test]
@@ -20297,19 +20405,15 @@ mod diff_window_tests {
         let mut app = app_with(&window);
         let _ = app.update(Message::ToggleDiffWindow);
         finish_launch(&mut app);
-        let told = |static_scroll_bars: bool| ToWindow::Settings {
-            font_size: AppSettings::default().diff_window_font_size,
-            font_family: String::new(),
-            colours: Default::default(),
-            static_scroll_bars,
-        };
+        let hiding = told(|settings| settings.static_scroll_bars = false);
 
         let _ = app.update(Message::LookChosen(LookChoices { static_scroll_bars: false, ..Default::default() }));
-        assert_eq!(sent_once(&window, &told(false)).last(), Some(&told(false)));
+        assert_eq!(sent_once(&window, &hiding).last(), Some(&hiding));
         assert!(!app.session().state.settings.look.static_scroll_bars, "kept with the settings");
 
         let _ = app.update(Message::LookChosen(LookChoices::default()));
-        assert_eq!(sent_once(&window, &told(true)).last(), Some(&told(true)), "on again, as it is from the start");
+        let staying = told(|_| {});
+        assert_eq!(sent_once(&window, &staying).last(), Some(&staying), "on again, as it is from the start");
     }
 
     #[test]
@@ -20320,19 +20424,14 @@ mod diff_window_tests {
         let _ = app.update(Message::ToggleDiffWindow);
         finish_launch(&mut app);
         let chosen = |theme: ThemeChoice| Message::LookChosen(LookChoices { theme, ..Default::default() });
-        let told = |colours: std::collections::BTreeMap<String, String>| ToWindow::Settings {
-            font_size: AppSettings::default().diff_window_font_size,
-            font_family: String::new(),
-            colours,
-            static_scroll_bars: true,
-        };
 
         let _ = app.update(chosen(ThemeChoice::Slate));
-        let slate = told(app.tokens.window_colours());
+        let colours = app.tokens.window_colours();
+        let slate = told(|settings| settings.colours = colours);
         assert_eq!(sent_once(&window, &slate).last(), Some(&slate));
 
         let _ = app.update(chosen(ThemeChoice::Dark));
-        let dark = told(Default::default());
+        let dark = told(|_| {});
         assert_eq!(sent_once(&window, &dark).last(), Some(&dark));
     }
 
@@ -20345,12 +20444,11 @@ mod diff_window_tests {
         let mut app = app_with(&window);
         let _ = app.update(Message::ToggleDiffWindow);
         finish_launch(&mut app);
-        let told = |font_family: &str| ToWindow::Settings { font_size: 12, font_family: font_family.to_string(), colours: Default::default(), static_scroll_bars: true };
+        let in_font = |font_family: &str| told(|settings| settings.font_family = font_family.to_string());
         let _ = app.update(Message::FontChosen { role: FontRole::Text, name: text.to_string() });
         let _ = app.update(Message::FontChosen { role: FontRole::Code, name: code.to_string() });
-        let mut sent = sent_once(&window, &told(code));
-        sent.retain(|line| matches!(line, ToWindow::Settings { .. }));
-        assert_eq!(sent, [told(""), told(text), told(code)]);
+        let sent = sent_once(&window, &in_font(code));
+        assert_eq!(settings_sent(&sent), [in_font(""), in_font(text), in_font(code)]);
     }
 
     #[test]
@@ -20361,40 +20459,17 @@ mod diff_window_tests {
         let mut app = app_with(&window);
         let _ = app.update(Message::ToggleDiffWindow);
         finish_launch(&mut app);
-        let told = |font_family: &str| ToWindow::Settings { font_size: 12, font_family: font_family.to_string(), colours: Default::default(), static_scroll_bars: true };
+        let in_font = |font_family: &str| told(|settings| settings.font_family = font_family.to_string());
 
         let _ = app.update(Message::FontChosen { role: FontRole::Text, name: wanted.clone() });
-        let sent = sent_once(&window, &told(&wanted));
-        assert_eq!(sent.first(), Some(&told("")), "until a font is chosen it draws in its own");
+        let sent = sent_once(&window, &in_font(&wanted));
+        assert_eq!(sent.first(), Some(&in_font("")), "until a font is chosen it draws in its own");
         let _ = app.update(Message::FontChosen { role: FontRole::Text, name: "Not installed here".into() });
         // The next message, to wait for: the lines before it have all been written by then.
-        let _ = app.update(Message::DiffWindowFontSizeChosen(13));
-        let sent = sent_once(&window, &ToWindow::Settings { font_size: 13, font_family: String::new(), colours: Default::default(), static_scroll_bars: true });
-        let named = sent.iter().position(|line| *line == told(&wanted)).expect("told before");
-        assert_eq!(sent[named + 1], told(""), "never a font it cannot draw");
-    }
-
-    #[test]
-    fn set_font_size_is_clamped_and_saved() {
-        let window = Arc::new(FakeDiffWindow::new(true));
-        let mut app = app_with(&window);
-        let _ = app.update(Message::ToggleDiffWindow);
-        finish_launch(&mut app);
-
-        let _ = app.update(Message::DiffWindowEvent(Some(Ok(core_domain::FromWindow::SetFontSize { size: 30 }))));
-        assert_eq!(app.settings.diff_window_font_size, AppSettings::MAX_DIFF_WINDOW_FONT_SIZE);
-        assert_eq!(AppSettings::MAX_DIFF_WINDOW_FONT_SIZE, 24);
-        // The window asked for more than it may have: it is told what it got.
-        let told = ToWindow::Settings { font_size: 24, font_family: String::new(), colours: Default::default(), static_scroll_bars: true };
-        assert!(sent_once(&window, &told).contains(&told));
-
-        // A size in range is saved and not echoed.
-        let _ = app.update(Message::DiffWindowEvent(Some(Ok(core_domain::FromWindow::SetFontSize { size: 13 }))));
-        assert_eq!(app.settings.diff_window_font_size, 13);
-        let _ = app.update(Message::ToggleDiffWindow);
-        let sent = sent_once(&window, &ToWindow::Close);
-        assert_eq!(sent.last(), Some(&ToWindow::Close));
-        assert!(!sent.contains(&ToWindow::Settings { font_size: 13, font_family: String::new(), colours: Default::default(), static_scroll_bars: true }), "{sent:?}");
+        let _ = app.update(Message::FontSizeChosen { role: FontRole::Code, size: Some(13) });
+        let sent = sent_once(&window, &told(|settings| settings.font_size = 13));
+        let named = sent.iter().position(|line| *line == in_font(&wanted)).expect("told before");
+        assert_eq!(sent[named + 1], in_font(""), "never a font it cannot draw");
     }
 
     // ---- Following the selection, and the window's requests ----

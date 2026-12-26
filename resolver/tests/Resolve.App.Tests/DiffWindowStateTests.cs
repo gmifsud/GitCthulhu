@@ -17,7 +17,7 @@ public sealed class DiffWindowStateTests : IDisposable
     [Fact]
     public void StateRoundTrips()
     {
-        var state = new DiffWindowState(1500, 900, -20, 30, Maximised: true, FileListWidth: 333, Split: 0.3, Mode: DiffMode.Unified, CollapseUnchanged: false, Wrap: true);
+        var state = new DiffWindowState(1500, 900, -20, 30, Maximised: true, FileListWidth: 333, Split: 0.3, Mode: DiffMode.Unified, CollapseUnchanged: false, Wrap: true, WrapShared: true);
 
         state.Save(StatePath);   // the folder is made when missing
 

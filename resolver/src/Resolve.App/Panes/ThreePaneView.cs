@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
 using Resolve.App.Editor;
+using Resolve.Core.Cli;
 using Resolve.Core.Merge;
 using Resolve.Core.Resolution;
 using Resolve.Core.Session;
@@ -27,7 +28,8 @@ public sealed class ThreePaneView : Grid
     private LineMap _rightMap;
     private bool _syncing;
 
-    public ThreePaneView(MergeToolSession session)
+    /// <param name="look">GitCthulhu's size and font for code, and wrap; null keeps the panes' own.</param>
+    public ThreePaneView(MergeToolSession session, MergeLook? look = null)
     {
         ArgumentNullException.ThrowIfNull(session);
         _session = session;
@@ -35,6 +37,13 @@ public sealed class ThreePaneView : Grid
         _left = new AvaloniaEditSurface(string.Concat(session.Inputs.Left.Lines), readOnly: true, document.NewLine);
         _result = new AvaloniaEditSurface(document.Text, readOnly: false, document.NewLine);
         _right = new AvaloniaEditSurface(string.Concat(session.Inputs.Right.Lines), readOnly: true, document.NewLine);
+        if (look is not null)
+        {
+            foreach (var pane in new[] { _left, _result, _right })
+            {
+                pane.UseLook(look.CodeSize, look.CodeFont, look.Wrap);
+            }
+        }
         (_leftMap, _rightMap) = PaneMaps.For(session.Plan, document);
         LeftBand = new BandCanvas(_left, _result, sideIsLeft: true) { MinWidth = 12 };
         RightBand = new BandCanvas(_right, _result, sideIsLeft: false) { MinWidth = 12 };

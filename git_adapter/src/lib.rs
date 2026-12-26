@@ -263,6 +263,12 @@ pub(crate) const BUILTIN_MERGE_TOOL: &str = "cthulhu-resolve";
 /// Cthulhu Resolve, when it is installed beside the app or built in this checkout.
 /// `GITCTHULHU_RESOLVER` names it outright. Tests see only that variable, so what they find
 /// never depends on what happens to be built on the machine.
+/// `word` as one word of a POSIX shell command: in single quotes, where nothing is special, with
+/// each single quote of its own closed over (`'\''`).
+pub(crate) fn shell_word(word: &str) -> String {
+    format!("'{}'", word.replace('\'', r"'\''"))
+}
+
 pub(crate) fn bundled_resolver() -> Option<std::path::PathBuf> {
     if let Some(named) = std::env::var_os("GITCTHULHU_RESOLVER") {
         let named = std::path::PathBuf::from(named);
@@ -1706,7 +1712,7 @@ impl GitRepository for GitoxideAdapter {
         Ok(MergePreview { commits, fast_forward, files, conflicts })
     }
 
-    fn run_merge_tool(&self, path: &str, tool: &str) -> Result<(), DomainError> {
+    fn run_merge_tool(&self, path: &str, tool: &str, look: &core_domain::MergeToolLook) -> Result<(), DomainError> {
         self.open_repo()?;
         require_safe_path(path)?;
         if tool.is_empty() || tool.starts_with('-') || tool.contains(char::is_whitespace) {
@@ -1716,9 +1722,11 @@ impl GitRepository for GitoxideAdapter {
         if tool == BUILTIN_MERGE_TOOL {
             let resolver = bundled_resolver()
                 .ok_or_else(|| unknown("Cthulhu Resolve is not built or installed beside the app"))?;
-            // git's shell expands $BASE and the rest; the path is quoted for it.
+            // git's shell expands $BASE and the rest; the path is quoted for it. The look's words
+            // are quoted so that the shell reads each as it is, whatever a font is called.
+            let look: String = look.arguments().iter().map(|word| format!(" {}", shell_word(word))).collect();
             let command = format!(
-                r#"mergetool.{tool}.cmd="{}" merge --base "$BASE" --local "$LOCAL" --remote "$REMOTE" --merged "$MERGED""#,
+                r#"mergetool.{tool}.cmd="{}" merge --base "$BASE" --local "$LOCAL" --remote "$REMOTE" --merged "$MERGED"{look}"#,
                 resolver.to_string_lossy().replace('\\', "/"),
             );
             let trust = format!("mergetool.{tool}.trustExitCode=true");

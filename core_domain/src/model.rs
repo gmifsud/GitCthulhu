@@ -87,6 +87,41 @@ pub struct RemoteBranch {
     pub address: String,
 }
 
+/// How Cthulhu Resolve's merge window is to draw. `git mergetool` starts it with no line back to
+/// GitCthulhu, so it is told once, as arguments on its command line.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MergeToolLook {
+    /// The size of everything that is not code. 0: the window's own.
+    pub ui_size: u8,
+    /// The size of code. 0: the window's own.
+    pub code_size: u8,
+    /// An installed font for the code. Empty: the window's own.
+    pub code_font: String,
+    /// Long lines of code wrap.
+    pub wrap: bool,
+}
+
+impl MergeToolLook {
+    /// The words after `cthulhu-resolve merge` that say this look, as its command line reads
+    /// them (`resolver/src/Resolve.Core/Cli/CommandLine.cs`). What is the window's own is not said.
+    pub fn arguments(&self) -> Vec<String> {
+        let mut words = Vec::new();
+        for (name, size) in [("--ui-size", self.ui_size), ("--code-size", self.code_size)] {
+            if size > 0 {
+                words.extend([name.to_string(), size.to_string()]);
+            }
+        }
+        if !self.code_font.trim().is_empty() {
+            // With `=`, so a font whose name starts with a dash is still a value.
+            words.push(format!("--code-font={}", self.code_font.trim()));
+        }
+        if self.wrap {
+            words.push("--wrap".to_string());
+        }
+        words
+    }
+}
+
 /// What merging a branch or commit into the current branch would do, worked out without
 /// touching the index, the working tree or any ref.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -966,9 +1001,9 @@ pub struct AppSettings {
     pub diffs: DiffChoices,
     /// Characters a commit's summary should stay within; the commit box counts them. 0 is off.
     pub summary_guide: u16,
-    /// The Diff window's text size, clamped to
-    /// [`Self::MIN_DIFF_WINDOW_FONT_SIZE`]..=[`Self::MAX_DIFF_WINDOW_FONT_SIZE`]. Under Appearance,
-    /// and changed in the window itself.
+    /// The size the Diff and Outgoing windows had of their own, before they took the code size
+    /// (`code_size`). Nothing reads it any more; it is kept so that the settings file still
+    /// holds what the user chose.
     pub diff_window_font_size: u8,
     /// What Jump to Source runs, with `{file}` and `{line}` in it (see
     /// [`crate::editor_invocation`]). Empty: the system's default program, for plain text and

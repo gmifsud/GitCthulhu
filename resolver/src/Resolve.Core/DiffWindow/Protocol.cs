@@ -104,11 +104,15 @@ public abstract record ToWindow
     /// <param name="FontFamily">An installed font for the text; null or empty for the window's own.</param>
     /// <param name="Colours">The theme's colours as #rrggbb by name; null for the window's own dark ones.</param>
     /// <param name="StaticScrollBars">Whether the code's scroll bars stay on show; they do when it is not said.</param>
+    /// <param name="UiSize">The size of everything that is not code; null or 0 (a GitCthulhu of before it) for the window's own.</param>
+    /// <param name="Wrap">Whether long lines of code wrap; null (a GitCthulhu of before it) leaves the choice to the window.</param>
     public sealed record Settings(
         int FontSize,
         string? FontFamily = null,
         IReadOnlyDictionary<string, string>? Colours = null,
-        bool StaticScrollBars = true) : ToWindow;
+        bool StaticScrollBars = true,
+        int? UiSize = null,
+        bool? Wrap = null) : ToWindow;
 
     public sealed record Close : ToWindow;
 }
@@ -207,8 +211,8 @@ public static class Protocol
 
     public static string Closed() => JsonSerializer.Serialize(new ClosedLine("closed"), Options);
 
-    /// <summary>The user changed the text size in the window, which already shows <paramref name="size"/>.</summary>
-    public static string SetFontSize(int size) => JsonSerializer.Serialize(new SetFontSizeLine("set_font_size", size), Options);
+    /// <summary>The user flipped Wrap in the window, which already wraps (or not) as <paramref name="wrap"/> says.</summary>
+    public static string SetWrap(bool wrap) => JsonSerializer.Serialize(new SetWrapLine("set_wrap", wrap), Options);
 
     /// <summary>
     /// The aligned blocks of a diff: per hunk, its line range on the left (<c>Side</c>) and on the right (<c>Result</c>),
@@ -238,5 +242,5 @@ public static class Protocol
 
     private sealed record ClosedLine(string Type);
 
-    private sealed record SetFontSizeLine(string Type, int Size);
+    private sealed record SetWrapLine(string Type, bool Wrap);
 }

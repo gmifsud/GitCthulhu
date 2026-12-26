@@ -968,4 +968,50 @@ public sealed class OutgoingWindowTests : IDisposable
             window.Close();
         }
     }
+
+    [AvaloniaFact]
+    public void TheInterfaceSizeAndWrapAreGitCthulhusSettings()
+    {
+        static string Look(int uiSize, bool wrap) => JsonSerializer.Serialize(new { Type = "settings", FontSize = 12, UiSize = uiSize, Wrap = wrap }, Snake);
+        using var output = new StringWriter();
+        var (window, input) = Loaded(output);
+        using (input)
+        {
+            Assert.Equal((14d, 13d, 12d), (window.FontSize, window.TitleText.FontSize, window.FilesText.FontSize));
+
+            Feed(window, input, Look(18, wrap: true));
+            Assert.Equal((18d, 17d, 16d, 16d), (window.FontSize, window.TitleText.FontSize, window.FilesText.FontSize, window.RefreshButton.FontSize));
+            Assert.Equal(18, window.StatusLine.FontSize);
+            Assert.True(window.WrapItem.IsChecked);
+            Assert.True(window.Code.View!.Wrap);
+            Assert.Empty(Sent(output, "set_wrap"));              // following is not choosing
+
+            window.WrapItem.IsChecked = false;
+            var sent = Assert.Single(Sent(output, "set_wrap"));
+            Assert.False(sent.GetProperty("wrap").GetBoolean());
+            Assert.False(window.Code.View.Wrap);
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void AnOutgoingWindowThatHadWrapOnBeforeTheSettingOffersItOnce()
+    {
+        using var output = new StringWriter();
+        using var temp = new TempState("outgoing-window.json");
+        new OutgoingWindowState(Wrap: true).Save(temp.Path);
+        var (window, input) = Loaded(output, statePath: temp.Path);
+        using (input)
+        {
+            Feed(window, input, JsonSerializer.Serialize(new { Type = "settings", FontSize = 12, UiSize = 14, Wrap = false }, Snake));
+            Assert.True(Assert.Single(Sent(output, "set_wrap")).GetProperty("wrap").GetBoolean());
+            Assert.True(window.WrapItem.IsChecked);
+            Assert.True(OutgoingWindowState.Load(temp.Path).WrapShared);
+
+            Feed(window, input, JsonSerializer.Serialize(new { Type = "settings", FontSize = 12, UiSize = 14, Wrap = false }, Snake));
+            Assert.False(window.WrapItem.IsChecked);
+            Assert.Single(Sent(output, "set_wrap"));
+            window.Close();
+        }
+    }
 }

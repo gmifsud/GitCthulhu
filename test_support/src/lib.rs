@@ -82,6 +82,8 @@ pub struct FakeGitRepository {
     pub resolve_result: Result<(), DomainError>,
     pub merge_tool_result: Result<Option<String>, DomainError>,
     pub run_merge_tool_result: Result<(), DomainError>,
+    /// The look each merge tool was started with, in order.
+    pub merge_tool_looks: Mutex<Vec<core_domain::MergeToolLook>>,
     pub rebase_result: Result<(), DomainError>,
     pub stage_result: Result<(), DomainError>,
     pub unstage_result: Result<(), DomainError>,
@@ -204,6 +206,7 @@ impl FakeGitRepository {
             resolve_result: Ok(()),
             merge_tool_result: Ok(None),
             run_merge_tool_result: Ok(()),
+            merge_tool_looks: Mutex::new(Vec::new()),
             rebase_result: Ok(()),
             stage_result: Ok(()),
             unstage_result: Ok(()),
@@ -703,7 +706,8 @@ impl GitRepository for FakeGitRepository {
         self.merge_tool_result.clone()
     }
 
-    fn run_merge_tool(&self, _path: &str, _tool: &str) -> Result<(), DomainError> {
+    fn run_merge_tool(&self, _path: &str, _tool: &str, look: &core_domain::MergeToolLook) -> Result<(), DomainError> {
+        self.merge_tool_looks.lock().expect("unpoisoned").push(look.clone());
         self.run_merge_tool_result.clone()
     }
 

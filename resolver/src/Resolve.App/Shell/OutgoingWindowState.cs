@@ -23,8 +23,12 @@ public sealed record OutgoingWindowState(
     double Split = 0.5,
     DiffMode Mode = DiffMode.SideBySide,
     bool CollapseUnchanged = true,
-    bool Wrap = false)
+    bool Wrap = false,
+    bool WrapShared = false)
 {
+    // WrapShared: GitCthulhu has said its wrap setting to this window before, so Wrap is that setting as it was last
+    // said, not a choice of this window's own (see SharedWrap).
+
     /// <summary>The smallest window size worth restoring; anything smaller was not a real size.</summary>
     public const double MinWidth = 500, MinHeight = 320;
 
@@ -73,7 +77,8 @@ public sealed record OutgoingWindowState(
                 Number(root, nameof(Split), DiffView.MinSplit, DiffView.MaxSplit) ?? defaults.Split,
                 ModeOf(root) ?? defaults.Mode,
                 Flag(root, nameof(CollapseUnchanged)) ?? defaults.CollapseUnchanged,
-                Flag(root, nameof(Wrap)) ?? defaults.Wrap);
+                Flag(root, nameof(Wrap)) ?? defaults.Wrap,
+                Flag(root, nameof(WrapShared)) ?? defaults.WrapShared);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or NotSupportedException or ArgumentException)
         {

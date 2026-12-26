@@ -98,4 +98,47 @@ public class EditorSurfaceTests
         window.UpdateLayout();
         Assert.Null(surface.TintAt(1));
     }
+
+    [AvaloniaFact]
+    public void Wrapped_a_long_line_is_as_high_as_its_rows_and_lines_are_found_by_where_they_are()
+    {
+        var text = new string('x', 2000) + "\n" + string.Join("\n", Enumerable.Range(1, 40).Select(i => $"line {i}"));
+        var (window, surface) = Host(text);
+        window.UpdateLayout();
+        var row = surface.LineToY(1);                           // not wrapped: one row a line
+        Assert.True(row > 0);
+        Assert.Equal(row * 5, surface.LineToY(5), 6);
+
+        surface.UseLook(size: null, font: null, wrap: true);
+        window.UpdateLayout();
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        window.UpdateLayout();
+        Assert.True(surface.Wrap);
+        var second = surface.LineToY(1);
+        Assert.True(second > row * 2, $"the long line takes {second / row} rows");
+        Assert.Equal(0, surface.LineToY(0));
+        Assert.Equal(second + row, surface.LineToY(2), 6);     // the short lines after it are one row each
+        Assert.Equal(0, surface.YToLine(second - 1));          // anywhere in the long line's rows is that line
+        Assert.Equal(1, surface.YToLine(second));
+        Assert.Equal(2, surface.YToLine(second + row));
+        // Past the end, one row a line, as without wrap.
+        Assert.Equal(surface.LineToY(41) + row, surface.LineToY(42), 6);
+        Assert.Equal(42, surface.YToLine(surface.LineToY(42)));
+
+        surface.UseLook(size: null, font: null, wrap: false);
+        window.UpdateLayout();
+        Assert.Equal(row, surface.LineToY(1), 6);
+    }
+
+    [AvaloniaFact]
+    public void The_look_sets_the_size_and_puts_the_font_ahead_of_the_fallbacks()
+    {
+        var (_, surface) = Host("a\nb\n");
+        surface.UseLook(size: 99, font: " Zed Mono ", wrap: false);
+        Assert.Equal(AvaloniaEditSurface.MaxFontSize, surface.FontSize);
+        Assert.Equal(["Zed Mono", "DejaVu Sans Mono"], surface.FontFamily.FamilyNames.Take(2));
+        surface.UseLook(size: null, font: null, wrap: false);  // nothing said: as it was
+        Assert.Equal(AvaloniaEditSurface.MaxFontSize, surface.FontSize);
+        Assert.StartsWith("Zed Mono", surface.FontFamily.Name, StringComparison.Ordinal);
+    }
 }

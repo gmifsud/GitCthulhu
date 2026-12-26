@@ -934,4 +934,36 @@ public class MergeToolWindowTests
             Assert.DoesNotContain("theirs", text, StringComparison.OrdinalIgnoreCase);
         }
     }
+
+    [AvaloniaFact]
+    public void The_window_takes_the_sizes_the_code_font_and_wrap_it_was_started_with()
+    {
+        var plain = MergeWindows.Criterion1(confirm: _ => Task.FromResult(true));
+        var look = new Resolve.Core.Cli.MergeLook(UiSize: 18, CodeSize: 11, CodeFont: "Zed Mono", Wrap: true);
+        var w = new MergeToolWindow(Sessions.Criterion1(), _ => Task.FromResult(true), TextWriter.Null, look) { Width = 1300, Height = 800 };
+        w.Show();
+        w.UpdateLayout();
+        try
+        {
+            // Started with nothing said, the window is as it always was.
+            var own = (Resolve.App.Editor.AvaloniaEditSurface)plain.View.Result;
+            Assert.Equal((14d, 14d, 13d, false), (plain.FontSize, plain.SaveButton.FontSize, own.FontSize, own.Wrap));
+
+            Assert.Equal((18d, 18d, 18d), (w.FontSize, w.SaveButton.FontSize, w.Counter.FontSize));
+            foreach (var pane in new[] { w.View.Left, w.View.Result, w.View.Right })
+            {
+                var surface = (Resolve.App.Editor.AvaloniaEditSurface)pane;
+                Assert.Equal((11d, true), (surface.FontSize, surface.Wrap));
+                Assert.StartsWith("Zed Mono", surface.FontFamily.Name, StringComparison.Ordinal);
+            }
+            // The window still works wrapped: the conflict is found and the caret goes to it.
+            w.Run(WindowCommand.NextConflict);
+            Assert.Equal(19, w.ResultCaretLine());
+        }
+        finally
+        {
+            plain.Close();
+            w.Close();
+        }
+    }
 }

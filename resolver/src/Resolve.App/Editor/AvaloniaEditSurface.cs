@@ -41,7 +41,7 @@ public sealed class AvaloniaEditSurface : IEditorSurface
         {
             Document = document,
             IsReadOnly = readOnly,
-            FontFamily = new FontFamily("DejaVu Sans Mono, Cascadia Code, Consolas, Menlo, monospace"),
+            FontFamily = new FontFamily(FallbackFonts),
             FontSize = 13,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
         };
@@ -97,12 +97,74 @@ public sealed class AvaloniaEditSurface : IEditorSurface
         _editor.CaretOffset = document.GetLineByNumber(number).Offset;
     }
 
+    private const string FallbackFonts = "DejaVu Sans Mono, Cascadia Code, Consolas, Menlo, monospace";
+
+    /// <summary>The smallest and largest size code is drawn at, as in the diff window.</summary>
+    internal const double MinFontSize = 6, MaxFontSize = 24;
+
+    internal double FontSize => _editor.FontSize;
+
+    internal FontFamily FontFamily => _editor.FontFamily;
+
+    /// <summary>Whether a line longer than the pane continues on the next row, instead of under a horizontal scroll bar.</summary>
+    internal bool Wrap => _editor.WordWrap;
+
+    /// <summary>
+    /// GitCthulhu's look for code: its size, its font (ahead of the ones this pane falls back on), and wrap. Whatever
+    /// is not said stays as it is.
+    /// </summary>
+    internal void UseLook(int? size, string? font, bool wrap)
+    {
+        if (size is > 0)
+        {
+            _editor.FontSize = Math.Clamp(size.Value, MinFontSize, MaxFontSize);
+        }
+        if (!string.IsNullOrWhiteSpace(font))
+        {
+            _editor.FontFamily = new FontFamily($"{font.Trim()}, {FallbackFonts}");
+        }
+        _editor.WordWrap = wrap;
+        _editor.HorizontalScrollBarVisibility = wrap ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto;
+    }
+
     private double LineHeight => _editor.TextArea.TextView.DefaultLineHeight;
 
-    public double LineToY(int line) => line * LineHeight;
+    /// <summary>
+    /// Where <paramref name="line"/> starts, down the document. Without wrap every line is one row high. With it a
+    /// line is as high as its rows, which the text view knows for the lines it has drawn and takes as one row for the
+    /// rest: exact for what is on show, near enough for where to scroll to.
+    /// </summary>
+    public double LineToY(int line)
+    {
+        var view = _editor.TextArea.TextView;
+        if (!Wrap || view.Document is not { } document)
+        {
+            return line * LineHeight;
+        }
+        if (line <= 0)
+        {
+            return 0;
+        }
+        return line < document.LineCount
+            ? view.GetVisualTopByDocumentLine(line + 1)
+            : view.DocumentHeight + ((line - document.LineCount) * LineHeight);
+    }
 
     /// <summary>Line containing <paramref name="y"/>; the epsilon absorbs the rounding of offsets that sit exactly on a line edge.</summary>
-    public int YToLine(double y) => LineHeight <= 0 ? 0 : Math.Max(0, (int)Math.Floor((y / LineHeight) + 1e-6));
+    public int YToLine(double y)
+    {
+        var view = _editor.TextArea.TextView;
+        if (!Wrap || view.Document is null)
+        {
+            return LineHeight <= 0 ? 0 : Math.Max(0, (int)Math.Floor((y / LineHeight) + 1e-6));
+        }
+        if (y >= view.DocumentHeight)
+        {
+            // Past the last line, as without wrap: one row a line.
+            return view.Document.LineCount + (LineHeight <= 0 ? 0 : (int)Math.Floor(((y - view.DocumentHeight) / LineHeight) + 1e-6));
+        }
+        return Math.Max(0, view.GetDocumentLineByVisualTop(Math.Max(0, y) + 1e-6).LineNumber - 1);
+    }
 
     public void ScrollTo(double y)
     {

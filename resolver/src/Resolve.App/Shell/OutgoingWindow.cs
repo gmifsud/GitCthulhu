@@ -181,6 +181,7 @@ public sealed partial class OutgoingWindow : Window
         root.Children.Add(StatusLine);
         this[!BackgroundProperty] = DiffPalette.Shown(nameof(DiffPalette.EditorBackground));
         LayPalette();
+        UiText.Lay(this, SettingsButton.Resources, said: null);
         ShowPlaceholder("Waiting for GitCthulhu…");
         UpdateTitle();
         UpdateToolbar();
@@ -295,6 +296,8 @@ public sealed partial class OutgoingWindow : Window
                 _code.TextFont = settings.FontFamily;
                 _code.StaticScrollBars = settings.StaticScrollBars;
                 SetColours(settings.Colours);
+                UiText.Lay(this, SettingsButton.Resources, settings.UiSize);
+                FollowWrap(settings.Wrap);
                 break;
             case ToOutgoing.Close:
                 CloseFromLink();

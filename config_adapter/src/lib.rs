@@ -923,6 +923,7 @@ mod tests {
                     own_accent: "2A74D8".to_string(),
                     code_theme: core_domain::CodeTheme::Dracula,
                     static_scroll_bars: false,
+                    wrap_code: true,
                 };
             store.save_settings(&settings).expect("save");
             assert_eq!(store.load_settings().expect("reload"), settings);

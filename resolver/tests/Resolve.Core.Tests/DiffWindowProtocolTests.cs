@@ -157,8 +157,21 @@ public class DiffWindowProtocolTests
         Assert.Null(settings.FontFamily);
         var named = Protocol.Parse("{\"type\":\"settings\",\"font_size\":14,\"font_family\":\"Zed Mono\"}");
         Assert.Equal("Zed Mono", Assert.IsType<ToWindow.Settings>(named).FontFamily);
-        Assert.Equal("{\"type\":\"set_font_size\",\"size\":15}", Protocol.SetFontSize(15));
         Assert.Throws<FormatException>(() => Protocol.Parse("{\"type\":\"settings\"}"));
+    }
+
+    [Fact]
+    public void TheUiSizeAndWrapComeWithTheSettings()
+    {
+        // The exact line the Rust side writes.
+        var settings = Assert.IsType<ToWindow.Settings>(Protocol.Parse("{\"type\":\"settings\",\"font_size\":13,\"ui_size\":16,\"wrap\":true}"));
+        Assert.Equal((13, 16, true), (settings.FontSize, settings.UiSize, settings.Wrap));
+        // A GitCthulhu of before them says neither: the window keeps its own.
+        var older = Assert.IsType<ToWindow.Settings>(Protocol.Parse("{\"type\":\"settings\",\"font_size\":14}"));
+        Assert.Null(older.UiSize);
+        Assert.Null(older.Wrap);
+        Assert.Equal("{\"type\":\"set_wrap\",\"wrap\":true}", Protocol.SetWrap(true));
+        Assert.Equal("{\"type\":\"set_wrap\",\"wrap\":false}", Protocol.SetWrap(false));
     }
 
     [Fact]

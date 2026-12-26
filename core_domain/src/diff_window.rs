@@ -90,6 +90,46 @@ pub struct CodeColours {
     pub right: Vec<Vec<u32>>,
 }
 
+/// The user's choices for a window that shows code: the Diff window and the Outgoing window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowSettings {
+    /// The size of code, as Settings has it. A file's own zoom is the window's, on top of it.
+    pub font_size: u8,
+    /// The size of everything that is not code: toolbar, lists, headers, status. Left out of
+    /// the line by a GitCthulhu of before it, which a window takes as its own size.
+    #[serde(default)]
+    pub ui_size: u8,
+    /// An installed font for the text. Empty, and left out of the line: the window's own.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub font_family: String,
+    /// The theme's colours, as `#rrggbb` by the window's name for each. Empty, and left out of
+    /// the line: the window's own dark ones.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub colours: BTreeMap<String, String>,
+    /// The code's scroll bars stay on show. Left out of the line while they do, which is
+    /// what a window takes a line without it to mean.
+    #[serde(default = "crate::look::yes", skip_serializing_if = "crate::look::is_yes")]
+    pub static_scroll_bars: bool,
+    /// Long lines of code wrap. Always said: a line without it is from a GitCthulhu that left
+    /// the choice to the window.
+    #[serde(default)]
+    pub wrap: bool,
+}
+
+// Written out, not derived: a derived default would have no sizes and the scroll bars off.
+impl Default for WindowSettings {
+    fn default() -> Self {
+        Self {
+            font_size: crate::AppSettings::DEFAULT_UI_SIZE,
+            ui_size: crate::AppSettings::DEFAULT_UI_SIZE,
+            font_family: String::new(),
+            colours: BTreeMap::new(),
+            static_scroll_bars: true,
+            wrap: false,
+        }
+    }
+}
+
 /// GitCthulhu to the window. In a `Show`, an absent side (`left_absent`, `right_absent`) is a
 /// version that does not exist, such as the left of an added file; its text is empty. A side's
 /// branch is `None` when no branch is known to hold it; its revision is the version's short
@@ -133,20 +173,7 @@ pub enum ToWindow {
     },
     /// The user's choices for the window, sent after it starts and whenever one changes. It
     /// carries no `seq`: it is about the window, not the diff on show.
-    Settings {
-        font_size: u8,
-        /// An installed font for the text. Empty, and left out of the line: the window's own.
-        #[serde(default, skip_serializing_if = "String::is_empty")]
-        font_family: String,
-        /// The theme's colours, as `#rrggbb` by the window's name for each. Empty, and left out of
-        /// the line: the window's own dark ones.
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        colours: BTreeMap<String, String>,
-        /// The code's scroll bars stay on show. Left out of the line while they do, which is
-        /// what a window takes a line without it to mean.
-        #[serde(default = "crate::look::yes", skip_serializing_if = "crate::look::is_yes")]
-        static_scroll_bars: bool,
-    },
+    Settings(WindowSettings),
     Close,
 }
 
@@ -166,8 +193,11 @@ pub enum FromWindow {
     PickFile { seq: u64, path: String },
     /// Open the working copy of the file on show in the user's editor, at the 1-based `line`.
     OpenFile { seq: u64, path: String, line: u32 },
-    /// The user changed the text size in the window (it already shows `size`).
+    /// From a window of before each file had its own zoom. Read so that its line is not an
+    /// error, and not acted on: zooming no longer changes a setting.
     SetFontSize { size: u8 },
+    /// The user flipped Wrap in the window (it already wraps, or not, as `wrap` says).
+    SetWrap { wrap: bool },
     Closed,
 }
 
@@ -324,35 +354,36 @@ mod tests {
     }
 
     #[test]
-    fn the_font_size_travels_both_ways() {
+    fn the_settings_are_one_line() {
+        let line = |settings: WindowSettings| serde_json::to_string(&ToWindow::Settings(settings)).expect("serialises");
+        let plain = WindowSettings { font_size: 13, ui_size: 14, ..Default::default() };
+        assert_eq!(line(plain.clone()), r#"{"type":"settings","font_size":13,"ui_size":14,"wrap":false}"#);
+        let themed =
+            WindowSettings { colours: BTreeMap::from([("gutter".to_string(), "#f2f3f5".to_string())]), ..plain.clone() };
         assert_eq!(
-            serde_json::to_string(&ToWindow::Settings { font_size: 14, font_family: String::new(), colours: Default::default(), static_scroll_bars: true }).expect("serialises"),
-            r#"{"type":"settings","font_size":14}"#
-        );
-        let parsed: FromWindow = serde_json::from_str(r#"{"type":"set_font_size","size":15}"#).expect("parses");
-        assert_eq!(parsed, FromWindow::SetFontSize { size: 15 });
-        // A window from before it ignores the font; without one the line is as it was.
-        let themed = ToWindow::Settings {
-            font_size: 14,
-            font_family: String::new(),
-            colours: BTreeMap::from([("gutter".to_string(), "#f2f3f5".to_string())]),
-            static_scroll_bars: true,
-        };
-        assert_eq!(
-            serde_json::to_string(&themed).expect("serialises"),
-            r##"{"type":"settings","font_size":14,"colours":{"gutter":"#f2f3f5"}}"##
+            line(themed),
+            r##"{"type":"settings","font_size":13,"ui_size":14,"colours":{"gutter":"#f2f3f5"},"wrap":false}"##
         );
         // The scroll bars are said only when they are to hide: an older window knows no such word.
-        let hiding = ToWindow::Settings { font_size: 14, font_family: String::new(), colours: Default::default(), static_scroll_bars: false };
         assert_eq!(
-            serde_json::to_string(&hiding).expect("serialises"),
-            r#"{"type":"settings","font_size":14,"static_scroll_bars":false}"#
+            line(WindowSettings { static_scroll_bars: false, ..plain.clone() }),
+            r#"{"type":"settings","font_size":13,"ui_size":14,"static_scroll_bars":false,"wrap":false}"#
         );
-        let with_font = ToWindow::Settings { font_size: 14, font_family: "Zed Mono".into(), colours: Default::default(), static_scroll_bars: true };
         assert_eq!(
-            serde_json::to_string(&with_font).expect("serialises"),
-            r#"{"type":"settings","font_size":14,"font_family":"Zed Mono"}"#
+            line(WindowSettings { font_family: "Zed Mono".into(), wrap: true, ..plain.clone() }),
+            r#"{"type":"settings","font_size":13,"ui_size":14,"font_family":"Zed Mono","wrap":true}"#
         );
+        let read: ToWindow = serde_json::from_str(&line(plain.clone())).expect("read back");
+        assert_eq!(read, ToWindow::Settings(plain));
+    }
+
+    #[test]
+    fn the_windows_choices_parse() {
+        let parsed: FromWindow = serde_json::from_str(r#"{"type":"set_wrap","wrap":true}"#).expect("parses");
+        assert_eq!(parsed, FromWindow::SetWrap { wrap: true });
+        // A window of before each file had its own zoom still says this; it is read, not obeyed.
+        let parsed: FromWindow = serde_json::from_str(r#"{"type":"set_font_size","size":15}"#).expect("parses");
+        assert_eq!(parsed, FromWindow::SetFontSize { size: 15 });
     }
 
     #[test]

@@ -5,7 +5,6 @@
 //! This file is the contract between the git reads, the window's plumbing and the window:
 //! types and traits only. The rules that work on them are in `outgoing_compare.rs`.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -202,17 +201,7 @@ pub enum ToOutgoing {
     /// A line for the status bar.
     Status { text: String },
     /// As the diff window's `settings`.
-    Settings {
-        font_size: u8,
-        #[serde(default, skip_serializing_if = "String::is_empty")]
-        font_family: String,
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        colours: BTreeMap<String, String>,
-        /// The code's scroll bars stay on show. Left out of the line while they do, which is
-        /// what a window takes a line without it to mean.
-        #[serde(default = "crate::look::yes", skip_serializing_if = "crate::look::is_yes")]
-        static_scroll_bars: bool,
-    },
+    Settings(crate::WindowSettings),
     Close,
 }
 
@@ -229,8 +218,10 @@ pub enum FromOutgoing {
     OpenFile { path: String, line: u32 },
     /// Read the list again: the Refresh button, or the window came to the front.
     Refresh,
-    /// The user changed the text size in the window (it already shows `size`).
+    /// As the diff window's: read, and not acted on.
     SetFontSize { size: u8 },
+    /// The user flipped Wrap in the window (it already wraps, or not, as `wrap` says).
+    SetWrap { wrap: bool },
     Closed,
 }
 

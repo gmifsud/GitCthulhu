@@ -101,7 +101,9 @@ public abstract record ToOutgoing
         int FontSize,
         string? FontFamily = null,
         IReadOnlyDictionary<string, string>? Colours = null,
-        bool StaticScrollBars = true) : ToOutgoing;
+        bool StaticScrollBars = true,
+        int? UiSize = null,
+        bool? Wrap = null) : ToOutgoing;
 
     public sealed record Close : ToOutgoing;
 }
@@ -213,8 +215,8 @@ public static class OutgoingProtocol
     /// <summary>Asks for the list to be read again.</summary>
     public static string Refresh() => JsonSerializer.Serialize(new BareLine("refresh"), Options);
 
-    /// <summary>The user changed the text size in the window, which already shows <paramref name="size"/>.</summary>
-    public static string SetFontSize(int size) => JsonSerializer.Serialize(new SetFontSizeLine("set_font_size", size), Options);
+    /// <summary>The user flipped Wrap in the window, which already wraps (or not) as <paramref name="wrap"/> says.</summary>
+    public static string SetWrap(bool wrap) => JsonSerializer.Serialize(new SetWrapLine("set_wrap", wrap), Options);
 
     public static string Closed() => JsonSerializer.Serialize(new BareLine("closed"), Options);
 
@@ -226,7 +228,7 @@ public static class OutgoingProtocol
 
     private sealed record OpenFileLine(string Type, string Path, int Line);
 
-    private sealed record SetFontSizeLine(string Type, int Size);
+    private sealed record SetWrapLine(string Type, bool Wrap);
 
     private sealed record BareLine(string Type);
 }

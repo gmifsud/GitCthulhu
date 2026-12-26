@@ -3062,4 +3062,101 @@ public sealed class DiffWindowTests : IDisposable
             plain.Close();
         }
     }
+
+    // ---- the interface text size and wrap, GitCthulhu's settings ----
+
+    private static string LookLine(int uiSize, bool? wrap = null) => wrap is bool said
+        ? JsonSerializer.Serialize(new { Type = "settings", FontSize = 12, UiSize = uiSize, Wrap = said }, Snake)
+        : JsonSerializer.Serialize(new { Type = "settings", FontSize = 12, UiSize = uiSize }, Snake);
+
+    private const string WrapOnLine = "{\"type\":\"set_wrap\",\"wrap\":true}\n";
+
+    [AvaloniaFact]
+    public void TheToolbarTheListAndTheStatusAreTheInterfaceSizeGitCthulhuSays()
+    {
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, ShowLine());
+        using (input)
+        {
+            // Told nothing: the theme's size, and the quieter texts two under it.
+            Assert.Equal((14d, 14d, 12d, 14d), (window.FontSize, window.StatusLine.FontSize, window.FilesText.FontSize, window.JumpToSourceButton.FontSize));
+            Assert.Equal(12, TextElement.GetFontSize(window.LeftHeader));
+
+            input.Feed(LookLine(18));
+            Pump(() => window.FontSize == 18);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal((18d, 16d, 18d), (window.StatusLine.FontSize, window.FilesText.FontSize, window.JumpToSourceButton.FontSize));
+            Assert.Equal(16, TextElement.GetFontSize(window.LeftHeader));
+            // The gear's menu opens in a pop-up, and finds its size where the button it opens from keeps it.
+            Assert.True(window.SettingsButton.TryFindResource("ControlContentThemeFontSize", out var menu));
+            Assert.Equal(18d, menu);
+            Assert.Equal(12, window.View!.FontSize);            // code keeps its own size
+
+            // Out of range is the nearest size that can be drawn; nothing said is the default again.
+            input.Feed(LookLine(90));
+            Pump(() => window.FontSize == 24);
+            input.Feed(LookLine(0));
+            Pump(() => window.FontSize == 14);
+            Assert.Equal(string.Empty, output.ToString());
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void WrapFollowsGitCthulhusSettingAndAChoiceHereIsSentToIt()
+    {
+        using var output = new StringWriter();
+        using var temp = new TempState();
+        var (window, input) = ShowingWithState(output, temp.Path, LookLine(14, wrap: true), OneChangeIn(20, 10));
+        using (input)
+        {
+            Pump(() => window.WrapItem.IsChecked);
+            Assert.True(window.View!.Wrap);
+            Assert.Equal((true, true), (DiffWindowState.Load(temp.Path).Wrap, DiffWindowState.Load(temp.Path).WrapShared));
+
+            input.Feed(LookLine(14, wrap: false));
+            Pump(() => !window.WrapItem.IsChecked);
+            Assert.False(window.View.Wrap);
+            Assert.Equal(string.Empty, output.ToString());      // following is not choosing: nothing goes back
+
+            Choose(window, window.WrapItem);
+            Assert.True(window.View.Wrap);
+            Assert.Equal(WrapOnLine, output.ToString());
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void AWindowThatHadWrapOnBeforeTheSettingOffersItOnce()
+    {
+        using var output = new StringWriter();
+        using var temp = new TempState();
+        new DiffWindowState(Wrap: true).Save(temp.Path);
+        var (window, input) = ShowingWithState(output, temp.Path, LookLine(14, wrap: false), OneChangeIn(20, 10));
+        using (input)
+        {
+            Pump(() => output.ToString().Length > 0);
+            Assert.Equal(WrapOnLine, output.ToString());
+            Assert.True(window.WrapItem.IsChecked);             // kept, and offered to the setting
+            Assert.True(window.View!.Wrap);
+            Assert.True(DiffWindowState.Load(temp.Path).WrapShared);
+
+            // Said again, the setting is the choice: the window follows and offers nothing more.
+            input.Feed(LookLine(14, wrap: false));
+            Pump(() => !window.WrapItem.IsChecked);
+            Assert.Equal(WrapOnLine, output.ToString());
+            window.Close();
+        }
+
+        // The next window starts from the state as it was last said, and follows without offering.
+        using var second = new StringWriter();
+        new DiffWindowState(Wrap: true, WrapShared: true).Save(temp.Path);
+        var (later, laterInput) = ShowingWithState(second, temp.Path, LookLine(14, wrap: false), OneChangeIn(20, 10));
+        using (laterInput)
+        {
+            Pump(() => !later.WrapItem.IsChecked);
+            Assert.Equal(string.Empty, second.ToString());
+            later.Close();
+        }
+    }
 }

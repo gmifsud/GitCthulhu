@@ -24,7 +24,7 @@ internal static class Program
     }
 
     /// <summary>Exactly one is set: an exit code to return now, a session to show in the merge window, or a <c>Mode</c> for a window GitCthulhu feeds.</summary>
-    internal sealed record Prepared(int? ExitCode, MergeToolSession? Session, WindowMode Mode = WindowMode.None)
+    internal sealed record Prepared(int? ExitCode, MergeToolSession? Session, WindowMode Mode = WindowMode.None, MergeLook? Look = null)
     {
         /// <summary>The diff window was asked for.</summary>
         public bool DiffWindow => Mode == WindowMode.Diff;
@@ -64,7 +64,7 @@ internal static class Program
             case ParseOutcome.OutgoingWindow:
                 return new Prepared(null, null, WindowMode.Outgoing);
             case ParseOutcome.Parsed parsed:
-                return await OpenAsync(parsed.Arguments, stderr, runner);
+                return await OpenAsync(parsed.Arguments, stderr, runner) with { Look = parsed.Arguments.Look };
             default:
                 throw new InvalidOperationException("Unhandled parse outcome.");
         }
@@ -100,7 +100,7 @@ internal static class Program
             {
                 return RunFedWindow(args, prepared.Mode);
             }
-            return prepared.ExitCode ?? RunWindow(prepared.Session!, session => Show(args, session), Console.Error);
+            return prepared.ExitCode ?? RunWindow(prepared.Session!, session => Show(args, session, prepared.Look), Console.Error);
         }
 #pragma warning disable CA1031 // Last net: git must see a defined exit code, never an unhandled-exception code.
         catch (Exception error)
@@ -113,7 +113,7 @@ internal static class Program
 
     public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure<App>().UsePlatformDetect();
 
-    private static ExitCode? Show(string[] args, MergeToolSession session)
+    private static ExitCode? Show(string[] args, MergeToolSession session, MergeLook? look)
     {
         var lifetime = new ClassicDesktopStyleApplicationLifetime
         {
@@ -123,7 +123,7 @@ internal static class Program
         BuildAvaloniaApp().SetupWithLifetime(lifetime);
 
         MergeToolWindow? window = null;
-        window = new MergeToolWindow(session, message => ConfirmDialog.ShowAsync(window!, message));
+        window = new MergeToolWindow(session, message => ConfirmDialog.ShowAsync(window!, message), look: look);
         lifetime.MainWindow = window;
         lifetime.Start(args);
         return window.Result;

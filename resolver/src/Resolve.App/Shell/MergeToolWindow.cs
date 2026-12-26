@@ -34,7 +34,8 @@ public sealed partial class MergeToolWindow : Window
     private bool _closing;
 
     /// <param name="warnings">Where a successful Save &amp; exit lists conflict-marker-like lines; standard error when null.</param>
-    public MergeToolWindow(MergeToolSession session, Func<string, Task<bool>> confirm, TextWriter? warnings = null)
+    /// <param name="look">GitCthulhu's sizes, code font and wrap, as it started the tool with; null keeps this window's own.</param>
+    public MergeToolWindow(MergeToolSession session, Func<string, Task<bool>> confirm, TextWriter? warnings = null, MergeLook? look = null)
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(confirm);
@@ -46,7 +47,11 @@ public sealed partial class MergeToolWindow : Window
         HeaderText = HeaderFor(session);
         Title = $"Cthulhu Resolve — {FileName(session)}";
 
-        View = new ThreePaneView(session);
+        if (look?.UiSize is int uiSize)
+        {
+            UiText.Lay(this, menuOwner: null, uiSize);
+        }
+        View = new ThreePaneView(session, look);
         Navigator = new ConflictNavigator(session);
         AcceptLeftButton = Action($"Accept LEFT · {labels.LeftRole}", WindowCommand.AcceptLeft);
         ApplyAllButton = Action("Apply all non-conflicting", WindowCommand.ApplyAllNonConflicting);

@@ -598,15 +598,10 @@ fn control<'a>(app: &'a GitApp, id: SettingId, tokens: DesignTokens, reading: Re
             Some(Count(settings.summary_guide, CHARACTERS)),
             |choice: Count| Message::SummaryGuideChosen(choice.0),
         )),
-        SettingId::DiffTextSize => Control::Below(size_control(
-            app,
-            id,
-            AppSettings::MIN_DIFF_WINDOW_FONT_SIZE..=AppSettings::MAX_DIFF_WINDOW_FONT_SIZE,
-            settings.diff_window_font_size,
-            Message::DiffWindowFontSizeChosen,
-            tokens,
-            reading,
-        )),
+        SettingId::WrapCode => {
+            let wraps = look.wrap_code;
+            Control::Tick(wraps, Box::new(Message::LookChosen(LookChoices { wrap_code: !wraps, ..look.clone() })))
+        }
         SettingId::PullMode => Control::Below(pick.list(
             PULL_CHOICES,
             Some(PullChoice(git.pull_mode)),

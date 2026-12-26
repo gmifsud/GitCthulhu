@@ -1,4 +1,4 @@
-use super::{BisectMark, BisectRun, CleanUpFound, FlowSetup, LfsFound, MergePreview, StaleBranch, StoreSize, TidyOutcome, TidyPlan, TidyRange,
+use super::{BisectMark, BisectRun, CleanUpFound, FlowSetup, LfsFound, MergePreview, MergeToolLook, StaleBranch, StoreSize, TidyOutcome, TidyPlan, TidyRange,
     ActivityRecord, AppSettings, Blame, Branch, BranchDeletion, BranchRemoval, Commit, ConflictSide, DagNode, DomainError, FileDisposition, ForceGuard, FileHistoryCursor, HistoryRoots, Hunk, DiffSource, DiffTexts, LineCounts, LineEnds, LostStash, Patch,
     PullMode, ReflogEntry, RepositoryConfig, RepositoryKey, RemoteBranch, RemoteBranchDeletion, RemoteInfo, RepoOperation, RepoStatus, ResetMode, Stash, Tag, Worktree,
     MissingWorktree, NewWorktree, WorktreeChoices, WorktreeFault, WorktreeLosses, WorktreeRemoval,
@@ -528,8 +528,9 @@ pub trait GitRepository {
     /// when the merge was saved, which is when git stages the file; an error when the tool
     /// exited unresolved or failed. Cthulhu Resolve joins here once it is configured as a merge
     /// tool (resolver spec §8.4): the window never names it.
-    fn run_merge_tool(&self, path: &str, tool: &str) -> Result<(), DomainError> {
-        let _ = (path, tool);
+    /// `look` is how Cthulhu Resolve's merge window is to draw; another tool is not told.
+    fn run_merge_tool(&self, path: &str, tool: &str, look: &MergeToolLook) -> Result<(), DomainError> {
+        let _ = (path, tool, look);
         Err(DomainError::Unknown("this repository cannot run a merge tool".to_string()))
     }
     /// Diff of one path between two versions, both in working-tree form. `left` is a revision

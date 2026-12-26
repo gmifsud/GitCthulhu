@@ -31,7 +31,6 @@ internal sealed class PaneHeader : Panel
     internal const string IndexRevision = "Index";
     internal const string NoRevision = "(none)";
 
-    private const double FontSize = 12;
     private const double LockSize = 12;
     private const double PartGap = 6;
     private const double StatusGap = 10;
@@ -51,7 +50,7 @@ internal sealed class PaneHeader : Panel
         // With less room than the lock and the revisions need, they end at the pane's edge, not over the other header.
         ClipToBounds = true;
         this[!TextElement.ForegroundProperty] = DiffPalette.Shown(nameof(DiffPalette.Text));
-        TextElement.SetFontSize(this, FontSize);
+        this[!TextElement.FontSizeProperty] = UiText.Small;
         AutomationProperties.SetAccessibilityView(this, AccessibilityView.Content);
         AutomationProperties.SetControlTypeOverride(this, AutomationControlType.Text);
         Lock = new Border

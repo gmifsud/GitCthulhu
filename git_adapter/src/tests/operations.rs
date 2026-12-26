@@ -973,7 +973,7 @@ fn the_merge_tool_is_not_opened_for_a_file_deleted_on_one_side() {
     let adapter = repo.adapter();
     assert!(adapter.merge_branch("feature", false).is_err());
     let before = porcelain(&repo);
-    let refusal = message_of(adapter.run_merge_tool("a.txt", "no-such-tool"));
+    let refusal = message_of(adapter.run_merge_tool("a.txt", "no-such-tool", &Default::default()));
     assert!(refusal.contains("a.txt was deleted on one side"), "{refusal}");
     assert_eq!(porcelain(&repo), before);
 }

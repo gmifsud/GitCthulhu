@@ -217,7 +217,7 @@ pub(crate) enum SettingId {
     GraphDates,
     TabWidth,
     StaticScrollBars,
-    DiffTextSize,
+    WrapCode,
     PullMode,
     MergeNoFf,
     FetchPrune,
@@ -329,8 +329,9 @@ pub(crate) const SETTINGS: &[Setting] = &[
         SettingsSection::Appearance,
         None,
         "Code font",
-        "Diffs, in this window and in the Diff window. Any installed font; only a monospaced one \
-         keeps columns in line. The size is for this window; the Diff window has its own, below.",
+        "Diffs, in this window and in the Diff, Outgoing and merge windows. Any installed font; \
+         only a monospaced one keeps columns in line. The size is one for all of them; zooming \
+         (Ctrl and the wheel) changes only the file on show, on top of it.",
     ),
     setting(
         SettingId::GraphFont,
@@ -406,11 +407,13 @@ pub(crate) const SETTINGS: &[Setting] = &[
          pointer is near.",
     ),
     setting(
-        SettingId::DiffTextSize,
+        SettingId::WrapCode,
         SettingsSection::Appearance,
-        Some("Diff window"),
-        "Text size",
-        "The size of text in the separate Diff window, 6 to 24. Ctrl+wheel there changes it too.",
+        Some("Diffs"),
+        "Wrap long lines of code",
+        "In the separate Diff, Outgoing and merge windows, a line too long for its column goes on \
+         below instead of off the edge. The Wrap toggle in those windows flips this same choice. \
+         The Diff pane and Compare in this window keep one line a row for now.",
     ),
     setting(
         SettingId::PullMode,
@@ -708,7 +711,7 @@ mod tests {
     #[test]
     fn a_title_is_found_as_it_reads() {
         assert_eq!(ids("pull: mode"), [SettingId::PullMode]);
-        assert_eq!(ids("Diff window: text"), [SettingId::DiffTextSize]);
+        assert_eq!(ids("diffs: wrap"), [SettingId::WrapCode]);
     }
 
     #[test]
