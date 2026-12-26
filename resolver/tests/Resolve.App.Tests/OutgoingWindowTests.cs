@@ -952,7 +952,7 @@ public sealed class OutgoingWindowTests : IDisposable
     }
 
     [AvaloniaFact]
-    public void SettingsSetTheTextSizeAndAChangeHereIsSentBack()
+    public void SettingsSetTheTextSizeAndZoomingHereIsTheFilesOwn()
     {
         using var output = new StringWriter();
         var (window, input) = Loaded(output);
@@ -963,8 +963,8 @@ public sealed class OutgoingWindowTests : IDisposable
             Assert.Empty(Sent(output, "set_font_size"));
 
             Press(window, PhysicalKey.Equal, Keys.Command);
-            Assert.Equal(16, window.Code.View!.FontSize);
-            Assert.Equal(16, Assert.Single(Sent(output, "set_font_size")).GetProperty("size").GetInt32());
+            Assert.Equal(16.5, window.Code.View!.FontSize, 6);
+            Assert.Empty(Sent(output, "set_font_size"));          // the setting stays GitCthulhu's
             window.Close();
         }
     }

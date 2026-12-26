@@ -109,7 +109,7 @@ public sealed partial class OutgoingWindow
             new Separator { [!BackgroundProperty] = DiffPalette.Shown(nameof(DiffPalette.Separator)) },
             TextSizeItem("Smaller text", '-', () => ChangeFontSize(-1)),
             TextSizeItem("Larger text", '=', () => ChangeFontSize(1)),
-            TextSizeItem("Reset text size", null, () => RequestFontSize(DiffView.DefaultFontSize)),
+            TextSizeItem("Reset text size", null, () => _code.ResetZoom()),
         })
         {
             SettingsMenu.Items.Add(item);

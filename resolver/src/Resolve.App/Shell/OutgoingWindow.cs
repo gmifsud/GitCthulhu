@@ -475,19 +475,8 @@ public sealed partial class OutgoingWindow : Window
         _link.Send(OutgoingProtocol.OpenFile(show.Path, view.LineToOpen + 1));
     }
 
-    /// <summary>One point larger (+1) or smaller (-1).</summary>
-    private void ChangeFontSize(int delta) => RequestFontSize(_code.FontSize + delta);
-
-    /// <summary>The size asked for, at once, within the limits; GitCthulhu is told only of a change.</summary>
-    private void RequestFontSize(double size)
-    {
-        var before = _code.FontSize;
-        _code.FontSize = size;
-        if (_code.FontSize != before && !_closed)
-        {
-            _link.Send(OutgoingProtocol.SetFontSize((int)_code.FontSize));
-        }
-    }
+    /// <summary>The file on show a step larger (+1) or smaller (-1). Its zoom is its own: the size in Settings and the other files stay.</summary>
+    private void ChangeFontSize(int delta) => _code.Zoom(delta);
 
     // ---- status ----
 

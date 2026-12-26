@@ -744,20 +744,18 @@ public sealed class DiffWindowTests : IDisposable
             Assert.False(window.WrapItem.IsChecked);
             Assert.False(view.Wrap);
 
-            Choose(window, window.ResetTextSizeItem);              // already 12: nothing to tell
-            Assert.Equal(string.Empty, output.ToString());
+            Choose(window, window.ResetTextSizeItem);              // not zoomed: nothing changes
+            Assert.Equal(12, view.FontSize);
             Choose(window, window.LargerTextItem);
-            Assert.Equal(13, view.FontSize);
+            Assert.Equal(13.2, view.FontSize, 6);
             Choose(window, window.LargerTextItem);
             Choose(window, window.SmallerTextItem);
-            Assert.Equal(13, view.FontSize);
+            Assert.Equal(13.2, view.FontSize, 6);
             Choose(window, window.ResetTextSizeItem);
             Assert.Equal(12, view.FontSize);
             Assert.True(view.IsFocused);
-            int[] sent = [13, 14, 13, 12];
-            Assert.Equal(
-                string.Concat(sent.Select(size => $"{{\"type\":\"set_font_size\",\"size\":{size}}}\n")),
-                output.ToString());
+            // A file's zoom is its own: GitCthulhu's setting is not changed, so it is told nothing.
+            Assert.Equal(string.Empty, output.ToString());
             window.Close();
         }
     }
@@ -843,12 +841,12 @@ public sealed class DiffWindowTests : IDisposable
         var window = Open(input, output);
         Choose(window, window.WrapItem);
         Choose(window, window.LargerTextItem);
-        Assert.Equal("{\"type\":\"set_font_size\",\"size\":13}\n", output.ToString());
+        Assert.Equal(string.Empty, output.ToString());
 
         input.Feed(ShowLine());
         Pump(() => window.View is not null);
         Assert.True(window.View!.Wrap);
-        Assert.Equal(13, window.View.FontSize);
+        Assert.Equal(12, window.View.FontSize);     // a zoom made with nothing on show is no file's
         window.Close();
     }
 
@@ -1722,18 +1720,28 @@ public sealed class DiffWindowTests : IDisposable
     }
 
     [AvaloniaFact]
-    public void TheTextSizeButtonsZoomAndTellGitCthulhu()
+    public void TheTextSizeButtonsZoomTheFileOnShowAlone()
     {
         using var output = new StringWriter();
-        var (window, input) = Showing(output, null, SettingsLine(13), ShowLine());
+        var (window, input) = Showing(output, null, SettingsLine(10), ShowLine(seq: 7, path: "src/a.txt"));
         using (input)
         {
             MouseClick(window.LargerTextButton);
-            Assert.Equal(14, window.View!.FontSize);
+            Assert.Equal(11, window.View!.FontSize, 6);
             MouseClick(window.SmallerTextButton);
             MouseClick(window.SmallerTextButton);
-            Assert.Equal(12, window.View.FontSize);
-            Assert.Contains(Protocol.SetFontSize(12), output.ToString(), StringComparison.Ordinal);
+            Assert.Equal(9, window.View.FontSize, 6);
+
+            // Another file starts at the size of the settings; the first has its zoom when it is back.
+            input.Feed(ShowLine(seq: 8, path: "src/b.txt"));
+            Pump(() => window.View.FontSize == 10);
+            input.Feed(ShowLine(seq: 9, path: "src/a.txt"));
+            Pump(() => Math.Abs(window.View.FontSize - 9) < 0.001);
+
+            // A new size in Settings rescales it and keeps its zoom.
+            input.Feed(SettingsLine(20));
+            Pump(() => Math.Abs(window.View.FontSize - 18) < 0.001);
+            Assert.Equal(string.Empty, output.ToString());        // the setting is GitCthulhu's: nothing to tell
             window.Close();
         }
     }
@@ -1777,7 +1785,7 @@ public sealed class DiffWindowTests : IDisposable
     }
 
     [AvaloniaFact]
-    public void CtrlWheelChangesTheFontAndTellsGitCthulhu()
+    public void CtrlWheelZoomsTheFileOnShow()
     {
         using var output = new StringWriter();
         var (window, input) = Showing(output, null, LongShow());
@@ -1791,26 +1799,24 @@ public sealed class DiffWindowTests : IDisposable
 
             window.MouseWheel(over, new Vector(0, 1), Keys.Command);
             Dispatcher.UIThread.RunJobs();
-            Assert.Equal(13, view.FontSize);
+            Assert.Equal(13.2, view.FontSize, 6);
             Assert.Equal(0, scroller.Offset.Y);                   // it zooms and does not scroll
             window.MouseWheel(over, new Vector(0, -1), Keys.Command);
             window.MouseWheel(over, new Vector(0, -1), Keys.Command);
             Dispatcher.UIThread.RunJobs();
-            Assert.Equal(11, view.FontSize);
-            Assert.Equal(
-                "{\"type\":\"set_font_size\",\"size\":13}\n{\"type\":\"set_font_size\",\"size\":12}\n{\"type\":\"set_font_size\",\"size\":11}\n",
-                output.ToString());
+            Assert.Equal(10.8, view.FontSize, 6);
+            Assert.Equal(string.Empty, output.ToString());
 
             // Without the modifier the wheel scrolls, as before.
             window.MouseWheel(over, new Vector(0, -1));
             Dispatcher.UIThread.RunJobs();
             Assert.True(scroller.Offset.Y > 0);
-            Assert.Equal(11, view.FontSize);
+            Assert.Equal(10.8, view.FontSize, 6);
 
             // The keys do the same.
             Press(window, PhysicalKey.Equal, Keys.Command);
             Assert.Equal(12, view.FontSize);
-            Assert.EndsWith("{\"type\":\"set_font_size\",\"size\":12}\n", output.ToString(), StringComparison.Ordinal);
+            Assert.Equal(string.Empty, output.ToString());
             window.Close();
         }
     }
@@ -1830,7 +1836,7 @@ public sealed class DiffWindowTests : IDisposable
             window.MouseWheel(over, new Vector(0, 1), Keys.Command);
             Dispatcher.UIThread.RunJobs();
             Assert.Equal(24, view.FontSize);
-            Assert.Equal(string.Empty, output.ToString());        // nothing changed, nothing to tell
+            Assert.Equal(0, window.ZoomSteps);                     // a step that shows nothing is not kept
 
             input.Feed(SettingsLine(6));
             Pump(() => view.FontSize == 6);
@@ -1838,11 +1844,11 @@ public sealed class DiffWindowTests : IDisposable
             window.MouseWheel(over, new Vector(0, -1), Keys.Command);
             Dispatcher.UIThread.RunJobs();
             Assert.Equal(6, view.FontSize);
-            Assert.Equal(string.Empty, output.ToString());
+            Assert.Equal(0, window.ZoomSteps);
 
             Press(PhysicalKey.Equal);
-            Assert.Equal(7, view.FontSize);
-            Assert.Equal("{\"type\":\"set_font_size\",\"size\":7}\n", output.ToString());
+            Assert.Equal(6.6, view.FontSize, 6);
+            Assert.Equal(string.Empty, output.ToString());
             window.Close();
         }
     }

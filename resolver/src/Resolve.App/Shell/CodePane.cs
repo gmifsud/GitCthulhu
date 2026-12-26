@@ -49,6 +49,7 @@ internal sealed partial class CodePane : Grid
     private readonly double _split;
     /// <summary>The text size, kept here so a view made later takes it.</summary>
     private double _fontSize = DiffView.DefaultFontSize;
+    private readonly Dictionary<string, int> _zooms = new(StringComparer.Ordinal);
     private string? _textFont;
     /// <summary>The keys of the folds opened in <see cref="_foldsPath"/>: kept across a reload of it, cleared for another path.</summary>
     private readonly HashSet<int> _expandedFolds = [];
@@ -171,17 +172,65 @@ internal sealed partial class CodePane : Grid
     /// <summary>The share of the width the old side takes: the view's, or the one a view made later starts with.</summary>
     internal double Split => View?.Split ?? _split;
 
-    /// <summary>The text size, clamped; the view takes it whether or not a comparison is on show.</summary>
+    /// <summary>How far a file may be zoomed out and in, in steps of a tenth of <see cref="FontSize"/>.</summary>
+    internal const int MinZoomSteps = -8, MaxZoomSteps = 30;
+
+    /// <summary>
+    /// The size of code as Settings has it, clamped: one size for every file. What is drawn is this size zoomed as
+    /// the file on show is (<see cref="ShownFontSize"/>).
+    /// </summary>
     internal double FontSize
     {
         get => _fontSize;
         set
         {
             _fontSize = Math.Clamp(value, DiffView.MinFontSize, DiffView.MaxFontSize);
-            if (View is not null)
-            {
-                View.FontSize = _fontSize;
-            }
+            ApplyFontSize();
+        }
+    }
+
+    /// <summary>The zoom of the file on show, in steps; each file keeps its own while the window is open.</summary>
+    internal int ZoomSteps => _zooms.GetValueOrDefault(_source?.Path ?? string.Empty);
+
+    /// <summary>The size the code on show is drawn at: <see cref="FontSize"/> zoomed as this file is.</summary>
+    internal double ShownFontSize =>
+        Math.Clamp(_fontSize * (1 + (ZoomSteps / 10.0)), DiffView.MinFontSize, DiffView.MaxFontSize);
+
+    /// <summary>Zooms the file on show in (+1) or out (-1) by a step; other files and the setting stay as they are.</summary>
+    internal void Zoom(int by)
+    {
+        var (before, steps) = (ShownFontSize, ZoomSteps);
+        SetZoom(Math.Clamp(steps + by, MinZoomSteps, MaxZoomSteps));
+        if (ShownFontSize == before)
+        {
+            // At the largest or smallest size already: a step that shows nothing is not kept, or it would take as
+            // many unseen steps to come back.
+            SetZoom(steps);
+        }
+    }
+
+    /// <summary>The file on show back at the size of the settings.</summary>
+    internal void ResetZoom() => SetZoom(0);
+
+    private void SetZoom(int steps)
+    {
+        var path = _source?.Path ?? string.Empty;
+        if (steps == 0)
+        {
+            _zooms.Remove(path);
+        }
+        else
+        {
+            _zooms[path] = steps;
+        }
+        ApplyFontSize();
+    }
+
+    private void ApplyFontSize()
+    {
+        if (View is not null)
+        {
+            View.FontSize = ShownFontSize;
         }
     }
 
@@ -205,6 +254,7 @@ internal sealed partial class CodePane : Grid
         ArgumentNullException.ThrowIfNull(source);
         var samePath = _source?.Path == source.Path;
         _source = source;
+        ApplyFontSize();          // this file's own zoom
         var document = DiffDocument.Create(source.LeftAbsent ? null : source.LeftText, source.RightAbsent ? null : source.RightText, source.Hunks);
         Document = document;
         if (source.Path != _foldsPath)
@@ -352,7 +402,7 @@ internal sealed partial class CodePane : Grid
     /// <summary>The view in a scroller under the headers, and the change marks right of it.</summary>
     private DiffView CreateView()
     {
-        var view = new DiffView { FontSize = _fontSize, TextFont = _textFont, Split = _split, Wrap = _wrap };
+        var view = new DiffView { FontSize = ShownFontSize, TextFont = _textFont, Split = _split, Wrap = _wrap };
         view.HunkRequested += (hunk, action) => HunkRequested?.Invoke(hunk, action);
         view.FontSizeRequested += delta => FontSizeRequested?.Invoke(delta);
         view.FoldActivated += OnFoldActivated;

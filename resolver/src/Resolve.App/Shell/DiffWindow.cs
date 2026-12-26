@@ -189,7 +189,7 @@ public sealed partial class DiffWindow : Window
         };
         SmallerTextItem = TextSizeItem("Smaller text", '-', () => ChangeFontSize(-1));
         LargerTextItem = TextSizeItem("Larger text", '=', () => ChangeFontSize(1));
-        ResetTextSizeItem = TextSizeItem("Reset text size", null, () => RequestFontSize(DiffView.DefaultFontSize));
+        ResetTextSizeItem = TextSizeItem("Reset text size", null, () => _code.ResetZoom());
         SmallerTextButton = ToolbarButton(Icons.ZoomOut, SmallerTextName, TextSizeTip(SmallerTextName, '-'), () => ChangeFontSize(-1));
         LargerTextButton = ToolbarButton(Icons.ZoomIn, LargerTextName, TextSizeTip(LargerTextName, '='), () => ChangeFontSize(1));
         SettingsMenu = CreateSettingsMenu();
@@ -232,6 +232,9 @@ public sealed partial class DiffWindow : Window
     /// <summary>Whether those bars stay on show, as GitCthulhu's settings last said.</summary>
     /// <summary>Whether the side on show is drawn in the colours GitCthulhu sent, not the window's own.</summary>
     internal bool UsesSentColours(Diff.DiffSide side) => _code.UsesSentColours(side);
+
+    /// <summary>The zoom of the file on show, in steps from the size of the settings.</summary>
+    internal int ZoomSteps => _code.ZoomSteps;
 
     internal bool StaticScrollBars => _code.StaticScrollBars;
 
@@ -505,19 +508,8 @@ public sealed partial class DiffWindow : Window
         _link.Send(Protocol.OpenFile(show.Seq, show.Path, view.LineToOpen + 1));
     }
 
-    /// <summary>One point larger (+1) or smaller (-1).</summary>
-    private void ChangeFontSize(int delta) => RequestFontSize(_code.FontSize + delta);
-
-    /// <summary>The size asked for, at once, within the limits; GitCthulhu is told only of a change.</summary>
-    private void RequestFontSize(double size)
-    {
-        var before = _code.FontSize;
-        _code.FontSize = size;
-        if (_code.FontSize != before && !_closed)
-        {
-            _link.Send(Protocol.SetFontSize((int)_code.FontSize));
-        }
-    }
+    /// <summary>The file on show a step larger (+1) or smaller (-1). Its zoom is its own: the size in Settings and the other files stay.</summary>
+    private void ChangeFontSize(int delta) => _code.Zoom(delta);
 
     /// <summary>The confirmation, read as No if it fails: a dialog that cannot open must not discard, nor end the window.</summary>
     private async Task<bool> ConfirmAsync(string message)

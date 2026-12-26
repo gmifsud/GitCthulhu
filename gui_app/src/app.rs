@@ -5358,8 +5358,14 @@ impl GitApp {
             Message::DiffZoom { surface, by } => {
                 // Only the diff under the pointer: the code size of the settings stays as it is.
                 let key = self.diff_zoom_key(surface);
-                let steps = self.diff_zooms.get(&key).copied().unwrap_or(0).saturating_add(by);
-                let steps = steps.clamp(crate::appearance::MIN_ZOOM_STEPS, crate::appearance::MAX_ZOOM_STEPS);
+                let before = self.diff_zooms.get(&key).copied().unwrap_or(0);
+                let steps = before.saturating_add(by).clamp(crate::appearance::MIN_ZOOM_STEPS, crate::appearance::MAX_ZOOM_STEPS);
+                let shared = crate::appearance::FontRole::Code.size(&self.settings);
+                if crate::appearance::zoomed(shared, steps) == crate::appearance::zoomed(shared, before) {
+                    // At the largest or smallest size already: a step that shows nothing is not
+                    // kept, or it would take as many unseen steps to come back.
+                    return Task::none();
+                }
                 if steps == 0 {
                     self.diff_zooms.remove(&key);
                 } else {
@@ -16216,6 +16222,9 @@ pub(crate) mod tests {
         }
         assert_eq!(app.diff_code_size(Surface::Pane), f32::from(AppSettings::MIN_UI_SIZE));
         assert_eq!(app.settings.code_size, Some(14));
+        let smallest = app.diff_zooms.clone();
+        zoom(&mut app, -1);
+        assert_eq!(app.diff_zooms, smallest, "a step that shows nothing is not kept");
     }
 
     #[test]
