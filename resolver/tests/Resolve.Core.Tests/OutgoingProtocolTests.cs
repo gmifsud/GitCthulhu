@@ -113,6 +113,13 @@ public class OutgoingProtocolTests
             "{\"type\":\"placeholder\",\"list\":3,\"selection\":5,\"path\":\"logo.png\",\"text\":\"Binary file\"}"));
         Assert.Equal((3, 5, "logo.png", "Binary file"), (placeholder.List, placeholder.Selection, placeholder.Path, placeholder.Text));
 
+        var colours = Assert.IsType<ToOutgoing.ShowColours>(OutgoingProtocol.Parse(
+            "{\"type\":\"colours\",\"list\":3,\"selection\":5,\"path\":\"a.rs\",\"inks\":[\"keyword\"],\"left\":[],\"right\":[[0,2,0]]}"));
+        Assert.Equal((3, 5, "a.rs"), (colours.List, colours.Selection, colours.Path));
+        Assert.Equal([[0, 2, 0]], colours.Code.Right);
+        Assert.Throws<FormatException>(() => OutgoingProtocol.Parse(
+            "{\"type\":\"colours\",\"list\":3,\"selection\":5,\"path\":\"a.rs\",\"inks\":[null],\"left\":[],\"right\":[]}"));
+
         Assert.Equal("Read again", Assert.IsType<ToOutgoing.Status>(OutgoingProtocol.Parse("{\"type\":\"status\",\"text\":\"Read again\"}")).Text);
 
         var bare = Assert.IsType<ToOutgoing.Settings>(OutgoingProtocol.Parse("{\"type\":\"settings\",\"font_size\":14}"));

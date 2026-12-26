@@ -78,6 +78,21 @@ public abstract record ToOutgoing
     /// <summary>In place of the code: a binary file, one too large, a read that failed.</summary>
     public sealed record Placeholder(long List, long Selection, string Path, string Text) : ToOutgoing;
 
+    /// <summary>
+    /// The colours of the code of the <see cref="Show"/> for this list, selection and file, sent after it once they are
+    /// worked out. Until it comes the window colours the code itself.
+    /// </summary>
+    public sealed record ShowColours(
+        long List,
+        long Selection,
+        string Path,
+        IReadOnlyList<string> Inks,
+        IReadOnlyList<IReadOnlyList<int>> Left,
+        IReadOnlyList<IReadOnlyList<int>> Right) : ToOutgoing
+    {
+        public CodeColours Code => new(Inks, Left, Right);
+    }
+
     /// <summary>A line for the status bar.</summary>
     public sealed record Status(string Text) : ToOutgoing;
 
@@ -132,6 +147,7 @@ public static class OutgoingProtocol
                 "files" => Checked(root.Deserialize<ToOutgoing.Files>(Options)),
                 "show" => Checked(root.Deserialize<ToOutgoing.Show>(Options)),
                 "placeholder" => root.Deserialize<ToOutgoing.Placeholder>(Options),
+                "colours" => CheckedColours(root.Deserialize<ToOutgoing.ShowColours>(Options)),
                 "status" => root.Deserialize<ToOutgoing.Status>(Options),
                 "settings" => root.Deserialize<ToOutgoing.Settings>(Options),
                 "close" => new ToOutgoing.Close(),
@@ -165,6 +181,9 @@ public static class OutgoingProtocol
 
     private static ToOutgoing.Show Checked(ToOutgoing.Show? show) =>
         show is null || show.Hunks.Any(hunk => hunk is null) || (show.Marked?.Any(id => id is null) ?? false) ? throw Null("a show") : show;
+
+    private static ToOutgoing.ShowColours CheckedColours(ToOutgoing.ShowColours? colours) =>
+        colours is null || !colours.Code.IsWhole() ? throw Null("colours") : colours;
 
     private static FormatException Null(string what) => new($"Not a protocol line: {what} has a null where a value is required.");
 

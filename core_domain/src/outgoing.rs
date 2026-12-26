@@ -190,6 +190,15 @@ pub enum ToOutgoing {
     },
     /// In place of the code: a binary file, one too large, a read that failed.
     Placeholder { list: u64, selection: u64, path: String, text: String },
+    /// The colours of the code of the `Show` for this list, selection and file, sent after it
+    /// once they are worked out. Until then the window colours the code itself.
+    Colours {
+        list: u64,
+        selection: u64,
+        path: String,
+        #[serde(flatten)]
+        colours: crate::CodeColours,
+    },
     /// A line for the status bar.
     Status { text: String },
     /// As the diff window's `settings`.

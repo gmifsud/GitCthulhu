@@ -320,6 +320,83 @@ fn colours(patch: &Patch, file: Option<&[String]>, tab: usize, stop: &AtomicBool
     Some(found)
 }
 
+/// The inks by the names the Diff and Outgoing windows know them by: those of the syntax
+/// colours they are sent with their settings.
+const WINDOW_INKS: [(Ink, &str); 9] = [
+    (Ink::Keyword, "keyword"),
+    (Ink::Text, "string_literal"),
+    (Ink::Comment, "comment"),
+    (Ink::Number, "number"),
+    (Ink::Directive, "preprocessor"),
+    (Ink::Call, "method_call"),
+    (Ink::Field, "field_name"),
+    (Ink::Tag, "tag_name"),
+    (Ink::Attribute, "attribute_name"),
+];
+
+/// The colours of both whole versions of the file at `path`, for a window to draw: the same
+/// words in the same inks as the panes here. Each version is read from its own first line.
+/// `None` for a kind of file no grammar here reads: the window then colours it as it can.
+/// Blocking.
+pub(crate) fn window_colours(path: &str, left: &str, right: &str) -> Option<core_domain::CodeColours> {
+    let grammar = grammar(path)?;
+    Some(core_domain::CodeColours {
+        inks: WINDOW_INKS.iter().map(|(_, name)| name.to_string()).collect(),
+        left: text_runs(grammar, left),
+        right: text_runs(grammar, right),
+    })
+}
+
+/// The runs of each line of `text` as the windows count them: lines end at `\n` (a `\r` before
+/// it is not part of the line), and a run is where it starts and how long it is in UTF-16
+/// units, then its ink's place in [`WINDOW_INKS`].
+fn text_runs(grammar: &SyntaxReference, text: &str) -> Vec<Vec<u32>> {
+    let mut reader = Some(Reader::new(grammar));
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    // What follows the last line end is a line only if there is something there.
+    if lines.last().is_some_and(|last| last.is_empty()) {
+        lines.pop();
+    }
+    lines
+        .into_iter()
+        .map(|line| {
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            // Once the grammar gives up, the rest stays plain: the lines are still counted.
+            let runs = match reader.as_mut().map(|reader| reader.line(line)) {
+                Some(Ok(runs)) => runs,
+                Some(Err(_)) => {
+                    reader = None;
+                    Vec::new()
+                }
+                None => Vec::new(),
+            };
+            flat(line, &runs)
+        })
+        .collect()
+}
+
+/// `runs`, counted in characters, as three numbers each counted in UTF-16 units.
+fn flat(line: &str, runs: &[Run]) -> Vec<u32> {
+    if runs.is_empty() {
+        return Vec::new();
+    }
+    // Where each character starts in UTF-16 units, and one more for the end.
+    let mut starts: Vec<u32> = Vec::with_capacity(line.len() + 1);
+    let mut at = 0;
+    for character in line.chars() {
+        starts.push(at);
+        at += character.len_utf16() as u32;
+    }
+    starts.push(at);
+    let unit = |column: usize| starts[column.min(starts.len() - 1)];
+    runs.iter()
+        .flat_map(|run| {
+            let ink = WINDOW_INKS.iter().position(|(ink, _)| *ink == run.ink).unwrap_or(0) as u32;
+            [unit(run.from), unit(run.to) - unit(run.from), ink]
+        })
+        .collect()
+}
+
 /// Files coloured in the background, for the diff they were asked for.
 #[derive(Debug, Clone)]
 pub(crate) struct ColoursRead {
@@ -456,6 +533,53 @@ pub(crate) mod tests {
 
     fn word(text: &str, ink: Ink) -> (String, Ink) {
         (text.to_string(), ink)
+    }
+
+    /// The words a window would colour in line `at` of `text`, with the names of their inks.
+    fn window_words(colours: &core_domain::CodeColours, runs: &[Vec<u32>], text: &str, at: usize) -> Vec<(String, String)> {
+        let line: Vec<u16> = text.split('\n').nth(at).expect("the line").trim_end_matches('\r').encode_utf16().collect();
+        runs[at]
+            .chunks(3)
+            .map(|run| {
+                let word = String::from_utf16(&line[run[0] as usize..(run[0] + run[1]) as usize]).expect("whole characters");
+                (word.trim_end().to_string(), colours.inks[run[2] as usize].clone())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_window_is_given_the_panes_inks_for_both_whole_versions() {
+        let left = "// old\r\nlet a = 1;\r\n";
+        let right = "let s = \"\u{1F600}\"; // \u{e9}\nfn go() {}";
+        let colours = window_colours("src/a.rs", left, right).expect("rust has a grammar");
+        let said = |word: &str, ink: &str| (word.to_string(), ink.to_string());
+
+        assert_eq!(colours.left.len(), 2, "a line for each line, the last line end making none");
+        assert_eq!(colours.right.len(), 2, "and one for a last line that has no end");
+        assert_eq!(window_words(&colours, &colours.left, left, 0), [said("// old", "comment")], "without the line's \\r");
+        assert_eq!(window_words(&colours, &colours.left, left, 1), [said("let", "keyword"), said("1", "number")]);
+        // The face is two UTF-16 units and one character: what follows it is still found.
+        assert_eq!(
+            window_words(&colours, &colours.right, right, 0),
+            [said("let", "keyword"), said("\"\u{1F600}\"", "string_literal"), said("// \u{e9}", "comment")]
+        );
+        assert_eq!(window_words(&colours, &colours.right, right, 1), [said("fn", "keyword"), said("go", "method_call")]);
+        // The same words in the same inks as the pane gives the line.
+        assert_eq!(words("src/a.rs", "fn go() {}"), [word("fn", Ink::Keyword), word("go", Ink::Call)]);
+    }
+
+    #[test]
+    fn a_window_is_left_to_colour_what_no_grammar_here_reads() {
+        assert_eq!(window_colours("notes.unknownkind", "a\n", "b\n"), None);
+    }
+
+    #[test]
+    fn every_ink_has_a_name_the_windows_know() {
+        let look = core_domain::LookChoices { theme: core_domain::ThemeChoice::Light, ..Default::default() };
+        let sent = crate::theme::DesignTokens::for_look(&look, false).window_colours();
+        for (_, name) in WINDOW_INKS {
+            assert!(sent.contains_key(name), "{name} is not a colour the windows are sent");
+        }
     }
 
     #[test]

@@ -162,6 +162,21 @@ public class DiffWindowProtocolTests
     }
 
     [Fact]
+    public void TheCodesColoursAreALineOfTheirOwn()
+    {
+        // The line the Rust side's test writes.
+        var colours = Assert.IsType<ToWindow.ShowColours>(Protocol.Parse(
+            "{\"type\":\"colours\",\"seq\":7,\"inks\":[\"keyword\",\"comment\"],\"left\":[[0,3,0],[]],\"right\":[[0,3,0,4,9,1]]}"));
+        Assert.Equal(7, colours.Seq);
+        Assert.Equal(["keyword", "comment"], colours.Code.Inks);
+        Assert.Equal([[0, 3, 0], []], colours.Code.Left);
+        Assert.Equal([[0, 3, 0, 4, 9, 1]], colours.Code.Right);
+
+        Assert.Throws<FormatException>(() => Protocol.Parse("{\"type\":\"colours\",\"seq\":7,\"inks\":[],\"left\":[null],\"right\":[]}"));
+        Assert.Throws<FormatException>(() => Protocol.Parse("{\"type\":\"colours\",\"seq\":7,\"inks\":[],\"left\":[]}"));
+    }
+
+    [Fact]
     public void TheScrollBarsStayUnlessTheSettingsSayOtherwise()
     {
         // An older GitCthulhu sends no such field: the bars stay.

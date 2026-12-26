@@ -35,6 +35,8 @@ public sealed class OutgoingWindowTests : IDisposable
     private const string Lease = "src/Tenants/Lease.cs";
     private const string Resolver = "src/Tenants/Resolver.cs";
 
+    private static readonly string[] KeywordInk = ["keyword"];
+
     private static readonly JsonSerializerOptions Snake = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
 
     private readonly List<Window> _windows = [];
@@ -190,6 +192,29 @@ public sealed class OutgoingWindowTests : IDisposable
         Feed(window, input, ShowLine(1, 1, Lease));
         Assert.NotNull(window.Code.View);
         return (window, input);
+    }
+
+    [AvaloniaFact]
+    public void TheCodeIsDrawnInTheColoursGitCthulhuSendsForTheFileOnShow()
+    {
+        static string Colours(long selection, string path) => JsonSerializer.Serialize(
+            new { Type = "colours", List = 1, Selection = selection, Path = path, Inks = KeywordInk, Left = Array.Empty<int[]>(), Right = new int[][] { [0, 1, 0], [], [] } },
+            Snake);
+        using var output = new StringWriter();
+        var (window, input) = Loaded(output);
+        using (input)
+        {
+            Assert.False(window.Code.UsesSentColours(DiffSide.New));     // its own, until they come
+
+            // For another selection or another file: other text, so they are not used.
+            Feed(window, input, Colours(2, Lease));
+            Feed(window, input, Colours(1, Resolver));
+            Assert.False(window.Code.UsesSentColours(DiffSide.New));
+
+            Feed(window, input, Colours(1, Lease));
+            Assert.True(window.Code.UsesSentColours(DiffSide.New));
+            window.Close();
+        }
     }
 
     private static List<string> SelectedIds(OutgoingWindow window) =>

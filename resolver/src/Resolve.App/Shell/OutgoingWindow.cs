@@ -283,6 +283,10 @@ public sealed partial class OutgoingWindow : Window
                 ShowPlaceholder(placeholder.Text);
                 UpdateToolbar();
                 break;
+            // Colours for code that is no longer the one on show are for other text.
+            case ToOutgoing.ShowColours colours when IsCurrent(colours.List, colours.Selection) && colours.Path == _pickedPath && _show is not null:
+                _code.UseColours(colours.Code);
+                break;
             case ToOutgoing.Status status:
                 SetStatus(status.Text);
                 break;

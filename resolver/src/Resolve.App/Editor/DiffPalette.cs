@@ -194,5 +194,19 @@ internal static class DiffPalette
         _ => null,
     };
 
+    /// <summary>The syntax colours, by the names they are sent under.</summary>
+    private static readonly HashSet<string> SyntaxNames =
+    [
+        nameof(Keyword), nameof(StringLiteral), nameof(Comment), nameof(Number), nameof(Preprocessor),
+        nameof(MethodCall), nameof(FieldName), nameof(TagName), nameof(AttributeName),
+    ];
+
+    /// <summary>
+    /// The syntax colour sent under <paramref name="ink"/> (<c>keyword</c>, <c>string_literal</c>), as the theme has it
+    /// now; null for a name that is not a syntax colour's.
+    /// </summary>
+    internal static Color? SyntaxColourOfSent(string ink) =>
+        Sent.TryGetValue(ink, out var name) && SyntaxNames.Contains(name) ? Colour(_now[name]) : null;
+
     private static ImmutableSolidColorBrush Brush(string colour) => new(Color.Parse(colour));
 }

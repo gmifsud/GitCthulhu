@@ -33,6 +33,22 @@ public sealed record WindowHunk(int OldStart, int OldLines, int NewStart, int Ne
 public sealed record LineChoice(IReadOnlyList<int> Old, IReadOnlyList<int> New);
 
 /// <summary>
+/// The colours of the code on both sides of a comparison, as GitCthulhu's own panes draw it. A line is its runs flat,
+/// three numbers each: the run's first character in the line, how many it covers, and which of <paramref name="Inks"/>
+/// it is. The inks are the wire names of the syntax colours in a settings' <c>colours</c> (<c>keyword</c>).
+/// </summary>
+public sealed record CodeColours(
+    IReadOnlyList<string> Inks,
+    IReadOnlyList<IReadOnlyList<int>> Left,
+    IReadOnlyList<IReadOnlyList<int>> Right)
+{
+    /// <summary>False when a list or one of its elements is null, which the serialiser does not look for.</summary>
+    internal bool IsWhole() =>
+        Inks is not null && Left is not null && Right is not null
+        && Inks.All(ink => ink is not null) && Left.All(line => line is not null) && Right.All(line => line is not null);
+}
+
+/// <summary>
 /// GitCthulhu to the window. In a <see cref="Show"/>, an absent side (<c>LeftAbsent</c>, <c>RightAbsent</c>) is a version
 /// that does not exist, such as the left of an added file; its text is empty. A show's <c>OldPath</c> (where a renamed
 /// file was) may be left out of the line, as in <see cref="WindowFile"/>; it is last only because a C# default must be.
@@ -69,6 +85,19 @@ public abstract record ToWindow
     public sealed record Placeholder(long Seq, string Text) : ToWindow;
 
     public sealed record Status(long Seq, string Text) : ToWindow;
+
+    /// <summary>
+    /// The colours of the code of the <see cref="Show"/> numbered <paramref name="Seq"/>, sent after it once they are
+    /// worked out. Until it comes the window colours the code itself.
+    /// </summary>
+    public sealed record ShowColours(
+        long Seq,
+        IReadOnlyList<string> Inks,
+        IReadOnlyList<IReadOnlyList<int>> Left,
+        IReadOnlyList<IReadOnlyList<int>> Right) : ToWindow
+    {
+        public CodeColours Code => new(Inks, Left, Right);
+    }
 
     /// <summary>The user's choices for the window, sent after it starts and whenever one changes; no <c>seq</c>, as it is not about the diff on show.</summary>
     /// <param name="FontSize">The size of the text.</param>
@@ -124,6 +153,7 @@ public static class Protocol
                 "show" => CheckedShow(root.Deserialize<ToWindow.Show>(Options)),
                 "placeholder" => root.Deserialize<ToWindow.Placeholder>(Options),
                 "status" => root.Deserialize<ToWindow.Status>(Options),
+                "colours" => CheckedColours(root.Deserialize<ToWindow.ShowColours>(Options)),
                 "settings" => root.Deserialize<ToWindow.Settings>(Options),
                 "close" => new ToWindow.Close(),
                 _ => null,
@@ -144,6 +174,16 @@ public static class Protocol
         }
 
         return show;
+    }
+
+    private static ToWindow.ShowColours CheckedColours(ToWindow.ShowColours? colours)
+    {
+        if (colours is null || !colours.Code.IsWhole())
+        {
+            throw new FormatException("Not a protocol line: colours have a null where a value is required.");
+        }
+
+        return colours;
     }
 
     public static string Hello() => JsonSerializer.Serialize(new HelloLine("hello", Version), Options);

@@ -983,6 +983,9 @@ pub(crate) enum Message {
     OpenDiffFold { surface: crate::diff_select::Surface, path: String, first: u32 },
     DiffFileRead(crate::diff_folds::FileRead),
     DiffColoursRead(crate::code_colours::ColoursRead),
+    /// The code of the diff the Diff window was sent as `seq` is coloured; `None` for a kind of
+    /// file that is left to the window.
+    WindowColoursRead { seq: u64, colours: Option<core_domain::CodeColours> },
     /// The mark of the difference that starts at row `line` was pressed.
     ShowDiffLine { surface: crate::diff_select::Surface, line: usize },
     /// Start the Diff window, or close it. The Diff pane steps aside while it is on.
@@ -2529,8 +2532,19 @@ impl GitApp {
             core_domain::ToWindow::Show { path, .. } => Some(crate::diff_window::Basis::of(session, path)),
             _ => None,
         };
-        self.diff_window.show(message, status, basis);
-        Task::none()
+        let Some(seq) = self.diff_window.show(message, status, basis) else {
+            return Task::none();
+        };
+        // The window draws the diff at once, coloured as it can; the colours of the panes here
+        // follow once they are worked out.
+        let Some((_, Some(core_domain::ToWindow::Show { path, left_text, right_text, .. }), _)) = self.diff_window.current() else {
+            return Task::none();
+        };
+        let (path, left, right) = (path.clone(), left_text.clone(), right_text.clone());
+        Task::perform(
+            crate::jobs::in_background(move || crate::code_colours::window_colours(&path, &left, &right), || None),
+            move |colours| Message::WindowColoursRead { seq, colours },
+        )
     }
 
     /// Close the window if it is open, give the Diff pane back and save that. `error` is put
@@ -3579,6 +3593,12 @@ impl GitApp {
             Message::OpenDiffFold { surface, path, first } => self.open_diff_fold(surface, path, first),
             Message::DiffFileRead(read) => self.diff_file_read(read),
             Message::DiffColoursRead(read) => self.diff_colours_read(read),
+            Message::WindowColoursRead { seq, colours } => {
+                if let Some(colours) = colours {
+                    self.diff_window.colours(seq, colours);
+                }
+                Task::none()
+            }
             Message::ShowDiffLine { surface, line } => {
                 let layout = self.diff_layout(surface);
                 let at = layout.changes().iter().position(|start| *start == line);
@@ -20416,6 +20436,32 @@ mod diff_window_tests {
 
     fn request(seq: u64, hunk: usize, action: HunkAction) -> Message {
         Message::DiffWindowEvent(Some(Ok(FromWindow::Request { seq, hunk, action, lines: None })))
+    }
+
+    #[test]
+    fn the_windows_colours_follow_its_show_and_those_of_an_older_diff_are_dropped() {
+        let mut repo = FakeGitRepository::ok();
+        repo.diff_texts_result = Ok(text("fn a() {}\n", "fn b() {}\n"));
+        let (mut app, window) = on_with(repo);
+        select(&mut app, file("a.rs", FileDisposition::Unstaged), vec![patch("a.rs", &["@@ -1 +1 @@"])]);
+        assert_eq!(shown(&app).0, 2);
+
+        // What the background job the show started comes back with.
+        let colours = crate::code_colours::window_colours("a.rs", "fn a() {}\n", "fn b() {}\n");
+        let colours = colours.expect("rust has a grammar");
+        assert_eq!(colours.left, [[0, 3, 0, 3, 1, 5]], "fn is a keyword and a is a call");
+        let _ = app.update(Message::WindowColoursRead { seq: 2, colours: Some(colours.clone()) });
+        let wanted = ToWindow::Colours { seq: 2, colours: colours.clone() };
+        let sent = sent_once(&window, &wanted);
+        let show = sent.iter().position(|message| matches!(message, ToWindow::Show { seq: 2, .. })).expect("the show");
+        assert!(sent.iter().position(|message| *message == wanted).is_some_and(|at| at > show), "after its show");
+
+        // Colours of the diff before, or of a kind of file left to the window: nothing is sent.
+        let _ = app.update(Message::WindowColoursRead { seq: 1, colours: Some(colours) });
+        let _ = app.update(Message::WindowColoursRead { seq: 2, colours: None });
+        app.diff_window.say("done");
+        let sent = sent_once(&window, &ToWindow::Status { seq: 2, text: "done".into() });
+        assert_eq!(sent.iter().filter(|message| matches!(message, ToWindow::Colours { .. })).count(), 1);
     }
 
     #[test]

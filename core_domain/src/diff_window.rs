@@ -77,6 +77,19 @@ pub struct WindowHunk {
     pub actions: Vec<HunkAction>,
 }
 
+/// The colours of the code on both sides of a comparison, as GitCthulhu's own panes draw it.
+/// A line is its runs flat, three numbers each: the first UTF-16 unit of the run in the line,
+/// how many units it covers, and which of `inks` it is. A line with no colour is empty.
+/// `inks` are the names of the syntax colours in a `Settings`' `colours` (`keyword`, `comment`).
+/// The lines are those of the text split at `\n`, so a window can tell runs that are not for
+/// the text it shows by their count.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeColours {
+    pub inks: Vec<String>,
+    pub left: Vec<Vec<u32>>,
+    pub right: Vec<Vec<u32>>,
+}
+
 /// GitCthulhu to the window. In a `Show`, an absent side (`left_absent`, `right_absent`) is a
 /// version that does not exist, such as the left of an added file; its text is empty. A side's
 /// branch is `None` when no branch is known to hold it; its revision is the version's short
@@ -110,6 +123,14 @@ pub enum ToWindow {
     },
     Placeholder { seq: u64, text: String },
     Status { seq: u64, text: String },
+    /// The colours of the code of the `Show` numbered `seq`, sent after it once they are worked
+    /// out. Until then, and for a window that does not know the message, the window colours the
+    /// code itself.
+    Colours {
+        seq: u64,
+        #[serde(flatten)]
+        colours: CodeColours,
+    },
     /// The user's choices for the window, sent after it starts and whenever one changes. It
     /// carries no `seq`: it is about the window, not the diff on show.
     Settings {
@@ -177,6 +198,22 @@ pub trait DiffWindowReceiver: Send {
 mod tests {
     use super::*;
     use crate::Hunk;
+
+    #[test]
+    fn the_codes_colours_are_a_line_of_their_own_after_the_show() {
+        let colours = CodeColours {
+            inks: vec!["keyword".into(), "comment".into()],
+            left: vec![vec![0, 3, 0], vec![]],
+            right: vec![vec![0, 3, 0, 4, 9, 1]],
+        };
+        let message = ToWindow::Colours { seq: 7, colours };
+        let line = serde_json::to_string(&message).expect("a line");
+        assert_eq!(
+            line,
+            r#"{"type":"colours","seq":7,"inks":["keyword","comment"],"left":[[0,3,0],[]],"right":[[0,3,0,4,9,1]]}"#
+        );
+        assert_eq!(serde_json::from_str::<ToWindow>(&line).expect("read back"), message);
+    }
 
     fn show() -> ToWindow {
         ToWindow::Show {

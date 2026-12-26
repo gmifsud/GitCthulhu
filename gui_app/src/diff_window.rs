@@ -133,15 +133,16 @@ impl DiffWindowState {
     /// number, unless the window already shows the same diff: then nothing is sent and `seq`
     /// stays, so a request made on what is shown is still current. `basis` is what a `Show` was
     /// built from; it is kept either way, since the same diff may now come from another tab.
-    pub(crate) fn show(&mut self, message: ToWindow, status: Option<&str>, basis: Option<Basis>) {
+    /// The number it was sent under, or `None` when nothing was sent.
+    pub(crate) fn show(&mut self, message: ToWindow, status: Option<&str>, basis: Option<Basis>) -> Option<u64> {
         let Self::On { outbox, seq, last, basis: kept, .. } = self else {
-            return;
+            return None;
         };
         *kept = basis;
         // `last` carries `seq`: numbered alike, the two compare on their content alone.
         let message = numbered(message, *seq);
         if last.as_ref() == Some(&message) {
-            return;
+            return None;
         }
         *seq += 1;
         let message = numbered(message, *seq);
@@ -150,6 +151,16 @@ impl DiffWindowState {
             outbox.push(ToWindow::Status { seq: *seq, text: text.to_string() });
         }
         *last = Some(message);
+        Some(*seq)
+    }
+
+    /// Send the colours of the code of the diff numbered `seq`, if it is still the one on show.
+    pub(crate) fn colours(&self, seq: u64, colours: core_domain::CodeColours) {
+        if let Self::On { outbox, seq: current, last: Some(ToWindow::Show { .. }), .. } = self {
+            if *current == seq {
+                outbox.push(ToWindow::Colours { seq, colours });
+            }
+        }
     }
 
     /// A request on the diff on show went to git: no later request acts on what it was built
@@ -189,6 +200,7 @@ fn numbered(mut message: ToWindow, seq: u64) -> ToWindow {
     match &mut message {
         ToWindow::Show { seq: number, .. }
         | ToWindow::Placeholder { seq: number, .. }
+        | ToWindow::Colours { seq: number, .. }
         | ToWindow::Status { seq: number, .. } => *number = seq,
         ToWindow::Settings { .. } | ToWindow::Close => {}
     }
@@ -629,7 +641,8 @@ pub(crate) trait Queued {
 impl Queued for ToWindow {
     fn replaces(&self, waiting: &Self) -> bool {
         let shows = |message: &Self| matches!(message, ToWindow::Show { .. } | ToWindow::Placeholder { .. });
-        shows(self) && shows(waiting)
+        // Colours still waiting are for the diff a new one replaces.
+        shows(self) && (shows(waiting) || matches!(waiting, ToWindow::Colours { .. }))
     }
 
     fn is_close(&self) -> bool {
@@ -775,6 +788,15 @@ mod tests {
     use test_support::{FakeDiffWindow, FakeGitRepository};
 
     use crate::selection::Selection;
+
+    #[test]
+    fn a_new_diff_drops_the_colours_still_waiting_for_the_one_before() {
+        let colours = ToWindow::Colours { seq: 1, colours: Default::default() };
+        assert!(show(2).replaces(&colours));
+        assert!(ToWindow::Placeholder { seq: 2, text: String::new() }.replaces(&colours));
+        assert!(!colours.replaces(&show(1)), "the colours never replace the diff they are for");
+        assert!(!colours.replaces(&colours.clone()));
+    }
 
     fn show(seq: u64) -> ToWindow {
         ToWindow::Show {

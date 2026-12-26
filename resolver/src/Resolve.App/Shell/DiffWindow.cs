@@ -230,6 +230,9 @@ public sealed partial class DiffWindow : Window
     internal ScrollBar? HorizontalBar => _code.HorizontalBar;
 
     /// <summary>Whether those bars stay on show, as GitCthulhu's settings last said.</summary>
+    /// <summary>Whether the side on show is drawn in the colours GitCthulhu sent, not the window's own.</summary>
+    internal bool UsesSentColours(Diff.DiffSide side) => _code.UsesSentColours(side);
+
     internal bool StaticScrollBars => _code.StaticScrollBars;
 
     /// <summary>Which code the left side is, over the old side; over both in one column.</summary>
@@ -279,6 +282,10 @@ public sealed partial class DiffWindow : Window
                 break;
             case ToWindow.Status status:
                 SetStatus(status.Text);
+                break;
+            // Colours for a diff that is no longer the one on show are for other text.
+            case ToWindow.ShowColours colours when colours.Seq == _seq && _show is not null:
+                _code.UseColours(colours.Code);
                 break;
             case ToWindow.Settings settings:
                 _code.FontSize = settings.FontSize;

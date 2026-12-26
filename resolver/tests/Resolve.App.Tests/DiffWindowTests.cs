@@ -55,6 +55,8 @@ public sealed class DiffWindowTests : IDisposable
 
     private static readonly string[] StageOnly = ["stage"];
 
+    private static readonly string[] KeywordInk = ["keyword"];
+
     private static readonly JsonSerializerOptions Snake = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
 
     /// <summary>A show line as GitCthulhu writes it: one hunk changing line 2 ("b" to "B"), offering <paramref name="actions"/>.</summary>
@@ -1662,6 +1664,40 @@ public sealed class DiffWindowTests : IDisposable
             Assert.Equal(400, view.Rows.Rows.Count);
             Assert.True(window.VerticalBar.IsVisible);
             Assert.False(window.HorizontalBar!.IsVisible, $"extent {view.Extent}, viewport {view.Viewport}, bounds {view.Bounds}");
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void TheCodeIsDrawnInTheColoursGitCthulhuSendsForTheDiffOnShow()
+    {
+        static string Colours(long seq, int[][] left, int[][] right) =>
+            JsonSerializer.Serialize(new { Type = "colours", Seq = seq, Inks = KeywordInk, Left = left, Right = right }, Snake);
+        int[][] three = [[0, 1, 0], [], []];
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, SettingsLine(13), ShowLine(seq: 7, path: "src/a.cs"));
+        using (input)
+        {
+            Assert.False(window.UsesSentColours(DiffSide.New));          // its own, until they come
+
+            // For a diff that is not the one on show: other text, so they are not used.
+            input.Feed(Colours(6, three, three));
+            input.Feed(StatusMessage(7, "older"));
+            Pump(() => window.StatusLine.Text == "older");
+            Assert.False(window.UsesSentColours(DiffSide.New));
+
+            input.Feed(Colours(7, three, three));
+            Pump(() => window.UsesSentColours(DiffSide.New));
+            Assert.True(window.UsesSentColours(DiffSide.Old));
+
+            // The file is read again and only its right side changed: the left keeps its colours meanwhile.
+            input.Feed(ShowLine(seq: 8, path: "src/a.cs", right: "a\nB\nc\nd\n"));
+            Pump(() => !window.UsesSentColours(DiffSide.New));
+            Assert.True(window.UsesSentColours(DiffSide.Old));
+
+            // Another file: nothing is kept.
+            input.Feed(ShowLine(seq: 9, path: "src/b.cs"));
+            Pump(() => !window.UsesSentColours(DiffSide.Old));
             window.Close();
         }
     }

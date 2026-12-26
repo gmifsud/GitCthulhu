@@ -54,7 +54,9 @@ internal sealed partial class CodePane : Grid
     private readonly HashSet<int> _expandedFolds = [];
     private string? _foldsPath;
     /// <summary>The colours of the diff on show, kept so a rebuild of its rows does not highlight it again.</summary>
-    private RowHighlighter? _colours;
+    private IRowColours? _colours;
+    /// <summary>What GitCthulhu sent of them, if it fits; a reload keeps it for the sides that did not change.</summary>
+    private SentColours? _sent;
     private bool _staticScrollBars = true;
     private ScrollViewer? _scroller;
     /// <summary>True while the bars are being set from the scroller: they do not scroll it back.</summary>
@@ -201,6 +203,7 @@ internal sealed partial class CodePane : Grid
     internal void Show(CodeSource source)
     {
         ArgumentNullException.ThrowIfNull(source);
+        var samePath = _source?.Path == source.Path;
         _source = source;
         var document = DiffDocument.Create(source.LeftAbsent ? null : source.LeftText, source.RightAbsent ? null : source.RightText, source.Hunks);
         Document = document;
@@ -211,7 +214,7 @@ internal sealed partial class CodePane : Grid
         }
         _ = View ?? CreateView();
         AlignmentNote = document.Note;
-        _colours = RowHighlighter.For(source.Path, document);
+        Colour(source, document, samePath ? _sent : null);
         if (FindBar.IsVisible)
         {
             // The needle stays; what it finds is the new diff's, from the current row on, without going anywhere.
@@ -254,9 +257,38 @@ internal sealed partial class CodePane : Grid
     {
         if (_source is { } source && Document is { } document)
         {
-            _colours = RowHighlighter.For(source.Path, document);
+            Colour(source, document, _sent);
             ShowRows();
         }
+    }
+
+    /// <summary>
+    /// GitCthulhu's colours for the comparison on show: drawn in place of the window's own on each side they fit.
+    /// False, and nothing changes, when nothing is on show or they fit neither side.
+    /// </summary>
+    internal bool UseColours(CodeColours sent)
+    {
+        ArgumentNullException.ThrowIfNull(sent);
+        if (_source is not { } source || Document is not { } document
+            || SentColours.For(sent, document, RowHighlighter.For(source.Path, document)) is not { } colours)
+        {
+            return false;
+        }
+        _sent = colours;
+        _colours = colours;
+        ShowRows();
+        return true;
+    }
+
+    /// <summary>Whether the side on show is drawn in the colours GitCthulhu sent.</summary>
+    internal bool UsesSentColours(DiffSide side) => _source is not null && (_sent?.Covers(side) ?? false);
+
+    /// <summary>The window's own colours for the document, under those of <paramref name="sent"/> that still fit it.</summary>
+    private void Colour(CodeSource source, DiffDocument document, SentColours? sent)
+    {
+        var own = RowHighlighter.For(source.Path, document);
+        _sent = sent?.KeptFor(document, own);
+        _colours = (IRowColours?)_sent ?? own;
     }
 
     /// <summary>

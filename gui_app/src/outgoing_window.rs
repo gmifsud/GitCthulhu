@@ -46,9 +46,9 @@ impl Queued for ToOutgoing {
     fn replaces(&self, waiting: &Self) -> bool {
         use ToOutgoing::{Files, Outgoing, Placeholder, Show};
         match self {
-            Outgoing { .. } => matches!(waiting, Outgoing { .. } | Files { .. } | Show { .. } | Placeholder { .. }),
-            Files { .. } => matches!(waiting, Files { .. } | Show { .. } | Placeholder { .. }),
-            Show { .. } | Placeholder { .. } => matches!(waiting, Show { .. } | Placeholder { .. }),
+            Outgoing { .. } => matches!(waiting, Outgoing { .. } | Files { .. } | Show { .. } | Placeholder { .. } | ToOutgoing::Colours { .. }),
+            Files { .. } => matches!(waiting, Files { .. } | Show { .. } | Placeholder { .. } | ToOutgoing::Colours { .. }),
+            Show { .. } | Placeholder { .. } => matches!(waiting, Show { .. } | Placeholder { .. } | ToOutgoing::Colours { .. }),
             _ => false,
         }
     }
@@ -226,11 +226,12 @@ impl On {
     }
 
     /// A comparison was read. Shown only if it is still the list, the selection and the file
-    /// the window is on: a late answer never replaces what is on show.
-    fn code_read(&mut self, answer: CodeAnswer) {
+    /// the window is on: a late answer never replaces what is on show. What comes back is the
+    /// code that was shown, to be coloured as the panes here colour it.
+    fn code_read(&mut self, answer: CodeAnswer) -> Option<ColourAsk> {
         let CodeAnswer { list, selection, path, comparison, result } = answer;
         if list != self.list || selection != self.selection || self.picked.as_deref() != Some(path.as_str()) {
-            return;
+            return None;
         }
         let placeholder = |text: String| ToOutgoing::Placeholder { list, selection, path: path.clone(), text };
         let message = match result {
@@ -260,8 +261,53 @@ impl On {
                 }
             }
         };
+        let ask = match &message {
+            ToOutgoing::Show { left_text, right_text, .. } => {
+                Some(ColourAsk { list, selection, path: path.clone(), left: left_text.clone(), right: right_text.clone() })
+            }
+            _ => None,
+        };
         self.outbox.push(message);
+        ask
     }
+
+    /// The code on show was coloured: sent if the window is still on that list, selection and
+    /// file. `None` is a kind of file left to the window.
+    fn colours_read(&mut self, answer: ColourAnswer) {
+        let ColourAnswer { list, selection, path, colours } = answer;
+        if list != self.list || selection != self.selection || self.picked.as_deref() != Some(path.as_str()) {
+            return;
+        }
+        if let Some(colours) = colours {
+            self.outbox.push(ToOutgoing::Colours { list, selection, path, colours });
+        }
+    }
+}
+
+/// The code of a `Show` that was sent, to colour.
+#[derive(Debug, Clone)]
+pub(crate) struct ColourAsk {
+    pub list: u64,
+    pub selection: u64,
+    pub path: String,
+    pub left: String,
+    pub right: String,
+}
+
+/// What came of a [`ColourAsk`].
+#[derive(Debug, Clone)]
+pub(crate) struct ColourAnswer {
+    pub list: u64,
+    pub selection: u64,
+    pub path: String,
+    pub colours: Option<core_domain::CodeColours>,
+}
+
+/// Colours the code `ask` holds. Blocking.
+pub(crate) fn read_colours(ask: ColourAsk) -> ColourAnswer {
+    let ColourAsk { list, selection, path, left, right } = ask;
+    let colours = crate::code_colours::window_colours(&path, &left, &right);
+    ColourAnswer { list, selection, path, colours }
 }
 
 /// How the file of `comparison` changed, and where it was before: the rule `outgoing_files`
@@ -425,6 +471,8 @@ pub(crate) enum OutgoingMessage {
     /// The list was read. `asked` is the read's number: an older read is dropped.
     ListRead { asked: u64, result: Result<ListRead, DomainError> },
     CodeRead(CodeAnswer),
+    /// The code that was shown is coloured.
+    ColoursRead(ColourAnswer),
     /// The window's Jump to Source started the editor, or why not, ready to show.
     EditorOpened(Result<(), String>),
 }
@@ -450,8 +498,17 @@ impl GitApp {
                 Task::none()
             }
             OutgoingMessage::CodeRead(answer) => {
+                let Some(ask) = self.outgoing.on().and_then(|on| on.code_read(answer)) else {
+                    return Task::none();
+                };
+                // The window draws the code at once, coloured as it can; these follow.
+                let lost = ColourAnswer { list: ask.list, selection: ask.selection, path: ask.path.clone(), colours: None };
+                let read = crate::jobs::in_background(move || read_colours(ask), move || lost);
+                Task::perform(read, |answer| Message::Outgoing(OutgoingMessage::ColoursRead(answer)))
+            }
+            OutgoingMessage::ColoursRead(answer) => {
                 if let Some(on) = self.outgoing.on() {
-                    on.code_read(answer);
+                    on.colours_read(answer);
                 }
                 Task::none()
             }
@@ -904,6 +961,40 @@ mod tests {
         hear(&mut fixture.app, FromOutgoing::PickFile { list: 1, selection: 1, path: "gone.txt".into() });
         let gone = ToOutgoing::Placeholder { list: 1, selection: 1, path: "gone.txt".into(), text: NOT_IN_SELECTION.into() };
         assert_eq!(sent(&fixture).last(), Some(&gone));
+    }
+
+    #[test]
+    fn the_codes_colours_follow_its_show_and_late_ones_are_dropped() {
+        let mut fixture = opened_with_all_selected();
+        hear(&mut fixture.app, FromOutgoing::PickFile { list: 1, selection: 1, path: "a.txt".into() });
+        finish_code(&mut fixture.app, "a.txt");
+        let sent_now = sent(&fixture);
+        let Some(ToOutgoing::Show { left_text, right_text, .. }) = shows(&sent_now).last().copied() else { panic!("a show: {sent_now:?}") };
+        let ask = ColourAsk { list: 1, selection: 1, path: "a.txt".into(), left: left_text.clone(), right: right_text.clone() };
+        let answer = read_colours(ask);
+        let colours = answer.colours.clone().expect("plain text has a grammar");
+        assert_eq!(colours.right.len(), right_text.lines().count(), "a line of runs for each line");
+
+        say(&mut fixture.app, OutgoingMessage::ColoursRead(answer.clone()));
+        let wanted = ToOutgoing::Colours { list: 1, selection: 1, path: "a.txt".into(), colours };
+        assert_eq!(sent(&fixture).last(), Some(&wanted), "after the show");
+
+        // Another file is picked: colours for the one before are not sent.
+        hear(&mut fixture.app, FromOutgoing::PickFile { list: 1, selection: 1, path: "b.txt".into() });
+        say(&mut fixture.app, OutgoingMessage::ColoursRead(answer.clone()));
+        // Nor for an older selection, nor when the kind of file is left to the window.
+        hear(&mut fixture.app, FromOutgoing::SelectCommits { list: 1, selection: 2, ids: all() });
+        hear(&mut fixture.app, FromOutgoing::PickFile { list: 1, selection: 2, path: "a.txt".into() });
+        say(&mut fixture.app, OutgoingMessage::ColoursRead(answer));
+        say(&mut fixture.app, OutgoingMessage::ColoursRead(ColourAnswer { list: 1, selection: 2, path: "a.txt".into(), colours: None }));
+        let count = sent(&fixture).iter().filter(|message| matches!(message, ToOutgoing::Colours { .. })).count();
+        assert_eq!(count, 1);
+
+        // A new code or list makes colours still waiting pointless.
+        let waiting = wanted;
+        assert!(ToOutgoing::Placeholder { list: 1, selection: 2, path: "a.txt".into(), text: String::new() }.replaces(&waiting));
+        assert!(ToOutgoing::Files { list: 1, selection: 2, files: vec![] }.replaces(&waiting));
+        assert!(!waiting.replaces(&waiting.clone()));
     }
 
     #[test]
