@@ -1,6 +1,6 @@
 # Font sizes in the other windows, and a code wrap option
 
-Status: approved by G 2026-12-26 with one change (see "G's answer" below). Built so far: the zoom of each file, in the pane, Compare and the two windows. Still to build: one shared code size, the UI size in the windows, the merge window's sizes, and the wrap switch.
+Status: approved by G 2026-12-26 with one change (see "G's answer" below). Built 2026-12-26: the zoom of each file, one shared code size, the UI size in the windows, the merge window's sizes, and the wrap switch for the three windows. Still to build: wrap in the Diff pane and Compare.
 
 G asked: "i need the fontsizes to apply to the other windows as well" and "can you add a code wrap
 option in the settings".
