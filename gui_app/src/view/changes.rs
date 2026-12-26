@@ -41,17 +41,37 @@ struct RowFit {
     pad: [f32; 2],
     /// Between the parts of a row.
     gap: f32,
-    /// Per level of folder.
-    indent: f32,
 }
 
 impl RowFit {
     fn of(boxes: bool) -> Self {
         if boxes {
-            Self { pad: ROW_PAD, gap: ROW_GAP, indent: INDENT }
+            Self { pad: ROW_PAD, gap: ROW_GAP }
         } else {
-            Self { pad: [1.0, ROW_PAD[1]], gap: 4.0, indent: 11.0 }
+            Self { pad: [1.0, ROW_PAD[1]], gap: 4.0 }
         }
+    }
+
+    /// Where a folder's arrow starts, from the row's left edge (after its box, when it has
+    /// one). A top folder starts at the edge, in line with the section header. Each level
+    /// steps in by one part of a row (`size` wide) and its gap, which puts a folder's arrow
+    /// under the icon of the folder it is in.
+    fn folder_lead(self, depth: usize, size: f32) -> f32 {
+        depth as f32 * (size + self.gap)
+    }
+
+    /// Where a file's letter starts. In a tree it stands where a folder's icon would, one
+    /// part further in than a folder's arrow: under the name of the folder the file is in.
+    fn file_lead(self, depth: usize, tree: bool, size: f32) -> f32 {
+        self.folder_lead(depth, size) + if tree { size + self.gap } else { 0.0 }
+    }
+
+    /// A row that starts `lead` in from its left edge.
+    fn line<'a>(self, lead: f32) -> iced::widget::Row<'a, Message> {
+        // The row's own gap follows the space, so the space is that much short of `lead`.
+        row![].spacing(self.gap).align_y(Alignment::Center).push_maybe(
+            (lead > 0.0).then(|| Space::with_width(Length::Fixed(lead - self.gap))),
+        )
     }
 
     /// Of one row, at a text `size`.
@@ -532,13 +552,12 @@ fn change_line<'a>(
     };
     let boxes = app.settings.change_checkboxes;
     let fit = RowFit::of(boxes);
-    let indent = Space::with_width(Length::Fixed(fit.indent * (depth as f32 + 1.0)));
     match row_item {
         ChangeRow::Directory { name, prefix, hidden, files, .. } => {
             let folded = *hidden > 0;
             let target = crate::context_menu::ContextTarget::ChangePath { path: prefix.clone(), place, is_dir: true };
             let total = totals.get(prefix).copied().unwrap_or_default();
-            let mut line = row![indent].spacing(fit.gap).align_y(Alignment::Center);
+            let mut line = fit.line(fit.folder_lead(depth, reading.size));
             if boxes {
                 line = line.push(check_box(total.ticked(), Message::ToggleFolderMark { prefix: prefix.clone(), place }, tokens, &reading));
             }
@@ -577,9 +596,15 @@ fn change_line<'a>(
             } else {
                 name.rsplit_once('/').map_or((name.as_str(), ""), |(folder, file)| (file, folder))
             };
-            let mut line = row![indent].spacing(fit.gap).align_y(Alignment::Center);
+            // With a box, the box stands where a folder's would and the step under the
+            // folder's name comes after it.
+            let tree = app.files_as_tree;
+            let mut line = fit.line(if boxes { fit.folder_lead(depth, reading.size) } else { fit.file_lead(depth, tree, reading.size) });
             if boxes {
                 line = line.push(check_box(Some(marked), Message::ToggleFileMark { path: path.clone(), place: *place }, tokens, &reading));
+                if tree {
+                    line = line.push(Space::with_width(Length::Fixed(reading.size)));
+                }
             }
             // In a list the folder comes last and is what gets cut, as before.
             let name_cell = if folder.is_empty() {
@@ -710,14 +735,35 @@ mod tests {
     #[test]
     fn with_the_boxes_the_rows_keep_their_height_and_without_them_more_fit() {
         let (roomy, compact) = (RowFit::of(true), RowFit::of(false));
-        assert_eq!((roomy.pad, roomy.gap, roomy.indent), ([4.0, 6.0], 6.0, 14.0), "as it was with the boxes");
+        assert_eq!((roomy.pad, roomy.gap), ([4.0, 6.0], 6.0), "as it was with the boxes");
 
         let size = 13.0;
         assert!(compact.height(size) >= one_line_height(size), "never lower than its line of text");
         let pane = 600.0;
         let (before, after) = ((pane / roomy.height(size)).floor(), (pane / compact.height(size)).floor());
         assert!(after >= before * 1.25, "{after} rows where {before} were: at least a quarter more");
-        assert!(compact.gap < roomy.gap && compact.indent < roomy.indent, "and closer side by side");
+        assert!(compact.gap < roomy.gap, "and closer side by side");
+    }
+
+    #[test]
+    fn a_top_folder_starts_at_the_section_s_edge_and_what_is_in_it_steps_in_under_its_name() {
+        let size = 13.0;
+        for fit in [RowFit::of(true), RowFit::of(false)] {
+            // A folder row is arrow, folder, name; a file row is letter, name. Each part is
+            // `size` wide and `gap` from the next.
+            let part = size + fit.gap;
+            let arrow = |depth| fit.folder_lead(depth, size);
+            let (folder_icon, folder_name) = (|depth| arrow(depth) + part, |depth| arrow(depth) + part * 2.0);
+            let letter = |depth| fit.file_lead(depth, true, size);
+
+            assert_eq!(arrow(0), 0.0, "no step in from the section header");
+            for depth in 0..4 {
+                assert_eq!(arrow(depth + 1), folder_icon(depth), "a folder's arrow is under the icon of the folder it is in");
+                assert_eq!(letter(depth + 1), folder_name(depth), "a file's letter is under the name of the folder it is in");
+                assert_eq!(letter(depth), folder_icon(depth), "and in line with the icons of the folders beside it");
+            }
+            assert_eq!(fit.file_lead(0, false, size), 0.0, "a flat list has nothing to step under");
+        }
     }
 
     #[test]
