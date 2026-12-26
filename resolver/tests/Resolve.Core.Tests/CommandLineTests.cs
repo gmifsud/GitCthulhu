@@ -129,8 +129,8 @@ public class CommandLineTests
     {
         // The words of core_domain's MergeToolLook::arguments, after the four paths.
         var parsed = Assert.IsType<ParseOutcome.Parsed>(
-            CommandLine.Parse(Merge([.. FourPaths, "--ui-size", "16", "--code-size", "11", "--code-font=-Odd \"Mono\"", "--wrap"]))).Arguments;
-        Assert.Equal(new MergeLook(16, 11, "-Odd \"Mono\"", Wrap: true), parsed.Look);
+            CommandLine.Parse(Merge([.. FourPaths, "--ui-size", "16", "--code-size", "11", "--ui-font=Segoe UI", "--code-font=-Odd \"Mono\"", "--wrap"]))).Arguments;
+        Assert.Equal(new MergeLook(16, 11, "-Odd \"Mono\"", Wrap: true, UiFont: "Segoe UI"), parsed.Look);
 
         // Nothing said: the window's own look, and each part on its own.
         Assert.Null(Assert.IsType<ParseOutcome.Parsed>(CommandLine.Parse(Merge(FourPaths))).Arguments.Look);

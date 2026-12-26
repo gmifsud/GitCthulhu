@@ -3092,11 +3092,18 @@ public sealed class DiffWindowTests : IDisposable
             Assert.Equal(18d, menu);
             Assert.Equal(12, window.View!.FontSize);            // code keeps its own size
 
+            // GitCthulhu's interface font, ahead of the theme's own; without one, the theme's again.
+            input.Feed(JsonSerializer.Serialize(new { Type = "settings", FontSize = 12, UiSize = 18, UiFont = "Segoe UI" }, Snake));
+            Pump(() => window.FontFamily.FamilyNames[0] == "Segoe UI");
+            Assert.Equal("Segoe UI", window.StatusLine.FontFamily.FamilyNames[0]);
+            Assert.Equal(18, window.FontSize);
+
             // Out of range is the nearest size that can be drawn; nothing said is the default again.
             input.Feed(LookLine(90));
             Pump(() => window.FontSize == 24);
             input.Feed(LookLine(0));
             Pump(() => window.FontSize == 14);
+            Assert.Equal(FontFamily.Default, window.FontFamily);
             Assert.Equal(string.Empty, output.ToString());
             window.Close();
         }

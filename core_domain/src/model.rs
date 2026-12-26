@@ -93,6 +93,8 @@ pub struct RemoteBranch {
 pub struct MergeToolLook {
     /// The size of everything that is not code. 0: the window's own.
     pub ui_size: u8,
+    /// An installed font for everything that is not code. Empty: the window's own.
+    pub ui_font: String,
     /// The size of code. 0: the window's own.
     pub code_size: u8,
     /// An installed font for the code. Empty: the window's own.
@@ -111,9 +113,11 @@ impl MergeToolLook {
                 words.extend([name.to_string(), size.to_string()]);
             }
         }
-        if !self.code_font.trim().is_empty() {
-            // With `=`, so a font whose name starts with a dash is still a value.
-            words.push(format!("--code-font={}", self.code_font.trim()));
+        for (name, font) in [("--ui-font", &self.ui_font), ("--code-font", &self.code_font)] {
+            if !font.trim().is_empty() {
+                // With `=`, so a font whose name starts with a dash is still a value.
+                words.push(format!("{name}={}", font.trim()));
+            }
         }
         if self.wrap {
             words.push("--wrap".to_string());

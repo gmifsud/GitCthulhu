@@ -99,6 +99,10 @@ pub struct WindowSettings {
     /// the line by a GitCthulhu of before it, which a window takes as its own size.
     #[serde(default)]
     pub ui_size: u8,
+    /// The font of everything that is not code: GitCthulhu's own interface font. Empty, and left
+    /// out of the line: the window's own.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ui_font: String,
     /// An installed font for the text. Empty, and left out of the line: the window's own.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub font_family: String,
@@ -122,6 +126,7 @@ impl Default for WindowSettings {
         Self {
             font_size: crate::AppSettings::DEFAULT_UI_SIZE,
             ui_size: crate::AppSettings::DEFAULT_UI_SIZE,
+            ui_font: String::new(),
             font_family: String::new(),
             colours: BTreeMap::new(),
             static_scroll_bars: true,
@@ -372,6 +377,10 @@ mod tests {
         assert_eq!(
             line(WindowSettings { font_family: "Zed Mono".into(), wrap: true, ..plain.clone() }),
             r#"{"type":"settings","font_size":13,"ui_size":14,"font_family":"Zed Mono","wrap":true}"#
+        );
+        assert_eq!(
+            line(WindowSettings { ui_font: "Segoe UI".into(), ..plain.clone() }),
+            r#"{"type":"settings","font_size":13,"ui_size":14,"ui_font":"Segoe UI","wrap":false}"#
         );
         let read: ToWindow = serde_json::from_str(&line(plain.clone())).expect("read back");
         assert_eq!(read, ToWindow::Settings(plain));

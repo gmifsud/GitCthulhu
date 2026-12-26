@@ -12,6 +12,7 @@
 #
 # The debug binary is target\debug\git_cthulhu.exe.
 # The release binary is target\release\git_cthulhu.exe.
+# debug and release also build the Diff, Outgoing and merge windows (resolver\, needs dotnet).
 
 [CmdletBinding()]
 param(
@@ -58,6 +59,22 @@ function Invoke-Cargo {
     }
 }
 
+# The Diff, Outgoing and merge windows are a .NET program of their own (resolver\), which GitCthulhu
+# starts from where this builds it. Built here so that a build of the app never leaves old windows
+# beside it.
+function Build-Windows {
+    if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
+        Write-Warning 'dotnet is not on PATH: the Diff, Outgoing and merge windows were not built.'
+        return
+    }
+    $project = Join-Path $PSScriptRoot 'resolver\src\Resolve.App'
+    Write-Host "dotnet build $project -c Release"
+    & dotnet build $project -c Release --nologo -v q
+    if ($LASTEXITCODE -ne 0) {
+        throw 'The Diff, Outgoing and merge windows did not build. Close any that are open (and GitCthulhu), then run this again.'
+    }
+}
+
 # The program's one version, in Cargo.toml's [workspace.package].
 $VersionLine = '(?<=\[workspace\.package\]\s+version = ")[^"]+'
 
@@ -100,10 +117,12 @@ switch ($Task) {
         Invoke-Cargo @('check', '--workspace')
     }
     'debug' {
+        Build-Windows
         Invoke-Cargo @('build', '-p', 'app', '--bin', 'git_cthulhu')
         Write-Host "Debug binary: $(Join-Path $PSScriptRoot 'target\debug\git_cthulhu.exe')"
     }
     'release' {
+        Build-Windows
         Invoke-Cargo @('build', '-p', 'app', '--bin', 'git_cthulhu', '--release')
         Write-Host "GitCthulhu $(Get-AppVersion)"
         Write-Host "Release binary: $(Join-Path $PSScriptRoot 'target\release\git_cthulhu.exe')"

@@ -2249,12 +2249,18 @@ cp \"$remote\" \"$merged\"
 
     assert_eq!(adapter.merge_tool(), Ok(Some(BUILTIN_MERGE_TOOL.into())), "no merge.tool: the built-in one");
     // A font may be called anything: its name reaches the window as one word, and runs nothing.
-    let look = core_domain::MergeToolLook { ui_size: 15, code_size: 11, code_font: "O'Mono $(touch pwned) \"x\"".into(), wrap: true };
+    let look = core_domain::MergeToolLook {
+        ui_size: 15,
+        ui_font: "Segoe UI".into(),
+        code_size: 11,
+        code_font: "O'Mono $(touch pwned) \"x\"".into(),
+        wrap: true,
+    };
     let ran = adapter.run_merge_tool("a.txt", BUILTIN_MERGE_TOOL, &look);
     std::env::remove_var("GITCTHULHU_RESOLVER");
     let words = std::fs::read_to_string(tools.path().join("words")).expect("the stand-in's words");
     let look_words: Vec<&str> = words.lines().skip(8).collect();
-    assert_eq!(look_words, ["--ui-size", "15", "--code-size", "11", "--code-font=O'Mono $(touch pwned) \"x\"", "--wrap"]);
+    assert_eq!(look_words, ["--ui-size", "15", "--code-size", "11", "--ui-font=Segoe UI", "--code-font=O'Mono $(touch pwned) \"x\"", "--wrap"]);
     assert!(!fixture.workdir().join("pwned").exists(), "nothing in a font's name is run");
 
     ran.expect("the resolver saved the merge");

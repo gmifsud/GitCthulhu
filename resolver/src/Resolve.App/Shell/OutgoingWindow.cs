@@ -296,7 +296,7 @@ public sealed partial class OutgoingWindow : Window
                 _code.TextFont = settings.FontFamily;
                 _code.StaticScrollBars = settings.StaticScrollBars;
                 SetColours(settings.Colours);
-                UiText.Lay(this, SettingsButton.Resources, settings.UiSize);
+                UiText.Lay(this, SettingsButton.Resources, settings.UiSize, settings.UiFont);
                 FollowWrap(settings.Wrap);
                 break;
             case ToOutgoing.Close:

@@ -3058,6 +3058,7 @@ impl GitApp {
             // One code size everywhere: a window draws it times the zoom of the file on show.
             font_size: whole_size(FontRole::Code.size(&self.settings)),
             ui_size: whole_size(FontRole::Ui.size(&self.settings)),
+            ui_font: self.ui_font_name(),
             font_family: chosen.map_or("", |font| font.name).to_string(),
             colours: self.tokens.window_colours(),
             static_scroll_bars: self.settings.look.static_scroll_bars,
@@ -3071,6 +3072,14 @@ impl GitApp {
         }
     }
 
+    /// The family this window draws its interface in, for the other windows to draw theirs in:
+    /// the chosen one when it is installed, else the default, as `Installed::font` falls back.
+    fn ui_font_name(&self) -> String {
+        let installed = crate::appearance::installed();
+        let chosen = installed.find(&self.settings.ui_font).or_else(|| installed.find(AppSettings::DEFAULT_UI_FONT));
+        chosen.map_or("", |font| font.name).to_string()
+    }
+
     /// How the merge window is to draw, for when `git mergetool` starts it: it has no line to
     /// GitCthulhu, so it is told once.
     pub(crate) fn merge_tool_look(&self) -> core_domain::MergeToolLook {
@@ -3079,6 +3088,7 @@ impl GitApp {
         let chosen = installed.find(&self.settings.code_font).or_else(|| installed.find(&self.settings.text_font));
         core_domain::MergeToolLook {
             ui_size: whole_size(FontRole::Ui.size(&self.settings)),
+            ui_font: self.ui_font_name(),
             code_size: whole_size(FontRole::Code.size(&self.settings)),
             code_font: chosen.map_or("", |font| font.name).to_string(),
             wrap: self.settings.look.wrap_code,
@@ -5597,7 +5607,8 @@ impl GitApp {
             Message::SettingsSaved | Message::RepositoryRemembered => Task::none(),
             Message::FontChosen { role, name } => {
                 role.choose(&mut self.settings, &name);
-                if matches!(role, crate::appearance::FontRole::Text | crate::appearance::FontRole::Code) {
+                use crate::appearance::FontRole;
+                if matches!(role, FontRole::Ui | FontRole::Text | FontRole::Code) {
                     self.tell_diff_window_settings();
                 }
                 self.appearance_changed()
@@ -20274,7 +20285,9 @@ mod diff_window_tests {
 
     /// What a window is told with nothing chosen, but for `change`.
     fn told(change: impl FnOnce(&mut core_domain::WindowSettings)) -> ToWindow {
-        let mut settings = core_domain::WindowSettings::default();
+        // The interface font an app of the tests has: the default one, where it is installed.
+        let ui_font = crate::appearance::installed().find(AppSettings::DEFAULT_UI_FONT).map_or("", |font| font.name);
+        let mut settings = core_domain::WindowSettings { ui_font: ui_font.to_string(), ..Default::default() };
         change(&mut settings);
         ToWindow::Settings(settings)
     }
@@ -20390,7 +20403,14 @@ mod diff_window_tests {
         FontRole::Code.choose_size(&mut app.settings, Some(11));
         FontRole::Code.choose(&mut app.settings, font);
         app.settings.look.wrap_code = true;
-        let look = core_domain::MergeToolLook { ui_size: 16, code_size: 11, code_font: font.to_string(), wrap: true };
+        FontRole::Ui.choose(&mut app.settings, font);
+        let look = core_domain::MergeToolLook {
+            ui_size: 16,
+            ui_font: font.to_string(),
+            code_size: 11,
+            code_font: font.to_string(),
+            wrap: true,
+        };
         assert_eq!(app.merge_tool_look(), look);
 
         let action = crate::jobs::HistoryAction::MergeTool { path: "a.txt".into(), tool: "cthulhu-resolve".into() };
@@ -20449,6 +20469,24 @@ mod diff_window_tests {
         let _ = app.update(Message::FontChosen { role: FontRole::Code, name: code.to_string() });
         let sent = sent_once(&window, &in_font(code));
         assert_eq!(settings_sent(&sent), [in_font(""), in_font(text), in_font(code)]);
+    }
+
+    #[test]
+    fn the_windows_interface_is_in_this_windows_interface_font() {
+        use crate::appearance::{installed, FontRole};
+        let font = installed().fonts().last().expect("a font").name;
+        let window = Arc::new(FakeDiffWindow::new(true));
+        let mut app = app_with(&window);
+        let _ = app.update(Message::ToggleDiffWindow);
+        finish_launch(&mut app);
+        let _ = app.update(Message::FontChosen { role: FontRole::Ui, name: font.to_string() });
+        let in_font = told(|settings| settings.ui_font = font.to_string());
+        assert_eq!(sent_once(&window, &in_font).last(), Some(&in_font));
+
+        // One that is not installed is not asked for: the default, as this window itself draws.
+        let _ = app.update(Message::FontChosen { role: FontRole::Ui, name: "Not installed here".into() });
+        let default = told(|_| {});
+        assert_eq!(sent_once(&window, &default).last(), Some(&default));
     }
 
     #[test]

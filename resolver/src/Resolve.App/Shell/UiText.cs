@@ -1,10 +1,11 @@
 using Avalonia.Controls;
 using Avalonia.Markup.Xaml.MarkupExtensions;
+using Avalonia.Media;
 
 namespace Resolve.App.Shell;
 
 /// <summary>
-/// The size of everything that is not code: toolbars, lists, headers, the status line, the menus. GitCthulhu says it
+/// The size and the font of everything that is not code: toolbars, lists, headers, the status line, the menus. GitCthulhu says it
 /// with its settings (its interface text size); a window that was told nothing keeps <see cref="DefaultSize"/>. The
 /// theme's controls take their size from one of its resources, so <see cref="Lay"/> lays that resource over in the
 /// window, as <see cref="WindowTheme"/> does the accent. The quieter texts are a step or two smaller, whatever the size.
@@ -35,10 +36,13 @@ internal static class UiText
     /// Lays the size wherever <paramref name="window"/>'s controls look for one, and for the gear's menu, which finds
     /// the resources of the button it opens from (<paramref name="menuOwner"/>, when the window has one).
     /// </summary>
-    internal static void Lay(Window window, IResourceDictionary? menuOwner, int? said)
+    /// <param name="font">GitCthulhu's interface font; nothing said is the theme's own.</param>
+    internal static void Lay(Window window, IResourceDictionary? menuOwner, int? said, string? font = null)
     {
         var size = SizeFor(said);
         window.FontSize = size;
+        // The theme's font after the one said: a family that is not installed here falls through to it.
+        window.FontFamily = string.IsNullOrWhiteSpace(font) ? FontFamily.Default : new FontFamily($"{font.Trim()}, {FontFamily.Default.Name}");
         LayInto(window.Resources, size);
         if (menuOwner is not null)
         {

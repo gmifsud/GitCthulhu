@@ -103,7 +103,8 @@ public abstract record ToOutgoing
         IReadOnlyDictionary<string, string>? Colours = null,
         bool StaticScrollBars = true,
         int? UiSize = null,
-        bool? Wrap = null) : ToOutgoing;
+        bool? Wrap = null,
+        string? UiFont = null) : ToOutgoing;
 
     public sealed record Close : ToOutgoing;
 }

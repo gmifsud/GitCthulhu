@@ -47,9 +47,9 @@ public sealed partial class MergeToolWindow : Window
         HeaderText = HeaderFor(session);
         Title = $"Cthulhu Resolve — {FileName(session)}";
 
-        if (look?.UiSize is int uiSize)
+        if (look is { UiSize: not null } or { UiFont: not null })
         {
-            UiText.Lay(this, menuOwner: null, uiSize);
+            UiText.Lay(this, menuOwner: null, look.UiSize, look.UiFont);
         }
         View = new ThreePaneView(session, look);
         Navigator = new ConflictNavigator(session);

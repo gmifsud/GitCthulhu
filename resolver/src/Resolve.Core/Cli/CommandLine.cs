@@ -34,7 +34,8 @@ public sealed record MergeToolArguments(
 /// <param name="CodeSize">The size of the code in the three panes.</param>
 /// <param name="CodeFont">An installed font for the code.</param>
 /// <param name="Wrap">Whether long lines of code wrap.</param>
-public sealed record MergeLook(int? UiSize = null, int? CodeSize = null, string? CodeFont = null, bool Wrap = false)
+/// <param name="UiFont">An installed font for everything that is not code.</param>
+public sealed record MergeLook(int? UiSize = null, int? CodeSize = null, string? CodeFont = null, bool Wrap = false, string? UiFont = null)
 {
     /// <summary>The sizes a text may have: GitCthulhu's own range.</summary>
     public const int MinSize = 6, MaxSize = 24;
@@ -71,7 +72,7 @@ public static class CommandLine
         "  cthulhu-resolve merge --base <file> --local <file> --remote <file> --merged <file>\n" +
         "                        [--label-base <s>] [--label-local <s>] [--label-remote <s>]\n" +
         "                        [--repo <dir>] [--no-repo-context] [--wait]\n" +
-        "                        [--ui-size <points>] [--code-size <points>] [--code-font <name>] [--wrap]\n" +
+        "                        [--ui-size <points>] [--code-size <points>] [--ui-font <name>] [--code-font <name>] [--wrap]\n" +
         "  cthulhu-resolve diff-window\n" +
         "  cthulhu-resolve outgoing-window\n" +
         "  cthulhu-resolve --version | --help\n" +
@@ -84,7 +85,7 @@ public static class CommandLine
     private static readonly string[] NotYetCommands = ["repo", "diff"];
     private static readonly string[] NotYetFlags = ["--no-wait", "--reuse-window", "--readonly-sources"];
     private static readonly string[] ValuedOptions =
-        ["--base", "--local", "--remote", "--merged", "--label-base", "--label-local", "--label-remote", "--repo", "--ui-size", "--code-size", "--code-font"];
+        ["--base", "--local", "--remote", "--merged", "--label-base", "--label-local", "--label-remote", "--repo", "--ui-size", "--code-size", "--ui-font", "--code-font"];
 
     public static ParseOutcome Parse(IReadOnlyList<string> args)
     {
@@ -214,7 +215,10 @@ public static class CommandLine
             set(Math.Clamp(size, MergeLook.MinSize, MergeLook.MaxSize));
         }
         var codeFont = values.GetValueOrDefault("--code-font");
-        var look = uiSize is null && codeSize is null && codeFont is null && !wrap ? null : new MergeLook(uiSize, codeSize, codeFont, wrap);
+        var uiFont = values.GetValueOrDefault("--ui-font");
+        var look = uiSize is null && codeSize is null && codeFont is null && uiFont is null && !wrap
+            ? null
+            : new MergeLook(uiSize, codeSize, codeFont, wrap, uiFont);
 
         return new ParseOutcome.Parsed(new MergeToolArguments(
             values["--base"],

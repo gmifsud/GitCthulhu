@@ -106,13 +106,15 @@ public abstract record ToWindow
     /// <param name="StaticScrollBars">Whether the code's scroll bars stay on show; they do when it is not said.</param>
     /// <param name="UiSize">The size of everything that is not code; null or 0 (a GitCthulhu of before it) for the window's own.</param>
     /// <param name="Wrap">Whether long lines of code wrap; null (a GitCthulhu of before it) leaves the choice to the window.</param>
+    /// <param name="UiFont">An installed font for everything that is not code; null or empty for the window's own.</param>
     public sealed record Settings(
         int FontSize,
         string? FontFamily = null,
         IReadOnlyDictionary<string, string>? Colours = null,
         bool StaticScrollBars = true,
         int? UiSize = null,
-        bool? Wrap = null) : ToWindow;
+        bool? Wrap = null,
+        string? UiFont = null) : ToWindow;
 
     public sealed record Close : ToWindow;
 }
