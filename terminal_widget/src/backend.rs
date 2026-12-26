@@ -439,6 +439,7 @@ impl Backend {
             self.size.layout_width = size.width;
         };
 
+        let cells = (self.size.cell_width, self.size.cell_height);
         if let Some(size) = font_measure {
             self.size.cell_height = cell_pixels(size.height);
             self.size.cell_width = cell_pixels(size.width);
@@ -448,7 +449,13 @@ impl Backend {
             .floor() as u16;
         let cols = (self.size.layout_width / self.size.cell_width as f32)
             .floor() as u16;
-        if lines > 0 && cols > 0 {
+        // GitCthulhu: the view asks for a resize after every command, nearly always to the
+        // size the terminal already has. Passing that on made the Windows pseudoconsole
+        // repaint its whole screen each time, and the repaint dropped the selection.
+        let same = lines == self.size.num_lines
+            && cols == self.size.num_cols
+            && font_measure.is_none_or(|_| cells == (self.size.cell_width, self.size.cell_height));
+        if lines > 0 && cols > 0 && !same {
             self.size.num_lines = lines;
             self.size.num_cols = cols;
             self.notifier.on_resize(self.size.into());
@@ -669,5 +676,58 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
         assert!(seen.contains("pty-ok"), "the command's output never reached the screen:\n{}", seen.trim());
         assert!(seen.contains(&name), "the shell did not start in {name}:\n{}", seen.trim());
+    }
+
+    /// Every command the view sends is followed by a resize to the size the terminal already
+    /// has (the font is measured again each time). Passed on to the pseudoconsole, that made
+    /// Windows repaint the whole screen, and the repaint dropped whatever had just been selected:
+    /// with a shell running, dragging selected nothing.
+    #[test]
+    fn a_selection_outlives_resizes_to_the_same_size_with_a_shell_running() {
+        if !cfg!(windows) {
+            return;
+        }
+        let pwsh = std::env::var_os("PATH")
+            .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("pwsh.exe").is_file()));
+        let program = if pwsh { "pwsh" } else { "powershell" }.to_string();
+        let args = vec!["-NoLogo".to_string(), "-NoProfile".to_string()];
+        let (sender, mut receiver) = mpsc::channel(4096);
+        let mut backend =
+            Backend::new(2, sender, BackendSettings { program, args, working_directory: None }).expect("the shell starts");
+        let measure = Size::new(8.0, 17.0);
+        // As the app does it: each event of the terminal is handled, then the size is set again.
+        let mut settle = |backend: &mut Backend, wait_ms: u64| {
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(wait_ms);
+            let mut events = 0;
+            while std::time::Instant::now() < until {
+                while let Ok(event) = receiver.try_recv() {
+                    events += 1;
+                    backend.handle(Command::ProcessAlacrittyEvent(event));
+                    backend.handle(Command::Resize(None, Some(measure)));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            events
+        };
+        backend.handle(Command::Resize(Some(Size::new(960.0, 170.0)), Some(measure)));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !screen(&mut backend).contains("PS ") {
+            assert!(std::time::Instant::now() < deadline, "no prompt:\n{}", screen(&mut backend).trim());
+            settle(&mut backend, 200);
+        }
+        settle(&mut backend, 1_000);
+
+        // Drag across the prompt's line.
+        let line = screen(&mut backend).lines().skip(1).position(|line| line.starts_with("PS ")).expect("the prompt") as f32;
+        backend.handle(Command::SelectStart(SelectionType::Simple, (2.0, line * 17.0 + 8.0)));
+        backend.handle(Command::Resize(None, Some(measure)));
+        backend.handle(Command::SelectUpdate((30.0, line * 17.0 + 8.0)));
+        backend.handle(Command::Resize(None, Some(measure)));
+        let events = settle(&mut backend, 1_500);
+
+        backend.sync();
+        assert!(backend.renderable_content().selectable_range.is_some(), "the selection was dropped ({events} events)");
+        assert_eq!(backend.selectable_content(), "PS D");
+        assert!(events < 10, "the screen kept being repainted: {events} events while nothing happened");
     }
 }
