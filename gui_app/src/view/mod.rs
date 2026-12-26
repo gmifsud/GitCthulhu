@@ -48,6 +48,7 @@ pub(crate) mod wordmark;
 mod workspace;
 mod working_sets;
 mod worktrees;
+mod yielding;
 
 /// The limits on a dragged history column, which the app enforces as the edge moves.
 pub(crate) use history::{MAX_DRAGGED_COLUMN, MIN_GRAPH_COL_WIDTH};

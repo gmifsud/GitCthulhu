@@ -32,6 +32,41 @@ const CHECK_SIZE: f32 = 16.0;
 const ROW_PAD: [f32; 2] = [4.0, 6.0];
 /// Between the parts of a row.
 const ROW_GAP: f32 = 6.0;
+
+/// How a file or folder row is spaced. With the boxes a row is high, so a box is hit without
+/// aiming; without them the whole row is the target, so rows are lower and more of them fit.
+#[derive(Clone, Copy)]
+struct RowFit {
+    /// Above and below, then left and right, of the row's line.
+    pad: [f32; 2],
+    /// Between the parts of a row.
+    gap: f32,
+    /// Per level of folder.
+    indent: f32,
+}
+
+impl RowFit {
+    fn of(boxes: bool) -> Self {
+        if boxes {
+            Self { pad: ROW_PAD, gap: ROW_GAP, indent: INDENT }
+        } else {
+            Self { pad: [1.0, ROW_PAD[1]], gap: 4.0, indent: 11.0 }
+        }
+    }
+
+    /// Of one row, at a text `size`.
+    #[cfg(test)]
+    fn height(self, size: f32) -> f32 {
+        one_line_height(size) + self.pad[0] * 2.0
+    }
+}
+
+/// A file's or folder's name. It keeps its own width when the row has room, and is the part
+/// that narrows (cut at its end) when the row has not, so the counts after it are never the
+/// ones pushed out of sight.
+fn name_label<'a>(name: &str, color: Color, reading: Reading) -> Element<'a, Message> {
+    super::yielding::yielding(label(name, color, reading)).into()
+}
 const PANEL_PAD: [f32; 2] = [4.0, 8.0];
 
 /// ✦ has something to describe: what Commit would commit. Cheap, as the view asks on every rebuild.
@@ -495,21 +530,22 @@ fn change_line<'a>(
     let depth = match row_item {
         ChangeRow::Directory { depth, .. } | ChangeRow::File { depth, .. } => *depth,
     };
-    let indent = Space::with_width(Length::Fixed(INDENT * (depth as f32 + 1.0)));
     let boxes = app.settings.change_checkboxes;
+    let fit = RowFit::of(boxes);
+    let indent = Space::with_width(Length::Fixed(fit.indent * (depth as f32 + 1.0)));
     match row_item {
         ChangeRow::Directory { name, prefix, hidden, files, .. } => {
             let folded = *hidden > 0;
             let target = crate::context_menu::ContextTarget::ChangePath { path: prefix.clone(), place, is_dir: true };
             let total = totals.get(prefix).copied().unwrap_or_default();
-            let mut line = row![indent].spacing(ROW_GAP).align_y(Alignment::Center);
+            let mut line = row![indent].spacing(fit.gap).align_y(Alignment::Center);
             if boxes {
                 line = line.push(check_box(total.ticked(), Message::ToggleFolderMark { prefix: prefix.clone(), place }, tokens, &reading));
             }
             line = line.extend([
                 glyph(Icon::fold(!folded), reading.size, tokens.text_muted, &reading),
                 glyph(if folded { Icon::Folder } else { Icon::FolderOpened }, reading.size, tokens.text_muted, &reading),
-                label(name, tokens.text_secondary, reading),
+                name_label(name, tokens.text_secondary, reading),
                 label(&count_label(*files), tokens.text_muted, reading),
             ]);
             if total.added > 0 || total.removed > 0 {
@@ -518,7 +554,7 @@ fn change_line<'a>(
             }
             mouse_area(
                 button(line)
-                .padding(ROW_PAD)
+                .padding(fit.pad)
                 .width(Length::Fill)
                 .on_press(Message::ToggleChangeDir { prefix: prefix.clone(), place })
                 .style(move |_theme, status| row_style(tokens, status, false, false)),
@@ -541,11 +577,17 @@ fn change_line<'a>(
             } else {
                 name.rsplit_once('/').map_or((name.as_str(), ""), |(folder, file)| (file, folder))
             };
-            let mut line = row![indent].spacing(ROW_GAP).align_y(Alignment::Center);
+            let mut line = row![indent].spacing(fit.gap).align_y(Alignment::Center);
             if boxes {
                 line = line.push(check_box(Some(marked), Message::ToggleFileMark { path: path.clone(), place: *place }, tokens, &reading));
             }
-            line = line.push(kind_badge(kind, tokens, reading)).push(label(file_name, tokens.change_ink(kind), reading));
+            // In a list the folder comes last and is what gets cut, as before.
+            let name_cell = if folder.is_empty() {
+                name_label(file_name, tokens.change_ink(kind), reading)
+            } else {
+                label(file_name, tokens.change_ink(kind), reading)
+            };
+            line = line.push(kind_badge(kind, tokens, reading)).push(name_cell);
             if let Some((added, removed)) = session.state.line_counts.of(*place, path) {
                 line = line.push(label(&format!("+{added}"), tokens.added, reading));
                 line = line.push(label(&format!("\u{2212}{removed}"), tokens.removed, reading));
@@ -557,7 +599,7 @@ fn change_line<'a>(
             // on the whole selection.
             let line = mouse_area(
                 button(line)
-                    .padding(ROW_PAD)
+                    .padding(fit.pad)
                     .width(Length::Fill)
                     .on_press(Message::FileRowClicked { path: path.clone(), place: *place })
                     .style(move |_theme, status| row_style(tokens, status, focused || marked, focused)),
@@ -663,6 +705,19 @@ mod tests {
             body_key_binding(press(Key::Named(Named::Backspace), Modifiers::CTRL)),
             Some(text_editor::Binding::Backspace)
         ));
+    }
+
+    #[test]
+    fn with_the_boxes_the_rows_keep_their_height_and_without_them_more_fit() {
+        let (roomy, compact) = (RowFit::of(true), RowFit::of(false));
+        assert_eq!((roomy.pad, roomy.gap, roomy.indent), ([4.0, 6.0], 6.0, 14.0), "as it was with the boxes");
+
+        let size = 13.0;
+        assert!(compact.height(size) >= one_line_height(size), "never lower than its line of text");
+        let pane = 600.0;
+        let (before, after) = ((pane / roomy.height(size)).floor(), (pane / compact.height(size)).floor());
+        assert!(after >= before * 1.25, "{after} rows where {before} were: at least a quarter more");
+        assert!(compact.gap < roomy.gap && compact.indent < roomy.indent, "and closer side by side");
     }
 
     #[test]
