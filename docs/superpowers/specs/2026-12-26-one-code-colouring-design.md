@@ -1,6 +1,6 @@
 # One code colouring for the pane and the windows
 
-Status: proposed 2026-12-26, waiting for G's approval. Nothing is built.
+Status: approved by G 2026-12-26 and built the same day. A line GitCthulhu leaves plain for its length is coloured by the window itself, as G asked on the same day: nothing loses its colour. A file shown alone is coloured whole, so the 10,000 line limit does not apply to a window. As built, the message is `colours` with `inks` (names), `left` and `right`; a reload of the same file keeps the colours of a side whose lines did not change.
 
 ## The problem
 
