@@ -1,6 +1,6 @@
 # Font sizes in the other windows, and a code wrap option
 
-Status: proposed 2026-12-26, waiting for G's approval. Nothing is built.
+Status: approved by G 2026-12-26 with one change (see "G's answer" below). Built so far: the zoom of each file, in the pane, Compare and the two windows. Still to build: one shared code size, the UI size in the windows, the merge window's sizes, and the wrap switch.
 
 G asked: "i need the fontsizes to apply to the other windows as well" and "can you add a code wrap
 option in the settings".
@@ -23,9 +23,9 @@ pane and Compare cannot wrap: every row is one line high, which is what keeps sc
 - The UI size is sent to the Diff and Outgoing windows in the settings line they already get, and
   everything that is not code follows it: toolbar, lists, headers, status. A change in Settings
   shows in an open window at once, as the code font and colours already do.
-- The code in the windows keeps "Diff window: text size". Zooming in a window changes that size, and
-  the pane has its own zoom, so one shared size would make zooming in one place resize the other.
-  Say so if you would rather have one code size for the pane and the windows.
+- G's answer: one code size, shared by the pane and the windows, and a zoom of its own for each file on screen. So "Diff window: text size" goes: the windows are sent the code size of Settings. What is drawn is that size times the file's zoom.
+- Zoom (Ctrl with the wheel, Ctrl with + and -, the toolbar buttons) changes only the file on show, in steps of a tenth of the code size. It never changes the setting or another file. A new code size rescales every file and keeps each one's zoom. A step that would show nothing, at the largest or smallest size, is not kept.
+- A zoom is kept under the file's path, apart in the pane, in Compare and in each window, while that window (or the app) is open. It is not saved: a zoom is a way of looking at one file now, and a saved one would come back months later as a surprise. A diff of several files in one list has one zoom for the list.
 - The merge window is given the UI size, the code font and the code size when it is started, as
   arguments on its command line. It reads them once: a change in Settings shows the next time it
   opens.
