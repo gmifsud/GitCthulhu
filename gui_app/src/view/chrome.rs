@@ -75,6 +75,11 @@ impl Reading {
         Self { mono: font(settings, FontRole::Code), mono_size: FontRole::Code.size(settings), ..self }
     }
 
+    /// The same with its code at `size`: a diff zoomed on its own.
+    pub(super) fn with_code_size(self, size: f32) -> Self {
+        Self { mono_size: size, ..self }
+    }
+
     /// For the commit graph's table, which keeps the window's two fonts and sizes until it is given
     /// its own.
     pub(super) fn for_graph(self, settings: &AppSettings) -> Self {

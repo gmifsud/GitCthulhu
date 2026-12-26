@@ -105,7 +105,7 @@ pub(super) fn patch_pane<'a>(
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
-    let reading = reading.for_code(&app.settings);
+    let reading = reading.for_code(&app.settings).with_code_size(app.diff_code_size(Surface::Pane));
     let session = app.session();
     if session.patch_pending {
         return note_pane("Loading…", tokens, reading);
@@ -154,7 +154,7 @@ pub(super) fn patch_pane<'a>(
 
 /// A diff to read only, in the Compare window.
 pub(super) fn compared<'a>(app: &'a GitApp, layout: &diff_view::Layout, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    let reading = reading.for_code(&app.settings);
+    let reading = reading.for_code(&app.settings).with_code_size(app.diff_code_size(Surface::Compare));
     let measures = Measures::of(layout, app.diff_split, 0, reading);
     diff_list(app, Surface::Compare, layout, measures, None, None, tokens, reading)
 }

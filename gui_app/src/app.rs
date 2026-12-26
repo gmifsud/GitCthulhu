@@ -246,6 +246,9 @@ pub(crate) struct GitApp {
     pub(crate) diff_split: bool,
     /// The diff shows every unchanged line, not only those near a change.
     pub(crate) diff_show_all: bool,
+    /// How far each diff on show is zoomed, in steps from the code size of the settings. Kept
+    /// while the app is open and never saved: the setting is one size for all of them.
+    pub(crate) diff_zooms: std::collections::HashMap<(bool, String), i8>,
     /// Keyboard modifiers held now.
     modifiers: iced::keyboard::Modifiers,
     /// Window width from the last resize event; 0 until the first one.
@@ -864,7 +867,7 @@ pub(crate) enum Message {
     /// characters fit across a column.
     DiffScrollXTo { surface: crate::diff_select::Surface, first: usize, visible: usize },
     /// Ctrl and the wheel, or Ctrl with + or -, over a diff: its text a size larger or smaller.
-    DiffZoom(i8),
+    DiffZoom { surface: crate::diff_select::Surface, by: i8 },
     /// What the find bar searches for changed.
     DiffFindChanged(String),
     /// The next match (true) or the previous one.
@@ -1832,6 +1835,7 @@ impl GitApp {
             lost_stash_applying: false,
             diff_split: true,
             diff_show_all: false,
+            diff_zooms: std::collections::HashMap::new(),
             modifiers: iced::keyboard::Modifiers::default(),
             window_width: 0.0,
             window_height: 0.0,
@@ -2565,6 +2569,31 @@ impl GitApp {
         Task::batch([saved, self.read_shown_file(crate::diff_select::Surface::Pane)])
     }
 
+    /// What a diff's zoom is kept under: the one file it shows, or the diff as a whole when it
+    /// shows several. The pane and Compare each keep their own.
+    fn diff_zoom_key(&self, surface: crate::diff_select::Surface) -> (bool, String) {
+        use crate::diff_select::Surface;
+        let one = |patches: &[core_domain::Patch]| match patches {
+            [only] => only.path.clone(),
+            _ => String::new(),
+        };
+        match surface {
+            Surface::Pane => {
+                let path = self.active_session().map_or_else(String::new, |session| {
+                    session.focused_diff_path.clone().unwrap_or_else(|| one(&session.patches))
+                });
+                (false, path)
+            }
+            Surface::Compare => (true, self.compare.as_ref().map_or_else(String::new, |compare| one(compare.patches()))),
+        }
+    }
+
+    /// The size a diff's code is drawn at: the code size of the settings, zoomed as this diff is.
+    pub(crate) fn diff_code_size(&self, surface: crate::diff_select::Surface) -> f32 {
+        let steps = self.diff_zooms.get(&self.diff_zoom_key(surface)).copied().unwrap_or(0);
+        crate::appearance::zoomed(crate::appearance::FontRole::Code.size(&self.settings), steps)
+    }
+
     /// A diff's lines, as it draws them.
     pub(crate) fn diff_layout(&self, surface: crate::diff_select::Surface) -> crate::diff_view::Layout {
         use crate::diff_select::Surface;
@@ -2573,7 +2602,7 @@ impl GitApp {
             focus: None,
             budget: 0,
             split: self.diff_split,
-            row: crate::diff_view::row_height(crate::appearance::FontRole::Code.size(&self.settings)),
+            row: crate::diff_view::row_height(self.diff_code_size(surface)),
             folds: &nothing,
             all: self.diff_show_all,
             tab: self.settings.diffs.tab(),
@@ -2724,7 +2753,7 @@ impl GitApp {
             crate::diff_select::Surface::Compare => self.compare.as_ref().map_or(0.0, |compare| compare.viewport),
         };
         let height = if height > 0.0 { height } else { DIFF_VIEWPORT_GUESS };
-        ((height / crate::diff_view::row_height(crate::appearance::FontRole::Code.size(&self.settings))) as usize).saturating_sub(1).max(1)
+        ((height / crate::diff_view::row_height(self.diff_code_size(surface))) as usize).saturating_sub(1).max(1)
     }
 
     /// A key in the diff with the caret: copy, select all, or move the caret and keep it in view.
@@ -5326,12 +5355,17 @@ impl GitApp {
                 }
                 Task::none()
             }
-            Message::DiffZoom(by) => {
-                // The code font's own size, which the Diff pane, Compare and blame all read.
-                let role = crate::appearance::FontRole::Code;
-                let wanted = role.size(&self.settings).round() as i16 + i16::from(by);
-                let size = wanted.clamp(i16::from(AppSettings::MIN_UI_SIZE), i16::from(AppSettings::MAX_UI_SIZE)) as u8;
-                self.handle(Message::FontSizeChosen { role, size: Some(size) })
+            Message::DiffZoom { surface, by } => {
+                // Only the diff under the pointer: the code size of the settings stays as it is.
+                let key = self.diff_zoom_key(surface);
+                let steps = self.diff_zooms.get(&key).copied().unwrap_or(0).saturating_add(by);
+                let steps = steps.clamp(crate::appearance::MIN_ZOOM_STEPS, crate::appearance::MAX_ZOOM_STEPS);
+                if steps == 0 {
+                    self.diff_zooms.remove(&key);
+                } else {
+                    self.diff_zooms.insert(key, steps);
+                }
+                Task::none()
             }
             Message::CompareDiffScrolled { offset, height } => {
                 if let Some(compare) = &mut self.compare {
@@ -16144,25 +16178,44 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn zooming_a_diff_changes_the_code_fonts_own_size() {
+    fn zooming_a_diff_is_its_own_and_leaves_the_code_size_of_the_settings() {
+        use crate::diff_select::Surface;
         let mut app = app_with_a_diff();
-        let before = crate::appearance::FontRole::Code.size(&app.settings).round() as u8;
+        let settings = app.settings.clone();
+        let shared = crate::appearance::FontRole::Code.size(&app.settings);
+        let zoom = |app: &mut GitApp, by| {
+            let _ = app.update(Message::DiffZoom { surface: Surface::Pane, by });
+        };
 
-        let _ = app.update(Message::DiffZoom(1));
-        assert_eq!(app.settings.code_size, Some(before + 1));
-        assert_eq!(app.session().state.settings.code_size, Some(before + 1), "every tab is told");
-        let _ = app.update(Message::DiffZoom(-1));
-        let _ = app.update(Message::DiffZoom(-1));
-        assert_eq!(app.settings.code_size, Some(before - 1));
+        zoom(&mut app, 1);
+        assert_eq!(app.settings, settings, "the setting is one size for every diff");
+        assert!(app.diff_code_size(Surface::Pane) > shared);
+        assert_eq!(app.diff_code_size(Surface::Compare), shared, "Compare keeps its own zoom");
+        let zoomed = app.diff_code_size(Surface::Pane);
 
-        for _ in 0..40 {
-            let _ = app.update(Message::DiffZoom(1));
+        // Another file on show starts at the shared size; the first keeps its zoom for when it is back.
+        let first = app.session().focused_diff_path.clone();
+        app.session_mut().focused_diff_path = Some("another/file.rs".to_string());
+        assert_eq!(app.diff_code_size(Surface::Pane), shared);
+        app.session_mut().focused_diff_path = first;
+        assert_eq!(app.diff_code_size(Surface::Pane), zoomed);
+
+        // A new code size in Settings rescales it and keeps its zoom.
+        let _ = app.update(Message::FontSizeChosen { role: crate::appearance::FontRole::Code, size: Some(14) });
+        assert!(app.diff_code_size(Surface::Pane) > 14.0);
+        assert_eq!(app.diff_code_size(Surface::Compare), 14.0);
+
+        zoom(&mut app, -1);
+        assert_eq!(app.diff_code_size(Surface::Pane), 14.0, "back at no zoom");
+        for _ in 0..60 {
+            zoom(&mut app, 1);
         }
-        assert_eq!(app.settings.code_size, Some(AppSettings::MAX_UI_SIZE), "no larger than any text may be");
-        for _ in 0..40 {
-            let _ = app.update(Message::DiffZoom(-1));
+        assert_eq!(app.diff_code_size(Surface::Pane), f32::from(AppSettings::MAX_UI_SIZE), "no larger than any text may be");
+        for _ in 0..120 {
+            zoom(&mut app, -1);
         }
-        assert_eq!(app.settings.code_size, Some(AppSettings::MIN_UI_SIZE));
+        assert_eq!(app.diff_code_size(Surface::Pane), f32::from(AppSettings::MIN_UI_SIZE));
+        assert_eq!(app.settings.code_size, Some(14));
     }
 
     #[test]

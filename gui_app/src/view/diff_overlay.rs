@@ -268,7 +268,7 @@ impl canvas::Program<Message> for DiffOverlay {
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) if state.command && cursor.is_over(bounds) => {
                 // Taken here, so the list does not also scroll.
-                (event::Status::Captured, wheel_zoom(delta).map(Message::DiffZoom))
+                (event::Status::Captured, wheel_zoom(delta).map(|by| Message::DiffZoom { surface: self.surface, by }))
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
                 match wheel_columns(delta, state.shift, self.char_width) {
@@ -287,7 +287,7 @@ impl canvas::Program<Message> for DiffOverlay {
                 (event::Status::Ignored, None)
             }
             Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) if self.focused => {
-                let zoom = zoom_key(&key, modifiers).map(Message::DiffZoom);
+                let zoom = zoom_key(&key, modifiers).map(|by| Message::DiffZoom { surface: self.surface, by });
                 (event::Status::Ignored, zoom.or_else(|| self.key(&key, modifiers).map(Message::DiffKey)))
             }
             _ => (event::Status::Ignored, None),

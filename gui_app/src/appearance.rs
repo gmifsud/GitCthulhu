@@ -21,6 +21,15 @@ pub(crate) enum FontRole {
     Terminal,
 }
 
+/// How far a diff may be zoomed out and in, in steps of a tenth of the code size.
+pub(crate) const MIN_ZOOM_STEPS: i8 = -8;
+pub(crate) const MAX_ZOOM_STEPS: i8 = 30;
+
+/// `size` zoomed by `steps` tenths of itself, within the sizes any text may have.
+pub(crate) fn zoomed(size: f32, steps: i8) -> f32 {
+    (size * (1.0 + f32::from(steps) / 10.0)).clamp(f32::from(AppSettings::MIN_UI_SIZE), f32::from(AppSettings::MAX_UI_SIZE))
+}
+
 impl FontRole {
     /// The name the user chose. Empty is this role's own default.
     pub(crate) fn chosen(self, settings: &AppSettings) -> &str {
