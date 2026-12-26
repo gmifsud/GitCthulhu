@@ -13,9 +13,9 @@ namespace Resolve.App.Diff;
 
 /// <summary>
 /// Drawing: column geometry, metrics, the per-row text layouts and their cache, row heights while wrapping, numbers,
-/// tints, changed words and fold rows. Equal rows are untinted; a row's present sides take its kind's tint (Added
-/// green, Removed grey, Changed blue), its changed words <see cref="DiffPalette.ChangedWord"/>, and its numbers the
-/// brighter colour.
+/// tints, changed words and fold rows. Equal rows are untinted. An added line is green and a removed one red; a changed
+/// row is red on its old side and green on its new one, with its changed words in the stronger red or green. The
+/// numbers of a row that is not equal take the brighter colour.
 /// </summary>
 public sealed partial class DiffView
 {
@@ -97,6 +97,20 @@ public sealed partial class DiffView
     /// <summary>Whether the row's side has a number drawn in the brighter colour: a line on that side of a non-Equal row.</summary>
     internal bool NumberIsBright(int row, DiffSide side) =>
         SideOf(row, side) is not null && ((DiffRow.Line)Rows.Rows[row]).Kind != RowKind.Equal;
+
+    /// <summary>
+    /// The wash behind the row's side: green for an added line and red for a removed one; a changed row's old side is
+    /// red and its new side green. Null where <see cref="TintAt"/> is.
+    /// </summary>
+    internal IBrush? WashAt(int row, DiffSide side) => TintAt(row, side) switch
+    {
+        null => null,
+        RegionTint.Changed => side == DiffSide.Old ? DiffPalette.RemovedLine : DiffPalette.AddedLine,
+        { } tint => RegionBackground.WashFor(tint),
+    };
+
+    /// <summary>The wash behind a changed word: the stronger red on the old side, the stronger green on the new.</summary>
+    internal static IBrush WordWash(DiffSide side) => side == DiffSide.Old ? DiffPalette.RemovedWord : DiffPalette.AddedWord;
 
     internal static RegionTint? TintOf(RowKind kind) => kind switch
     {
@@ -297,9 +311,9 @@ public sealed partial class DiffView
             return;
         }
 
-        if (TintAt(row, side) is { } tint)
+        if (WashAt(row, side) is { } wash)
         {
-            context.FillRectangle(RegionBackground.WashFor(tint), new Rect(x, y, width, height));
+            context.FillRectangle(wash, new Rect(x, y, width, height));
         }
 
         var text = LayoutOf(row, side, rowSide.Line, width);
@@ -317,7 +331,7 @@ public sealed partial class DiffView
                     (start, end) = (columnOf[start], columnOf[end]);
                 }
 
-                DrawBands(context, layout, origin, y, start, end, DiffPalette.ChangedWord);
+                DrawBands(context, layout, origin, y, start, end, WordWash(side));
             }
 
             DrawFindMarks(context, text, origin, x, width, y, side, rowSide.Line);

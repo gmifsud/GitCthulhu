@@ -584,6 +584,10 @@ fn control<'a>(app: &'a GitApp, id: SettingId, tokens: DesignTokens, reading: Re
                 move |choice: Count| Message::DiffsChosen(DiffChoices { tab_width: choice.0 as u8, ..diffs }),
             ))
         }
+        SettingId::StaticScrollBars => {
+            let stay = look.static_scroll_bars;
+            Control::Tick(stay, Box::new(Message::LookChosen(LookChoices { static_scroll_bars: !stay, ..look.clone() })))
+        }
         SettingId::LineEnds => {
             let ignored = diffs.line_ends == LineEnds::Ignore;
             let line_ends = if ignored { LineEnds::Show } else { LineEnds::Ignore };

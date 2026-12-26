@@ -121,6 +121,10 @@ pub enum ToWindow {
         /// the line: the window's own dark ones.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         colours: BTreeMap<String, String>,
+        /// The code's scroll bars stay on show. Left out of the line while they do, which is
+        /// what a window takes a line without it to mean.
+        #[serde(default = "crate::look::yes", skip_serializing_if = "crate::look::is_yes")]
+        static_scroll_bars: bool,
     },
     Close,
 }
@@ -285,7 +289,7 @@ mod tests {
     #[test]
     fn the_font_size_travels_both_ways() {
         assert_eq!(
-            serde_json::to_string(&ToWindow::Settings { font_size: 14, font_family: String::new(), colours: Default::default() }).expect("serialises"),
+            serde_json::to_string(&ToWindow::Settings { font_size: 14, font_family: String::new(), colours: Default::default(), static_scroll_bars: true }).expect("serialises"),
             r#"{"type":"settings","font_size":14}"#
         );
         let parsed: FromWindow = serde_json::from_str(r#"{"type":"set_font_size","size":15}"#).expect("parses");
@@ -295,12 +299,19 @@ mod tests {
             font_size: 14,
             font_family: String::new(),
             colours: BTreeMap::from([("gutter".to_string(), "#f2f3f5".to_string())]),
+            static_scroll_bars: true,
         };
         assert_eq!(
             serde_json::to_string(&themed).expect("serialises"),
             r##"{"type":"settings","font_size":14,"colours":{"gutter":"#f2f3f5"}}"##
         );
-        let with_font = ToWindow::Settings { font_size: 14, font_family: "Zed Mono".into(), colours: Default::default() };
+        // The scroll bars are said only when they are to hide: an older window knows no such word.
+        let hiding = ToWindow::Settings { font_size: 14, font_family: String::new(), colours: Default::default(), static_scroll_bars: false };
+        assert_eq!(
+            serde_json::to_string(&hiding).expect("serialises"),
+            r#"{"type":"settings","font_size":14,"static_scroll_bars":false}"#
+        );
+        let with_font = ToWindow::Settings { font_size: 14, font_family: "Zed Mono".into(), colours: Default::default(), static_scroll_bars: true };
         assert_eq!(
             serde_json::to_string(&with_font).expect("serialises"),
             r#"{"type":"settings","font_size":14,"font_family":"Zed Mono"}"#

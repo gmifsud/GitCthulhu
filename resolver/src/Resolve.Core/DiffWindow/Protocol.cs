@@ -74,7 +74,12 @@ public abstract record ToWindow
     /// <param name="FontSize">The size of the text.</param>
     /// <param name="FontFamily">An installed font for the text; null or empty for the window's own.</param>
     /// <param name="Colours">The theme's colours as #rrggbb by name; null for the window's own dark ones.</param>
-    public sealed record Settings(int FontSize, string? FontFamily = null, IReadOnlyDictionary<string, string>? Colours = null) : ToWindow;
+    /// <param name="StaticScrollBars">Whether the code's scroll bars stay on show; they do when it is not said.</param>
+    public sealed record Settings(
+        int FontSize,
+        string? FontFamily = null,
+        IReadOnlyDictionary<string, string>? Colours = null,
+        bool StaticScrollBars = true) : ToWindow;
 
     public sealed record Close : ToWindow;
 }

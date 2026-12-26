@@ -966,6 +966,19 @@ public sealed class DiffViewTests : IDisposable
     }
 
     [AvaloniaFact]
+    public void AChangedLineIsRedOnTheOldSideAndGreenOnTheNew()
+    {
+        var (left, right, hunks) = OneChangedLineInContext();
+        var (_, _, view, _) = HostDiff(left, right, hunks);
+
+        Assert.Same(DiffPalette.RemovedLine, view.WashAt(4, DiffSide.Old));
+        Assert.Same(DiffPalette.AddedLine, view.WashAt(4, DiffSide.New));
+        Assert.Same(DiffPalette.RemovedWord, DiffView.WordWash(DiffSide.Old));
+        Assert.Same(DiffPalette.AddedWord, DiffView.WordWash(DiffSide.New));
+        Assert.Null(view.WashAt(3, DiffSide.Old));                       // an unchanged line has no wash
+    }
+
+    [AvaloniaFact]
     public void ChangedWordsAreTinted()
     {
         var (left, right, hunks) = OneChangedLineInContext();
@@ -1400,7 +1413,7 @@ public sealed class DiffViewTests : IDisposable
 
         Assert.Equal(Color.Parse("#5FB865"), MarkOf(RegionTint.Added));
         Assert.Equal(Color.Parse("#5A8DD6"), MarkOf(RegionTint.Changed));
-        Assert.Equal(Color.Parse("#868A91"), MarkOf(RegionTint.Removed));
+        Assert.Equal(Color.Parse("#E06C66"), MarkOf(RegionTint.Removed));
     }
 
     /// <summary>The WCAG contrast ratio of two colours.</summary>

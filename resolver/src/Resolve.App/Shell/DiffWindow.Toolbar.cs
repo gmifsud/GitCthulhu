@@ -15,8 +15,9 @@ namespace Resolve.App.Shell;
 
 /// <summary>
 /// The toolbar: step through the changes; Jump to Source; step through the files, with their count; collapse unchanged
-/// lines. At the right, the difference count, the switch between side by side and unified, and the gear, whose menu
-/// holds the choices used less often (wrap, text size). Flat icons, each with a name and a tool tip.
+/// lines. At the right, the difference count, the switch between side by side and unified, the text one size smaller
+/// and larger, and the gear, whose menu holds the choices used less often (wrap, text size). Flat icons, each with a
+/// name and a tool tip.
 /// </summary>
 public sealed partial class DiffWindow
 {
@@ -47,6 +48,12 @@ public sealed partial class DiffWindow
 
     /// <summary>The switch's other part: one column, with each change's old lines above its new ones.</summary>
     internal ToggleButton UnifiedSwitchButton { get; }
+
+    /// <summary>The text one size smaller, as Ctrl and - do.</summary>
+    internal Button SmallerTextButton { get; }
+
+    /// <summary>The text one size larger, as Ctrl and = do.</summary>
+    internal Button LargerTextButton { get; }
 
     /// <summary>The gear: opens <see cref="SettingsMenu"/>.</summary>
     internal Button SettingsButton { get; }
@@ -116,7 +123,7 @@ public sealed partial class DiffWindow
             CornerRadius = new CornerRadius(4),
             Child = new StackPanel { Orientation = Orientation.Horizontal, Children = { SideBySideButton, UnifiedSwitchButton } },
         };
-        var choices = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { viewSwitch, SettingsButton } };
+        var choices = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { viewSwitch, SmallerTextButton, LargerTextButton, SettingsButton } };
         Grid.SetColumn(choices, 1);
         var toolbar = new Grid
         {

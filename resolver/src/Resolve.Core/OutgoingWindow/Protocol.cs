@@ -82,7 +82,11 @@ public abstract record ToOutgoing
     public sealed record Status(string Text) : ToOutgoing;
 
     /// <summary>As the diff window's settings.</summary>
-    public sealed record Settings(int FontSize, string? FontFamily = null, IReadOnlyDictionary<string, string>? Colours = null) : ToOutgoing;
+    public sealed record Settings(
+        int FontSize,
+        string? FontFamily = null,
+        IReadOnlyDictionary<string, string>? Colours = null,
+        bool StaticScrollBars = true) : ToOutgoing;
 
     public sealed record Close : ToOutgoing;
 }

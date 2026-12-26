@@ -25,7 +25,7 @@ public sealed record DiffWindowState(
     bool Wrap = false)
 {
     /// <summary>The smallest window size worth restoring; anything smaller was not a real size.</summary>
-    public const double MinWidth = 400, MinHeight = 300;
+    public const double MinWidth = 470, MinHeight = 300;
 
     /// <summary>The file list's minimum width, which its column keeps too.</summary>
     public const double MinFileListWidth = 120;

@@ -94,7 +94,7 @@ impl CodeTheme {
 }
 
 /// A choice missing from the settings file has its default.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LookChoices {
     pub theme: ThemeChoice,
@@ -102,6 +102,32 @@ pub struct LookChoices {
     /// As typed, so it may be half a colour. Read it through [`Self::own_accent_rgb`].
     pub own_accent: String,
     pub code_theme: CodeTheme,
+    /// Code keeps its scroll bars on show: the one under the Diff pane and Compare, and both
+    /// in the Diff and Outgoing windows. Off, those windows' bars hide until the pointer nears.
+    pub static_scroll_bars: bool,
+}
+
+// Written out, not derived: a derived default would have the scroll bars off.
+impl Default for LookChoices {
+    fn default() -> Self {
+        Self {
+            theme: ThemeChoice::default(),
+            accent: AccentChoice::default(),
+            own_accent: String::new(),
+            code_theme: CodeTheme::default(),
+            static_scroll_bars: true,
+        }
+    }
+}
+
+/// For serde: a choice that is on unless a line says otherwise, and left out of the line while on.
+pub(crate) fn yes() -> bool {
+    true
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde hands `skip_serializing_if` a reference
+pub(crate) fn is_yes(value: &bool) -> bool {
+    *value
 }
 
 impl LookChoices {
@@ -128,6 +154,15 @@ mod tests {
         assert_eq!(seen[seen.len() - 1].next(), CodeTheme::AsWindow);
         assert!(CodeTheme::ALL.len() >= 13, "the eight first ones and four more");
         assert_eq!(CodeTheme::NightOwl.name(), "Night Owl");
+    }
+
+    #[test]
+    fn scroll_bars_stay_unless_the_settings_file_says_otherwise() {
+        assert!(LookChoices::default().static_scroll_bars);
+        let older: LookChoices = serde_json::from_str(r#"{"theme":"light"}"#).expect("a file from before the choice");
+        assert!(older.static_scroll_bars);
+        let off: LookChoices = serde_json::from_str(r#"{"static_scroll_bars":false}"#).expect("parses");
+        assert!(!off.static_scroll_bars);
     }
 
     #[test]

@@ -170,7 +170,7 @@ public sealed partial class DiffWindow : Window
         FilesText = ToolbarText(nameof(DiffPalette.AccentText));
         DifferencesText = ToolbarText(nameof(DiffPalette.Text));
         DifferencesText.Margin = new Thickness(Gap, 0);
-        CollapseButton = ToolbarControl(new ToggleButton { IsChecked = _state.CollapseUnchanged }, Icons.Collapse, "Collapse unchanged");
+        CollapseButton = ToolbarControl(new ToggleButton { IsChecked = _state.CollapseUnchanged }, Icons.Collapse, "Collapse unchanged", CollapseTip);
         CollapseButton.IsCheckedChanged += (_, _) => OnViewChoiceChanged();
         SideBySideButton = ToolbarControl(new SwitchButton { IsChecked = _state.Mode == DiffMode.SideBySide }, Icons.SideBySide, "Side by side");
         UnifiedSwitchButton = ToolbarControl(new SwitchButton { IsChecked = _state.Mode == DiffMode.Unified }, Icons.Unified, "Unified");
@@ -190,6 +190,8 @@ public sealed partial class DiffWindow : Window
         SmallerTextItem = TextSizeItem("Smaller text", '-', () => ChangeFontSize(-1));
         LargerTextItem = TextSizeItem("Larger text", '=', () => ChangeFontSize(1));
         ResetTextSizeItem = TextSizeItem("Reset text size", null, () => RequestFontSize(DiffView.DefaultFontSize));
+        SmallerTextButton = ToolbarButton(Icons.ZoomOut, SmallerTextName, TextSizeTip(SmallerTextName, '-'), () => ChangeFontSize(-1));
+        LargerTextButton = ToolbarButton(Icons.ZoomIn, LargerTextName, TextSizeTip(LargerTextName, '='), () => ChangeFontSize(1));
         SettingsMenu = CreateSettingsMenu();
         SettingsButton = ToolbarControl(new Button { Flyout = SettingsMenu }, Icons.Gear, "Settings");
         Toolbar = LayOutToolbar();
@@ -220,6 +222,15 @@ public sealed partial class DiffWindow : Window
 
     /// <summary>The bar of difference marks right of the view, made with it.</summary>
     internal RowChangeMarks? ChangeMarks => _code.ChangeMarks;
+
+    /// <summary>The scroll bars that stay on show beside and under the code, once a diff is shown.</summary>
+    internal ScrollBar? VerticalBar => _code.VerticalBar;
+
+    /// <inheritdoc cref="VerticalBar"/>
+    internal ScrollBar? HorizontalBar => _code.HorizontalBar;
+
+    /// <summary>Whether those bars stay on show, as GitCthulhu's settings last said.</summary>
+    internal bool StaticScrollBars => _code.StaticScrollBars;
 
     /// <summary>Which code the left side is, over the old side; over both in one column.</summary>
     internal PaneHeader LeftHeader => _code.LeftHeader;
@@ -272,6 +283,7 @@ public sealed partial class DiffWindow : Window
             case ToWindow.Settings settings:
                 _code.FontSize = settings.FontSize;
                 _code.TextFont = settings.FontFamily;
+                _code.StaticScrollBars = settings.StaticScrollBars;
                 SetColours(settings.Colours);
                 break;
             case ToWindow.Close:

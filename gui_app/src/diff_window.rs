@@ -168,9 +168,9 @@ impl DiffWindowState {
     }
 
     /// Tell the window its text size, font (empty: its own) and colours (empty: its own dark ones). Not about the diff on show, so `seq` stays.
-    pub(crate) fn send_settings(&self, font_size: u8, font: &str, colours: BTreeMap<String, String>) {
+    pub(crate) fn send_settings(&self, font_size: u8, font: &str, colours: BTreeMap<String, String>, static_scroll_bars: bool) {
         if let Self::On { outbox, .. } = self {
-            outbox.push(ToWindow::Settings { font_size, font_family: font.to_string(), colours });
+            outbox.push(ToWindow::Settings { font_size, font_family: font.to_string(), colours, static_scroll_bars });
         }
     }
 
@@ -1295,7 +1295,7 @@ mod tests {
         let window = FakeDiffWindow::new(true);
         let (sender, _receiver) = window.launch().expect("launches");
         let outbox = Outbox::new();
-        let settings = ToWindow::Settings { font_size: 15, font_family: String::new(), colours: Default::default() };
+        let settings = ToWindow::Settings { font_size: 15, font_family: String::new(), colours: Default::default(), static_scroll_bars: true };
         outbox.push(show(1));
         outbox.push(settings.clone());
         outbox.push(show(2));

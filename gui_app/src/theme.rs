@@ -183,7 +183,7 @@ impl DesignTokens {
             modified_bg: hex_color(0x2A3A55),
             modified_word_bg: hex_color(0x3D5A8A),
             added_word_bg: hex_color(0x3E6B4B),
-            removed_word_bg: hex_color(0x55595F),
+            removed_word_bg: hex_color(0x6E373C),
             diff_bg: hex_color(0x1E1F22),
             // Darker than the code, so the code is the lit part of the pane.
             diff_gutter: hex_color(0x17181A),
@@ -192,7 +192,7 @@ impl DesignTokens {
             diff_quiet: hex_color(0x9DA0A8),
             diff_number: hex_color(0x4B5059),
             diff_number_changed: hex_color(0xA1A3AB),
-            removed_line_bg: hex_color(0x3A3D41),
+            removed_line_bg: hex_color(0x4A2B2E),
             code_keyword: hex_color(0xCF8E6D),
             code_text: hex_color(0x6AAB73),
             code_comment: hex_color(0x7A7E85),
@@ -204,7 +204,7 @@ impl DesignTokens {
             code_attribute: hex_color(0xBABABA),
             added_mark: hex_color(0x5FB865),
             modified_mark: hex_color(0x5A8DD6),
-            removed_mark: hex_color(0x868A91),
+            removed_mark: hex_color(0xE06C66),
             // Incoming is blue and outgoing violet wherever a count is written. Not green or
             // red: those are added and removed lines.
             incoming: hex_color(0x6CB6FF),

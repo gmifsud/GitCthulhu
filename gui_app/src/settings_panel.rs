@@ -216,6 +216,7 @@ pub(crate) enum SettingId {
     Clock,
     GraphDates,
     TabWidth,
+    StaticScrollBars,
     DiffTextSize,
     PullMode,
     MergeNoFf,
@@ -306,8 +307,7 @@ pub(crate) const SETTINGS: &[Setting] = &[
         "Code theme",
         "The colours of code in the Diff pane and of the whole Diff window: VS Dark, VS Light, Monokai, \
          Dracula, Night Owl, Nord, GitHub Dark, GitHub Light, Solarized Light, Solarized Dark, Tomorrow \
-         Night or Oceanic Next. As the window keeps those of the theme above. The button with the theme's \
-         name in the Diff pane steps to the next one.",
+         Night or Oceanic Next. As the window keeps those of the theme above.",
     ),
     setting(
         SettingId::UiFont,
@@ -394,6 +394,16 @@ pub(crate) const SETTINGS: &[Setting] = &[
         Some("Diffs"),
         "Tab width",
         "How far apart tab stops are in diffs, in Compare and in blame. The Diff window keeps 4.",
+    ),
+    setting(
+        SettingId::StaticScrollBars,
+        SettingsSection::Appearance,
+        Some("Diffs"),
+        "Scroll bars always on show",
+        "Code keeps its scroll bars on show: the one under the Diff pane and Compare that moves long \
+         lines sideways, and both in the Diff and Outgoing windows. When off, the pane has no bar \
+         under it (Shift and the wheel still scroll sideways) and the windows' bars hide until the \
+         pointer is near.",
     ),
     setting(
         SettingId::DiffTextSize,

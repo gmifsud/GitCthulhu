@@ -38,6 +38,7 @@ public sealed partial class DiffView : Control, ILogicalScrollable
     private const double ButtonGap = 2;           // between the hunk buttons, and either side of their strip
     private const double DragThreshold = 4;       // how far a press moves before it selects rather than clicks
     private const double WheelSlack = 1e-9;       // ten deltas of 0.1 add up to a hair under 1
+    private const int SidewaysStep = 8;           // characters one notch of the wheel, with Shift, moves the text across
 
     private static readonly DiffDocument NoDocument = DiffDocument.Create(null, null, []);
     private static Cursor? _splitCursor;
@@ -253,7 +254,7 @@ public sealed partial class DiffView : Control, ILogicalScrollable
 
     public bool IsLogicalScrollEnabled => true;
 
-    public Size ScrollSize => new(Math.Max(1, _charWidth) * 4, RowHeight);
+    public Size ScrollSize => new(Math.Max(1, _charWidth) * SidewaysStep, RowHeight);
 
     public Size PageScrollSize => new(_viewport.Width, Math.Max(RowHeight, _viewport.Height - RowHeight));
 

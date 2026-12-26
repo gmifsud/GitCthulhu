@@ -28,8 +28,10 @@ const NUMBER_CHANGED: f32 = 0.85;
 /// The scroll thumb: how far from the ground towards the text, and from there under the pointer.
 const SCROLLER: f32 = 0.45;
 const SCROLLER_HOT: f32 = 0.6;
+/// A fold row under the pointer: how far from the gutter towards the text.
+const FOLD_HOVER: f32 = 0.12;
 /// Added, changed, removed: on a light ground and on a dark one.
-const CHANGE_INKS: [(u32, u32); 3] = [(0x2E9E4F, 0x5FB865), (0x3B78D8, 0x5A8DD6), (0x777777, 0x9A9EA6)];
+const CHANGE_INKS: [(u32, u32); 3] = [(0x2E9E4F, 0x5FB865), (0x3B78D8, 0x5A8DD6), (0xD64545, 0xE06C66)];
 
 /// A theme as the editor has it, each colour `0xRRGGBB`.
 pub(crate) struct EditorColours {
@@ -100,6 +102,11 @@ impl DesignTokens {
         } else {
             self.diff_text
         }
+    }
+
+    /// A fold row under the pointer: a step from the gutter towards the text, in no change's colour.
+    pub(crate) fn fold_hover(&self) -> Color {
+        mix(self.diff_gutter, self.diff_text, FOLD_HOVER)
     }
 
     /// The thumb of the code's scroll bar.
@@ -268,6 +275,13 @@ mod tests {
             }
             assert!(t.added_bg.g > t.added_bg.r && t.added_bg.g > t.added_bg.b, "{theme:?}: added is green");
             assert!(t.modified_bg.b > t.modified_bg.r, "{theme:?}: changed is blue");
+            // Measured from the ground: on Night Owl's deep blue even a red wash has more blue in it.
+            let (wash, ground) = (t.removed_line_bg, t.diff_bg);
+            let towards = |of: fn(Color) -> f32| of(wash) - of(ground);
+            assert!(
+                towards(|c| c.r) > towards(|c| c.g) && towards(|c| c.r) > towards(|c| c.b),
+                "{theme:?}: removed is red"
+            );
         }
     }
 

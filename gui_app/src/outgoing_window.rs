@@ -348,9 +348,9 @@ impl Default for OutgoingWindow {
 
 impl OutgoingWindow {
     /// Tell the window its text size, font and colours, if it is on.
-    pub(crate) fn send_settings(&self, font_size: u8, font: &str, colours: BTreeMap<String, String>) {
+    pub(crate) fn send_settings(&self, font_size: u8, font: &str, colours: BTreeMap<String, String>, static_scroll_bars: bool) {
         if let OutgoingWindowState::On(on) = &self.state {
-            on.outbox.push(ToOutgoing::Settings { font_size, font_family: font.to_string(), colours });
+            on.outbox.push(ToOutgoing::Settings { font_size, font_family: font.to_string(), colours, static_scroll_bars });
         }
     }
 

@@ -55,6 +55,12 @@ public sealed partial class OutgoingWindow
 
     internal Button SettingsButton { get; private set; } = null!;
 
+    /// <summary>The text one size smaller, as Ctrl and - do.</summary>
+    internal Button SmallerTextButton { get; private set; } = null!;
+
+    /// <summary>The text one size larger, as Ctrl and = do.</summary>
+    internal Button LargerTextButton { get; private set; } = null!;
+
     internal MenuFlyout SettingsMenu { get; private set; } = null!;
 
     internal MenuItem WrapItem { get; private set; } = null!;
@@ -80,7 +86,7 @@ public sealed partial class OutgoingWindow
         FilesText = ToolbarText(nameof(DiffPalette.AccentText));
         DifferencesText = ToolbarText(nameof(DiffPalette.Text));
         DifferencesText.Margin = new Thickness(Gap, 0);
-        CollapseButton = ToolbarControl(new ToggleButton { IsChecked = _state.CollapseUnchanged }, Icons.Collapse, "Collapse unchanged");
+        CollapseButton = ToolbarControl(new ToggleButton { IsChecked = _state.CollapseUnchanged }, Icons.Collapse, "Collapse unchanged", CollapseTip);
         CollapseButton.IsCheckedChanged += (_, _) => OnViewChoiceChanged();
         SideBySideButton = ToolbarControl(new SwitchButton { IsChecked = _state.Mode == DiffMode.SideBySide }, Icons.SideBySide, "Side by side");
         UnifiedSwitchButton = ToolbarControl(new SwitchButton { IsChecked = _state.Mode == DiffMode.Unified }, Icons.Unified, "Unified");
@@ -110,6 +116,8 @@ public sealed partial class OutgoingWindow
         }
         SettingsMenu.Closed += (_, _) => KeepKeysWorking();
         SettingsButton = ToolbarControl(new Button { Flyout = SettingsMenu }, Icons.Gear, "Settings");
+        SmallerTextButton = ToolbarButton(Icons.ZoomOut, SmallerTextName, TextSizeTip(SmallerTextName, '-'), () => ChangeFontSize(-1));
+        LargerTextButton = ToolbarButton(Icons.ZoomIn, LargerTextName, TextSizeTip(LargerTextName, '='), () => ChangeFontSize(1));
 
         var steps = new StackPanel
         {
@@ -136,7 +144,7 @@ public sealed partial class OutgoingWindow
             CornerRadius = new CornerRadius(4),
             Child = new StackPanel { Orientation = Orientation.Horizontal, Children = { SideBySideButton, UnifiedSwitchButton } },
         };
-        var choices = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { viewSwitch, SettingsButton } };
+        var choices = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { viewSwitch, SmallerTextButton, LargerTextButton, SettingsButton } };
         Grid.SetColumn(choices, 1);
         var toolbar = new Grid
         {

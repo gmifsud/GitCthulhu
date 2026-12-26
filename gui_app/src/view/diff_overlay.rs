@@ -113,11 +113,35 @@ pub(crate) fn wheel_columns(delta: mouse::ScrollDelta, shift: bool, char_width: 
     (-across * per).round() as i32
 }
 
+/// The text a size larger (1) or smaller (-1) for a wheel turn: away from you is larger, as in
+/// an editor. `None` for a turn that is only sideways.
+pub(crate) fn wheel_zoom(delta: mouse::ScrollDelta) -> Option<i8> {
+    let (mouse::ScrollDelta::Lines { y, .. } | mouse::ScrollDelta::Pixels { y, .. }) = delta;
+    (y != 0.0).then_some(if y > 0.0 { 1 } else { -1 })
+}
+
+/// The same for a key held with Ctrl: + (or =, the same key without Shift) and -.
+pub(crate) fn zoom_key(key: &Key, modifiers: keyboard::Modifiers) -> Option<i8> {
+    match key {
+        Key::Character(c) if modifiers.command() && matches!(c.as_str(), "+" | "=") => Some(1),
+        Key::Character(c) if modifiers.command() && c.as_str() == "-" => Some(-1),
+        _ => None,
+    }
+}
+
+/// How many characters fit across one column of text in a diff `width` wide.
+pub(crate) fn visible_columns(columns: &Columns, char_width: f32, width: f32) -> usize {
+    let (from, to) = columns.span(if columns.split { Pane::Left } else { Pane::Unified }, width);
+    if char_width > 0.0 { ((to - from) / char_width).floor().max(0.0) as usize } else { 0 }
+}
+
 /// What the pointer is doing here.
 #[derive(Debug, Default)]
 pub(crate) struct Pointer {
     /// Shift is held: the wheel scrolls sideways.
     shift: bool,
+    /// Ctrl is held: the wheel changes the text size.
+    command: bool,
     dragging: bool,
     last_press: Option<(Instant, Pos, Pane)>,
     clicks: u8,
@@ -174,8 +198,7 @@ impl DiffOverlay {
 
     /// How many characters fit across one column of text.
     fn visible_columns(&self, width: f32) -> usize {
-        let (from, to) = self.columns.span(if self.columns.split { Pane::Left } else { Pane::Unified }, width);
-        if self.char_width > 0.0 { ((to - from) / self.char_width).floor().max(0.0) as usize } else { 0 }
+        visible_columns(&self.columns, self.char_width, width)
     }
 
     fn key(&self, key: &Key, modifiers: keyboard::Modifiers) -> Option<DiffKey> {
@@ -243,6 +266,10 @@ impl canvas::Program<Message> for DiffOverlay {
                 let pos = self.drag_target(at, bounds.width, held.pane);
                 (event::Status::Ignored, Some(Message::DiffDrag { surface: self.surface, pos, y: at.y }))
             }
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) if state.command && cursor.is_over(bounds) => {
+                // Taken here, so the list does not also scroll.
+                (event::Status::Captured, wheel_zoom(delta).map(Message::DiffZoom))
+            }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
                 match wheel_columns(delta, state.shift, self.char_width) {
                     // Taken here, so the list does not also scroll up or down.
@@ -252,6 +279,7 @@ impl canvas::Program<Message> for DiffOverlay {
             }
             Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
                 state.shift = modifiers.shift();
+                state.command = modifiers.command();
                 (event::Status::Ignored, None)
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
@@ -259,7 +287,8 @@ impl canvas::Program<Message> for DiffOverlay {
                 (event::Status::Ignored, None)
             }
             Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) if self.focused => {
-                (event::Status::Ignored, self.key(&key, modifiers).map(Message::DiffKey))
+                let zoom = zoom_key(&key, modifiers).map(Message::DiffZoom);
+                (event::Status::Ignored, zoom.or_else(|| self.key(&key, modifiers).map(Message::DiffKey)))
             }
             _ => (event::Status::Ignored, None),
         }
@@ -314,6 +343,114 @@ impl canvas::Program<Message> for DiffOverlay {
             // Not ours: the button underneath shows its own cursor.
             mouse::Interaction::None
         }
+    }
+}
+
+/// Height of the bar under a diff.
+pub(crate) const SIDEWAYS_BAR_HEIGHT: f32 = 12.0;
+const THUMB_INSET: f32 = 3.0;
+
+/// The bar under a diff's rows that moves its text sideways. The rows do not scroll sideways
+/// as a list would: each line is cut at a character, so this bar counts in characters. It is as
+/// wide as the rows above it and shows a thumb only while the longest line does not fit.
+///
+/// As the history's bar, it sends a message only while the button is held on it (ADR 0007).
+pub(crate) struct SidewaysBar {
+    pub surface: Surface,
+    pub columns: Columns,
+    pub char_width: f32,
+    /// Characters in the longest line.
+    pub longest: usize,
+    /// The first character drawn.
+    pub first_col: usize,
+    pub tokens: DesignTokens,
+}
+
+impl SidewaysBar {
+    /// Where the thumb is in a bar `width` wide (its `top` is its left edge and its `height` its
+    /// width), and how many characters fit across a column.
+    fn thumb(&self, width: f32) -> (Option<super::history_scrollbar::Thumb>, usize) {
+        let visible = visible_columns(&self.columns, self.char_width, width);
+        let thumb = super::history_scrollbar::thumb(width, visible as f32, self.longest as f32, self.first_col as f32);
+        (thumb, visible)
+    }
+
+    /// The message that puts the thumb's left edge at `left`.
+    fn scroll_to(&self, left: f32, thumb_width: f32, width: f32, visible: usize) -> Message {
+        let (first, _) =
+            super::history_scrollbar::offset_at(left, thumb_width, width, visible as f32, self.longest as f32);
+        Message::DiffScrollXTo { surface: self.surface, first: first.round() as usize, visible }
+    }
+}
+
+impl canvas::Program<Message> for SidewaysBar {
+    /// Held by the pointer: how far right of the thumb's left edge it was grabbed.
+    type State = Option<f32>;
+
+    fn update(
+        &self,
+        state: &mut Self::State,
+        event: Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> (event::Status, Option<Message>) {
+        let Event::Mouse(event) = event else {
+            return (event::Status::Ignored, None);
+        };
+        let (Some(thumb), visible) = self.thumb(bounds.width) else {
+            *state = None;
+            return (event::Status::Ignored, None);
+        };
+        match event {
+            mouse::Event::ButtonPressed(mouse::Button::Left) => {
+                let Some(at) = cursor.position_in(bounds) else {
+                    return (event::Status::Ignored, None);
+                };
+                if at.x >= thumb.top && at.x <= thumb.top + thumb.height {
+                    *state = Some(at.x - thumb.top);
+                    return (event::Status::Captured, None);
+                }
+                // A press on the track brings the thumb's middle under the pointer, and the drag
+                // carries on from there.
+                let grab = thumb.height / 2.0;
+                *state = Some(grab);
+                (event::Status::Captured, Some(self.scroll_to(at.x - grab, thumb.height, bounds.width, visible)))
+            }
+            mouse::Event::CursorMoved { .. } => {
+                let (Some(grab), Some(at)) = (*state, cursor.position()) else {
+                    return (event::Status::Ignored, None);
+                };
+                let left = at.x - bounds.x - grab;
+                (event::Status::Captured, Some(self.scroll_to(left, thumb.height, bounds.width, visible)))
+            }
+            mouse::Event::ButtonReleased(mouse::Button::Left) => {
+                *state = None;
+                (event::Status::Ignored, None)
+            }
+            _ => (event::Status::Ignored, None),
+        }
+    }
+
+    fn draw(
+        &self,
+        state: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        if let (Some(thumb), _) = self.thumb(bounds.width) {
+            let hot = state.is_some() || cursor.is_over(bounds);
+            let height = bounds.height - THUMB_INSET * 2.0;
+            let shape = canvas::Path::rounded_rectangle(
+                Point::new(thumb.top + 1.0, THUMB_INSET),
+                Size::new((thumb.height - 2.0).max(1.0), height),
+                (height / 2.0).into(),
+            );
+            frame.fill(&shape, self.tokens.code_scroller(hot));
+        }
+        vec![frame.into_geometry()]
     }
 }
 
@@ -431,6 +568,52 @@ mod tests {
         assert_eq!(wheel_columns(Lines { x: 0.0, y: 1.0 }, true, 8.0), -6);
         assert_eq!(wheel_columns(Lines { x: 0.0, y: -1.0 }, false, 8.0), 0, "the wheel alone scrolls up and down");
         assert_eq!(wheel_columns(Pixels { x: -40.0, y: 0.0 }, false, 8.0), 5, "a trackpad swipe, in characters");
+    }
+
+    #[test]
+    fn ctrl_with_the_wheel_or_a_sign_changes_the_text_size() {
+        use mouse::ScrollDelta::{Lines, Pixels};
+        assert_eq!(wheel_zoom(Lines { x: 0.0, y: 1.0 }), Some(1), "away from you: larger");
+        assert_eq!(wheel_zoom(Pixels { x: 0.0, y: -12.0 }), Some(-1));
+        assert_eq!(wheel_zoom(Lines { x: 1.0, y: 0.0 }), None, "sideways alone is not a size");
+
+        let ctrl = keyboard::Modifiers::COMMAND;
+        assert_eq!(zoom_key(&Key::Character("=".into()), ctrl), Some(1), "the + key without Shift");
+        assert_eq!(zoom_key(&Key::Character("+".into()), ctrl | keyboard::Modifiers::SHIFT), Some(1));
+        assert_eq!(zoom_key(&Key::Character("-".into()), ctrl), Some(-1));
+        assert_eq!(zoom_key(&Key::Character("-".into()), keyboard::Modifiers::empty()), None);
+    }
+
+    fn bar(longest: usize, first_col: usize) -> SidewaysBar {
+        let overlay = overlay();
+        SidewaysBar { surface: Surface::Pane, columns: overlay.columns, char_width: 8.0, longest, first_col, tokens: overlay.tokens }
+    }
+
+    #[test]
+    fn the_bar_under_a_diff_has_a_thumb_only_while_a_line_does_not_fit() {
+        // 44 characters fit across a column 801 wide (see above).
+        assert_eq!(bar(44, 0).thumb(801.0), (None, 44));
+        let (thumb, visible) = bar(444, 0).thumb(801.0);
+        let thumb = thumb.expect("a line ten times too long");
+        assert_eq!((visible, thumb.top), (44, 0.0));
+        assert!((thumb.height - 801.0 * 44.0 / 444.0).abs() < 0.01, "as much of the bar as of the line shows");
+        let end = bar(444, 400).thumb(801.0).0.expect("scrolled to the end");
+        assert!((end.top + end.height - 801.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn dragging_the_bar_names_the_first_character_to_draw() {
+        let bar = bar(444, 0);
+        let (thumb, visible) = bar.thumb(801.0);
+        let width = thumb.expect("a thumb").height;
+        let to = |left: f32| match bar.scroll_to(left, width, 801.0, visible) {
+            Message::DiffScrollXTo { surface: Surface::Pane, first, visible: 44 } => first,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(to(0.0), 0);
+        assert_eq!(to(801.0 - width), 400, "the end: the last 44 characters");
+        assert_eq!(to(9_000.0), 400, "no further");
+        assert_eq!(to((801.0 - width) / 2.0), 200);
     }
 
     #[test]

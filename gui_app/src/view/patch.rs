@@ -1,6 +1,7 @@
 //! The Diff pane, drawn as the Diff window is. Side by side by default: line numbers in a gutter
-//! that brighten beside a change, modified pairs on a blue wash with the changed words marked,
-//! added lines on green, removed on grey, and a filler opposite an unpaired line. Unified is one
+//! that brighten beside a change, what went on red and what came on green (a modified pair is
+//! red on its old side and green on its new, with the changed words marked), and a filler
+//! opposite an unpaired line. Unified is one
 //! column with both line numbers. Unchanged lines between changes are folded into one row, and a
 //! working-tree hunk has its buttons beside its first change. The rows come from
 //! [`crate::diff_view::layout`], and only those near the view are drawn.
@@ -15,7 +16,7 @@ use std::collections::HashMap;
 use iced::widget::{button, canvas, column, container, horizontal_space, row, scrollable, stack, text, text_input, Space};
 
 use super::diff_marks::{marks, DiffMarks, MARKS_WIDTH};
-use super::diff_overlay::{Columns, DiffOverlay};
+use super::diff_overlay::{Columns, DiffOverlay, SidewaysBar, SIDEWAYS_BAR_HEIGHT};
 use crate::diff_select::{Pane, Surface};
 
 /// Measured to find how wide one character of the diff's font is.
@@ -235,6 +236,22 @@ fn diff_list<'a>(
         body = body.push(more);
     }
     let marked = marks(layout, &tops);
+    // The bar that moves long lines sideways, under the rows and as wide as they are. It keeps
+    // its place whether or not there is anything to scroll, so the rows do not jump.
+    let sideways = app.settings.look.static_scroll_bars.then(|| {
+        let bar = SidewaysBar {
+            surface,
+            columns: measures.columns(),
+            char_width: char_width(reading),
+            longest: crate::diff_select::longest_line(layout),
+            first_col: app.diff_columns(surface).first,
+            tokens,
+        };
+        row![
+            canvas(bar).width(Length::Fill).height(Length::Fixed(SIDEWAYS_BAR_HEIGHT)),
+            Space::new(Length::Fixed(MARKS_WIDTH), Length::Fixed(SIDEWAYS_BAR_HEIGHT)),
+        ]
+    });
     let body = selectable(body, layout, tops, surface, selection, measures, app, tokens, reading);
     // Vertical only: iced panics if content fills the horizontal axis of a horizontally
     // scrolling scrollable. Long lines clip at the edge of their column.
@@ -261,7 +278,8 @@ fn diff_list<'a>(
     // Always a column of two, so the list keeps its scroll position when the bar opens.
     let bar: Element<'a, Message> =
         find_bar(app, surface, tokens, reading).unwrap_or_else(|| Space::new(Length::Fill, Length::Fixed(0.0)).into());
-    container(column![bar, row![list, marks]].width(Length::Fill).height(Length::Fill)).style(wash(tokens.diff_bg)).into()
+    let parts = column![bar, row![list, marks]].push_maybe(sideways);
+    container(parts.width(Length::Fill).height(Length::Fill)).style(wash(tokens.diff_bg)).into()
 }
 
 /// The lines to draw: those in view and [`OVERSCAN_PX`] around it. An offset left from a longer
@@ -345,7 +363,7 @@ fn selectable<'a>(
         tops,
         text_rows: layout.lines.iter().map(Line::is_text).collect(),
         columns: measures.columns(),
-        char_width: crate::text_measure::width(CHAR_SAMPLE, reading.mono, reading.mono_size) / CHAR_SAMPLE.len() as f32,
+        char_width: char_width(reading),
         widths: (!crate::appearance::is_monospaced(reading.mono)).then(|| line_widths(layout, reading)),
         // A selection made in the other mode names columns this one does not have.
         selection: selection.filter(|held| mode(held.pane)),
@@ -356,6 +374,11 @@ fn selectable<'a>(
         tokens,
     };
     stack![rows, canvas(overlay).width(Length::Fill).height(Length::Fill)].into()
+}
+
+/// The width of one character of the diff's font; with a font whose characters differ, the widest's.
+fn char_width(reading: Reading) -> f32 {
+    crate::text_measure::width(CHAR_SAMPLE, reading.mono, reading.mono_size) / CHAR_SAMPLE.len() as f32
 }
 
 /// How wide each character of a diff's lines is, for a font whose characters differ. Text is
@@ -543,7 +566,7 @@ fn fold_row<'a>(
         .style(move |_theme, status| {
             let hot = matches!(status, button::Status::Hovered | button::Status::Pressed);
             button::Style {
-                background: Some(Background::Color(if hot { tokens.removed_line_bg } else { tokens.diff_gutter })),
+                background: Some(Background::Color(if hot { tokens.fold_hover() } else { tokens.diff_gutter })),
                 text_color: if hot { tokens.diff_text } else { tokens.diff_quiet },
                 border: Border::default(),
                 shadow: Shadow::default(),
@@ -687,13 +710,14 @@ fn button_strip<'a>(buttons: Option<Element<'a, Message>>, width: f32, measures:
         .into()
 }
 
-/// Background of a side, and of its changed words.
-fn cell_washes(cell: Cell, tokens: DesignTokens) -> (Color, Color) {
+/// Background of a side, and of its changed words. Red is what went and green what came: a
+/// changed line is both, so its old side (`old_side`) is red and its new side green.
+fn cell_washes(cell: Cell, old_side: bool, tokens: DesignTokens) -> (Color, Color) {
     match cell {
         Cell::Context => (Color::TRANSPARENT, Color::TRANSPARENT),
-        Cell::Changed => (tokens.modified_bg, tokens.modified_word_bg),
-        Cell::Added => (tokens.added_bg, tokens.added_word_bg),
         Cell::Removed => (tokens.removed_line_bg, tokens.removed_word_bg),
+        Cell::Changed if old_side => (tokens.removed_line_bg, tokens.removed_word_bg),
+        Cell::Added | Cell::Changed => (tokens.added_bg, tokens.added_word_bg),
         Cell::Empty => (tokens.diff_filler, tokens.diff_filler),
     }
 }
@@ -793,8 +817,16 @@ fn code<'a>(
     drawn
 }
 
-fn side_cell<'a>(side: &Side, first_col: usize, runs: &[Run], measures: Measures, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    let (line_wash, word_wash) = cell_washes(side.cell, tokens);
+fn side_cell<'a>(
+    side: &Side,
+    old_side: bool,
+    first_col: usize,
+    runs: &[Run],
+    measures: Measures,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
+    let (line_wash, word_wash) = cell_washes(side.cell, old_side, tokens);
     let height = Length::Fixed(measures.row);
     row![
         line_number(side.number, side.cell != Cell::Context, measures, tokens, reading),
@@ -826,9 +858,9 @@ fn split_row<'a>(
     // An unchanged line is known by its new number, on both sides.
     let old = if left.cell == Cell::Context { runs(right.number, false) } else { runs(left.number, true) };
     row![
-        side_cell(left, first_col, old, measures, tokens, reading),
+        side_cell(left, true, first_col, old, measures, tokens, reading),
         button_strip(buttons, measures.divider(), measures, tokens),
-        side_cell(right, first_col, runs(right.number, false), measures, tokens, reading),
+        side_cell(right, false, first_col, runs(right.number, false), measures, tokens, reading),
     ]
     .height(Length::Fixed(measures.row))
     .width(Length::Fill)
@@ -1056,8 +1088,32 @@ mod tests {
     fn every_side_of_a_change_has_a_wash() {
         let tokens = DesignTokens::deep_focus();
         for cell in [Cell::Changed, Cell::Added, Cell::Removed, Cell::Empty] {
-            assert_ne!(cell_washes(cell, tokens).0, Color::TRANSPARENT, "{cell:?}");
+            for old_side in [true, false] {
+                assert_ne!(cell_washes(cell, old_side, tokens).0, Color::TRANSPARENT, "{cell:?}");
+            }
         }
-        assert_eq!(cell_washes(Cell::Context, tokens).0, Color::TRANSPARENT);
+        assert_eq!(cell_washes(Cell::Context, true, tokens).0, Color::TRANSPARENT);
+    }
+
+    #[test]
+    fn what_went_is_red_and_what_came_is_green() {
+        use core_domain::{CodeTheme, LookChoices, ThemeChoice};
+        let themes = [ThemeChoice::Dark, ThemeChoice::Slate, ThemeChoice::Smoke, ThemeChoice::Light, ThemeChoice::WarmLight];
+        for (theme, code_theme) in themes.into_iter().flat_map(|theme| CodeTheme::ALL.map(|code| (theme, code))) {
+            let tokens = DesignTokens::for_look(&LookChoices { theme, code_theme, ..Default::default() }, false);
+            // Which way a wash leans from the code's ground: a theme's ground has a colour of its own.
+            let lean = |colour: Color| {
+                let ground = tokens.diff_bg;
+                (colour.r - ground.r, colour.g - ground.g, colour.b - ground.b)
+            };
+            let red = |colour: Color| matches!(lean(colour), (r, g, b) if r > g && r > b);
+            let green = |colour: Color| matches!(lean(colour), (r, g, b) if g > r && g > b);
+            let (old_line, old_word) = cell_washes(Cell::Changed, true, tokens);
+            let (new_line, new_word) = cell_washes(Cell::Changed, false, tokens);
+            assert!(red(old_line) && red(old_word), "{theme:?} {code_theme:?}: the old side of a changed line");
+            assert!(green(new_line) && green(new_word), "{theme:?} {code_theme:?}: the new side of a changed line");
+            assert_eq!(cell_washes(Cell::Removed, true, tokens), (old_line, old_word), "{theme:?}");
+            assert_eq!(cell_washes(Cell::Added, false, tokens), (new_line, new_word), "{theme:?}");
+        }
     }
 }

@@ -289,6 +289,7 @@ public sealed partial class OutgoingWindow : Window
             case ToOutgoing.Settings settings:
                 _code.FontSize = settings.FontSize;
                 _code.TextFont = settings.FontFamily;
+                _code.StaticScrollBars = settings.StaticScrollBars;
                 SetColours(settings.Colours);
                 break;
             case ToOutgoing.Close:

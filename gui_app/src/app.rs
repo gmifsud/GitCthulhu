@@ -860,6 +860,11 @@ pub(crate) enum Message {
     DiffAutoscroll,
     /// Scroll a diff's text sideways by this many characters.
     DiffScrollX { surface: crate::diff_select::Surface, by: i32 },
+    /// The bar under a diff was dragged: its text starts at character `first`, and `visible`
+    /// characters fit across a column.
+    DiffScrollXTo { surface: crate::diff_select::Surface, first: usize, visible: usize },
+    /// Ctrl and the wheel, or Ctrl with + or -, over a diff: its text a size larger or smaller.
+    DiffZoom(i8),
     /// What the find bar searches for changed.
     DiffFindChanged(String),
     /// The next match (true) or the previous one.
@@ -3012,11 +3017,12 @@ impl GitApp {
         let chosen = installed.find(&self.settings.code_font).or_else(|| installed.find(&self.settings.text_font));
         let font = chosen.map_or("", |font| font.name);
         let size = self.settings.diff_window_font_size;
+        let bars = self.settings.look.static_scroll_bars;
         if diff {
-            self.diff_window.send_settings(size, font, self.tokens.window_colours());
+            self.diff_window.send_settings(size, font, self.tokens.window_colours(), bars);
         }
         if outgoing {
-            self.outgoing.send_settings(size, font, self.tokens.window_colours());
+            self.outgoing.send_settings(size, font, self.tokens.window_colours(), bars);
         }
     }
 
@@ -5291,6 +5297,21 @@ impl GitApp {
                     *columns = columns.scrolled(by, longest);
                 }
                 Task::none()
+            }
+            Message::DiffScrollXTo { surface, first, visible } => {
+                let longest = crate::diff_select::longest_line(&self.diff_layout(surface));
+                if let Some(columns) = self.diff_columns_mut(surface) {
+                    columns.visible = visible;
+                    columns.first = first.min(longest.saturating_sub(visible.max(1)));
+                }
+                Task::none()
+            }
+            Message::DiffZoom(by) => {
+                // The code font's own size, which the Diff pane, Compare and blame all read.
+                let role = crate::appearance::FontRole::Code;
+                let wanted = role.size(&self.settings).round() as i16 + i16::from(by);
+                let size = wanted.clamp(i16::from(AppSettings::MIN_UI_SIZE), i16::from(AppSettings::MAX_UI_SIZE)) as u8;
+                self.handle(Message::FontSizeChosen { role, size: Some(size) })
             }
             Message::CompareDiffScrolled { offset, height } => {
                 if let Some(compare) = &mut self.compare {
@@ -16093,6 +16114,35 @@ pub(crate) mod tests {
 
         let _ = app.update(Message::DiffScrollX { surface: Surface::Pane, by: 600 });
         assert_eq!(app.session().diff_columns.first, 6, "no further than the longest line's end");
+
+        // The bar under the diff says where to, and how many characters fit, which a diff
+        // never clicked does not know yet.
+        let _ = app.update(Message::DiffScrollXTo { surface: Surface::Pane, first: 3, visible: 12 });
+        assert_eq!(app.session().diff_columns, crate::diff_select::Columns { first: 3, visible: 12 });
+        let _ = app.update(Message::DiffScrollXTo { surface: Surface::Pane, first: 900, visible: 12 });
+        assert_eq!(app.session().diff_columns.first, 4, "no further than the longest line's end");
+    }
+
+    #[test]
+    fn zooming_a_diff_changes_the_code_fonts_own_size() {
+        let mut app = app_with_a_diff();
+        let before = crate::appearance::FontRole::Code.size(&app.settings).round() as u8;
+
+        let _ = app.update(Message::DiffZoom(1));
+        assert_eq!(app.settings.code_size, Some(before + 1));
+        assert_eq!(app.session().state.settings.code_size, Some(before + 1), "every tab is told");
+        let _ = app.update(Message::DiffZoom(-1));
+        let _ = app.update(Message::DiffZoom(-1));
+        assert_eq!(app.settings.code_size, Some(before - 1));
+
+        for _ in 0..40 {
+            let _ = app.update(Message::DiffZoom(1));
+        }
+        assert_eq!(app.settings.code_size, Some(AppSettings::MAX_UI_SIZE), "no larger than any text may be");
+        for _ in 0..40 {
+            let _ = app.update(Message::DiffZoom(-1));
+        }
+        assert_eq!(app.settings.code_size, Some(AppSettings::MIN_UI_SIZE));
     }
 
     #[test]
@@ -20136,7 +20186,7 @@ mod diff_window_tests {
 
         let placeholder = ToWindow::Placeholder { seq: 1, text: crate::diff_window::PLACEHOLDER.into() };
         let sent = sent_once(&window, &placeholder);
-        assert_eq!(sent, vec![ToWindow::Settings { font_size: 15, font_family: String::new(), colours: Default::default() }, placeholder], "the size comes first");
+        assert_eq!(sent, vec![ToWindow::Settings { font_size: 15, font_family: String::new(), colours: Default::default(), static_scroll_bars: true }, placeholder], "the size comes first");
         assert!(matches!(app.diff_window, DiffWindowState::On { seq: 1, .. }), "settings take no number");
     }
 
@@ -20152,10 +20202,32 @@ mod diff_window_tests {
         finish_launch(&mut app);
         let _ = app.update(Message::DiffWindowFontSizeChosen(16));
         assert_eq!(app.settings.diff_window_font_size, 16);
-        let sent = sent_once(&window, &ToWindow::Settings { font_size: 16, font_family: String::new(), colours: Default::default() });
-        assert_eq!(sent.last(), Some(&ToWindow::Settings { font_size: 16, font_family: String::new(), colours: Default::default() }));
-        assert_eq!(sent.first(), Some(&ToWindow::Settings { font_size: 10, font_family: String::new(), colours: Default::default() }), "the saved size went at launch");
+        let sent = sent_once(&window, &ToWindow::Settings { font_size: 16, font_family: String::new(), colours: Default::default(), static_scroll_bars: true });
+        assert_eq!(sent.last(), Some(&ToWindow::Settings { font_size: 16, font_family: String::new(), colours: Default::default(), static_scroll_bars: true }));
+        assert_eq!(sent.first(), Some(&ToWindow::Settings { font_size: 10, font_family: String::new(), colours: Default::default(), static_scroll_bars: true }), "the saved size went at launch");
         assert!(matches!(app.diff_window, DiffWindowState::On { seq: 1, .. }), "settings take no number");
+    }
+
+    #[test]
+    fn the_diff_window_is_told_when_its_scroll_bars_may_hide() {
+        use core_domain::LookChoices;
+        let window = Arc::new(FakeDiffWindow::new(true));
+        let mut app = app_with(&window);
+        let _ = app.update(Message::ToggleDiffWindow);
+        finish_launch(&mut app);
+        let told = |static_scroll_bars: bool| ToWindow::Settings {
+            font_size: AppSettings::default().diff_window_font_size,
+            font_family: String::new(),
+            colours: Default::default(),
+            static_scroll_bars,
+        };
+
+        let _ = app.update(Message::LookChosen(LookChoices { static_scroll_bars: false, ..Default::default() }));
+        assert_eq!(sent_once(&window, &told(false)).last(), Some(&told(false)));
+        assert!(!app.session().state.settings.look.static_scroll_bars, "kept with the settings");
+
+        let _ = app.update(Message::LookChosen(LookChoices::default()));
+        assert_eq!(sent_once(&window, &told(true)).last(), Some(&told(true)), "on again, as it is from the start");
     }
 
     #[test]
@@ -20170,6 +20242,7 @@ mod diff_window_tests {
             font_size: AppSettings::default().diff_window_font_size,
             font_family: String::new(),
             colours,
+            static_scroll_bars: true,
         };
 
         let _ = app.update(chosen(ThemeChoice::Slate));
@@ -20190,7 +20263,7 @@ mod diff_window_tests {
         let mut app = app_with(&window);
         let _ = app.update(Message::ToggleDiffWindow);
         finish_launch(&mut app);
-        let told = |font_family: &str| ToWindow::Settings { font_size: 12, font_family: font_family.to_string(), colours: Default::default() };
+        let told = |font_family: &str| ToWindow::Settings { font_size: 12, font_family: font_family.to_string(), colours: Default::default(), static_scroll_bars: true };
         let _ = app.update(Message::FontChosen { role: FontRole::Text, name: text.to_string() });
         let _ = app.update(Message::FontChosen { role: FontRole::Code, name: code.to_string() });
         let mut sent = sent_once(&window, &told(code));
@@ -20206,7 +20279,7 @@ mod diff_window_tests {
         let mut app = app_with(&window);
         let _ = app.update(Message::ToggleDiffWindow);
         finish_launch(&mut app);
-        let told = |font_family: &str| ToWindow::Settings { font_size: 12, font_family: font_family.to_string(), colours: Default::default() };
+        let told = |font_family: &str| ToWindow::Settings { font_size: 12, font_family: font_family.to_string(), colours: Default::default(), static_scroll_bars: true };
 
         let _ = app.update(Message::FontChosen { role: FontRole::Text, name: wanted.clone() });
         let sent = sent_once(&window, &told(&wanted));
@@ -20214,7 +20287,7 @@ mod diff_window_tests {
         let _ = app.update(Message::FontChosen { role: FontRole::Text, name: "Not installed here".into() });
         // The next message, to wait for: the lines before it have all been written by then.
         let _ = app.update(Message::DiffWindowFontSizeChosen(13));
-        let sent = sent_once(&window, &ToWindow::Settings { font_size: 13, font_family: String::new(), colours: Default::default() });
+        let sent = sent_once(&window, &ToWindow::Settings { font_size: 13, font_family: String::new(), colours: Default::default(), static_scroll_bars: true });
         let named = sent.iter().position(|line| *line == told(&wanted)).expect("told before");
         assert_eq!(sent[named + 1], told(""), "never a font it cannot draw");
     }
@@ -20230,7 +20303,7 @@ mod diff_window_tests {
         assert_eq!(app.settings.diff_window_font_size, AppSettings::MAX_DIFF_WINDOW_FONT_SIZE);
         assert_eq!(AppSettings::MAX_DIFF_WINDOW_FONT_SIZE, 24);
         // The window asked for more than it may have: it is told what it got.
-        let told = ToWindow::Settings { font_size: 24, font_family: String::new(), colours: Default::default() };
+        let told = ToWindow::Settings { font_size: 24, font_family: String::new(), colours: Default::default(), static_scroll_bars: true };
         assert!(sent_once(&window, &told).contains(&told));
 
         // A size in range is saved and not echoed.
@@ -20239,7 +20312,7 @@ mod diff_window_tests {
         let _ = app.update(Message::ToggleDiffWindow);
         let sent = sent_once(&window, &ToWindow::Close);
         assert_eq!(sent.last(), Some(&ToWindow::Close));
-        assert!(!sent.contains(&ToWindow::Settings { font_size: 13, font_family: String::new(), colours: Default::default() }), "{sent:?}");
+        assert!(!sent.contains(&ToWindow::Settings { font_size: 13, font_family: String::new(), colours: Default::default(), static_scroll_bars: true }), "{sent:?}");
     }
 
     // ---- Following the selection, and the window's requests ----

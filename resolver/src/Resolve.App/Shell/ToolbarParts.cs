@@ -76,6 +76,14 @@ internal static class ToolbarParts
         Margin = new Thickness(4, 0),
     };
 
+    internal const string SmallerTextName = "Smaller text";
+    internal const string LargerTextName = "Larger text";
+    /// <summary>What the collapse toggle says under the pointer: off, it is how the whole file is shown.</summary>
+    internal const string CollapseTip = "Fold unchanged lines. Off, every line of the file shows";
+
+    /// <summary>The tool tip of a text size button: its name and the key that does the same.</summary>
+    internal static string TextSizeTip(string name, char key) => $"{name} ({Keymap.CommandKeyName(key, Keymap.Current)}, or Ctrl and the wheel)";
+
     /// <summary>A menu item that changes the text size, showing the key that does the same, if one does.</summary>
     internal static MenuItem TextSizeItem(string header, char? key, Action act)
     {

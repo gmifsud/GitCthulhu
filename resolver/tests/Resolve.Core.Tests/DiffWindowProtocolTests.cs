@@ -162,6 +162,15 @@ public class DiffWindowProtocolTests
     }
 
     [Fact]
+    public void TheScrollBarsStayUnlessTheSettingsSayOtherwise()
+    {
+        // An older GitCthulhu sends no such field: the bars stay.
+        Assert.True(Assert.IsType<ToWindow.Settings>(Protocol.Parse("{\"type\":\"settings\",\"font_size\":14}")).StaticScrollBars);
+        var off = Protocol.Parse("{\"type\":\"settings\",\"font_size\":14,\"static_scroll_bars\":false}");
+        Assert.False(Assert.IsType<ToWindow.Settings>(off).StaticScrollBars);
+    }
+
+    [Fact]
     public void AThemesColoursComeWithTheSettings()
     {
         var themed = Protocol.Parse("{\"type\":\"settings\",\"font_size\":14,\"colours\":{\"gutter\":\"#f2f3f5\"}}");

@@ -35,6 +35,12 @@ internal static class Icons
     /// <summary>A pane of one column.</summary>
     public static Geometry Unified => Geometry.Parse("M2.5,3.5 H12.5 V12.5 H2.5 Z");
 
+    /// <summary>A magnifying glass with a plus in it: larger text.</summary>
+    public static Geometry ZoomIn => Geometry.Parse("M2.5,6.5 A4,4 0 1 1 10.5,6.5 A4,4 0 1 1 2.5,6.5 Z M9.4,9.4 L13.2,13.2 M4.5,6.5 H8.5 M6.5,4.5 V8.5");
+
+    /// <summary>A magnifying glass with a minus in it: smaller text.</summary>
+    public static Geometry ZoomOut => Geometry.Parse("M2.5,6.5 A4,4 0 1 1 10.5,6.5 A4,4 0 1 1 2.5,6.5 Z M9.4,9.4 L13.2,13.2 M4.5,6.5 H8.5");
+
     /// <summary>A cog of eight teeth with a round hole.</summary>
     public static Geometry Gear => Geometry.Parse(
         "M6.4,3 L6.6,1.6 L8.4,1.6 L8.6,3 L9.8,3.5 L11.1,2.7 L12.3,3.9 L11.5,5.2 L12,6.4 L13.4,6.6 L13.4,8.4 L12,8.6 "

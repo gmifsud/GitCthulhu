@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Media;
 using Resolve.App.Diff;
 using Resolve.App.Editor;
@@ -32,6 +33,9 @@ internal sealed record CodeSource(
 /// over a single column; a note line while there is something lasting to say; the rows in a scroller; the change marks.
 /// It holds the view's choices (mode, collapse, wrap, text size and font), the folds opened in the file on show, and
 /// find. It is hidden until the first comparison arrives. Find is in <c>CodePane.Find.cs</c>.
+/// Its scroll bars are its own while <see cref="StaticScrollBars"/> is on: one right of the rows and one under them,
+/// each there whenever there is something to scroll its way, so a long line can be seen to go on and be dragged to.
+/// Off, the scroller's own bars come and go with the pointer.
 /// </summary>
 internal sealed partial class CodePane : Grid
 {
@@ -51,6 +55,10 @@ internal sealed partial class CodePane : Grid
     private string? _foldsPath;
     /// <summary>The colours of the diff on show, kept so a rebuild of its rows does not highlight it again.</summary>
     private RowHighlighter? _colours;
+    private bool _staticScrollBars = true;
+    private ScrollViewer? _scroller;
+    /// <summary>True while the bars are being set from the scroller: they do not scroll it back.</summary>
+    private bool _placingBars;
 
     /// <param name="clock">What times the find bar's delay after typing.</param>
     public CodePane(TimeProvider clock, DiffMode mode, bool collapseUnchanged, bool wrap, double split)
@@ -60,8 +68,8 @@ internal sealed partial class CodePane : Grid
         _wrap = wrap;
         _split = split;
         IsVisible = false;
-        RowDefinitions = new RowDefinitions("Auto,Auto,Auto,*");
-        ColumnDefinitions = new ColumnDefinitions("*,Auto");
+        RowDefinitions = new RowDefinitions("Auto,Auto,Auto,*,Auto");
+        ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto");
 
         FindBar = new FindBar(clock);
         FindBar.SearchRequested += Search;
@@ -83,12 +91,12 @@ internal sealed partial class CodePane : Grid
             TextWrapping = TextWrapping.Wrap,
             IsVisible = false,
         };
-        SetColumnSpan(FindBar, 2);
+        SetColumnSpan(FindBar, 3);
         SetRow(headerBar, 1);
-        SetColumnSpan(headerBar, 2);
+        SetColumnSpan(headerBar, 3);
         SetRow(_headers, 1);
         SetRow(NoteLine, 2);
-        SetColumnSpan(NoteLine, 2);
+        SetColumnSpan(NoteLine, 3);
         Children.Add(FindBar);
         Children.Add(headerBar);
         Children.Add(_headers);
@@ -112,6 +120,30 @@ internal sealed partial class CodePane : Grid
 
     /// <summary>The bar of difference marks right of the view, made with it.</summary>
     internal RowChangeMarks? ChangeMarks { get; private set; }
+
+    /// <summary>The pane's own bar right of the rows, made with the view: on show while the bars are static and the rows are taller than the view.</summary>
+    internal ScrollBar? VerticalBar { get; private set; }
+
+    /// <summary>The pane's own bar under the rows, made with the view: on show while the bars are static and a line is wider than its column.</summary>
+    internal ScrollBar? HorizontalBar { get; private set; }
+
+    /// <summary>
+    /// Whether the scroll bars stay on show (the pane's own, beside the rows) or come and go with the pointer (the
+    /// scroller's, over the rows). On until told otherwise.
+    /// </summary>
+    internal bool StaticScrollBars
+    {
+        get => _staticScrollBars;
+        set
+        {
+            if (value == _staticScrollBars)
+            {
+                return;
+            }
+            _staticScrollBars = value;
+            PlaceScrollBars();
+        }
+    }
 
     /// <summary>Which code the left side is, over the old side; over both in one column.</summary>
     internal PaneHeader LeftHeader { get; }
@@ -295,15 +327,79 @@ internal sealed partial class CodePane : Grid
         view.SplitChanged += _ => SplitChanged?.Invoke();
         // The extent, the viewport and the split all raise it: the left header stays as wide as the old side.
         view.ScrollInvalidated += (_, _) => PlaceHeaders();
-        var scroller = new ScrollViewer { Content = view, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto };
+        var scroller = new ScrollViewer { Content = view };
+        _scroller = scroller;
+        VerticalBar = OwnBar(Avalonia.Layout.Orientation.Vertical);
+        HorizontalBar = OwnBar(Avalonia.Layout.Orientation.Horizontal);
+        // The scroller says when the wheel or a key moved the rows; the view, when its extent or its viewport changed.
+        scroller.ScrollChanged += (_, _) => PlaceScrollBars();
+        view.ScrollInvalidated += (_, _) => PlaceScrollBars();
         ChangeMarks = new RowChangeMarks(view);
         SetRow(scroller, 3);
+        SetRow(VerticalBar, 3);
+        SetColumn(VerticalBar, 1);
         SetRow(ChangeMarks, 3);
-        SetColumn(ChangeMarks, 1);
+        SetColumn(ChangeMarks, 2);
+        SetRow(HorizontalBar, 4);
         Children.Add(scroller);
+        Children.Add(VerticalBar);
         Children.Add(ChangeMarks);
+        Children.Add(HorizontalBar);
         View = view;
+        PlaceScrollBars();
         return view;
+    }
+
+    /// <summary>One of the pane's own bars: always whole, never fading, and dragging it scrolls the rows.</summary>
+    private ScrollBar OwnBar(Avalonia.Layout.Orientation orientation)
+    {
+        var bar = new ScrollBar { Orientation = orientation, AllowAutoHide = false, Visibility = ScrollBarVisibility.Hidden, Focusable = false };
+        bar.ValueChanged += (_, _) =>
+        {
+            if (!_placingBars && _scroller is { } scroller && VerticalBar is { } vertical && HorizontalBar is { } horizontal)
+            {
+                scroller.Offset = new Vector(horizontal.Value, vertical.Value);
+            }
+        };
+        return bar;
+    }
+
+    /// <summary>
+    /// Static: the scroller's own bars are hidden (it still scrolls) and the pane's show where the rows are, each only
+    /// while there is something to scroll its way. Otherwise the scroller's bars are back and the pane's are gone.
+    /// </summary>
+    private void PlaceScrollBars()
+    {
+        if (_scroller is not { } scroller || View is not { } view || VerticalBar is not { } vertical || HorizontalBar is not { } horizontal)
+        {
+            return;
+        }
+        var visibility = _staticScrollBars ? ScrollBarVisibility.Hidden : ScrollBarVisibility.Auto;
+        scroller.HorizontalScrollBarVisibility = visibility;
+        scroller.VerticalScrollBarVisibility = visibility;
+        _placingBars = true;
+        try
+        {
+            Place(vertical, view.Extent.Height, view.Viewport.Height, view.Offset.Y, view.ScrollSize.Height);
+            Place(horizontal, view.Extent.Width, view.Viewport.Width, view.Offset.X, view.ScrollSize.Width);
+        }
+        finally
+        {
+            _placingBars = false;
+        }
+
+        void Place(ScrollBar bar, double extent, double viewport, double offset, double step)
+        {
+            // Under half a pixel is rounding, not something to scroll to.
+            var most = extent - viewport >= 0.5 ? extent - viewport : 0;
+            // A scroll bar decides for itself whether it shows, from this: Auto is "while there is somewhere to go".
+            bar.Visibility = _staticScrollBars ? ScrollBarVisibility.Auto : ScrollBarVisibility.Hidden;
+            bar.Maximum = most;
+            bar.ViewportSize = viewport;
+            bar.SmallChange = step;
+            bar.LargeChange = viewport;
+            bar.Value = Math.Clamp(offset, 0, most);
+        }
     }
 
     private void PlaceHeaders()

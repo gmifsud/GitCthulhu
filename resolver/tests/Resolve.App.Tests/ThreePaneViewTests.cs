@@ -286,7 +286,7 @@ public class ThreePaneViewTests
         Assert.Equal(Color.FromRgb(148, 163, 184), InkOf(RegionTint.Applied));
         Assert.Equal(Color.Parse("#294436"), WashOf(RegionTint.Added));
         Assert.Equal(Color.Parse("#2A3A55"), WashOf(RegionTint.Changed));
-        Assert.Equal(Color.Parse("#3A3D41"), WashOf(RegionTint.Removed));
+        Assert.Equal(Color.Parse("#4A2B2E"), WashOf(RegionTint.Removed));
     }
 
     /// <summary>Every drawing a recorded frame holds, nested groups' included.</summary>

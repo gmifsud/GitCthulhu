@@ -520,6 +520,8 @@ public sealed class DiffWindowTests : IDisposable
         "Collapse unchanged",
         "Side by side",
         "Unified",
+        "Smaller text",
+        "Larger text",
         "Settings",
     ];
 
@@ -589,9 +591,11 @@ public sealed class DiffWindowTests : IDisposable
         "Open the working copy in your editor (F4)",
         "Previous file (Shift+F8)",
         "Next file (F8)",
-        "Collapse unchanged",
+        ToolbarParts.CollapseTip,
         "Side by side",
         "Unified",
+        ToolbarParts.TextSizeTip("Smaller text", '-'),
+        ToolbarParts.TextSizeTip("Larger text", '='),
         "Settings",
     ];
 
@@ -1186,7 +1190,7 @@ public sealed class DiffWindowTests : IDisposable
             Dispatcher.UIThread.RunJobs();
             window.UpdateLayout();
 
-            Assert.Equal(400, window.ClientSize.Width);
+            Assert.Equal(DiffWindowState.MinWidth, window.ClientSize.Width);
             Assert.False(CountShows());                            // gone whole: part of a number would be a wrong one
             Assert.Equal(margin, RightMargin(), 3);
             var buttons = ToolbarButtons(window);
@@ -1609,6 +1613,93 @@ public sealed class DiffWindowTests : IDisposable
     {
         var left = string.Concat(Enumerable.Range(1, count).Select(number => $"line {number}\n"));
         return ShowLine(left: left, right: left.Replace("line 2\n", "LINE 2\n", StringComparison.Ordinal));
+    }
+
+    /// <summary>A show whose second line is far wider than the window.</summary>
+    private static string WideShow() =>
+        ShowLine(left: "a\n" + new string('x', 600) + "\nc\n", right: "a\n" + new string('y', 600) + "\nc\n");
+
+    [AvaloniaFact]
+    public void TheScrollBarsStayOnShowAndDraggingOneScrolls()
+    {
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, WideShow());
+        using (input)
+        {
+            var view = window.View!;
+            var scroller = (ScrollViewer)view.Parent!;
+            var across = window.HorizontalBar!;
+
+            Assert.True(across.IsVisible);
+            Assert.False(across.AllowAutoHide);
+            Assert.False(window.VerticalBar!.IsVisible);                // three lines: nothing to scroll down to
+            Assert.Equal(scroller.Extent.Width - scroller.Viewport.Width, across.Maximum, 1);
+            Assert.True(across.Bounds.Height >= 8, $"the bar is {across.Bounds.Height} px tall");
+
+            across.Value = 240;
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(240, scroller.Offset.X, 1);
+
+            // And the bar follows the text when it is scrolled another way.
+            scroller.Offset = new Vector(96, 0);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(96, across.Value, 1);
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void ALongFileShownWholeHasTheBarDownTheSideOnly()
+    {
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, LongShow());
+        using (input)
+        {
+            var view = window.View!;
+            Assert.False(window.VerticalBar!.IsVisible);                // folded, the few rows fit
+            MouseClick(window.CollapseButton);                          // every line of the file
+            window.UpdateLayout();
+            Assert.Equal(400, view.Rows.Rows.Count);
+            Assert.True(window.VerticalBar.IsVisible);
+            Assert.False(window.HorizontalBar!.IsVisible, $"extent {view.Extent}, viewport {view.Viewport}, bounds {view.Bounds}");
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void TheSettingTurnsTheStayingBarsOff()
+    {
+        static string Bars(bool stay) => JsonSerializer.Serialize(new { Type = "settings", FontSize = 12, StaticScrollBars = stay }, Snake);
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, Bars(false), WideShow());
+        using (input)
+        {
+            var scroller = (ScrollViewer)window.View!.Parent!;
+            Assert.False(window.HorizontalBar!.IsVisible, $"static {window.StaticScrollBars}");
+            Assert.Equal(ScrollBarVisibility.Auto, scroller.HorizontalScrollBarVisibility);   // the usual ones that hide
+
+            input.Feed(Bars(true));
+            Pump(() => window.HorizontalBar.IsVisible);
+            Assert.Equal(ScrollBarVisibility.Hidden, scroller.HorizontalScrollBarVisibility);
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void TheTextSizeButtonsZoomAndTellGitCthulhu()
+    {
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, SettingsLine(13), ShowLine());
+        using (input)
+        {
+            MouseClick(window.LargerTextButton);
+            Assert.Equal(14, window.View!.FontSize);
+            MouseClick(window.SmallerTextButton);
+            MouseClick(window.SmallerTextButton);
+            Assert.Equal(12, window.View.FontSize);
+            Assert.Contains(Protocol.SetFontSize(12), output.ToString(), StringComparison.Ordinal);
+            window.Close();
+        }
     }
 
     [AvaloniaFact]
@@ -2271,7 +2362,9 @@ public sealed class DiffWindowTests : IDisposable
 
             Assert.Equal(X(view), X(window.LeftHeader) - window.LeftHeader.Margin.Left, 1);
             Assert.InRange(X(window.RightHeader) - window.RightHeader.Margin.Left, divider - 4, divider + 4);
-            Assert.Equal(X(scroller) + scroller.Bounds.Width, X(window.ChangeMarks!), 1);
+            // The scroll bar that stays sits between the text and the marks, when there is anything to scroll.
+            var bar = window.VerticalBar!.IsVisible ? window.VerticalBar.Bounds.Width : 0;
+            Assert.Equal(X(scroller) + scroller.Bounds.Width + bar, X(window.ChangeMarks!), 1);
             Assert.Equal(RowChangeMarks.BarWidth, window.ChangeMarks!.Bounds.Width, 3);
 
             // The right header follows the divider when the split changes.

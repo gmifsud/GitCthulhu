@@ -199,6 +199,10 @@ pub enum ToOutgoing {
         font_family: String,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         colours: BTreeMap<String, String>,
+        /// The code's scroll bars stay on show. Left out of the line while they do, which is
+        /// what a window takes a line without it to mean.
+        #[serde(default = "crate::look::yes", skip_serializing_if = "crate::look::is_yes")]
+        static_scroll_bars: bool,
     },
     Close,
 }
