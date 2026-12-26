@@ -191,6 +191,10 @@ fn sync_place<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> El
     match app.settings.sync_dock {
         DockPlace::Bar => row![
             sync_group(app, tokens, reading),
+            // The same tools as on the floating dock, so pinning the dock here loses none.
+            super::dock::rule(tokens),
+            super::dock::tools(app, tokens, reading),
+            super::dock::rule(tokens),
             super::chrome::icon_button(
                 crate::icons::Icon::Pinned,
                 "Float these buttons over the window",

@@ -25,11 +25,18 @@ const SHADOW_BLUR: f32 = 16.0;
 const PIN_TIP_KEY: &str = "dock-pin";
 const HIDE_TIP_KEY: &str = "dock-hide";
 
-/// Create branch and the tools that are still to be built, each an icon with its name under
-/// the pointer.
-fn tools<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+/// A short upright rule between two groups of buttons.
+pub(super) fn rule<'a>(tokens: DesignTokens) -> Element<'a, Message> {
+    container(upright_hairline(tokens)).height(Length::Fixed(RULE_HEIGHT)).into()
+}
+
+/// Create branch, Git flow, Git LFS, Bisect, Custom actions and Clean up, each an icon with its
+/// name under the pointer. The same group in the header and on the floating dock; empty where
+/// the tools are not shown.
+pub(super) fn tools<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let mut group = row![].spacing(DOCK_SPACING).align_y(Alignment::Center);
-    for tool in crate::dock_tools::DockTool::ALL {
+    let shown = crate::dock_tools::DockTool::shown(app.settings.sync_dock);
+    for tool in crate::dock_tools::DockTool::ALL.into_iter().filter(|_| shown) {
         let message = tool.message();
         let enabled = message.is_some();
         group = group.push(icon_button(
@@ -68,7 +75,7 @@ pub(super) fn dock_layer<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Rea
     if app.settings.sync_dock != DockPlace::Floating {
         return Space::new(Length::Shrink, Length::Shrink).into();
     }
-    let rule = || container(upright_hairline(tokens)).height(Length::Fixed(RULE_HEIGHT));
+    let rule = || rule(tokens);
     let card = container(
         row![
             handle(app, tokens),

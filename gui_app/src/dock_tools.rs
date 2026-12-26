@@ -1,5 +1,5 @@
-//! The dock's second group of buttons: tools beyond Fetch, Pull, Push and Stash. Most are places
-//! kept for functions that are still to be built, and say so.
+//! The second group of buttons beside Fetch, Pull, Push and Stash, in the header or on the
+//! floating dock. A tool that is not built yet says so.
 
 use crate::app::Message;
 use crate::icons::Icon;
@@ -30,6 +30,16 @@ impl DockTool {
         DockTool::CustomActions,
         DockTool::Cleanup,
     ];
+
+    /// Whether the tools are drawn: wherever Fetch, Pull, Push and Stash are, in the header or
+    /// on the floating dock, and not while the dock is hidden.
+    pub(crate) fn shown(place: core_domain::DockPlace) -> bool {
+        use core_domain::DockPlace;
+        match place {
+            DockPlace::Bar | DockPlace::Floating => true,
+            DockPlace::Hidden => false,
+        }
+    }
 
     pub(crate) fn icon(self) -> Icon {
         match self {
@@ -104,6 +114,14 @@ mod tests {
         assert_eq!(Cleanup.tip(), "Clean up: gc and prune…");
         assert!(matches!(Bisect.message(), Some(Message::Refs(RefMessage::Ask(RefQuestion::Bisect { good }))) if good.is_empty()));
         assert_eq!(Bisect.tip(), "Bisect…");
+    }
+
+    #[test]
+    fn the_tools_stand_wherever_the_sync_buttons_do() {
+        use core_domain::DockPlace;
+        assert!(DockTool::shown(DockPlace::Bar), "in the header, which is where the buttons start");
+        assert!(DockTool::shown(DockPlace::Floating));
+        assert!(!DockTool::shown(DockPlace::Hidden));
     }
 
     #[test]
