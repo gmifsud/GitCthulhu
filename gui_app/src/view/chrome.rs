@@ -69,6 +69,28 @@ pub(super) fn full_text<'a>(value: String, font: Font, size: f32, colour: Color)
         .into()
 }
 
+/// The fill behind text selected with the mouse: the Diff pane's.
+pub(super) fn selection_wash(tokens: DesignTokens) -> Color {
+    Color { a: 0.32, ..tokens.accent_primary }
+}
+
+/// Text the mouse can select and Ctrl+C can copy, drawn as `text` draws it. A right press on what
+/// is selected opens a menu with Copy. Give it its wrapping, and say so when it is inside a button.
+pub(super) fn select_text<'a>(value: impl Into<String>, font: Font, size: f32, colour: Color, tokens: DesignTokens) -> super::selectable::Selectable<'a, Message> {
+    super::selectable::selectable(value, font, size, colour, selection_wash(tokens))
+        .on_menu(|text| Message::OpenContextMenu { target: crate::context_menu::ContextTarget::Text { text } })
+}
+
+/// [`full_text`] that can be selected: always whole, wrapping when it does not fit.
+pub(super) fn select_full_text<'a>(value: impl Into<String>, font: Font, size: f32, colour: Color, tokens: DesignTokens) -> Element<'a, Message> {
+    select_text(value, font, size, colour, tokens).wrapping(Wrapping::WordOrGlyph).into()
+}
+
+/// A one-line label that can be selected: the `label_text` of the lists, cut where its cell ends.
+pub(super) fn select_label<'a>(value: &str, colour: Color, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    one_line(select_text(value, reading.font, reading.size, colour, tokens), reading.size, Length::Shrink)
+}
+
 impl Reading {
     /// For the text of a diff.
     pub(super) fn for_code(self, settings: &AppSettings) -> Self {

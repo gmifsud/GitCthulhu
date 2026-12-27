@@ -11,11 +11,13 @@ use crate::ref_tree::{path_rows, RefRow};
 use crate::selection::{short_hash, Selection};
 use crate::theme::DesignTokens;
 use core_domain::{Commit, RepoStatus};
-use iced::widget::{column, container, row, scrollable, text};
+use iced::advanced::text::Wrapping;
+use iced::widget::{column, container, row, scrollable};
 use iced::{Alignment, Element, Length};
 
 use super::changes::wip_working_tree_block;
-use super::chrome::{glyph, hairline, pane_title, Reading};
+use super::chrome::{glyph, hairline, pane_title, select_full_text, select_label, select_text, Reading};
+use super::selectable::steady;
 use crate::icons::Icon;
 use super::explorer::{label_text, tree_row};
 use super::patch::{patch_kind, patch_stats};
@@ -101,13 +103,9 @@ fn changed_files_tree<'a>(app: &'a GitApp, selection: &Selection, tokens: Design
         _ => None,
     };
     let heading = row![
-        label_text(
-            &format!("{count} {}", if count == 1 { "file" } else { "files" }),
-            tokens.text_secondary,
-            reading
-        ),
-        label_text(&format!("+{total_added}"), tokens.added, reading),
-        label_text(&format!("−{total_removed}"), tokens.removed, reading),
+        select_label(&format!("{count} {}", if count == 1 { "file" } else { "files" }), tokens.text_secondary, tokens, reading),
+        select_label(&format!("+{total_added}"), tokens.added, tokens, reading),
+        select_label(&format!("−{total_removed}"), tokens.removed, tokens, reading),
     ]
     .spacing(6)
     .align_y(Alignment::Center);
@@ -115,14 +113,15 @@ fn changed_files_tree<'a>(app: &'a GitApp, selection: &Selection, tokens: Design
     let mut tree = column![container(heading).padding([4, 8])].spacing(0).padding([2, 4]);
     let paths = session.patches.iter().map(|patch| patch.path.as_str());
     for data in path_rows(FILES_SCOPE, paths, |key| session.ref_folder_open(key)) {
-        tree = tree.push(match data {
+        // A drag over a name selects in it; only a press that stays put folds or shows the file.
+        tree = tree.push(steady(match data {
             RefRow::Folder { key, label, depth, open, leaves } => tree_row(
                 depth,
                 Some(glyph(Icon::fold(open), reading.size, tokens.text_muted, &reading)),
                 Some(glyph(if open { Icon::FolderOpened } else { Icon::Folder }, reading.size, tokens.text_muted, &reading)),
                 row![
                     // Whole names, wrapping when the column is narrow.
-                    container(super::chrome::full_text(label.clone(), reading.font, reading.size, tokens.text_secondary)).width(Length::Fill),
+                    container(linked_name(label.clone(), tokens.text_secondary, tokens, reading)).width(Length::Fill),
                     label_text(&leaves.to_string(), tokens.text_muted, reading),
                 ]
                 .spacing(6)
@@ -146,7 +145,7 @@ fn changed_files_tree<'a>(app: &'a GitApp, selection: &Selection, tokens: Design
                 };
                 let mut line = row![
                     mark,
-                    container(super::chrome::full_text(label.clone(), reading.font, reading.size, ink)).width(Length::Fill),
+                    container(linked_name(label.clone(), ink, tokens, reading)).width(Length::Fill),
                 ]
                     .spacing(6)
                     .align_y(Alignment::Center);
@@ -163,9 +162,14 @@ fn changed_files_tree<'a>(app: &'a GitApp, selection: &Selection, tokens: Design
                 let menu = commit.map(|commit| ContextTarget::CommitFile { commit: commit.to_string(), path: name.clone() });
                 tree_row(depth, None, None, line.into(), focused, Message::FocusDiffPath(name), menu, tokens, reading)
             }
-        });
+        }));
     }
     tree.into()
+}
+
+/// A folder's or a file's name in a row that is itself a button: whole, wrapping, selectable.
+fn linked_name<'a>(name: String, ink: iced::Color, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    select_text(name, reading.font, reading.size, ink, tokens).wrapping(Wrapping::WordOrGlyph).linked().into()
 }
 
 /// Subject, hash, author, date, parents and refs, as the JetBrains details pane lists them.
@@ -184,7 +188,7 @@ fn details<'a>(app: &'a GitApp, selection: &Selection, tokens: DesignTokens, rea
             body = body
                 .push(subject(message, tokens, reading))
                 .push(field("Stash", format!("stash@{{{index}}}"), tokens, reading))
-                .push(label_text("Tracked changes against the commit it was taken on.", tokens.text_muted, reading));
+                .push(select_label("Tracked changes against the commit it was taken on.", tokens.text_muted, tokens, reading));
             return body.into();
         }
         Selection::Tag { name, .. } => {
@@ -204,7 +208,7 @@ fn details<'a>(app: &'a GitApp, selection: &Selection, tokens: DesignTokens, rea
     if !description.is_empty() {
         body = body
             .push(pane_title(DESCRIPTION, tokens, reading))
-            .push(super::chrome::full_text(description.to_string(), reading.font, reading.size, tokens.text_secondary));
+            .push(select_full_text(description, reading.font, reading.size, tokens.text_secondary, tokens));
     }
     let dates = reading.dates();
     let mut chips = row![
@@ -225,7 +229,11 @@ fn details<'a>(app: &'a GitApp, selection: &Selection, tokens: DesignTokens, rea
     for pill in refs_at(&commit.id, &session.state.branches, &session.state.tags, &app.worktree_catalogue, &session.path) {
         chips = chips.push(chip(Icon::Branch, pill.label, tokens.accent_primary, tokens, reading));
     }
-    body = body.push(pane_title(OVERVIEW, tokens, reading)).push(chips.wrap());
+    // The whole id, where the chip has only its start: a double click takes all of it.
+    body = body
+        .push(pane_title(OVERVIEW, tokens, reading))
+        .push(chips.wrap())
+        .push(select_full_text(commit.id.clone(), reading.mono, reading.mono_size, tokens.text_muted, tokens));
     let parents: Vec<&Commit> = commit.parent_ids.iter().filter_map(|id| session.commit(id)).collect();
     let children = crate::commit_panel::children(&session.state.commits, &commit.id);
     for (title, linked) in [(PARENTS, parents), (CHILDREN, children)] {
@@ -242,7 +250,7 @@ fn details<'a>(app: &'a GitApp, selection: &Selection, tokens: DesignTokens, rea
 
 /// A fact about the commit, as an icon and a value in a small box.
 fn chip<'a>(icon: Icon, value: String, ink: iced::Color, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    container(row![glyph(icon, reading.size, ink, &reading), label_text(&value, ink, reading)].spacing(4).align_y(Alignment::Center))
+    container(row![glyph(icon, reading.size, ink, &reading), select_label(&value, ink, tokens, reading)].spacing(4).align_y(Alignment::Center))
         .padding(CHIP_PADDING)
         .style(move |_| container::Style {
             border: iced::Border { color: tokens.border, width: 1.0, radius: tokens.radius.tag.into() },
@@ -251,34 +259,34 @@ fn chip<'a>(icon: Icon, value: String, ink: iced::Color, tokens: DesignTokens, r
         .into()
 }
 
-/// Another commit, by its short hash and summary. A click looks at it, as a click on its row does.
+/// Another commit, by its short hash and summary. A click looks at it, as a click on its row does;
+/// a drag selects in the hash or in the summary and is no click.
 fn commit_link<'a>(commit: &Commit, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let (summary, _) = crate::commit_panel::split_message(&commit.message);
     let line = row![
-        text(short_hash(&commit.id).to_string())
-            .font(reading.mono)
-            .size(reading.mono_size)
-            .style(move |_| text::Style { color: Some(tokens.accent_primary) }),
-        container(label_text(summary, tokens.text_secondary, reading)).width(Length::Fill).clip(true),
+        select_text(short_hash(&commit.id), reading.mono, reading.mono_size, tokens.accent_primary, tokens).linked(),
+        container(super::chrome::one_line(
+            select_text(summary, reading.font, reading.size, tokens.text_secondary, tokens).linked(),
+            reading.size,
+            Length::Shrink,
+        ))
+        .width(Length::Fill)
+        .clip(true),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
-    iced::widget::button(line)
-        .padding([2, 6])
-        .width(Length::Fill)
-        .on_press(Message::Select(Selection::Commit { id: commit.id.clone() }))
-        .style(move |_theme, status| super::chrome::bordered_button(tokens, status, true, false))
-        .into()
+    steady(
+        iced::widget::button(line)
+            .padding([2, 6])
+            .width(Length::Fill)
+            .on_press(Message::Select(Selection::Commit { id: commit.id.clone() }))
+            .style(move |_theme, status| super::chrome::bordered_button(tokens, status, true, false)),
+    )
+    .into()
 }
 
 fn subject<'a>(message: &str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    text(message.to_string())
-        .font(reading.font)
-        .size(reading.size + 1.0)
-        .style(move |_| text::Style {
-            color: Some(tokens.text_primary),
-        })
-        .into()
+    select_text(message, reading.font, reading.size + 1.0, tokens.text_primary, tokens).wrapping(Wrapping::Word).into()
 }
 
 /// "Label  value"; a long value (every ref at the commit, say) wraps rather than being cut.
@@ -286,7 +294,7 @@ fn subject<'a>(message: &str, tokens: DesignTokens, reading: Reading) -> Element
 fn field<'a>(label: &'static str, value: String, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     row![
         container(label_text(label, tokens.text_muted, reading)).width(Length::Fixed(56.0)),
-        container(super::chrome::full_text(value, reading.font, reading.size, tokens.text_secondary)).width(Length::Fill),
+        container(select_full_text(value, reading.font, reading.size, tokens.text_secondary, tokens)).width(Length::Fill),
     ]
     .spacing(8)
     .align_y(Alignment::Start)

@@ -1,6 +1,9 @@
 # Select text in the window with the mouse, and copy it
 
-Status: waiting for G's approval (2026-12-27). Nothing is built.
+Status: approved by G 2026-12-27 ("teext selection approved"). Built the same day for the commit details panel
+(`gui_app/src/view/selectable.rs`, `gui_app/src/text_select.rs`), not yet seen by G. One thing differs from the
+text below: selectable text is shaped with iced's advanced shaping, because with the basic one cosmic-text 0.12
+numbers glyphs from the start of each word, and a point cannot be turned into a place in the text.
 
 G asked, with a picture of the commit details panel: "im gonna need to be able to select text from
 the ui with the mouse like most of the info shown in this window might be needed to clipboard so as

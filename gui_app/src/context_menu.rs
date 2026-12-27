@@ -58,6 +58,8 @@ pub(crate) enum ContextTarget {
     Changes { files: Vec<crate::changes::MarkedFile> },
     /// A file with unresolved conflicts.
     Conflict { path: String, rebase: Option<core_domain::RebaseSides> },
+    /// Text selected with the mouse, as selected.
+    Text { text: String },
 }
 
 impl ContextTarget {
@@ -744,6 +746,7 @@ pub(crate) fn context_actions(
             action("Copy hash", true, ContextActionKind::CopyText { text: commit.id.clone() }),
         ],
         ContextTarget::Conflict { path, rebase } => conflict_actions(path, rebase.as_ref(), loading),
+        ContextTarget::Text { text } => vec![action("Copy", !text.is_empty(), ContextActionKind::CopyText { text: text.clone() })],
     }
 }
 

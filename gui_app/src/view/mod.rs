@@ -36,6 +36,7 @@ mod patch;
 mod publishing;
 mod ref_prompt;
 mod refs;
+mod selectable;
 mod settings;
 mod shortcuts;
 mod sidebar_worktrees;

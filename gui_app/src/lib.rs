@@ -59,6 +59,7 @@ mod system_theme;
 mod theme;
 mod themes;
 mod text_measure;
+mod text_select;
 mod tracking;
 mod view;
 mod wip;
