@@ -13,6 +13,8 @@ use terminal_widget::ColorPalette;
 
 /// Least contrast for text (WCAG AA).
 pub(crate) const READABLE: f32 = 4.5;
+/// Least contrast for what is no text: a line number, a mark, an ink on a changed word.
+const MARK: f32 = 3.0;
 /// How finely [`readable`] looks for the nearest shade that reads.
 const SHADES: u16 = 50;
 /// How much darker than the app the terminal is, on a theme that is not light.
@@ -25,6 +27,30 @@ const LIGHT_SHADOW: f32 = 0.2;
 const CURRENT_ROW: f32 = 0.06;
 const HOVER: f32 = 0.12;
 const OUTLINE: f32 = 0.22;
+
+/// How far Smoke's panels are above Dark's, in the 255 steps of a channel.
+const SMOKE_LIFT: u8 = 37;
+
+/// The Diff window's fills that are no colour of the pane's: on a light window, on a grey one, and
+/// the window's own in Dark (`DiffPalette.cs`). A dark grey has a step between the last two.
+const SELECTION: [u32; 3] = [0xCCE4FF, 0x2F5490, 0x214283];
+const FIND_MATCH: [u32; 3] = [0xC5E8B0, 0x4A6B3A, 0x32593D];
+const FIND_CURRENT: [u32; 3] = [0xFFD666, 0x70591C, 0x5E4A16];
+const WINDOW_ACCENT: [u32; 3] = [0x2B5FB8, 0x3D6AB5, 0x214283];
+const WINDOW_ACCENT_HOVER: [u32; 3] = [0x24519E, 0x446FB6, 0x2A53A3];
+const WINDOW_ACCENT_PRESSED: [u32; 3] = [0x1D4384, 0x315895, 0x1A356B];
+
+/// How far above Dark's a dark grey's panels are, in the 255 steps of a channel. None for a theme
+/// that is not one of them.
+fn lift_of(theme: ThemeChoice) -> Option<u8> {
+    match theme {
+        ThemeChoice::Onyx => Some(7),
+        ThemeChoice::Charcoal => Some(13),
+        ThemeChoice::Graphite => Some(20),
+        ThemeChoice::Iron => Some(28),
+        _ => None,
+    }
+}
 
 /// The accents, for the dark and grey themes and for the light ones.
 const BLUE: (u32, u32) = (0x4C9AFF, 0x2A74D8);
@@ -87,6 +113,7 @@ impl DesignTokens {
     pub(crate) fn for_look(look: &LookChoices, system_light: bool) -> Self {
         let mut tokens = match shown(look, system_light) {
             ThemeChoice::Dark | ThemeChoice::System => Self::deep_focus(),
+            step @ (ThemeChoice::Onyx | ThemeChoice::Charcoal | ThemeChoice::Graphite | ThemeChoice::Iron) => Self::dark_grey(step),
             grey @ (ThemeChoice::Slate | ThemeChoice::Smoke) => Self::grey(grey),
             light @ (ThemeChoice::Light | ThemeChoice::WarmLight) => Self::light(light),
         };
@@ -176,7 +203,8 @@ impl DesignTokens {
             return BTreeMap::new();
         }
         let light = if code.is_some() { self.code_is_light() } else { self.is_light() };
-        let of = |light_one: u32, grey: u32| hex_color(if light { light_one } else { grey });
+        let of = |fill: [u32; 3]| self.window_fill(fill, light);
+        let dark_grey = lift_of(self.theme).is_some();
         // With a code theme the whole window is that theme's, so what the pane has no colour for is
         // mixed from its ground and text, not taken from GitCthulhu's window.
         let lift = |part: f32| crate::code_themes::mix(self.diff_bg, self.diff_text, part);
@@ -188,7 +216,10 @@ impl DesignTokens {
                 hex_color(editor.selection),
                 readable(self.modified_mark, self.diff_gutter),
             ),
-            None => (self.bg_chrome, self.chip_border, self.bg_raised, of(0xCCE4FF, 0x2F5490), self.vcs_modified),
+            // A dark grey's code is lighter than its panels, as Dark's is, so none of them is a
+            // row that is lit.
+            None if dark_grey => (lift(CURRENT_ROW), lift(OUTLINE), lift(HOVER), of(SELECTION), self.vcs_modified),
+            None => (self.bg_chrome, self.chip_border, self.bg_raised, of(SELECTION), self.vcs_modified),
         };
         [
             ("editor_background", self.diff_bg),
@@ -213,11 +244,11 @@ impl DesignTokens {
             ("current_row", current_row),
             ("current_row_outline", outline),
             ("selection", selection),
-            ("find_match", of(0xC5E8B0, 0x4A6B3A)),
-            ("find_current", of(0xFFD666, 0x70591C)),
-            ("accent", of(0x2B5FB8, 0x3D6AB5)),
-            ("accent_hover", of(0x24519E, 0x446FB6)),
-            ("accent_pressed", of(0x1D4384, 0x315895)),
+            ("find_match", of(FIND_MATCH)),
+            ("find_current", of(FIND_CURRENT)),
+            ("accent", of(WINDOW_ACCENT)),
+            ("accent_hover", of(WINDOW_ACCENT_HOVER)),
+            ("accent_pressed", of(WINDOW_ACCENT_PRESSED)),
             ("focus_border", accent_text),
             ("accent_text", accent_text),
             ("on_accent", Color::WHITE),
@@ -243,6 +274,93 @@ impl DesignTokens {
         .into_iter()
         .map(|(name, colour)| (name.to_string(), css_hex(colour)))
         .collect()
+    }
+
+    /// One of the Diff window's fills, for a window that is light or is not.
+    fn window_fill(&self, [light_one, grey, dark]: [u32; 3], light: bool) -> Color {
+        match lift_of(self.theme) {
+            _ if light => hex_color(light_one),
+            Some(lift) => crate::code_themes::mix(hex_color(dark), hex_color(grey), f32::from(lift) / f32::from(SMOKE_LIFT)),
+            None => hex_color(grey),
+        }
+    }
+
+    /// A dark grey: a step of the way from `Dark` to `Smoke`.
+    ///
+    /// Its panels and lines are Dark's, each lighter by the same amount, so they are as far from
+    /// one another as in Dark: small steps. Its inks and washes are between Dark's and Smoke's,
+    /// and an ink that would not read there is the nearest shade of itself that does.
+    fn dark_grey(theme: ThemeChoice) -> Self {
+        let lift = lift_of(theme).unwrap_or(0);
+        let (dark, smoke) = (Self::deep_focus(), Self::grey(ThemeChoice::Smoke));
+        let up = f32::from(lift) / 255.0;
+        let part = f32::from(lift) / f32::from(SMOKE_LIFT);
+        let mut t = Self { theme, ..dark };
+        // One line a field: `raise!(bg_app)` is `t.bg_app = dark.bg_app, lighter by `up``.
+        macro_rules! raise {
+            ($($field:ident),+) => {$(
+                t.$field = Color { r: dark.$field.r + up, g: dark.$field.g + up, b: dark.$field.b + up, a: dark.$field.a };
+            )+};
+        }
+        macro_rules! between {
+            ($($field:ident),+) => {$( t.$field = crate::code_themes::mix(dark.$field, smoke.$field, part); )+};
+        }
+        raise!(bg_app, bg_sidebar, bg_chrome, bg_raised, border, chip, chip_border, diff_bg, diff_gutter, diff_filler);
+        between!(
+            text_primary, text_secondary, text_muted, accent_primary, added, removed, added_bg, removed_bg, vcs_modified, vcs_added,
+            vcs_deleted, vcs_untracked, vcs_renamed, vcs_conflicted, modified_bg, modified_word_bg, added_word_bg, removed_word_bg,
+            diff_text, diff_quiet, diff_number, diff_number_changed, removed_line_bg, code_keyword, code_text, code_comment,
+            code_number, code_directive, code_call, code_field, code_tag, code_attribute, code_type, code_variable, code_constant,
+            code_operator, code_punctuation, added_mark, modified_mark, removed_mark, incoming, outgoing
+        );
+
+        // What each ink is written on, and how well it must read there.
+        let panels = [t.bg_app, t.bg_sidebar, t.bg_chrome, t.bg_raised, t.chip, t.diff_bg, t.diff_gutter];
+        let lines = [t.diff_bg, t.added_bg, t.modified_bg, t.removed_line_bg];
+        let words = [t.added_word_bg, t.modified_word_bg, t.removed_word_bg];
+        let found = [SELECTION, FIND_MATCH, FIND_CURRENT].map(|fill| t.window_fill(fill, false));
+        let on_panels = |ink: Color| shade(ink, &panels, READABLE);
+        t.text_primary = on_panels(t.text_primary);
+        t.text_secondary = on_panels(t.text_secondary);
+        t.text_muted = on_panels(t.text_muted);
+        t.added = shade(on_panels(t.added), &[t.added_bg], READABLE);
+        t.removed = shade(on_panels(t.removed), &[t.removed_bg], READABLE);
+        t.incoming = on_panels(t.incoming);
+        t.outgoing = on_panels(t.outgoing);
+        t.vcs_modified = on_panels(t.vcs_modified);
+        t.vcs_added = on_panels(t.vcs_added);
+        t.vcs_deleted = on_panels(t.vcs_deleted);
+        t.vcs_untracked = on_panels(t.vcs_untracked);
+        t.vcs_renamed = on_panels(t.vcs_renamed);
+        t.vcs_conflicted = on_panels(t.vcs_conflicted);
+        let everywhere: Vec<Color> = lines.iter().chain(&words).chain(&found).chain(&[t.diff_gutter]).copied().collect();
+        t.diff_text = shade(t.diff_text, &everywhere, READABLE);
+        t.diff_quiet = shade(t.diff_quiet, &[t.diff_bg, t.diff_gutter], READABLE);
+        t.diff_number = shade(t.diff_number, &[t.diff_bg, t.diff_gutter], MARK);
+        t.diff_number_changed = shade(t.diff_number_changed, &[t.diff_gutter, t.added_bg, t.modified_bg], MARK);
+        // A row the Diff window has lit is its ground, a little towards its text.
+        let lit = crate::code_themes::mix(t.diff_bg, t.diff_text, CURRENT_ROW);
+        let fainter: Vec<Color> = words.iter().chain(&found).copied().collect();
+        let code = |ink: Color| shade(shade(shade(ink, &lines, READABLE), &[lit], READABLE), &fainter, MARK);
+        t.code_keyword = code(t.code_keyword);
+        t.code_text = code(t.code_text);
+        t.code_comment = code(t.code_comment);
+        t.code_number = code(t.code_number);
+        t.code_directive = code(t.code_directive);
+        t.code_call = code(t.code_call);
+        t.code_field = code(t.code_field);
+        t.code_tag = code(t.code_tag);
+        t.code_attribute = code(t.code_attribute);
+        t.code_type = code(t.code_type);
+        t.code_variable = code(t.code_variable);
+        t.code_constant = code(t.code_constant);
+        t.code_operator = code(t.code_operator);
+        t.code_punctuation = code(t.code_punctuation);
+        // The letters before a file's name, in the Diff window's list while the file is chosen.
+        t.added_mark = shade(t.added_mark, &found[..1], MARK);
+        t.modified_mark = shade(t.modified_mark, &found[..1], MARK);
+        t.removed_mark = shade(t.removed_mark, &found[..1], MARK);
+        t
     }
 
     /// Semi-dark: blue-grey for `Slate`, neutral for `Smoke`.
@@ -386,8 +504,17 @@ mod tests {
     use super::*;
     use core_domain::AccentChoice;
 
-    const THEMES: [ThemeChoice; 5] =
-        [ThemeChoice::Dark, ThemeChoice::Slate, ThemeChoice::Smoke, ThemeChoice::Light, ThemeChoice::WarmLight];
+    const THEMES: [ThemeChoice; 9] = [
+        ThemeChoice::Dark,
+        ThemeChoice::Onyx,
+        ThemeChoice::Charcoal,
+        ThemeChoice::Graphite,
+        ThemeChoice::Iron,
+        ThemeChoice::Slate,
+        ThemeChoice::Smoke,
+        ThemeChoice::Light,
+        ThemeChoice::WarmLight,
+    ];
 
     fn look(theme: ThemeChoice, accent: AccentChoice) -> LookChoices {
         LookChoices { theme, accent, ..Default::default() }
@@ -409,6 +536,39 @@ mod tests {
         let system = look(ThemeChoice::System, AccentChoice::Orange);
         assert_eq!(DesignTokens::for_look(&system, false).theme, ThemeChoice::Dark);
         assert_eq!(DesignTokens::for_look(&system, true).theme, ThemeChoice::Light);
+    }
+
+    #[test]
+    fn the_dark_greys_are_even_steps_from_dark_to_smoke() {
+        let steps: Vec<ThemeChoice> =
+            [ThemeChoice::Dark].into_iter().chain(ThemeChoice::DARK_GREYS).chain([ThemeChoice::Smoke]).collect();
+        let grounds = |theme: ThemeChoice| {
+            let t = tokens(theme);
+            [t.bg_app, t.bg_sidebar, t.bg_chrome, t.bg_raised]
+        };
+        for pair in steps.windows(2) {
+            // A step one can see, and none so large that a step is missing.
+            let (below, above) = (grounds(pair[0])[0], grounds(pair[1])[0]);
+            let step = contrast(below, above);
+            assert!(luminance(above) > luminance(below) && (1.04..1.3).contains(&step), "{pair:?}: {step:.3}");
+        }
+        for theme in ThemeChoice::DARK_GREYS {
+            let t = tokens(theme);
+            assert!(!t.is_light(), "{theme:?}: dark code themes fit it");
+            // Grey, not a colour: no channel further from the others than in Dark.
+            for ground in grounds(theme) {
+                let spread = ground.r.max(ground.g).max(ground.b) - ground.r.min(ground.g).min(ground.b);
+                assert!(spread < 0.02, "{theme:?}: {spread:.3}");
+            }
+            // Panels are small steps apart, each lighter than the one under it.
+            let [app, sidebar, chrome, raised] = grounds(theme).map(luminance);
+            assert!(app < sidebar && sidebar < chrome && chrome < raised, "{theme:?}");
+            assert!(contrast(t.bg_app, t.bg_raised) < 1.3, "{theme:?}: {:.2}", contrast(t.bg_app, t.bg_raised));
+            // Lines can be seen on every panel.
+            assert!(contrast(t.border, t.bg_raised) >= 1.25, "{theme:?}: {:.2}", contrast(t.border, t.bg_raised));
+            // As in Dark, the code is the lit part of the Diff pane.
+            assert!(luminance(t.diff_gutter) < luminance(t.diff_filler) && luminance(t.diff_filler) < luminance(t.diff_bg), "{theme:?}");
+        }
     }
 
     #[test]

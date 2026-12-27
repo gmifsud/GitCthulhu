@@ -1092,7 +1092,7 @@ mod tests {
     fn what_went_is_red_and_what_came_is_green() {
         use core_domain::{CodeTheme, LookChoices, ThemeChoice};
         let themes = [ThemeChoice::Dark, ThemeChoice::Slate, ThemeChoice::Smoke, ThemeChoice::Light, ThemeChoice::WarmLight];
-        for (theme, code_theme) in themes.into_iter().flat_map(|theme| CodeTheme::ALL.map(|code| (theme, code))) {
+        for (theme, code_theme) in themes.into_iter().chain(ThemeChoice::DARK_GREYS).flat_map(|theme| CodeTheme::ALL.map(|code| (theme, code))) {
             let look = LookChoices { theme, ..Default::default() };
             let tokens = DesignTokens::for_look(&look.clone().with_code_theme(false, code_theme).with_code_theme(true, code_theme), false);
             // Which way a wash leans from the code's ground: a theme's ground has a colour of its own.

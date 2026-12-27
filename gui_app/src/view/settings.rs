@@ -17,6 +17,7 @@ use crate::appearance::{self, FontRole};
 use crate::icons::Icon;
 use crate::opening::version;
 use crate::settings_panel::{found, Setting, SettingId, SettingsSection, PAGE_ID, PANEL_ID};
+use crate::code_themes::mix;
 use crate::theme::DesignTokens;
 
 const TITLE_BAR_HEIGHT: f32 = 34.0;
@@ -33,6 +34,14 @@ const VALUE_WIDTH: f32 = 52.0;
 const SCROLL_BAR: f32 = 6.0;
 const SCROLL_BAR_INSET: f32 = 4.0;
 const READY_MADE_WIDTH: f32 = 130.0;
+/// How far from the panel's ground to its text the panel's edge is, and the band of a heading.
+const EDGE: f32 = 0.3;
+const BAND: f32 = 0.1;
+/// How much darker than a menu's the panel's shadow is.
+const SHADOW_DEPTH: f32 = 1.3;
+/// The bar before a section's name, and the band's inset over and under the name.
+const BAND_BAR: f32 = 3.0;
+const BAND_INSET: f32 = 6.0;
 const ACCENT_WIDTH: f32 = 160.0;
 const REPOSITORY_NOTE: &str = "Shared by all its worktrees. Names, signing and line endings are kept in \
     the repository's git config, so they hold in the terminal and in other programs too.";
@@ -169,8 +178,12 @@ fn chosen<T: Copy + PartialEq>(choices: &[Named<T>], value: T) -> Option<Named<T
     choices.iter().copied().find(|choice| choice.0 == value)
 }
 
-const THEMES: [Named<ThemeChoice>; 6] = [
+const THEMES: [Named<ThemeChoice>; 10] = [
     Named(ThemeChoice::Dark, "Dark"),
+    Named(ThemeChoice::Onyx, "Onyx grey"),
+    Named(ThemeChoice::Charcoal, "Charcoal grey"),
+    Named(ThemeChoice::Graphite, "Graphite grey"),
+    Named(ThemeChoice::Iron, "Iron grey"),
     Named(ThemeChoice::Slate, "Slate grey"),
     Named(ThemeChoice::Smoke, "Smoke grey"),
     Named(ThemeChoice::Light, "Light"),
@@ -277,8 +290,8 @@ pub(super) fn settings_panel<'a>(app: &'a GitApp, tokens: DesignTokens) -> Eleme
         .style(move |_theme: &Theme| container::Style {
             background: Some(Background::Color(tokens.bg_sidebar)),
             text_color: Some(tokens.text_primary),
-            border: Border { color: tokens.border, width: 1.0, radius: tokens.radius.dialog.into() },
-            shadow: tokens.shadow.popup,
+            border: Border { color: edge(tokens), width: 1.0, radius: tokens.radius.dialog.into() },
+            shadow: panel_shadow(tokens),
         });
     container(opaque(card))
         .padding(Padding { top: place.y, left: place.x, ..Padding::ZERO })
@@ -406,21 +419,20 @@ fn page<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<
             section = Some(setting.section);
             entries.push(section_heading(setting.section, tokens, reading));
             if setting.section == SettingsSection::Repository {
-                entries.extend(repository_note(app, tokens, reading));
+                entries.extend(repository_note(app, tokens, reading).map(|note| inset(note, tokens)));
             }
         }
-        entries.push(entry(app, setting, tokens, reading));
+        entries.push(inset(entry(app, setting, tokens, reading), tokens));
     }
     if entries.is_empty() {
         let nothing = format!("No settings match “{}”.", query.trim());
-        entries.push(container(words(nothing, tokens.text_muted, reading)).padding([HEADING_GAP, 0.0]).into());
+        entries.push(inset(container(words(nothing, tokens.text_muted, reading)).padding([HEADING_GAP, 0.0]), tokens));
     }
-    let content = Column::with_children(entries).spacing(SETTING_GAP).width(Length::Fill).padding(Padding {
-        top: 0.0,
-        right: tokens.space.dialog_inset,
-        bottom: SETTING_GAP,
-        left: tokens.space.dialog_inset,
-    });
+    // No inset of its own: a heading's band runs from edge to edge, and the rest is inset.
+    let content = Column::with_children(entries)
+        .spacing(SETTING_GAP)
+        .width(Length::Fill)
+        .padding(Padding { bottom: SETTING_GAP, ..Padding::ZERO });
     let bar = scrollable::Scrollbar::new().width(SCROLL_BAR).scroller_width(SCROLL_BAR).margin(SCROLL_BAR_INSET);
     let page = scrollable(content)
         .direction(scrollable::Direction::Vertical(bar))
@@ -441,10 +453,24 @@ fn section_heading<'a>(section: SettingsSection, tokens: DesignTokens, reading: 
         .font(strong(reading.font))
         .size(reading.size + 4.0)
         .style(move |_| text::Style { color: Some(tokens.text_primary) });
-    container(name)
+    let bar = container(Space::new(Length::Fixed(BAND_BAR), Length::Fixed(reading.size + 4.0))).style(move |_theme: &Theme| {
+        container::Style { background: Some(Background::Color(tokens.accent_primary)), ..container::Style::default() }
+    });
+    // The name starts where the settings under it do.
+    let lead = tokens.space.dialog_inset - BAND_BAR;
+    let band = container(row![bar, container(name).padding(Padding { left: lead, ..Padding::ZERO })].align_y(Alignment::Center))
+        .width(Length::Fill)
+        .padding(Padding { top: BAND_INSET, right: tokens.space.dialog_inset, bottom: BAND_INSET, left: 0.0 })
+        .style(move |_theme: &Theme| container::Style { background: Some(Background::Color(band(tokens))), ..container::Style::default() });
+    container(band)
         .id(container::Id::new(section.anchor()))
         .padding(Padding { top: HEADING_GAP, ..Padding::ZERO })
         .into()
+}
+
+/// What is under a heading, clear of the page's sides.
+fn inset<'a>(content: impl Into<Element<'a, Message>>, tokens: DesignTokens) -> Element<'a, Message> {
+    container(content).padding([0.0, tokens.space.dialog_inset]).width(Length::Fill).into()
 }
 
 /// Which repository the section is about, where its settings are kept, and why git would not.
@@ -456,6 +482,27 @@ fn repository_note<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) 
         .style(move |_| text::Style { color: Some(tokens.accent_primary) });
     let refused = shown.error.as_deref().map(|error| words(error, tokens.removed, reading));
     Some(column![name, note(REPOSITORY_NOTE, tokens, reading)].push_maybe(refused).spacing(4).into())
+}
+
+/// The panel's edge: its ground, part of the way to its text. Clearer than any line of the app
+/// behind it, in a theme of any lightness.
+fn edge(tokens: DesignTokens) -> Color {
+    mix(tokens.bg_sidebar, tokens.text_primary, EDGE)
+}
+
+/// Behind a section's heading: the panel's ground, a step towards its text.
+fn band(tokens: DesignTokens) -> Color {
+    mix(tokens.bg_sidebar, tokens.text_primary, BAND)
+}
+
+/// Under the panel: wider and lower than a menu's, so the panel is seen to float over the app.
+fn panel_shadow(tokens: DesignTokens) -> Shadow {
+    let menu = tokens.shadow.popup;
+    Shadow {
+        color: Color { a: (menu.color.a * SHADOW_DEPTH).min(1.0), ..menu.color },
+        offset: iced::Vector::new(0.0, menu.offset.y * 2.0),
+        blur_radius: menu.blur_radius * 2.0,
+    }
 }
 
 fn strong(font: Font) -> Font {
@@ -900,6 +947,48 @@ impl<'a> Pick<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::themes::{contrast, READABLE};
+
+    /// Every theme there is to choose, as Windows being either.
+    fn every_theme() -> impl Iterator<Item = DesignTokens> {
+        THEMES.into_iter().flat_map(|theme| {
+            let look = LookChoices { theme: theme.0, ..Default::default() };
+            [false, true].map(|system_light| DesignTokens::for_look(&look, system_light))
+        })
+    }
+
+    #[test]
+    fn the_dark_greys_are_offered_between_dark_and_the_greys() {
+        let names = THEMES.map(|theme| theme.1);
+        assert_eq!(names[..7], ["Dark", "Onyx grey", "Charcoal grey", "Graphite grey", "Iron grey", "Slate grey", "Smoke grey"]);
+        assert_eq!(THEMES.map(|theme| theme.0)[1..5], ThemeChoice::DARK_GREYS);
+    }
+
+    #[test]
+    fn the_panels_edge_stands_off_the_app_behind_it_in_every_theme() {
+        for tokens in every_theme() {
+            let theme = tokens.theme;
+            for behind in [tokens.bg_app, tokens.bg_sidebar, tokens.bg_chrome, tokens.bg_raised, tokens.diff_bg] {
+                let stands = contrast(edge(tokens), behind);
+                assert!(stands >= 1.5, "{theme:?}: {stands:.2}");
+                assert!(stands > contrast(tokens.border, behind), "{theme:?}: clearer than the app's own lines");
+            }
+            let depth = panel_shadow(tokens);
+            assert!(depth.blur_radius > tokens.shadow.popup.blur_radius && depth.color.a >= tokens.shadow.popup.color.a, "{theme:?}");
+        }
+    }
+
+    #[test]
+    fn a_sections_heading_is_on_a_band_one_can_see_and_read_in_every_theme() {
+        for tokens in every_theme() {
+            let theme = tokens.theme;
+            let seen = contrast(band(tokens), tokens.bg_sidebar);
+            assert!(seen >= 1.15, "{theme:?}: {seen:.2}");
+            assert!(contrast(tokens.text_primary, band(tokens)) >= READABLE, "{theme:?}");
+            // The bar before the name is a mark, not text.
+            assert!(contrast(tokens.accent_primary, band(tokens)) >= 3.0, "{theme:?}");
+        }
+    }
 
     #[test]
     fn the_ready_made_editor_commands() {
