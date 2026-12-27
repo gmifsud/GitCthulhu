@@ -81,6 +81,20 @@ const fn editor(colours: [u32; 17]) -> EditorColours {
 /// - Gruvbox Dark and Light: `morhetz/gruvbox`. Ayu Dark and Light: `ayu-theme/ayu-colors` 8.0.1.
 /// - Cobalt2: `wesbos/cobalt2-vscode`. Synthwave '84: `robb0wen/synthwave-vscode`.
 /// - One Light: `atom/one-light-syntax`.
+/// - Ayu Mirage: `ayu-theme/ayu-colors` 8.0.1. Catppuccin Frappé and Macchiato: as Mocha.
+/// - Challenger Deep: `challenger-deep-theme/vim`.
+///
+/// The rest are terminal schemes, sixteen colours with none for a kind of word, from
+/// `mbadolato/iTerm2-Color-Schemes` (MIT; the Monokai Pro ones from `Gogh-Co/Gogh`, MIT or Apache 2.0),
+/// Campbell from `microsoft/terminal` (MIT) and Melanchoolia, G's own. The colours are the scheme's;
+/// which kind of word has which is chosen here: a keyword magenta, a string green, a number, a
+/// constant and a tag red, a call blue, a type and an attribute yellow, a directive and a field cyan,
+/// a comment the bright black. A colour under 3:1 on the ground gives way to its bright one, and a
+/// bright black that is no grey between ground and text to a mix of the two. The Monokai Pro ones
+/// are laid out as Monokai Pro is: a keyword red, a string yellow, a call green, a type cyan, a
+/// number purple. Two are put right by hand, with the scheme's own colours: Cobalt Neon's keyword
+/// is its white, a pink, for its magenta cannot be read on its ground, and Belafonte Day's type is
+/// its blue and its attribute its magenta, for its yellow and cyan cannot be read on its beige.
 ///
 /// `theme`'s colours, none for `AsWindow`. Each row: ground, text, comment, keyword, string,
 /// number, call, directive, tag, attribute, selection, then type, variable, constant, operator,
@@ -113,6 +127,24 @@ pub(crate) fn colours(theme: CodeTheme) -> Option<EditorColours> {
         CodeTheme::GruvboxLight => [0xFBF1C7, 0x3C3836, 0x928374, 0x9D0006, 0x79740E, 0x8F3F71, 0x79740E, 0x427B58, 0x427B58, 0x427B58, 0xBDAE93, 0xB57614, 0x076678, 0x8F3F71, 0x3C3836, 0x3C3836, 0x076678],
         CodeTheme::AyuLight => [0xFCFCFC, 0x5C6166, 0xADAFB2, 0xFA8D3E, 0x86B300, 0xA37ACC, 0xF2AE49, 0xE6BA7E, 0x55B4D4, 0xF2AE49, 0xD7E4F6, 0x399EE6, 0x5C6166, 0xA37ACC, 0xED9366, 0x5C6166, 0xF07171],
         CodeTheme::QuietLight => [0xF5F5F5, 0x333333, 0xAAAAAA, 0x4B69C6, 0x448C27, 0x9C5D27, 0xAA3731, 0xAB6526, 0x4B69C6, 0x8190A0, 0xC9D0D9, 0x7A3E9D, 0x7A3E9D, 0x9C5D27, 0x777777, 0x777777, 0x7A3E9D],
+        CodeTheme::MonokaiPro => [0x2D2A2E, 0xFCFCFA, 0x727072, 0xFF6188, 0xFFD866, 0xAB9DF2, 0xA9DC76, 0x78DCE8, 0xFF6188, 0x78DCE8, 0x5B595C, 0x78DCE8, 0xFCFCFA, 0xAB9DF2, 0xFF6188, 0xFCFCFA, 0xFCFCFA],
+        CodeTheme::MonokaiProMachine => [0x273136, 0xF2FFFC, 0x6B7678, 0xFF6D7E, 0xFFED72, 0xBAA0F8, 0xA2E57B, 0x7CD5F1, 0xFF6D7E, 0x7CD5F1, 0x545F62, 0x7CD5F1, 0xF2FFFC, 0xBAA0F8, 0xFF6D7E, 0xF2FFFC, 0xF2FFFC],
+        CodeTheme::MonokaiProOctagon => [0x282A3A, 0xEAF2F1, 0x696D77, 0xFF657A, 0xFFD76D, 0xC39AC9, 0xBAD761, 0x9CD1BB, 0xFF657A, 0x9CD1BB, 0x535763, 0x9CD1BB, 0xEAF2F1, 0xC39AC9, 0xFF657A, 0xEAF2F1, 0xEAF2F1],
+        CodeTheme::MonokaiProRistretto => [0x2C2525, 0xFFF1F3, 0x72696A, 0xFD6883, 0xF9CC6C, 0xA8A9EB, 0xADDA78, 0x85DACC, 0xFD6883, 0x85DACC, 0x5B5353, 0x85DACC, 0xFFF1F3, 0xA8A9EB, 0xFD6883, 0xFFF1F3, 0xFFF1F3],
+        CodeTheme::MonokaiProSpectrum => [0x222222, 0xF7F1FF, 0x69676C, 0xFC618D, 0xFCE566, 0x948AE3, 0x7BD88F, 0x5AD4E6, 0xFC618D, 0x5AD4E6, 0x525053, 0x5AD4E6, 0xF7F1FF, 0x948AE3, 0xFC618D, 0xF7F1FF, 0xF7F1FF],
+        CodeTheme::Batman => [0x1B1D1E, 0x6F6F6F, 0x505354, 0x747271, 0xC8BE46, 0xE6DC44, 0x737174, 0xA3A3A6, 0xE6DC44, 0xF4FD22, 0x4D504C, 0xF4FD22, 0x6F6F6F, 0xE6DC44, 0x6F6F6F, 0x6F6F6F, 0xA3A3A6],
+        CodeTheme::Afterglow => [0x212121, 0xD0D0D0, 0x787878, 0x9F4E85, 0x7E8E50, 0xAC4142, 0x6C99BB, 0x7DD6CF, 0xAC4142, 0xE5B567, 0x303030, 0xE5B567, 0xD0D0D0, 0xAC4142, 0xD0D0D0, 0xD0D0D0, 0x7DD6CF],
+        CodeTheme::Argonaut => [0x0E1019, 0xFFFAF4, 0x868586, 0x9A5FEB, 0x8CE10B, 0xFF000F, 0x008DF8, 0x00D8EB, 0xFF000F, 0xFFB900, 0x002A3B, 0xFFB900, 0xFFFAF4, 0xFF000F, 0xFFFAF4, 0xFFFAF4, 0x00D8EB],
+        CodeTheme::Aurora => [0x23262E, 0xFFCA28, 0x91782B, 0xEE5D43, 0x8FD46D, 0xF0266F, 0x03D6B8, 0x03D6B8, 0xF0266F, 0xFFE66D, 0x292E38, 0xFFE66D, 0xFFCA28, 0xF0266F, 0xFFCA28, 0xFFCA28, 0x03D6B8],
+        CodeTheme::BelafonteDay => [0xD5CCBA, 0x45373C, 0x5E5252, 0x97522C, 0x858162, 0xBE100E, 0x426A79, 0x5E5252, 0xBE100E, 0x97522C, 0x968C83, 0x426A79, 0x45373C, 0xBE100E, 0x45373C, 0x45373C, 0x45373C],
+        CodeTheme::Brogrammer => [0x131313, 0xD6DBE5, 0x74777C, 0x4E5AB7, 0x2DC55E, 0xF81118, 0x2A84D2, 0x1081D6, 0xF81118, 0xECBA0F, 0x1F1F1F, 0xECBA0F, 0xD6DBE5, 0xF81118, 0xD6DBE5, 0xD6DBE5, 0x1081D6],
+        CodeTheme::Campbell => [0x0C0C0C, 0xCCCCCC, 0x767676, 0xB4009E, 0x13A10E, 0xC50F1F, 0x3B78FF, 0x3A96DD, 0xC50F1F, 0xC19C00, 0x3C3C3C, 0xC19C00, 0xCCCCCC, 0xC50F1F, 0xCCCCCC, 0xCCCCCC, 0x3A96DD],
+        CodeTheme::CobaltNeon => [0x142838, 0x8FF586, 0x528E5F, 0xBA46B2, 0x3BA5FF, 0xFF2320, 0x8FF586, 0x8FF586, 0xFF2320, 0xE9E75C, 0x094FB1, 0xE9E75C, 0x8FF586, 0xFF2320, 0x8FF586, 0x8FF586, 0x8FF586],
+        CodeTheme::Melanchoolia => [0x1E1E1E, 0xD4D4D4, 0x8B8B8B, 0xF47590, 0xA1CD5E, 0xF48771, 0x6AB0F3, 0x00BCD4, 0xF48771, 0xE4C877, 0x4C4C4C, 0xE4C877, 0xD4D4D4, 0xF48771, 0xD4D4D4, 0xD4D4D4, 0x00BCD4],
+        CodeTheme::AyuMirage => [0x242936, 0xCCCAC2, 0x6E7C8E, 0xFFAD66, 0xD5FF80, 0xDFBFFF, 0xFFD173, 0xFFDFB3, 0x5CCFE6, 0xFFD173, 0x2B4768, 0x73D0FF, 0xCCCAC2, 0xDFBFFF, 0xF29E74, 0xCCCAC2, 0xF28779],
+        CodeTheme::CatppuccinFrappe => [0x303446, 0xC6D0F5, 0x949CBB, 0xCA9EE6, 0xA6D189, 0xEF9F76, 0x8CAAEE, 0xF2D5CF, 0x8CAAEE, 0xE5C890, 0x51576D, 0xE5C890, 0xC6D0F5, 0xEF9F76, 0x99D1DB, 0x949CBB, 0x8CAAEE],
+        CodeTheme::CatppuccinMacchiato => [0x24273A, 0xCAD3F5, 0x939AB7, 0xC6A0F6, 0xA6DA95, 0xF5A97F, 0x8AADF4, 0xF4DBD6, 0x8AADF4, 0xEED49F, 0x494D64, 0xEED49F, 0xCAD3F5, 0xF5A97F, 0x91D7E3, 0x939AB7, 0x8AADF4],
+        CodeTheme::ChallengerDeep => [0x1E1C31, 0xCBE3E7, 0x767676, 0xFF8080, 0xFFE9AA, 0xFFB378, 0xC991E1, 0x95FFA4, 0xFF8080, 0x91DDFF, 0x494E5F, 0x91DDFF, 0xCBE3E7, 0xFFE9AA, 0x63F2F1, 0xCBE3E7, 0xCBE3E7],
     }))
 }
 
@@ -194,10 +226,15 @@ impl DesignTokens {
     /// The thumb of the code's scroll bar.
     pub(crate) fn code_scroller(&self, hot: bool) -> Color {
         let rest = shade(mix(self.diff_bg, self.diff_text, SCROLLER), &[self.diff_bg, self.diff_gutter], GLANCE);
-        if hot {
-            mix(rest, self.diff_text, SCROLLER_HOT)
+        if !hot {
+            return rest;
+        }
+        // Towards the text, or past it where the text is no brighter than the thumb (Batman's grey).
+        let towards = mix(rest, self.diff_text, SCROLLER_HOT);
+        if contrast(towards, self.diff_bg) > contrast(rest, self.diff_bg) {
+            towards
         } else {
-            rest
+            mix(rest, if self.code_is_light() { Color::BLACK } else { Color::WHITE }, SCROLLER_HOT)
         }
     }
 
@@ -454,6 +491,16 @@ mod tests {
             assert!(most(t.removed_line_bg, red, [green, blue]), "{theme:?}: removed is red");
             assert!(towards(t.modified_bg, blue) > towards(t.modified_bg, red), "{theme:?}: changed is blue");
         }
+    }
+
+    #[test]
+    fn a_terminal_scheme_colours_code_with_its_own_colours() {
+        let own = worn(CodeTheme::Melanchoolia);
+        assert_eq!((own.diff_bg, own.diff_text), (hex_color(0x1E1E1E), hex_color(0xD4D4D4)));
+        assert_eq!((own.code_keyword, own.code_text, own.code_call), (hex_color(0xF47590), hex_color(0xA1CD5E), hex_color(0x6AB0F3)));
+        let octagon = worn(CodeTheme::MonokaiProOctagon);
+        assert_eq!((octagon.diff_bg, octagon.code_keyword, octagon.code_text), (hex_color(0x282A3A), hex_color(0xFF657A), hex_color(0xFFD76D)));
+        assert!(worn(CodeTheme::BelafonteDay).code_is_light());
     }
 
     #[test]

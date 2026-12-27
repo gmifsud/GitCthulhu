@@ -7,6 +7,12 @@ use serde::{Deserialize, Serialize};
 pub enum ThemeChoice {
     #[default]
     Dark,
+    /// The dark greys, neutral, each a step lighter than the one before: from just above `Dark`
+    /// to just under `Smoke`.
+    Onyx,
+    Charcoal,
+    Graphite,
+    Iron,
     /// Semi-dark, blue-grey.
     Slate,
     /// Semi-dark, neutral grey.
@@ -15,6 +21,11 @@ pub enum ThemeChoice {
     WarmLight,
     /// Dark or light, by what the system says for apps.
     System,
+}
+
+impl ThemeChoice {
+    /// The steps between `Dark` and `Smoke`, darkest first.
+    pub const DARK_GREYS: [Self; 4] = [Self::Onyx, Self::Charcoal, Self::Graphite, Self::Iron];
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -60,10 +71,28 @@ pub enum CodeTheme {
     GruvboxLight,
     AyuLight,
     QuietLight,
+    MonokaiPro,
+    MonokaiProMachine,
+    MonokaiProOctagon,
+    MonokaiProRistretto,
+    MonokaiProSpectrum,
+    AyuMirage,
+    CatppuccinFrappe,
+    CatppuccinMacchiato,
+    ChallengerDeep,
+    Afterglow,
+    Argonaut,
+    Aurora,
+    Batman,
+    Brogrammer,
+    Campbell,
+    CobaltNeon,
+    Melanchoolia,
+    BelafonteDay,
 }
 
 impl CodeTheme {
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 43] = [
         Self::AsWindow,
         Self::VsDark,
         Self::VsLight,
@@ -84,11 +113,29 @@ impl CodeTheme {
         Self::AyuDark,
         Self::Cobalt2,
         Self::Synthwave84,
+        Self::MonokaiPro,
+        Self::MonokaiProMachine,
+        Self::MonokaiProOctagon,
+        Self::MonokaiProRistretto,
+        Self::MonokaiProSpectrum,
+        Self::AyuMirage,
+        Self::CatppuccinFrappe,
+        Self::CatppuccinMacchiato,
+        Self::ChallengerDeep,
+        Self::Afterglow,
+        Self::Argonaut,
+        Self::Aurora,
+        Self::Batman,
+        Self::Brogrammer,
+        Self::Campbell,
+        Self::CobaltNeon,
+        Self::Melanchoolia,
         Self::OneLight,
         Self::CatppuccinLatte,
         Self::GruvboxLight,
         Self::AyuLight,
         Self::QuietLight,
+        Self::BelafonteDay,
     ];
 
     /// As Settings names it.
@@ -119,6 +166,24 @@ impl CodeTheme {
             Self::GruvboxLight => "Gruvbox Light",
             Self::AyuLight => "Ayu Light",
             Self::QuietLight => "Quiet Light",
+            Self::MonokaiPro => "Monokai Pro",
+            Self::MonokaiProMachine => "Monokai Pro Machine",
+            Self::MonokaiProOctagon => "Monokai Pro Octagon",
+            Self::MonokaiProRistretto => "Monokai Pro Ristretto",
+            Self::MonokaiProSpectrum => "Monokai Pro Spectrum",
+            Self::AyuMirage => "Ayu Mirage",
+            Self::CatppuccinFrappe => "Catppuccin Frappé",
+            Self::CatppuccinMacchiato => "Catppuccin Macchiato",
+            Self::ChallengerDeep => "Challenger Deep",
+            Self::Afterglow => "Afterglow",
+            Self::Argonaut => "Argonaut",
+            Self::Aurora => "Aurora",
+            Self::Batman => "Batman",
+            Self::Brogrammer => "Brogrammer",
+            Self::Campbell => "Campbell",
+            Self::CobaltNeon => "Cobalt Neon",
+            Self::Melanchoolia => "Melanchoolia",
+            Self::BelafonteDay => "Belafonte Day",
         }
     }
 
@@ -133,7 +198,8 @@ impl CodeTheme {
             | Self::CatppuccinLatte
             | Self::GruvboxLight
             | Self::AyuLight
-            | Self::QuietLight => Some(true),
+            | Self::QuietLight
+            | Self::BelafonteDay => Some(true),
             _ => Some(false),
         }
     }
@@ -291,7 +357,10 @@ mod tests {
         }
         assert_eq!(seen, CodeTheme::ALL);
         assert_eq!(seen[seen.len() - 1].next(), CodeTheme::AsWindow);
-        assert!(CodeTheme::ALL.len() >= 25, "the first twelve and twelve more");
+        assert_eq!(CodeTheme::ALL.len(), 43, "As the window, the first twelve, twelve more and eighteen from the terminal");
+        assert_eq!(CodeTheme::MonokaiProOctagon.name(), "Monokai Pro Octagon");
+        assert_eq!(CodeTheme::BelafonteDay.is_light(), Some(true), "the one light theme of the eighteen");
+        assert_eq!(serde_json::to_string(&CodeTheme::Melanchoolia).expect("json"), "\"melanchoolia\"");
         assert_eq!(CodeTheme::NightOwl.name(), "Night Owl");
     }
 
