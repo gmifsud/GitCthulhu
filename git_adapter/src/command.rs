@@ -45,7 +45,20 @@ pub(crate) fn git_output(repo_path: &str, args: &[&str]) -> Result<std::process:
         .map_err(|error| DomainError::Unknown(format!("could not run {GIT_EXECUTABLE}: {error}")))
 }
 
+/// How many times git was made ready to run in each repository, for tests that say how often it may be.
+#[cfg(test)]
+static STARTED: std::sync::Mutex<std::collections::BTreeMap<String, usize>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+#[cfg(test)]
+pub(crate) fn started_in(repo_path: &str) -> usize {
+    STARTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(repo_path).copied().unwrap_or(0)
+}
+
 pub(crate) fn git_program(repo_path: &str, args: &[&str]) -> std::process::Command {
+    #[cfg(test)]
+    {
+        *STARTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(repo_path.to_string()).or_default() += 1;
+    }
     let mut command = std::process::Command::new(crate::git_programs::program());
     // With its file cache on, as it is installed, git for Windows follows a `.gitignore` that is a
     // link, which may lead to a server; without, it refuses as git does elsewhere. `diff-files`

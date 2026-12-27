@@ -1454,34 +1454,14 @@ impl GitRepository for GitoxideAdapter {
             DiffSource::Commit { id, path } => {
                 require_diff_commit_id(id)?;
                 require_safe_path(path)?;
-                let known = command::git_output(
-                    &self.repo_path,
-                    &["rev-parse", "--verify", "--quiet", &format!("{id}^{{commit}}")],
-                )?;
-                if !known.status.success() {
-                    return Err(DomainError::Unknown(format!("unknown commit: {id}")));
-                }
-                let parent = format!("{id}^");
-                let has_parent = command::git_output(
-                    &self.repo_path,
-                    &["rev-parse", "--verify", "--quiet", &format!("{parent}^{{commit}}")],
-                )?
-                .status
-                .success();
-                if has_parent {
-                    // The rename pairing `commit_patch`'s `git show` makes: porcelain `diff`
-                    // follows `diff.renames` as `show` does (plumbing `diff-tree` ignores it),
-                    // so the left side is the file the patch's hunks were taken against.
-                    let listing = command::git_output(
-                        &self.repo_path,
-                        &["diff", "-z", "--name-status", &parent, id],
-                    )?;
-                    require_listing(&listing, "diff")?;
-                    let old = old_path_in(&listing.stdout, path);
-                    require_safe_path(&old)?;
-                    (self.side(Some(&parent), &old)?, self.side(Some(id), path)?)
+                let (id, parent) = self.commit_and_parent(id)?;
+                if let Some(parent) = parent {
+                    at_once(
+                        || self.side(Some(&parent), &self.path_before(&parent, &id, path)?),
+                        || self.side(Some(&id), path),
+                    )?
                 } else {
-                    (Side::Absent, self.side(Some(id), path)?)
+                    (Side::Absent, self.side(Some(&id), path)?)
                 }
             }
             DiffSource::File { path, place } => {
@@ -1494,14 +1474,11 @@ impl GitRepository for GitoxideAdapter {
                     FileDisposition::Staged => {
                         // `file_patch` limits `diff --cached` to `path`, which never pairs a
                         // rename: its hunks are against `HEAD:<path>` (empty for a new name).
-                        let unborn = !command::git_output(
-                            &self.repo_path,
-                            &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+                        let unborn = self.open_repo()?.head().map_err(unknown_with_causes)?.is_unborn();
+                        at_once(
+                            || if unborn { Ok(Side::Absent) } else { self.side(Some("HEAD"), path) },
+                            || self.side(None, path),
                         )?
-                        .status
-                        .success();
-                        let left = if unborn { Side::Absent } else { self.side(Some("HEAD"), path)? };
-                        (left, self.side(None, path)?)
                     }
                 }
             }
@@ -2061,6 +2038,29 @@ impl Side {
     }
 }
 
+/// Where one side of a diff is, as far as can be told without starting git.
+enum LookUp {
+    Absent,
+    /// A file, and its size.
+    Blob(u64),
+    Unsure,
+}
+
+/// Reads both sides of a diff at the same time: each may wait for a git of its own.
+fn at_once(
+    left: impl FnOnce() -> Result<Side, DomainError> + Send,
+    right: impl FnOnce() -> Result<Side, DomainError>,
+) -> Result<(Side, Side), DomainError> {
+    // A scoped thread may borrow from this function's caller: it is joined before `scope` returns.
+    let (left, right) = std::thread::scope(|scope| {
+        let left = scope.spawn(left);
+        let right = right();
+        (left.join(), right)
+    });
+    let left = left.map_err(|_| unknown("reading the left side stopped"))?;
+    Ok((left?, right?))
+}
+
 /// The most bytes of one side a diff window will take.
 const MAX_DIFF_SIDE: usize = 4 * 1024 * 1024;
 /// [`MAX_DIFF_SIDE`], as it is told.
@@ -2077,7 +2077,65 @@ impl GitoxideAdapter {
     /// One side of a diff through the checkout filters: `<revision>:<path>`, or the index
     /// (`None`). A path that is not there is absent; anything else that stops git reading it
     /// (an unmerged index entry, a bad object, a failing filter) is an error.
+    ///
+    /// Starting git is slow (about 0.1 s on Windows), so it is started for the filters alone when
+    /// the path can be looked up without it.
     fn side(&self, revision: Option<&str>, path: &str) -> Result<Side, DomainError> {
+        // Its size first: a blob over the limit is never read into memory. The filters can still
+        // grow a smaller one past it, which `diff_texts` checks once read.
+        let size = match self.look_up(revision, path) {
+            LookUp::Blob(size) => size,
+            LookUp::Absent => return Ok(Side::Absent),
+            LookUp::Unsure => match self.size_git_gives(revision, path)? {
+                Some(size) => size,
+                None => return Ok(Side::Absent),
+            },
+        };
+        if size > MAX_DIFF_SIDE as u64 {
+            return Ok(Side::TooLarge);
+        }
+        let spec = format!("{}:{path}", revision.unwrap_or(""));
+        let output = command::git_output(&self.repo_path, &["cat-file", "--filters", &spec])?;
+        require_listing(&output, "cat-file")?;
+        Ok(Side::Read(output.stdout))
+    }
+
+    /// Finds `path` in a commit or the index (`None`) without starting git. Unsure is for git to
+    /// say: what is no plain blob, what this clone lacks (git fetches it), what cannot be read,
+    /// and a path not in the index, which may be unmerged there.
+    fn look_up(&self, revision: Option<&str>, path: &str) -> LookUp {
+        let Ok(repo) = self.open_repo() else {
+            return LookUp::Unsure;
+        };
+        let id = match revision {
+            Some(revision) => {
+                let tree = repo.rev_parse_single(format!("{revision}^{{tree}}").as_str());
+                let Some(tree) = tree.ok().and_then(|id| id.object().ok()).and_then(|object| object.try_into_tree().ok()) else {
+                    return LookUp::Unsure;
+                };
+                match tree.lookup_entry(path.split('/')) {
+                    Ok(Some(entry)) if entry.mode().is_blob_or_symlink() => entry.object_id(),
+                    Ok(None) => return LookUp::Absent,
+                    _ => return LookUp::Unsure,
+                }
+            }
+            None => {
+                let index = repo.index_or_empty();
+                let entry = index.as_ref().ok().and_then(|index| index.entry_by_path(path.into()).map(|entry| (entry.id, entry.mode)));
+                match entry {
+                    Some((id, mode)) if mode != gix::index::entry::Mode::COMMIT => id,
+                    _ => return LookUp::Unsure,
+                }
+            }
+        };
+        match repo.try_find_header(id) {
+            Ok(Some(header)) if header.kind() == gix::object::Kind::Blob => LookUp::Blob(header.size()),
+            _ => LookUp::Unsure,
+        }
+    }
+
+    /// The size of `<revision>:<path>` as git gives it, or `None` when the path is not there.
+    fn size_git_gives(&self, revision: Option<&str>, path: &str) -> Result<Option<u64>, DomainError> {
         let present = match revision {
             Some(revision) => {
                 let output = command::git_output(
@@ -2104,23 +2162,48 @@ impl GitoxideAdapter {
             }
         };
         if !present {
-            return Ok(Side::Absent);
+            return Ok(None);
         }
         let spec = format!("{}:{path}", revision.unwrap_or(""));
-        // Its size first: a blob over the limit is never read into memory. The filters can still
-        // grow a smaller one past it, which `diff_texts` checks once read.
         let size = command::git_output(&self.repo_path, &["cat-file", "-s", &spec])?;
         require_listing(&size, "cat-file -s")?;
-        let size: u64 = String::from_utf8_lossy(&size.stdout)
+        String::from_utf8_lossy(&size.stdout)
             .trim()
             .parse()
-            .map_err(|_| DomainError::Unknown(format!("git cat-file -s gave no size for {spec}")))?;
-        if size > MAX_DIFF_SIDE as u64 {
-            return Ok(Side::TooLarge);
+            .map(Some)
+            .map_err(|_| DomainError::Unknown(format!("git cat-file -s gave no size for {spec}")))
+    }
+
+    /// The commit `id` names, and the parent it is shown against: its first, unless it has none or
+    /// a shallow clone ends there.
+    fn commit_and_parent(&self, id: &str) -> Result<(String, Option<String>), DomainError> {
+        let repo = self.open_repo()?;
+        let commit = repo
+            .rev_parse_single(format!("{id}^{{commit}}").as_str())
+            .ok()
+            .and_then(|found| found.object().ok())
+            .and_then(|object| object.try_into_commit().ok())
+            .ok_or_else(|| DomainError::Unknown(format!("unknown commit: {id}")))?;
+        let shallow = repo.shallow_commits().map_err(unknown_with_causes)?;
+        let cut_here = shallow.is_some_and(|ends| ends.iter().any(|end| *end == commit.id));
+        let parent = commit.parent_ids().next().filter(|_| !cut_here).map(|parent| parent.to_string());
+        Ok((commit.id.to_string(), parent))
+    }
+
+    /// The name `path` of the commit `id` has in its `parent`: another one when `id` renamed it.
+    fn path_before(&self, parent: &str, id: &str, path: &str) -> Result<String, DomainError> {
+        // Git pairs only new files with old ones, so a file already there was not renamed.
+        if let LookUp::Blob(_) = self.look_up(Some(parent), path) {
+            return Ok(path.to_string());
         }
-        let output = command::git_output(&self.repo_path, &["cat-file", "--filters", &spec])?;
-        require_listing(&output, "cat-file")?;
-        Ok(Side::Read(output.stdout))
+        // The rename pairing `commit_patch`'s `git show` makes: porcelain `diff` follows
+        // `diff.renames` as `show` does (plumbing `diff-tree` ignores it), so the left side is
+        // the file the patch's hunks were taken against.
+        let listing = command::git_output(&self.repo_path, &["diff", "-z", "--name-status", parent, id])?;
+        require_listing(&listing, "diff")?;
+        let old = old_path_in(&listing.stdout, path);
+        require_safe_path(&old)?;
+        Ok(old)
     }
 
     /// The bytes `path` has in the commit `at`, refused when it is no file there or too large.

@@ -41,7 +41,7 @@ impl OutgoingReads for GitoxideAdapter {
             return Err(crate::unknown("there is no version of the file to show"));
         }
         self.open_repo()?;
-        let (left, right) = (self.outgoing_side(left)?, self.outgoing_side(right)?);
+        let (left, right) = crate::at_once(|| self.outgoing_side(left), || self.outgoing_side(right))?;
         // From here on, what `diff_texts` does with its two sides.
         let too_large = |side: &Side| match side {
             Side::TooLarge => true,

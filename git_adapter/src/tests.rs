@@ -3283,6 +3283,54 @@ fn an_empty_file_is_not_an_absent_side() {
     assert_eq!(sides_of(gone), (Some(String::new()), None), "deleted from the disk: no right");
 }
 
+/// Starting git is what a file switch in the Diff window waits for, about 0.1 s each on Windows.
+#[test]
+fn diff_texts_start_git_once_for_each_side() {
+    let repo = TestRepo::new();
+    let dir = repo.workdir().to_path_buf();
+    commit_file(&dir, "a.txt", "one\n", "first");
+    commit_file(&dir, "gone.txt", "gone\n", "second");
+    std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+    std::fs::write(dir.join("n.txt"), "new\n").unwrap();
+    git_in(&dir, &["rm", "-q", "gone.txt"]);
+    git_in(&dir, &["add", "."]);
+    git_in(&dir, &["-c", "commit.gpgsign=false", "commit", "-m", "third"]);
+    let id = head_id_text(&dir);
+    std::fs::write(dir.join("a.txt"), "three\n").unwrap();
+    git_in(&dir, &["add", "a.txt"]);
+    std::fs::write(dir.join("a.txt"), "four\n").unwrap();
+    let adapter = repo.adapter();
+    let gits = |source: core_domain::DiffSource| {
+        let before = super::command::started_in(&adapter.repo_path);
+        let sides = sides_of(adapter.diff_texts(&source).unwrap());
+        (sides, super::command::started_in(&adapter.repo_path) - before)
+    };
+    let text = |text: &str| Some(text.to_string());
+
+    assert_eq!(gits(commit_source(&id, "a.txt")), ((text("one\n"), text("two\n")), 2));
+    assert_eq!(gits(commit_source(&id, "gone.txt")), ((text("gone\n"), None), 1));
+    // One more for a new file: git says whether it was renamed.
+    assert_eq!(gits(commit_source(&id, "n.txt")), ((None, text("new\n")), 2));
+    assert_eq!(gits(file_source("a.txt", FileDisposition::Staged)), ((text("two\n"), text("three\n")), 2));
+    assert_eq!(gits(file_source("a.txt", FileDisposition::Unstaged)), ((text("three\n"), text("four\n")), 1));
+}
+
+#[test]
+fn diff_texts_of_a_shallow_clones_oldest_commit_have_no_left() {
+    let repo = TestRepo::new();
+    let dir = repo.workdir().to_path_buf();
+    commit_file(&dir, "a.txt", "one\n", "first");
+    commit_file(&dir, "a.txt", "two\n", "second");
+    let id = head_id_text(&dir);
+    let parent = tempfile::tempdir().unwrap();
+    let from = format!("file://{}", dir.to_str().unwrap().replace('\\', "/"));
+    git_in(parent.path(), &["clone", "--depth", "1", &from, "shallow"]);
+    let adapter = super::GitoxideAdapter::new(parent.path().join("shallow").to_str().unwrap());
+
+    let texts = adapter.diff_texts(&commit_source(&id, "a.txt")).unwrap();
+    assert_eq!(sides_of(texts), (None, Some("two\n".to_string())));
+}
+
 /// `left` with `patch`'s hunks applied, line for line, as the window aligns them: `None` when a
 /// hunk's removed or context lines are not the left text's at its old range.
 fn apply_hunks(left: &str, patch: &Patch) -> Option<Vec<String>> {
