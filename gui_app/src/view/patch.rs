@@ -604,12 +604,12 @@ fn diff_rows<'a>(
     let gap = |height: f32| Space::with_height(Length::Fixed(height));
     let mut body = column![gap(tops[near.start])].width(Length::Fill);
     // The file the rows are of: the last one named, or the only one.
-    let named = layout.lines[..near.start].iter().rev().find_map(|line| if let Line::File { path } = line { Some(path) } else { None });
+    let named = layout.lines[..near.start].iter().rev().find_map(|line| if let Line::File { path, .. } = line { Some(path) } else { None });
     let known = app.code_colours(surface);
     let colours_of = |path: &str| known.and_then(|known| known.of(path));
     let mut colours = named.or_else(|| layout.hunks.first().map(|hunk| &hunk.path)).and_then(|path| colours_of(path));
     for at in near.clone() {
-        if let Line::File { path } = &layout.lines[at] {
+        if let Line::File { path, .. } = &layout.lines[at] {
             colours = colours_of(path);
         }
         let buttons = beside.remove(&at);
@@ -619,7 +619,7 @@ fn diff_rows<'a>(
         });
         let wrap = wrap.as_ref();
         body = body.push(match &layout.lines[at] {
-            Line::File { path } => file_row(path, tokens, reading),
+            Line::File { path, shut, added, removed } => file_row(surface, path, *shut, (*added, *removed), tokens, reading),
             Line::Note { text } => note_row(text, NOTE_HEIGHT, tokens, reading),
             Line::Fold { path, first, count } => fold_row(surface, path, *first, *count, measures.row, tokens, reading),
             Line::Split { left, right } => split_row(left, right, first_col, wrap, colours, buttons, measures, tokens, reading),
@@ -680,25 +680,57 @@ fn wash(color: Color) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-fn file_row<'a>(path: &str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    container(
-        row![
-            glyph(Icon::File, reading.size, tokens.text_muted, &reading),
-            text(path.to_string())
-                .font(reading.mono)
-                .size(reading.mono_size)
-                .style(move |_| text::Style { color: Some(tokens.accent_primary) }),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center),
-    )
-    .height(Length::Fixed(FILE_HEIGHT))
-    .width(Length::Fill)
-    .align_y(Alignment::Center)
-    .padding([0.0, TEXT_PAD_X])
-    .clip(true)
-    .style(wash(tokens.bg_raised))
-    .into()
+/// Above and below a file's title row, and at its left end: the code's ground shows round it.
+const FILE_ROW_INSET: f32 = 2.0;
+const FILE_ROW_LEFT: f32 = 4.0;
+/// At its right end, clear of the scroll bar and the marks beside it.
+const FILE_ROW_RIGHT: f32 = SCROLL_BAR_WIDTH + MARKS_WIDTH + 4.0;
+
+/// The title row of one file among several: its name, its folder beside it in quieter ink, and
+/// the lines it added and removed. Pressed, it shuts the file to this row or shows its lines again.
+fn file_row<'a>(
+    surface: Surface,
+    path: &str,
+    shut: bool,
+    (added, removed): (usize, usize),
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
+    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let said = |value: String, ink: Color| {
+        text(value).font(reading.font).size(reading.size).wrapping(text::Wrapping::None).style(move |_| text::Style { color: Some(ink) })
+    };
+    let mut line = row![
+        glyph(Icon::fold(!shut), reading.size, tokens.diff_quiet, &reading),
+        glyph(Icon::File, reading.size, tokens.diff_quiet, &reading),
+        super::chrome::one_line(said(name.to_string(), tokens.code_strong()), reading.size, Length::Shrink),
+        super::chrome::one_line(said(folder.to_string(), tokens.code_note()), reading.size, Length::Fill),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    // Green and red are for added and removed lines, which is what these count.
+    if added > 0 {
+        line = line.push(said(format!("+{added}"), tokens.added));
+    }
+    if removed > 0 {
+        line = line.push(said(format!("\u{2212}{removed}"), tokens.removed));
+    }
+    let title = button(container(line).height(Length::Fill).align_y(Alignment::Center).padding([0.0, TEXT_PAD_X]).clip(true))
+        .padding(0)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .on_press(Message::ToggleDiffFile { surface, path: path.to_string() })
+        .style(move |_theme, status| {
+            let hot = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: Some(Background::Color(tokens.file_row(hot))),
+                text_color: tokens.diff_text,
+                border: Border { radius: tokens.radius.item.into(), ..Border::default() },
+                shadow: Shadow::default(),
+            }
+        });
+    let inset = iced::Padding { top: FILE_ROW_INSET, right: FILE_ROW_RIGHT, bottom: FILE_ROW_INSET, left: FILE_ROW_LEFT };
+    container(title).height(Length::Fixed(FILE_HEIGHT)).width(Length::Fill).padding(inset).style(wash(tokens.diff_bg)).into()
 }
 
 /// Unchanged lines folded into one row, which opens them.

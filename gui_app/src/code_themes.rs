@@ -38,6 +38,9 @@ const SCROLLER: f32 = 0.45;
 const SCROLLER_HOT: f32 = 0.6;
 /// A fold row under the pointer: how far from the gutter towards the text.
 const FOLD_HOVER: f32 = 0.12;
+/// A file's title row among several: enough for its rounded shape to show on the code's ground.
+const FILE_ROW: f32 = 0.07;
+const FILE_ROW_HOT: f32 = 0.16;
 /// Added, changed, removed: on a light ground and on a dark one.
 const CHANGE_INKS: [(u32, u32); 3] = [(0x2E9E4F, 0x5FB865), (0x3B78D8, 0x5A8DD6), (0xD64545, 0xE06C66)];
 
@@ -221,6 +224,12 @@ impl DesignTokens {
     /// A fold row under the pointer: a step from the gutter towards the text, in no change's colour.
     pub(crate) fn fold_hover(&self) -> Color {
         mix(self.diff_gutter, self.diff_text, FOLD_HOVER)
+    }
+
+    /// The title row of one file among several, and under the pointer: steps from the gutter
+    /// towards the text, in no change's colour.
+    pub(crate) fn file_row(&self, hot: bool) -> Color {
+        mix(self.diff_gutter, self.diff_text, if hot { FILE_ROW_HOT } else { FILE_ROW })
     }
 
     /// The thumb of the code's scroll bar.

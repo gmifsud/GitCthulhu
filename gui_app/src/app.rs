@@ -1005,6 +1005,10 @@ pub(crate) enum Message {
     ToggleDiffUnchanged,
     /// The fold that starts at line `first` of the new version was pressed.
     OpenDiffFold { surface: crate::diff_select::Surface, path: String, first: u32 },
+    /// A file's title row among several was pressed: shut it to that row, or show its lines again.
+    ToggleDiffFile { surface: crate::diff_select::Surface, path: String },
+    /// Shut every file of the Diff pane to its title row or, with all of them shut, open them all.
+    ToggleDiffFiles,
     DiffFileRead(crate::diff_folds::FileRead),
     DiffColoursRead(crate::code_colours::ColoursRead),
     /// The code of the diff the Diff window was sent as `seq` is coloured; `None` for a kind of
@@ -3759,6 +3763,8 @@ impl GitApp {
             }
             Message::ToggleDiffUnchanged => self.toggle_diff_unchanged(),
             Message::OpenDiffFold { surface, path, first } => self.open_diff_fold(surface, path, first),
+            Message::ToggleDiffFile { surface, path } => self.toggle_diff_file(surface, path),
+            Message::ToggleDiffFiles => self.toggle_diff_files(),
             Message::DiffFileRead(read) => self.diff_file_read(read),
             Message::DiffColoursRead(read) => self.diff_colours_read(read),
             Message::WindowColoursRead { seq, colours } => {

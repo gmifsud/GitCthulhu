@@ -14,8 +14,8 @@ use core_domain::{DiffLineKind, Hunk, Patch};
 
 use crate::diff_folds::DiffFolds;
 
-/// Height of a file's title row.
-pub(crate) const FILE_HEIGHT: f32 = 26.0;
+/// Height of a file's title row, the space round it included.
+pub(crate) const FILE_HEIGHT: f32 = 28.0;
 /// Height of a note such as "Binary file".
 pub(crate) const NOTE_HEIGHT: f32 = 22.0;
 /// Rows kept above a difference when jumping to it.
@@ -56,7 +56,9 @@ pub(crate) struct Side {
 /// One drawn line of the pane.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Line {
-    File { path: String },
+    /// The title row of one file among several. `shut`: its lines are not shown, only this row,
+    /// which still says how many lines the file `added` and `removed`.
+    File { path: String, shut: bool, added: usize, removed: usize },
     Note { text: String },
     /// `count` unchanged lines not shown, from line `first` of the new version.
     Fold { path: String, first: u32, count: u32 },
@@ -224,7 +226,13 @@ pub(crate) fn layout(patches: &[Patch], shape: &Shape<'_>) -> Layout {
     let mut opened = 0;
     for patch in shown() {
         if named {
-            lines.push(Line::File { path: patch.path.clone() });
+            let shut = shape.folds.is_closed(&patch.path);
+            let (added, removed) = crate::view::patch_stats(patch);
+            lines.push(Line::File { path: patch.path.clone(), shut, added, removed });
+            // A file shown alone has no title row to open it by, so only these can be shut.
+            if shut {
+                continue;
+            }
         }
         if patch.binary {
             lines.push(Line::Note { text: "Binary file".to_string() });
@@ -705,7 +713,7 @@ mod tests {
                 Line::Fold { first, count, .. } => format!("{first}+{count}"),
                 Line::Split { right, .. } => right.number.map_or("-".into(), |n| n.to_string()),
                 Line::Unified { new, .. } => new.map_or("-".into(), |n| n.to_string()),
-                Line::File { path } => path.clone(),
+                Line::File { path, .. } => path.clone(),
                 Line::Note { text } => text.clone(),
             })
             .collect()
@@ -800,6 +808,42 @@ mod tests {
         assert_eq!(outline(&layout(&two, &shape(100, true))), ["a.rs", "1", "b.rs", "1"]);
         assert_eq!(outline(&layout(&two, &Shape { focus: Some("b.rs"), ..shape(100, true) })), ["1"]);
         assert_eq!(outline(&layout(&two[..1], &shape(100, true))), ["1"]);
+    }
+
+    #[test]
+    fn a_closed_file_keeps_its_title_and_shows_none_of_its_lines() {
+        let one = || patch("a.rs", vec![hunk("@@ -1,2 +1 @@", &[(R, "x"), (R, "w"), (A, "y")])]);
+        let two = [one(), Patch { path: "b.rs".into(), ..one() }];
+        let mut folds = DiffFolds::default();
+        folds.toggle_file("a.rs");
+        let laid = layout(&two, &Shape { folds: &folds, ..shape(100, true) });
+        assert_eq!(outline(&laid), ["a.rs", "b.rs", "1", "-"]);
+        // What it holds is still said on its row, and it has no hunk to stage or step to.
+        assert_eq!(laid.lines[0], Line::File { path: "a.rs".into(), shut: true, added: 1, removed: 2 });
+        assert_eq!(laid.lines[1], Line::File { path: "b.rs".into(), shut: false, added: 1, removed: 2 });
+        assert_eq!((laid.hunks.len(), laid.changes().len(), laid.hidden), (1, 1, 0));
+    }
+
+    #[test]
+    fn a_closed_file_does_not_use_up_the_rows_of_the_others() {
+        let one = || patch("a.rs", vec![hunk("@@ -1 +1 @@", &[(R, "x"), (A, "y")])]);
+        let two = [one(), Patch { path: "b.rs".into(), ..one() }];
+        let mut folds = DiffFolds::default();
+        assert_eq!(layout(&two, &Shape { folds: &folds, ..shape(1, true) }).hidden, 1, "the budget is one row");
+        folds.toggle_file("a.rs");
+        let laid = layout(&two, &Shape { folds: &folds, ..shape(1, true) });
+        assert_eq!((outline(&laid), laid.hidden), (vec!["a.rs".to_string(), "b.rs".into(), "1".into()], 0));
+    }
+
+    #[test]
+    fn a_file_shown_alone_is_open_whatever_was_closed() {
+        let one = || patch("a.rs", vec![hunk("@@ -1 +1 @@", &[(R, "x"), (A, "y")])]);
+        let two = [one(), Patch { path: "b.rs".into(), ..one() }];
+        let mut folds = DiffFolds::default();
+        folds.toggle_file("b.rs");
+        // It has no title row there to open it by.
+        assert_eq!(outline(&layout(&two, &Shape { focus: Some("b.rs"), folds: &folds, ..shape(100, true) })), ["1"]);
+        assert_eq!(outline(&layout(&two[1..], &Shape { folds: &folds, ..shape(100, true) })), ["1"]);
     }
 
     #[test]

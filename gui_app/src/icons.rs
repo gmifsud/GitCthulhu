@@ -29,6 +29,9 @@ pub(crate) enum Icon {
     CircleFilled,
     ClearAll,
     Close,
+    /// Every file of a diff shut to its title row, and opened again.
+    CollapseAll,
+    ExpandAll,
     Cloud,
     Commit,
     Compare,
@@ -98,10 +101,10 @@ impl Icon {
     /// Every icon, in declaration order: the font test and the design system walk this.
     /// Only those two builds have it, so the window build stays free of dead-code warnings.
     #[cfg(any(test, feature = "design-export"))]
-    pub(crate) const ALL: [Icon; 59] = [
+    pub(crate) const ALL: [Icon; 61] = [
         Icon::Add,
         Icon::ArrowSmallDown, Icon::ArrowSmallUp, Icon::Branch, Icon::Check, Icon::CheckAll, Icon::ChevronDown,
-        Icon::ChevronLeft, Icon::ChevronRight, Icon::CircleFilled, Icon::ClearAll, Icon::Close, Icon::Cloud,
+        Icon::ChevronLeft, Icon::ChevronRight, Icon::CircleFilled, Icon::ClearAll, Icon::Close, Icon::CollapseAll, Icon::ExpandAll, Icon::Cloud,
         Icon::Commit, Icon::Compare, Icon::Discard, Icon::Edit, Icon::Fetch,
         Icon::File, Icon::Folder, Icon::FolderOpened, Icon::FoldLines, Icon::UnfoldLines, Icon::ListFlat, Icon::ListTree,
         Icon::Merge, Icon::Pin, Icon::Pinned, Icon::Pull, Icon::Push, Icon::Refresh, Icon::Remove,
@@ -127,6 +130,8 @@ impl Icon {
             Icon::CircleFilled => '\u{EA71}',
             Icon::ClearAll => '\u{EABF}',
             Icon::Close => '\u{EA76}',
+            Icon::CollapseAll => '\u{EAC5}',
+            Icon::ExpandAll => '\u{EB95}',
             Icon::Cloud => '\u{EBAA}',
             Icon::Commit => '\u{EAFC}',
             Icon::Compare => '\u{EAFD}',

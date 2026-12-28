@@ -27,6 +27,7 @@ const FILES_TITLE: &str = "Explorer";
 const DIFF_TITLE: &str = "Diff";
 const DIFF_MODE_TIP: &str = "diff-mode";
 const DIFF_FOLDS_TIP: &str = "diff-folds";
+const DIFF_FILES_TIP: &str = "diff-files";
 /// Widest the Inspector head's selection name grows before it clips.
 const CONTEXT_LABEL_MAX_WIDTH: f32 = 260.0;
 
@@ -242,6 +243,21 @@ fn diff<'a>(
     }
     if !patches.is_empty() {
         head = head.push(blame_switch(app, tokens, reading));
+        // Several files in one scroll: shut them all to their title rows, or open them all.
+        if session.focused_diff_path.is_none() && patches.len() > 1 {
+            let closable = app.diff_files_closable();
+            head = head.push(icon_button(
+                if closable { Icon::CollapseAll } else { Icon::ExpandAll },
+                if closable { "Collapse all files" } else { "Expand all files" },
+                DIFF_FILES_TIP,
+                app.tip_ready(DIFF_FILES_TIP),
+                Message::ToggleDiffFiles,
+                true,
+                !closable,
+                tokens,
+                reading,
+            ));
+        }
         // Several files at once are read one by one as their folds are opened, not all together.
         if session.focused_diff_path.is_some() || patches.len() == 1 {
             let folded = !app.diff_show_all && !session.diff_folds.any_open();

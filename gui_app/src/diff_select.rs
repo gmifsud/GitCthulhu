@@ -445,7 +445,7 @@ mod tests {
     fn split() -> Layout {
         Layout {
             lines: vec![
-                Line::File { path: "a.rs".into() },
+                Line::File { path: "a.rs".into(), shut: false, added: 0, removed: 0 },
                 Line::Fold { path: "a.rs".into(), first: 1, count: 4 },
                 Line::Split { left: side(Cell::Context, "fn main() {"), right: side(Cell::Context, "fn main() {") },
                 Line::Split { left: side(Cell::Changed, "    old_call();"), right: side(Cell::Changed, "    new_call(1);") },
@@ -698,9 +698,9 @@ mod tests {
     #[test]
     fn the_lines_under_a_wrapped_one_start_lower() {
         let layout = split().wrapped(Some(10));
-        assert_eq!(tops(&layout), [0.0, 26.0, 46.0, 86.0, 126.0, 166.0, 186.0, 206.0]);
+        assert_eq!(tops(&layout), [0.0, 28.0, 48.0, 88.0, 128.0, 168.0, 188.0, 208.0]);
         assert_eq!(line_at(&tops(&layout), 100.0), Some(3), "the second row of line 3");
-        assert_eq!(tops(&split()), [0.0, 26.0, 46.0, 66.0, 86.0, 106.0, 126.0, 146.0], "not wrapped: as it was");
+        assert_eq!(tops(&split()), [0.0, 28.0, 48.0, 68.0, 88.0, 108.0, 128.0, 148.0], "not wrapped: as it was");
     }
 
     #[test]

@@ -29,6 +29,8 @@ pub(crate) struct DiffFolds {
     /// The first line of each fold opened, by its number in the new version. A number and not a
     /// fold's place in the list: staging a change joins the folds either side of it.
     opened: BTreeSet<(String, u32)>,
+    /// The files shut to their title row, where several are shown. Their lines are not laid out.
+    closed: BTreeSet<String>,
 }
 
 impl DiffFolds {
@@ -68,11 +70,32 @@ impl DiffFolds {
         self.opened.clear();
     }
 
+    /// Whether a file is shut to its title row.
+    pub(crate) fn is_closed(&self, path: &str) -> bool {
+        self.closed.contains(path)
+    }
+
+    /// Shut a file to its title row, or show its lines again.
+    pub(crate) fn toggle_file(&mut self, path: &str) {
+        if !self.closed.remove(path) {
+            self.closed.insert(path.to_string());
+        }
+    }
+
+    pub(crate) fn close_files(&mut self, paths: impl IntoIterator<Item = String>) {
+        self.closed.extend(paths);
+    }
+
+    pub(crate) fn open_files(&mut self) {
+        self.closed.clear();
+    }
+
     /// The same diff read again as `patches`: keep what still holds.
     pub(crate) fn keep_for(&mut self, patches: &[Patch]) {
         let of = |path: &str| patches.iter().find(|patch| patch.path == path);
         self.texts.retain(|path, lines| of(path).is_some_and(|patch| fits(patch, lines)));
         self.opened.retain(|(path, _)| of(path).is_some());
+        self.closed.retain(|path| of(path).is_some());
     }
 }
 
@@ -290,6 +313,71 @@ impl GitApp {
             _ => Task::none(),
         };
         Task::batch([self.keep_top_line(surface, place), read])
+    }
+
+    /// Whether the button above several files shuts them all: one of them is open. With every
+    /// file shut it opens them all.
+    pub(crate) fn diff_files_closable(&self) -> bool {
+        self.folds(Surface::Pane).is_some_and(|(folds, patches)| patches.iter().any(|patch| !folds.is_closed(&patch.path)))
+    }
+
+    /// Shut one file of several to its title row, or show its lines again.
+    pub(crate) fn toggle_diff_file(&mut self, surface: Surface, path: String) -> Task<Message> {
+        self.refile(surface, |folds| folds.toggle_file(&path))
+    }
+
+    /// Shut every file of the pane's diff to its title row, or open them all.
+    pub(crate) fn toggle_diff_files(&mut self) -> Task<Message> {
+        let surface = Surface::Pane;
+        if self.diff_files_closable() {
+            let paths: Vec<String> = self.folds(surface).map(|(_, patches)| patches.iter().map(|patch| patch.path.clone()).collect()).unwrap_or_default();
+            self.refile(surface, |folds| folds.close_files(paths))
+        } else {
+            self.refile(surface, DiffFolds::open_files)
+        }
+    }
+
+    /// Change which files are shut. The file at the top of the view stays there.
+    fn refile(&mut self, surface: Surface, change: impl FnOnce(&mut DiffFolds)) -> Task<Message> {
+        let place = self.top_file(surface);
+        self.refold(surface, change);
+        // The differences are counted in the files on show.
+        if let (Surface::Pane, Some(session)) = (surface, self.active_session_mut()) {
+            session.diff_change = None;
+        }
+        self.keep_top_file(surface, place)
+    }
+
+    /// The file whose rows are at the top of the view, and how far below its title row the view
+    /// starts. `None` where one file is shown.
+    fn top_file(&mut self, surface: Surface) -> Option<(String, f32)> {
+        let layout = self.diff_layout(surface);
+        let offset = *self.diff_view_state(surface)?.1;
+        let tops = crate::diff_select::tops(&layout);
+        // The last title row at or above the top of the view.
+        layout.lines.iter().zip(&tops).rev().find_map(|(line, top)| match line {
+            Line::File { path, .. } if *top <= offset => Some((path.clone(), offset - top)),
+            _ => None,
+        })
+    }
+
+    /// Scroll so the file of `place` is where it was: its title row at the top when it is shut,
+    /// and never past the end of what is left to show.
+    fn keep_top_file(&mut self, surface: Surface, place: Option<(String, f32)>) -> Task<Message> {
+        let Some((path, below)) = place else {
+            return Task::none();
+        };
+        let layout = self.diff_layout(surface);
+        let tops = crate::diff_select::tops(&layout);
+        let title = layout.lines.iter().zip(&tops).find_map(|(line, top)| match line {
+            Line::File { path: of, shut, .. } if *of == path => Some(if *shut { *top } else { top + below }),
+            _ => None,
+        });
+        let (Some(wanted), Some((_, _, viewport))) = (title, self.diff_view_state(surface)) else {
+            return Task::none();
+        };
+        let end = (tops.last().copied().unwrap_or_default() - viewport).max(0.0);
+        self.scroll_diff(surface, wanted.min(end))
     }
 
     /// Change the folds of a diff.
@@ -528,6 +616,103 @@ mod tests {
         app.session_mut().selection = Some(Selection::File { path: "b.rs".into(), place: FileDisposition::Unstaged });
         load(&mut app, vec![patch("b.rs")]);
         assert_eq!((app.session().diff_folds.any_open(), app.session().diff_offset), (false, 0.0), "another file starts at its top");
+    }
+
+    /// Three files of one commit, each with the two changes of [`patch`].
+    fn several() -> GitApp {
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        app.session_mut().selection = Some(Selection::File { path: "a.rs".into(), place: FileDisposition::Unstaged });
+        load(&mut app, vec![patch("a.rs"), patch("src/b.rs"), patch("c.rs")]);
+        app
+    }
+
+    /// The file rows, with `-` before a closed one, and how many rows of text are on show.
+    fn files(app: &GitApp) -> (Vec<String>, usize) {
+        let lines = app.diff_layout(Surface::Pane).lines;
+        let named = lines.iter().filter_map(|line| match line {
+            Line::File { path, shut, .. } => Some(format!("{}{path}", if *shut { "-" } else { "" })),
+            _ => None,
+        });
+        (named.collect(), lines.iter().filter(|line| line.is_text()).count())
+    }
+
+    fn toggle(app: &mut GitApp, path: &str) {
+        let _ = app.update(Message::ToggleDiffFile { surface: Surface::Pane, path: path.into() });
+    }
+
+    #[test]
+    fn a_file_s_row_closes_it_and_opens_it_again() {
+        let mut app = several();
+        assert_eq!(files(&app), (vec!["a.rs".to_string(), "src/b.rs".into(), "c.rs".into()], 6));
+        toggle(&mut app, "src/b.rs");
+        assert_eq!(files(&app), (vec!["a.rs".to_string(), "-src/b.rs".into(), "c.rs".into()], 4));
+        toggle(&mut app, "src/b.rs");
+        assert_eq!(files(&app).1, 6);
+    }
+
+    #[test]
+    fn every_file_closes_at_once_and_opens_at_once() {
+        let mut app = several();
+        toggle(&mut app, "c.rs");
+        assert!(app.diff_files_closable(), "one is closed, two are not");
+        let _ = app.update(Message::ToggleDiffFiles);
+        assert_eq!(files(&app), (vec!["-a.rs".to_string(), "-src/b.rs".into(), "-c.rs".into()], 0));
+        assert!(!app.diff_files_closable());
+        let _ = app.update(Message::ToggleDiffFiles);
+        assert_eq!(files(&app), (vec!["a.rs".to_string(), "src/b.rs".into(), "c.rs".into()], 6));
+    }
+
+    #[test]
+    fn closing_keeps_the_file_at_the_top_of_the_view_there() {
+        let mut app = several();
+        app.diff_viewport = 40.0;
+        let layout = app.diff_layout(Surface::Pane);
+        let tops = crate::diff_select::tops(&layout);
+        // Rows: a.rs, fold, 40, fold, 80, src/b.rs, fold, 40, … The view starts in src/b.rs.
+        app.session_mut().diff_offset = tops[7];
+        let _ = app.update(Message::ToggleDiffFiles);
+        assert_eq!(app.session().diff_offset, crate::diff_view::FILE_HEIGHT, "its row is the second");
+        let _ = app.update(Message::ToggleDiffFiles);
+        assert_eq!(app.session().diff_offset, tops[5], "and it is at the top once open again");
+        // A file below the view closes without moving what is in view.
+        app.session_mut().diff_offset = tops[2];
+        toggle(&mut app, "c.rs");
+        assert_eq!(app.session().diff_offset, tops[2]);
+    }
+
+    #[test]
+    fn closed_files_fit_the_view_without_a_scroll_past_their_end() {
+        let mut app = several();
+        app.diff_viewport = 400.0;
+        let tops = crate::diff_select::tops(&app.diff_layout(Surface::Pane));
+        app.session_mut().diff_offset = tops[11];
+        let _ = app.update(Message::ToggleDiffFiles);
+        assert_eq!(app.session().diff_offset, 0.0, "three rows are all there is to show");
+    }
+
+    #[test]
+    fn closing_a_file_drops_a_selection_and_a_difference_that_moved() {
+        let mut app = several();
+        let at = |col| Pos { line: 7, col };
+        app.session_mut().diff_selection = Some(DiffSelection { pane: Pane::Right, anchor: at(0), caret: at(4) });
+        app.session_mut().diff_change = Some(3);
+        toggle(&mut app, "c.rs");
+        assert!(app.session().diff_selection.is_some(), "what closed is below it");
+        toggle(&mut app, "a.rs");
+        assert_eq!((app.session().diff_selection, app.session().diff_change), (None, None));
+    }
+
+    #[test]
+    fn closed_files_stay_closed_when_the_same_diff_is_read_again() {
+        let mut app = several();
+        toggle(&mut app, "a.rs");
+        toggle(&mut app, "c.rs");
+        // The same commit read again, c.rs no longer in it.
+        load(&mut app, vec![patch("a.rs"), patch("src/b.rs"), patch("d.rs")]);
+        assert_eq!(files(&app).0, ["-a.rs", "src/b.rs", "d.rs"]);
+        app.session_mut().selection = Some(Selection::File { path: "b.rs".into(), place: FileDisposition::Unstaged });
+        load(&mut app, vec![patch("a.rs"), patch("b.rs")]);
+        assert_eq!(files(&app).0, ["a.rs", "b.rs"], "another diff starts open");
     }
 
     #[test]

@@ -17,6 +17,8 @@ All 55 icons come from Codicons 0.0.45 (`fonts/codicon.ttf`, © Microsoft, CC BY
 | circle-filled | U+EA71 | A plain state dot |
 | clear-all | U+EABF | Clear the filter |
 | close | U+EA76 | Close a tab; a failed job; dismiss an error |
+| collapse-all | U+EAC5 | Collapse every file of a diff to its title row |
+| expand-all | U+EB95 | Expand every file of a diff again |
 | cloud | U+EBAA | Remote branches in the branch tree and the branch picker |
 | commit | U+EAFC | Commit |
 | compare | U+EAFD | Compare two refs |
