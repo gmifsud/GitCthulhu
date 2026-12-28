@@ -328,6 +328,21 @@ pub trait GitRepository {
         let _ = prune;
         Err(DomainError::Unknown("this repository cannot fetch every remote".to_string()))
     }
+    /// Fetch the one branch that local `branch` follows: `git fetch <its remote> <its branch there>`.
+    /// Only the copy here of that remote branch moves; `branch` itself and every file stay.
+    fn fetch_branch(&self, branch: &str) -> Result<(), DomainError> {
+        let _ = branch;
+        Err(DomainError::Unknown("this repository cannot fetch one branch".to_string()))
+    }
+    /// Bring local `branch` up to the branch it follows, forwards only, whether or not it is
+    /// checked out here; `Ok` is how many commits it gained. A branch that is checked out in no
+    /// worktree moves alone and no file changes. One that is checked out in a worktree is
+    /// fast-forwarded there, so that worktree's files follow it, and git refuses when a change
+    /// of the user's would be overwritten. A branch that has diverged is refused and nothing moves.
+    fn pull_branch(&self, branch: &str) -> Result<usize, DomainError> {
+        let _ = branch;
+        Err(DomainError::Unknown("this repository cannot pull a branch that is not checked out".to_string()))
+    }
     /// What Clean up would work on: the size of the object store, and the local copies of
     /// remote branches that are gone from their remote. Each remote is asked; nothing changes.
     fn clean_up_found(&self) -> Result<CleanUpFound, DomainError> {

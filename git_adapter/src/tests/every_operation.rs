@@ -143,6 +143,8 @@ const ROWS: &[Row] = &[
     Row("set_repository_config", Write, |a, _| a.set_repository_config(RepositoryKey::Name, Some("Made"))),
     Row("fetch_remote", Write, |a, _| a.fetch_remote("origin", false)),
     Row("fetch_all", Write, |a, _| a.fetch_all(false)),
+    Row("fetch_branch", Write, |a, _| a.fetch_branch("other")),
+    Row("pull_branch", Write, |a, _| done(a.pull_branch("other"))),
     Row("clean_up_found", Read, |a, _| done(a.clean_up_found())),
     Row("collect_garbage", Write, |a, _| done(a.collect_garbage())),
     Row("drop_stale_branches", Write, |a, given| {

@@ -1230,6 +1230,16 @@ impl GitRepository for GitoxideAdapter {
         self.fetch_every_remote(prune)
     }
 
+    fn fetch_branch(&self, branch: &str) -> Result<(), DomainError> {
+        self.open_repo()?;
+        self.fetch_followed(branch)
+    }
+
+    fn pull_branch(&self, branch: &str) -> Result<usize, DomainError> {
+        self.open_repo()?;
+        self.pull_followed(branch)
+    }
+
     fn clean_up_found(&self) -> Result<core_domain::CleanUpFound, DomainError> {
         self.open_repo()?;
         self.read_clean_up()

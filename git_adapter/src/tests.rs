@@ -3,6 +3,7 @@ use super::*;
 use core_domain::NewWorktree;
 
 mod blame;
+mod branch_sync;
 mod branch_deletion;
 mod bisect;
 mod cleanup;

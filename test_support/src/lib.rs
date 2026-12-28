@@ -60,6 +60,8 @@ pub struct FakeGitRepository {
     pub remote_branch_deletion: core_domain::RemoteBranchDeletion,
     pub remote_info: core_domain::RemoteInfo,
     pub clean_up_found: core_domain::CleanUpFound,
+    /// How many commits `pull_branch` says the branch gained.
+    pub pulled: usize,
     pub flow_setup: Option<core_domain::FlowSetup>,
     pub lfs_found: core_domain::LfsFound,
     pub bisect: Option<core_domain::BisectRun>,
@@ -186,6 +188,7 @@ impl FakeGitRepository {
             remote_branch_deletion: core_domain::RemoteBranchDeletion::default(),
             remote_info: core_domain::RemoteInfo::default(),
             clean_up_found: core_domain::CleanUpFound::default(),
+            pulled: 0,
             flow_setup: None,
             lfs_found: core_domain::LfsFound::default(),
             bisect: None,
@@ -437,6 +440,14 @@ impl GitRepository for FakeGitRepository {
 
     fn fetch_all(&self, prune: bool) -> Result<(), DomainError> {
         self.ref_call("fetch_all", &[if prune { "prune" } else { "" }])
+    }
+
+    fn fetch_branch(&self, branch: &str) -> Result<(), DomainError> {
+        self.ref_call("fetch_branch", &[branch])
+    }
+
+    fn pull_branch(&self, branch: &str) -> Result<usize, DomainError> {
+        self.ref_call("pull_branch", &[branch]).map(|()| self.pulled)
     }
 
     fn clean_up_found(&self) -> Result<core_domain::CleanUpFound, DomainError> {
