@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use core_domain::{DiffTexts, DomainError, FileStatus, Outgoing, OutgoingBasis, OutgoingCommit, OutgoingDiff, OutgoingFile, OutgoingOpener, OutgoingReads, OutgoingSide, OUTGOING_LIMIT};
+use core_domain::{CommitSpan, DiffTexts, DomainError, FileStatus, Outgoing, OutgoingBasis, OutgoingCommit, OutgoingDiff, OutgoingFile, OutgoingOpener, OutgoingReads, OutgoingSide, OUTGOING_LIMIT, SPAN_LIMIT};
 
 use crate::command::{git_output, run_git_patch, run_git_stdout};
 use crate::diff::parse_patches;
@@ -12,7 +12,17 @@ use crate::{require_compare_revision, require_diff_commit_id, require_safe_path,
 /// Begins each commit, so that one without files is not read into the next.
 const RECORD: char = '\u{1}';
 /// Id, parents, author, date, subject; each ended by a NUL, as `-z` ends a file's name.
-const FORMAT: &str = "--format=%x01%H%x00%P%x00%an%x00%at%x00%s%x00";
+pub(crate) const FORMAT: &str = "--format=%x01%H%x00%P%x00%an%x00%at%x00%s%x00";
+/// How a list of commits with their files is asked for, wherever one is read: what follows
+/// is the revisions. [`parse_log`] reads the answer.
+///
+/// Porcelain `log`, not `diff-tree`, so that `diff.renames` pairs files as it does in the
+/// rest of the app. A merge is compared with its first parent alone, and a commit without a
+/// parent with nothing (`log.showRoot`, which a user may have turned off).
+pub(crate) const LOG_WITH_FILES: [&str; 11] = [
+    "-c", "log.showRoot=true", "log", "--topo-order", "-z", "--name-status", "--diff-merges=first-parent",
+    "--no-show-signature", "--no-color", "--encoding=UTF-8", FORMAT,
+];
 /// The upstream's full name, its short name, and `[gone]` when its branch is no longer there.
 const UPSTREAM_FORMAT: &str = "--format=%(upstream)%00%(upstream:short)%00%(upstream:track)";
 /// What `%(upstream:track)` says of an upstream that is configured and has no such branch.
@@ -75,6 +85,10 @@ impl OutgoingReads for GitoxideAdapter {
         let text = |bytes: Option<Vec<u8>>| bytes.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
         Ok(OutgoingDiff { texts: DiffTexts::Text { left: text(left), right: text(right) }, hunks: patch.map(|patch| patch.hunks).unwrap_or_default() })
     }
+
+    fn commit_span(&self, selected: &[String]) -> Result<CommitSpan, DomainError> {
+        self.commit_span_up_to(selected, SPAN_LIMIT)
+    }
 }
 
 impl GitoxideAdapter {
@@ -113,16 +127,8 @@ impl GitoxideAdapter {
             None => (OutgoingBasis::NoRemote, "--remotes".to_string()),
         };
         let count = format!("--max-count={}", limit.saturating_add(1));
-        // Porcelain `log`, not `diff-tree`, so that `diff.renames` pairs files as it does in
-        // the rest of the app. A merge is compared with its first parent alone, and a commit
-        // without a parent with nothing (`log.showRoot`, which a user may have turned off).
-        let listing = run_git_patch(
-            &self.repo_path,
-            &[
-                "-c", "log.showRoot=true", "log", "--topo-order", &count, "-z", "--name-status", "--diff-merges=first-parent",
-                "--no-show-signature", "--no-color", "--encoding=UTF-8", FORMAT, tip, "--not", &without, "--",
-            ],
-        )?;
+        // `concat` joins the shared beginning and this read's own end into one list.
+        let listing = run_git_patch(&self.repo_path, &[LOG_WITH_FILES.as_slice(), &[&count, tip, "--not", &without, "--"]].concat())?;
         let mut commits = parse_log(&listing)?;
         // One more than the limit was asked for: its being there says the list goes on.
         let cut = commits.len() > limit;
@@ -156,7 +162,7 @@ impl GitoxideAdapter {
 }
 
 /// The commits of one `git log -z --name-status` in [`FORMAT`], in git's order.
-fn parse_log(listing: &[u8]) -> Result<Vec<OutgoingCommit>, DomainError> {
+pub(crate) fn parse_log(listing: &[u8]) -> Result<Vec<OutgoingCommit>, DomainError> {
     let cut_short = || crate::unknown("git's list of commits ended in the middle of a commit");
     // Not UTF-8 is shown as U+FFFD, as it is everywhere else a name or a subject is read.
     let listing = String::from_utf8_lossy(listing);

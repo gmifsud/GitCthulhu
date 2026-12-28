@@ -6,6 +6,7 @@ mod blame;
 mod branch_deletion;
 mod bisect;
 mod cleanup;
+mod commit_span;
 mod file_history;
 mod gitflow;
 mod lfs;

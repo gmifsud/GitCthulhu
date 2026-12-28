@@ -66,6 +66,24 @@ pub struct Outgoing {
     pub commits: Vec<OutgoingCommit>,
 }
 
+/// The most commits a [`CommitSpan`] reads with their files.
+pub const SPAN_LIMIT: usize = 1000;
+
+/// Several commits picked in the history, and every commit between them: what
+/// `outgoing_files` and `outgoing_comparison` need to show the selection as one change.
+///
+/// `commits` are newest first, every child before its parents, each with the files it changed
+/// against its first parent (renames paired), and always hold every selected commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitSpan {
+    pub commits: Vec<OutgoingCommit>,
+    /// `false` when the span holds more than [`SPAN_LIMIT`] commits. The commits after the
+    /// first [`SPAN_LIMIT`] are then listed without their files, unless they are selected: the
+    /// files and the two sides of a comparison are still right, but the unselected commits
+    /// inside a comparison are not all named.
+    pub complete: bool,
+}
+
 /// One version of a file: `path` as it was named at `revision` (a full commit id).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutgoingSide {
@@ -103,6 +121,14 @@ pub trait OutgoingReads: Send + Sync {
 
     /// The texts of the two sides and their hunks. Both `None` is an error.
     fn outgoing_diff(&self, left: Option<&OutgoingSide>, right: Option<&OutgoingSide>) -> Result<OutgoingDiff, DomainError>;
+
+    /// The commits `selected` (full ids, in any order) and every commit between them, for a
+    /// selection of several commits in the history. Nothing selected is an empty span.
+    ///
+    /// The default is an empty span, for reads that cannot walk the history.
+    fn commit_span(&self, _selected: &[String]) -> Result<CommitSpan, DomainError> {
+        Ok(CommitSpan { commits: Vec::new(), complete: true })
+    }
 }
 
 /// Opens the reads for the worktree at a path. The window keeps what this gives, so it does

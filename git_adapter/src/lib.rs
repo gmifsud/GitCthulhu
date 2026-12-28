@@ -6,6 +6,7 @@ mod branch_removal;
 mod bisect;
 mod cleanup;
 mod command;
+mod commit_span;
 mod diff;
 mod diff_window;
 mod disk;

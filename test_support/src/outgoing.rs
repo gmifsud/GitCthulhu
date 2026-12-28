@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use core_domain::{DiffTexts, DomainError, Outgoing, OutgoingBasis, OutgoingDiff, OutgoingOpener, OutgoingReads, OutgoingSide};
+use core_domain::{CommitSpan, DiffTexts, DomainError, Outgoing, OutgoingBasis, OutgoingDiff, OutgoingOpener, OutgoingReads, OutgoingSide};
 
 /// The left and right side one `outgoing_diff` was asked for.
 pub type AskedSides = (Option<OutgoingSide>, Option<OutgoingSide>);
@@ -22,6 +22,10 @@ pub struct FakeOutgoingReads {
     pub outgoing_asks: Arc<Mutex<Vec<Option<String>>>>,
     /// The two sides of every `outgoing_diff`, oldest first.
     pub outgoing_diff_asks: Arc<Mutex<Vec<AskedSides>>>,
+    /// What `commit_span` answers: an empty, complete span until a test says otherwise.
+    pub commit_span_result: Arc<Mutex<Result<CommitSpan, DomainError>>>,
+    /// The selected ids of every `commit_span`, oldest first.
+    pub commit_span_asks: Arc<Mutex<Vec<Vec<String>>>>,
 }
 
 impl FakeOutgoingReads {
@@ -38,6 +42,8 @@ impl FakeOutgoingReads {
             outgoing_diff_result: Arc::new(Mutex::new(Ok(diff))),
             outgoing_asks: Arc::default(),
             outgoing_diff_asks: Arc::default(),
+            commit_span_result: Arc::new(Mutex::new(Ok(CommitSpan { commits: Vec::new(), complete: true }))),
+            commit_span_asks: Arc::default(),
         }
     }
 }
@@ -51,6 +57,11 @@ impl OutgoingReads for FakeOutgoingReads {
     fn outgoing_diff(&self, left: Option<&OutgoingSide>, right: Option<&OutgoingSide>) -> Result<OutgoingDiff, DomainError> {
         self.outgoing_diff_asks.lock().unwrap().push((left.cloned(), right.cloned()));
         self.outgoing_diff_result.lock().unwrap().clone()
+    }
+
+    fn commit_span(&self, selected: &[String]) -> Result<CommitSpan, DomainError> {
+        self.commit_span_asks.lock().unwrap().push(selected.to_vec());
+        self.commit_span_result.lock().unwrap().clone()
     }
 }
 
@@ -99,6 +110,18 @@ mod tests {
         assert_eq!(reads.outgoing(None), Err(DomainError::Unknown("no".to_string())));
         assert_eq!(*opener.reads.outgoing_asks.lock().unwrap(), vec![Some("topic".to_string()), None]);
         assert_eq!(*opener.opened.lock().unwrap(), vec![PathBuf::from("somewhere")]);
+    }
+
+    #[test]
+    fn a_span_is_answered_and_its_ask_noted() {
+        let reads = FakeOutgoingReads::ok();
+        let selected = vec!["a".to_string(), "b".to_string()];
+
+        assert_eq!(reads.commit_span(&selected), Ok(CommitSpan { commits: Vec::new(), complete: true }));
+        *reads.commit_span_result.lock().unwrap() = Err(DomainError::Unknown("no".to_string()));
+
+        assert_eq!(reads.clone().commit_span(&selected[..1]), Err(DomainError::Unknown("no".to_string())));
+        assert_eq!(*reads.commit_span_asks.lock().unwrap(), vec![selected.clone(), selected[..1].to_vec()]);
     }
 
     #[test]
