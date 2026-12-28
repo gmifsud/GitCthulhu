@@ -9,6 +9,7 @@ mod appearance;
 mod changes;
 mod commit_graph;
 mod commit_marks;
+mod commit_span;
 mod clone_source;
 mod code_themes;
 mod commit_panel;

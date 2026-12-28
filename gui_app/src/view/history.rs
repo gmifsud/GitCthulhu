@@ -217,8 +217,14 @@ pub(super) fn history_table<'a>(
     if first < index.rows.len() && index.rows[first].top > 0.0 {
         commit_rows = commit_rows.push(Space::with_height(Length::Fixed(index.rows[first].top)));
     }
+    // The commits selected together, gathered once per draw: each row in view then looks only
+    // itself up, never the list (ADR 0007).
+    let marked: std::collections::HashSet<&str> = session.marked_commits().into_iter().flatten().map(String::as_str).collect();
     for row in &index.rows[first..last] {
-        let selected = matches!(selection, Selection::Commit { id } if id == &row.commit_id);
+        let primary = matches!(selection, Selection::Commit { id } if id == &row.commit_id);
+        // Every selected row has the wash; among several, the one clicked last has the edge too.
+        let selected = primary || marked.contains(row.commit_id.as_str());
+        let edged = primary && !marked.is_empty();
         let mark = node_mark_for(&row.pills);
         // Pills without a worktree of their own match the line their commit sits on.
         let line = row.inks.dot.unwrap_or_else(|| lane_colour(&tokens.lanes, row.graph.lane));
@@ -233,8 +239,8 @@ pub(super) fn history_table<'a>(
                 .width(Length::Fill)
                 .height(Length::Fixed(row.height - CARD_GAP))
                 .padding(CARD_PADDING)
-                .on_press(Message::Select(Selection::Commit { id }))
-                .style(move |_theme, status| card_style(tokens, status, selected));
+                .on_press(Message::CommitPressed(id))
+                .style(move |_theme, status| card_style(tokens, status, selected, primary));
             commit_rows = commit_rows.push(
                 row![graph, mouse_area(card).on_right_press(Message::OpenContextMenu { target: right_target })]
                     .spacing(COL_GAP)
@@ -267,8 +273,14 @@ pub(super) fn history_table<'a>(
                 button(label)
                     .width(Length::Fill)
                     .padding(0)
-                    .on_press(Message::Select(Selection::Commit { id }))
-                    .style(move |_theme, status| commit_style(tokens, status, selected)),
+                    .on_press(Message::CommitPressed(id))
+                    .style(move |_theme, status| {
+                        let mut style = commit_style(tokens, status, selected);
+                        if edged {
+                            style.border = Border { color: tokens.accent_primary, width: 1.0, radius: 0.0.into() };
+                        }
+                        style
+                    }),
             )
             .on_right_press(Message::OpenContextMenu { target: right_target }),
         );
@@ -425,13 +437,15 @@ fn card_face<'a>(row: &crate::history_index::IndexRow, lane: Color, now: i64, to
 }
 
 /// A card's fill and border: the accent round the one that is looked at and under the pointer.
-fn card_style(tokens: DesignTokens, status: Status, selected: bool) -> iced::widget::button::Style {
+/// `selected`: the card is one of the selected commits, and has their ground. `primary`: it is
+/// the one clicked last, and has the edge.
+fn card_style(tokens: DesignTokens, status: Status, selected: bool, primary: bool) -> iced::widget::button::Style {
     let hot = matches!(status, Status::Hovered | Status::Pressed);
     iced::widget::button::Style {
         background: Some(Background::Color(if selected { tokens.bg_raised } else { tokens.bg_sidebar })),
         text_color: tokens.text_secondary,
         border: Border {
-            color: if selected || hot { tokens.accent_primary } else { tokens.border },
+            color: if primary || hot { tokens.accent_primary } else { tokens.border },
             width: 1.0,
             radius: tokens.radius.card.into(),
         },

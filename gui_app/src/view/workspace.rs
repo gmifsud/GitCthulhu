@@ -15,7 +15,7 @@ use super::files_nav::files_navigator;
 use super::history::history_pane;
 use super::inspect::inspected_worktree;
 use super::blame::{blame_controls, blame_pane, blame_switch, blame_title};
-use super::patch::patch_pane;
+use super::patch::{patch_pane, span_notices};
 
 const PANE_SPACING: f32 = 4.0;
 const SPLIT_HIT: f32 = 8.0;
@@ -185,12 +185,11 @@ fn diff<'a>(
     reading: Reading,
 ) -> Element<'a, Message> {
     let _ = layout;
-    let title = if app.session().patches.is_empty() {
-        DIFF_TITLE.to_string()
-    } else {
-        format!("{DIFF_TITLE} · {}", app.session().patches.len())
-    };
     let session = app.session();
+    // What the pane draws: with several commits selected, the one file picked in the tree.
+    let patches = session.pane_patches();
+    let several_commits = session.marked_commits().is_some();
+    let title = if patches.is_empty() { DIFF_TITLE.to_string() } else { format!("{DIFF_TITLE} · {}", patches.len()) };
     if let Some(view) = &session.blame {
         let head = row![
             pane_title(blame_title(view), tokens, reading),
@@ -223,14 +222,14 @@ fn diff<'a>(
             .push(step_button(Icon::ArrowSmallDown, jump(true), tokens, reading))
             .push(head_text(count, tokens, reading));
     }
-    if session.patches.len() > 1 {
+    if patches.len() > 1 {
         let position = session
             .focused_diff_path
             .as_deref()
-            .and_then(|focused| session.patches.iter().position(|patch| patch.path == focused))
+            .and_then(|focused| patches.iter().position(|patch| patch.path == focused))
             .map_or_else(
-                || format!("All {} files", session.patches.len()),
-                |index| format!("{}/{} files", index + 1, session.patches.len()),
+                || format!("All {} files", patches.len()),
+                |index| format!("{}/{} files", index + 1, patches.len()),
             );
         let step = |forward: bool| session.diff_step(forward).map(Message::FocusDiffPath);
         head = head
@@ -241,10 +240,10 @@ fn diff<'a>(
             head = head.push(command_button("All files", Message::ClearDiffFocus, true, tokens, reading));
         }
     }
-    if !session.patches.is_empty() {
+    if !patches.is_empty() {
         head = head.push(blame_switch(app, tokens, reading));
         // Several files at once are read one by one as their folds are opened, not all together.
-        if session.focused_diff_path.is_some() || session.patches.len() == 1 {
+        if session.focused_diff_path.is_some() || patches.len() == 1 {
             let folded = !app.diff_show_all && !session.diff_folds.any_open();
             head = head.push(icon_button(
                 if folded { Icon::UnfoldLines } else { Icon::FoldLines },
@@ -270,7 +269,13 @@ fn diff<'a>(
             reading,
         ));
     }
-    diff_frame(head.into(), patch_pane(app, layout, tokens, reading), tokens)
+    let pane = patch_pane(app, layout, tokens, reading);
+    // Above the diff of several commits: what it holds that was not selected, or leaves out.
+    let body = match several_commits.then(|| span_notices(app, tokens, reading)).flatten() {
+        Some(notices) => column![notices, pane].width(Length::Fill).height(Length::Fill).into(),
+        None => pane,
+    };
+    diff_frame(head.into(), body, tokens)
 }
 
 /// The Diff pane: its head over what it shows.

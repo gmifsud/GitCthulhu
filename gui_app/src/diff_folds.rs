@@ -134,7 +134,7 @@ pub(crate) struct FileRead {
 impl GitApp {
     fn folds(&self, surface: Surface) -> Option<(&DiffFolds, &[Patch])> {
         match surface {
-            Surface::Pane => self.active_session().map(|session| (&session.diff_folds, &session.patches[..])),
+            Surface::Pane => self.active_session().map(|session| (&session.diff_folds, session.pane_patches())),
             Surface::Compare => self.compare.as_ref().map(|compare| (&compare.folds, compare.patches())),
         }
     }
@@ -172,7 +172,7 @@ impl GitApp {
     pub(crate) fn shown_diff(&self, surface: Surface) -> Option<FoldsOf> {
         match surface {
             Surface::Pane => {
-                self.active_session().map(|session| FoldsOf::Pane { session: session.key(), generation: session.patch_generation })
+                self.active_session().map(|session| FoldsOf::Pane { session: session.key(), generation: session.pane_generation() })
             }
             Surface::Compare => self.compare.as_ref().map(|compare| FoldsOf::Compare { generation: compare.generation }),
         }
@@ -182,7 +182,7 @@ impl GitApp {
     pub(crate) fn surface_showing(&self, of: &FoldsOf) -> Option<Surface> {
         match of {
             FoldsOf::Pane { session, generation } => {
-                let wanted = |front: &&crate::session::WorktreeSession| front.id == session.id && front.patch_generation == *generation;
+                let wanted = |front: &&crate::session::WorktreeSession| front.id == session.id && front.pane_generation() == *generation;
                 self.active_session().filter(wanted).map(|_| Surface::Pane)
             }
             FoldsOf::Compare { generation } => {
@@ -197,12 +197,12 @@ impl GitApp {
                 let Some(session) = self.active_session() else {
                     return Task::none();
                 };
-                let source = match session.patch_query() {
+                let source = match session.pane_query() {
                     Some(PatchQuery::Commit(id)) => DiffSource::Commit { id, path: path.clone() },
                     Some(PatchQuery::File { place, .. }) => DiffSource::File { path: path.clone(), place },
                     None => return Task::none(),
                 };
-                let of = FoldsOf::Pane { session: session.key(), generation: session.patch_generation };
+                let of = FoldsOf::Pane { session: session.key(), generation: session.pane_generation() };
                 (session.adapter.clone(), NewSide::Diff(source), of)
             }
             Surface::Compare => {

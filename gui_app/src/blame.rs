@@ -78,7 +78,7 @@ pub(crate) struct BlameView {
 
 /// What Blame would show for the diff on show, or why it cannot.
 pub(crate) fn blame_target(session: &WorktreeSession) -> Result<BlameSource, &'static str> {
-    let patch = match &session.patches[..] {
+    let patch = match session.pane_patches() {
         [] => return Err(NO_FILE),
         [one] => one,
         several => session
@@ -103,7 +103,7 @@ pub(crate) fn blame_target(session: &WorktreeSession) -> Result<BlameSource, &'s
 
 /// The commit whose diff is on show; `None` for a changed file's.
 fn commit_on_show(session: &WorktreeSession) -> Option<String> {
-    match session.patch_query() {
+    match session.pane_query() {
         Some(crate::jobs::PatchQuery::Commit(id)) => Some(id),
         _ => None,
     }

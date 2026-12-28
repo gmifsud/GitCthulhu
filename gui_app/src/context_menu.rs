@@ -20,6 +20,9 @@ pub(crate) enum ContextTarget {
     /// A commit row in the graph, with its subject line for copying.
     /// `parents` is how many parents the commit has: a merge has more than one.
     Commit { id: String, subject: String, parents: usize },
+    /// Several commits selected together in the graph: each one's id and subject line, newest
+    /// first. Nothing that changes history is offered on them.
+    Commits { commits: Vec<(String, String)> },
     LocalBranch { name: String, tip: String },
     /// A remote-tracking branch such as `origin/feature/x`.
     RemoteBranch { name: String, tip: String },
@@ -354,6 +357,18 @@ pub(crate) fn gitignore_pattern(path: &str, is_dir: bool) -> String {
     }
 }
 
+/// The actions of a commit's menu that are for one commit, as several selected commits list them.
+const ONE_COMMIT_ACTIONS: [&str; 8] = [
+    "New branch from here…",
+    "New worktree from here…",
+    "New tag here…",
+    "Detach HEAD here",
+    "Merge into current…",
+    "Cherry-pick onto current…",
+    "Reset current branch to here…",
+    "Revert…",
+];
+
 /// Build menu rows for `target`. Pure; unit-tested. `head_is_merge`: the HEAD commit has more
 /// than one parent. `page`: the page of the target's branch. `remotes`: with none, there is
 /// nothing for "Upstream…" to track.
@@ -434,6 +449,19 @@ pub(crate) fn context_actions(
                 here.into_iter()
                     .map(|branch| action(format!("Copy '{}'", branch.name), true, ContextActionKind::CopyText { text: branch.name.clone() })),
             );
+            actions
+        }
+        ContextTarget::Commits { commits } => {
+            let lines = |part: fn(&(String, String)) -> &str| commits.iter().map(part).collect::<Vec<_>>().join("\n");
+            let mut actions = vec![
+                action("Copy ids", true, ContextActionKind::CopyText { text: lines(|commit| &commit.0) }),
+                action("Copy subjects", true, ContextActionKind::CopyText { text: lines(|commit| &commit.1) }),
+            ];
+            // What acts on one commit is shown, greyed, with why. Each carries a copy of nothing
+            // in place of its own action, so none can run on several commits by any route.
+            actions.extend(ONE_COMMIT_ACTIONS.iter().map(|label| {
+                action(format!("{label} ({})", crate::commit_span::SELECT_ONE), false, ContextActionKind::CopyText { text: String::new() })
+            }));
             actions
         }
         ContextTarget::LocalBranch { name, tip } => {

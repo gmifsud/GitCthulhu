@@ -216,6 +216,14 @@ pub(crate) struct WorktreeSession {
     pub(crate) diff_change: Option<usize>,
     /// Where a Shift-click range in the working tree starts: the last plain or Ctrl click.
     pub(crate) selection_anchor: Option<MarkedFile>,
+    /// The commits selected together in the history, and where a Shift+click measures from.
+    /// `selection` stays the one clicked last (the primary). Read through
+    /// [`Self::marked_commits`], which answers only while that primary is one of them.
+    pub(crate) commit_marks: crate::commit_marks::CommitMarks,
+    /// What was read for `commit_marks`: the files of the selection and the file on show.
+    pub(crate) commit_span: Option<crate::commit_span::SpanView>,
+    /// Bumped whenever the file `commit_span` shows changes. See [`Self::pane_generation`].
+    pub(crate) span_serial: u64,
     /// Commits asked for in the history: one page to start, one more each time the list is
     /// scrolled near its end. Kept across refreshes so a reload never cuts the history short.
     pub(crate) history_limit: usize,
@@ -334,6 +342,9 @@ impl WorktreeSession {
             author_filter: None,
             diff_change: None,
             selection_anchor: None,
+            commit_marks: Default::default(),
+            commit_span: None,
+            span_serial: 0,
             history_limit: crate::jobs::COMMIT_PAGE_SIZE,
             history_more_pending: false,
             history_cursor: crate::jobs::HistoryCursor::default(),
@@ -506,7 +517,58 @@ impl WorktreeSession {
             .cloned()
     }
 
+    /// The commits selected together, when there are several: two or more, the selected commit
+    /// among them. `None` is the plain selection of one thing, as before.
+    pub(crate) fn marked_commits(&self) -> Option<&[String]> {
+        let Some(Selection::Commit { id }) = &self.selection else {
+            return None;
+        };
+        let marked = &self.commit_marks.marked;
+        (marked.len() > 1 && marked.contains(id)).then_some(marked.as_slice())
+    }
+
+    /// Forgets the marks once the selection is no longer one of them: another kind of row was
+    /// selected, or a commit some other way than by a press on its row.
+    pub(crate) fn settle_commit_marks(&mut self) {
+        if self.marked_commits().is_some() {
+            return;
+        }
+        self.commit_marks.marked.clear();
+        self.commit_span = None;
+        if !matches!(self.selection, Some(Selection::Commit { .. })) {
+            self.commit_marks.anchor = None;
+        }
+    }
+
+    /// After the history was read again: marked commits that are gone drop out. When the
+    /// selected one is among them, the latest marked that is left takes its place.
+    fn prune_commit_marks(&mut self) {
+        if self.commit_marks.marked.is_empty() {
+            return;
+        }
+        let loaded: HashSet<&str> = self.state.commits.iter().map(|commit| commit.id.as_str()).collect();
+        let last = crate::commit_marks::retain(&mut self.commit_marks, |id| loaded.contains(id));
+        if let Some(Selection::Commit { id }) = &self.selection {
+            if !loaded.contains(id.as_str()) {
+                if let Some(next) = last.or_else(|| self.commit_marks.marked.last().cloned()) {
+                    self.selection = Some(Selection::Commit { id: next });
+                }
+            }
+        }
+    }
+
+    /// The diff the pane has on show, for reading its new side: the selection's, or with several
+    /// commits selected the newest version of the file their comparison ends at.
+    pub(crate) fn pane_query(&self) -> Option<PatchQuery> {
+        if self.marked_commits().is_none() {
+            return self.patch_query();
+        }
+        let right = self.commit_span.as_ref()?.shown.as_ref()?.comparison.right.as_ref()?;
+        Some(PatchQuery::Commit(right.revision.clone()))
+    }
+
     pub(crate) fn reconcile_selection(&mut self) {
+        self.prune_commit_marks();
         let Some(stored) = self.selection.clone() else {
             return;
         };
@@ -767,6 +829,8 @@ pub(crate) fn apply_retention(session: &mut WorktreeSession, mode: WorktreeTabRe
 /// drops a patch load still in flight.
 fn clear_selection(session: &mut WorktreeSession) {
     session.selection = None;
+    session.commit_marks = Default::default();
+    session.commit_span = None;
     session.focused_diff_path = None;
     session.patches.clear();
     session.patch_error = None;

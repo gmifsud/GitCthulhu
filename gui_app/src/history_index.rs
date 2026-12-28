@@ -189,7 +189,6 @@ pub(crate) fn step_commit(index: &HistoryIndex, current: Option<&str>, step: i32
 /// whichever of the two is higher. `None` when either is not drawn (filtered out, or gone).
 ///
 /// Looks through the rows once, so it is for a click, not for every redraw (ADR 0007).
-#[cfg_attr(not(test), expect(dead_code, reason = "wired into the history in the next commit"))]
 pub(crate) fn ids_between(index: &HistoryIndex, a: &str, b: &str) -> Option<Vec<String>> {
     let position = |id: &str| index.rows.iter().position(|row| row.commit_id == id);
     let (a, b) = (position(a)?, position(b)?);

@@ -8,10 +8,6 @@
 //! One commit alone is the plain selection the app already had (the "primary" commit, kept by
 //! the caller). [`CommitMarks`] only holds something once there are two or more.
 
-// Nothing in the window calls these yet. `expect` (not `allow`) so the build says when that
-// stops being true and this line can go.
-#![cfg_attr(not(test), expect(dead_code, reason = "wired into the history in the next commit"))]
-
 /// The commits selected together, and where a Shift+click measures from.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct CommitMarks {

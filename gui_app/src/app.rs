@@ -645,6 +645,25 @@ pub(crate) enum Message {
     CopyOpenDiagnostics,
     /// Select the row the ribbon describes.
     Select(Selection),
+    /// A commit's row in the history was pressed. Which keys are held decides whether it is
+    /// selected alone, added to the selection (Ctrl) or the end of a range (Shift).
+    CommitPressed(String),
+    /// A commit named above a diff of several commits is added to them.
+    MarkCommit(String),
+    /// The span of the several commits selected in a tab was read. `ids` are the sorted ids it
+    /// was asked for: an answer for an older selection is dropped.
+    SpanRead {
+        session: SessionKey,
+        ids: Vec<String>,
+        result: Result<crate::commit_span::SpanRead, DomainError>,
+    },
+    /// One file's net diff across the several selected commits was read.
+    SpanDiffRead {
+        session: SessionKey,
+        ids: Vec<String>,
+        path: String,
+        result: Result<core_domain::OutgoingDiff, DomainError>,
+    },
     OpenSettings,
     /// Settings was taken by its title bar.
     SettingsDragStarted,
@@ -2584,7 +2603,7 @@ impl GitApp {
         match surface {
             Surface::Pane => {
                 let path = self.active_session().map_or_else(String::new, |session| {
-                    session.focused_diff_path.clone().unwrap_or_else(|| one(&session.patches))
+                    session.focused_diff_path.clone().unwrap_or_else(|| one(session.pane_patches()))
                 });
                 (false, path)
             }
@@ -2642,7 +2661,7 @@ impl GitApp {
                 Some(session) => {
                     let focus = session.focused_diff_path.as_deref();
                     let shape = crate::diff_view::Shape { focus, budget: session.diff_lines_limit, folds: &session.diff_folds, ..shape };
-                    crate::diff_view::layout(&session.patches, &shape)
+                    crate::diff_view::layout(session.pane_patches(), &shape)
                 }
                 None => crate::diff_view::layout(&[], &shape),
             },
@@ -2860,6 +2879,31 @@ impl GitApp {
         self.scroll_diff(crate::diff_select::Surface::Pane, layout.offset_of(changes[next]))
     }
 
+    /// Select `selection` in the tab in front, with `marks` as the commits selected with it
+    /// (none, unless it is one of several commits).
+    pub(crate) fn select(&mut self, selection: Selection, marks: crate::commit_marks::CommitMarks) -> Task<Message> {
+        self.inspect = None;
+        self.branch_list_open = false;
+        self.confirm_discard = None;
+        self.confirm_drop = None;
+        self.branch_prompt = None;
+        match &selection {
+            Selection::Commit { .. } => self.key_list = KeyList::Graph,
+            Selection::File { .. } => self.key_list = KeyList::Changes,
+            _ => {}
+        }
+        if let Some(session) = self.active_session_mut() {
+            session.selection = Some(selection);
+            session.commit_marks = marks;
+            // With several commits the file on show stays, if the new selection still has it.
+            if session.marked_commits().is_none() {
+                session.focused_diff_path = None;
+            }
+            session.blame = None;
+        }
+        self.start_patch()
+    }
+
     pub(crate) fn start_patch(&mut self) -> Task<Message> {
         // A Diff window text read still on its way is for the selection being left.
         self.diff_texts_generation = self.diff_texts_generation.wrapping_add(1);
@@ -2883,6 +2927,7 @@ impl GitApp {
             session.patches.clear();
             session.patch_error = None;
             session.patch_pending = false;
+            session.commit_span = None;
             // No diff: the Diff window says so.
             return self.follow_selection();
         };
@@ -2901,7 +2946,10 @@ impl GitApp {
                 result,
             }
         });
-        Task::batch([blame, patch])
+        // Several commits selected: the pane and the tree show them as one. The patch above is
+        // the selected commit's own, which the Diff window still follows.
+        let span = self.start_span();
+        Task::batch([blame, patch, span])
     }
 
     /// Fan the authoritative settings into every open session's `AppState`.
@@ -3312,6 +3360,10 @@ impl GitApp {
             None => Task::none(),
         };
         let handled = self.handle(message);
+        // Several commits stay selected only while the selection is one of them.
+        for session in &mut self.sessions {
+            session.settle_commit_marks();
+        }
         // A git action may have moved what a branch would push: the Outgoing window, if it is
         // on, reads its list again, and sends it only if it changed.
         let outgoing = if git_action_ended { self.read_outgoing_list() } else { Task::none() };
@@ -3677,6 +3729,11 @@ impl GitApp {
                 self.persist_settings(self.settings.clone())
             }
             Message::FocusDiffPath(path) => {
+                if self.active_session().is_some_and(|session| session.marked_commits().is_some()) {
+                    // A file of several commits: its one net diff is read for the pane.
+                    let shown = self.show_span_file(path);
+                    return Task::batch([shown, self.follow_selection()]);
+                }
                 if let Some(session) = self.active_session_mut() {
                     session.focused_diff_path = Some(path);
                     session.diff_change = None;
@@ -3690,6 +3747,7 @@ impl GitApp {
                     session.focused_diff_path = None;
                     session.diff_change = None;
                 }
+                self.clear_span_file();
                 Task::batch([self.follow_selection(), self.read_shown_file(crate::diff_select::Surface::Pane)])
             }
             Message::ToggleDiffSplit => {
@@ -3796,7 +3854,9 @@ impl GitApp {
                 self.close_lost_stashes();
                 Task::none()
             }
-            Message::Escape => match self.handle_escape() {
+            // Several commits selected: Escape goes back to the one clicked last before it does
+            // anything else in the window. Something open over the window is closed first.
+            Message::Escape => match self.collapse_commit_marks().or_else(|| self.handle_escape()) {
                 Some(dismissed) => dismissed,
                 // Nothing was open: let go of the chosen files.
                 None => self.clear_chosen_files(),
@@ -4526,23 +4586,28 @@ impl GitApp {
                 }
             }
             Message::Select(selection) => {
-                self.inspect = None;
-                self.branch_list_open = false;
-                self.confirm_discard = None;
-                self.confirm_drop = None;
-                self.branch_prompt = None;
-                match &selection {
-                    Selection::Commit { .. } => self.key_list = KeyList::Graph,
-                    Selection::File { .. } => self.key_list = KeyList::Changes,
-                    _ => {}
-                }
-                if let Some(session) = self.active_session_mut() {
-                    session.selection = Some(selection);
-                    session.focused_diff_path = None;
-                    session.blame = None;
-                }
-                self.start_patch()
+                // One thing alone, however it was picked. A commit is where a later Shift+click
+                // measures from.
+                let anchor = match &selection {
+                    Selection::Commit { id } => Some(id.clone()),
+                    _ => None,
+                };
+                self.select(selection, crate::commit_marks::CommitMarks { marked: Vec::new(), anchor })
             }
+            Message::CommitPressed(id) => {
+                use crate::commit_marks::Pick;
+                let how = if self.modifiers.command() {
+                    Pick::Toggle
+                } else if self.modifiers.shift() {
+                    Pick::Range
+                } else {
+                    Pick::Plain
+                };
+                self.pick_commit(id, how)
+            }
+            Message::MarkCommit(id) => self.mark_commit(id),
+            Message::SpanRead { session, ids, result } => self.span_read(session, ids, result),
+            Message::SpanDiffRead { session, ids, path, result } => self.span_diff_read(session, ids, path, result),
             Message::PointerPressed => {
                 let (x, y) = crate::pointer::position();
                 self.press_at(iced::Point::new(x, y))
@@ -5808,6 +5873,27 @@ impl GitApp {
                     return Task::none();
                 }
                 session.patch_pending = false;
+                if session.marked_commits().is_some() {
+                    // Several commits are selected: the pane shows them as one and is left as it
+                    // is. This patch is the selected commit's own, for the Diff window.
+                    session.diff_restore_pending = false;
+                    match result {
+                        Ok(patches) => {
+                            session.patches = patches;
+                            session.patch_error = None;
+                        }
+                        Err(error) => {
+                            session.patches.clear();
+                            session.patch_error = Some(error_message(&error));
+                        }
+                    }
+                    return if self.active_session().is_some_and(|session| session.id == path.id) {
+                        // The colours of what the pane shows are read again after git was.
+                        Task::batch([self.follow_selection(), self.read_shown_file(crate::diff_select::Surface::Pane)])
+                    } else {
+                        Task::none()
+                    };
+                }
                 let restoring = std::mem::take(&mut session.diff_restore_pending);
                 match result {
                     Ok(patches) => {
@@ -6435,6 +6521,8 @@ impl GitApp {
                 back
             }
             Message::OpenContextMenu { target } => {
+                // On one of several selected commits, the menu is theirs.
+                let (target, picked) = self.commit_menu_target(target);
                 let (x, y) = crate::pointer::position();
                 let asked = self.branch_page_question(&target);
                 let page = if asked.is_some() { PageLink::Reading } else { PageLink::NotAsked };
@@ -6446,12 +6534,13 @@ impl GitApp {
                 };
                 self.context_menu = Some(crate::context_menu::ContextMenuState { target: target.clone(), x, y, page, tidy });
                 let Some((repo, branch, is_remote)) = asked else {
-                    return Task::none();
+                    return picked;
                 };
-                Task::perform(branch_page_in_background(repo, branch, is_remote), move |page| Message::BranchPageRead {
+                let page = Task::perform(branch_page_in_background(repo, branch, is_remote), move |page| Message::BranchPageRead {
                     target: target.clone(),
                     page,
-                })
+                });
+                Task::batch([picked, page])
             }
             Message::BranchPageRead { target, page } => {
                 // The menu may have closed, or opened on something else, since it was asked.
@@ -8926,13 +9015,15 @@ impl GitApp {
             ListKeyName::Left | ListKeyName::Right => 0,
         };
         match self.key_list {
-            KeyList::Graph if step != 0 => self.walk_graph(step),
+            KeyList::Graph if step != 0 => self.walk_graph(step, shift),
             KeyList::Changes => self.walk_changes(key, step, shift),
             KeyList::Graph => Task::none(),
         }
     }
 
-    fn walk_graph(&mut self, step: i32) -> Task<Message> {
+    /// Up or Down in the history: the next commit alone, or with Shift the range from where the
+    /// last plain click was to it.
+    fn walk_graph(&mut self, step: i32, shift: bool) -> Task<Message> {
         if let Some(walked) = self.walk_file_history(step) {
             return walked;
         }
@@ -8951,7 +9042,11 @@ impl GitApp {
         let Some(id) = target else {
             return Task::none();
         };
-        let selected = self.update(Message::Select(Selection::Commit { id: id.clone() }));
+        let selected = if shift {
+            self.pick_commit(id.clone(), crate::commit_marks::Pick::Range)
+        } else {
+            self.update(Message::Select(Selection::Commit { id: id.clone() }))
+        };
         Task::batch([selected, self.reveal_commit(&id)])
     }
 
@@ -9644,6 +9739,12 @@ impl GitApp {
                 let Selection::Commit { id } = visible else {
                     return Task::none();
                 };
+                // These act on one commit. With several selected it would be the one clicked
+                // last, which is not what the highlight says: refuse, and say what to do.
+                if session.marked_commits().is_some() {
+                    self.error = Some(crate::commit_span::SELECT_ONE.to_string());
+                    return Task::none();
+                }
                 if !session.commit_loaded(&id) {
                     return Task::none();
                 }

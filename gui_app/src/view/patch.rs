@@ -110,20 +110,68 @@ pub(super) fn patch_pane<'a>(
 ) -> Element<'a, Message> {
     let reading = reading.for_code(&app.settings).with_code_size(app.diff_code_size(Surface::Pane));
     let session = app.session();
-    if session.patch_pending {
-        return note_pane("Loading…", tokens, reading);
-    }
-    if let Some(error) = &session.patch_error {
-        return note_pane(error, tokens, reading);
-    }
-    if session.patches.is_empty() {
-        return note_pane("Select a commit or a changed file to see its diff.", tokens, reading);
-    }
-    let line_ends_left_out = app.settings.diffs.line_ends == core_domain::LineEnds::Ignore;
-    if line_ends_left_out && matches!(&session.patches[..], [patch] if patch.hunks.is_empty() && !patch.binary) {
-        return note_pane(ONLY_LINE_ENDS, tokens, reading);
+    if session.marked_commits().is_some() {
+        // Several commits: the one net diff of the file picked in the tree, or why there is none.
+        match session.commit_span.as_ref().map(crate::commit_span::SpanView::pane_note) {
+            Some(None) => {}
+            Some(Some(note)) => return note_pane(note, tokens, reading),
+            None => return note_pane("Loading…", tokens, reading),
+        }
+    } else {
+        if session.patch_pending {
+            return note_pane("Loading…", tokens, reading);
+        }
+        if let Some(error) = &session.patch_error {
+            return note_pane(error, tokens, reading);
+        }
+        if session.patches.is_empty() {
+            return note_pane("Select a commit or a changed file to see its diff.", tokens, reading);
+        }
+        let line_ends_left_out = app.settings.diffs.line_ends == core_domain::LineEnds::Ignore;
+        if line_ends_left_out && matches!(&session.patches[..], [patch] if patch.hunks.is_empty() && !patch.binary) {
+            return note_pane(ONLY_LINE_ENDS, tokens, reading);
+        }
     }
     with_width(app, Surface::Pane, layout, move |layout| pane_body(app, layout, tokens, reading))
+}
+
+/// The most commits a line above a diff names one by one; the rest are counted after them.
+const NAMED_COMMITS: usize = 24;
+
+/// With several commits selected: the lines above a file's diff that say which unselected
+/// commits its change includes (each a button that adds it to the selection), which selected
+/// ones it leaves out, and when not all could be listed. `None` when the diff is exactly what
+/// was selected.
+pub(super) fn span_notices<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Option<Element<'a, Message>> {
+    let session = app.session();
+    session.marked_commits()?;
+    let span = session.commit_span.as_ref()?;
+    // No diff on show (still loading, or it failed): the pane says that, and nothing is folded in.
+    span.shown.as_ref()?.patch.as_ref()?;
+    let lines = span.notices();
+    if lines.is_empty() {
+        return None;
+    }
+    let said = |value: String| -> Element<'a, Message> {
+        text(value).font(reading.font).size(reading.size).style(move |_| text::Style { color: Some(tokens.text_secondary) }).into()
+    };
+    let mut notes = column![].spacing(2);
+    for line in lines {
+        let mut parts = row![said(line.text.trim_end().to_string())].spacing(6).align_y(Alignment::Center);
+        for id in line.ids.iter().take(NAMED_COMMITS) {
+            let short = crate::selection::short_hash(id).to_string();
+            parts = parts.push(if line.adds {
+                command_button(short, Message::MarkCommit(id.clone()), true, tokens, reading)
+            } else {
+                super::chrome::select_text(short, reading.mono, reading.mono_size, tokens.text_primary, tokens).into()
+            });
+        }
+        if line.ids.len() > NAMED_COMMITS {
+            parts = parts.push(said(format!("and {} more", line.ids.len() - NAMED_COMMITS)));
+        }
+        notes = notes.push(parts.wrap());
+    }
+    Some(container(notes).padding([4.0, TEXT_PAD_X + 2.0]).width(Length::Fill).style(wash(tokens.diff_gutter)).into())
 }
 
 /// The Diff pane's head and rows. `reading` is the code's.
@@ -221,14 +269,31 @@ fn sides_head<'a>(
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
-    let Some(source) = crate::diff_window::diff_source(session) else {
-        return Space::new(Length::Fill, Length::Fixed(0.0)).into();
-    };
-    let (core_domain::DiffSource::File { path, .. } | core_domain::DiffSource::Commit { path, .. }) = &source;
     let several = layout.lines.iter().any(|line| matches!(line, Line::File { .. }));
-    let old_path = session.patches.iter().find(|patch| patch.path == *path).and_then(|patch| patch.old_path.as_deref());
-    let branch = crate::diff_window::branch_for(session, &source);
-    let (left, right) = crate::diff_window::revisions(&source);
+    // What each side is: its branch, its version and its file's name there.
+    let (branch, left, right, path, old_path): (Option<String>, String, String, String, Option<String>);
+    if session.marked_commits().is_some() {
+        // Several commits: from just before the oldest that changed the file to the newest.
+        let Some([before, after]) = session.span_sides() else {
+            return Space::new(Length::Fill, Length::Fixed(0.0)).into();
+        };
+        let none = || (core_domain::REVISION_NONE.to_string(), String::new());
+        let named = after.clone().or_else(|| before.clone()).map(|side| side.1).unwrap_or_default();
+        let (before, after) = (before.unwrap_or_else(none), after.unwrap_or_else(none));
+        (branch, left, right) = (None, before.0, after.0);
+        old_path = Some(before.1).filter(|old| !old.is_empty() && *old != named);
+        path = named;
+    } else {
+        let Some(source) = crate::diff_window::diff_source(session) else {
+            return Space::new(Length::Fill, Length::Fixed(0.0)).into();
+        };
+        let (core_domain::DiffSource::File { path: shown, .. } | core_domain::DiffSource::Commit { path: shown, .. }) = &source;
+        old_path = session.patches.iter().find(|patch| patch.path == *shown).and_then(|patch| patch.old_path.clone());
+        path = shown.clone();
+        branch = crate::diff_window::branch_for(session, &source);
+        (left, right) = crate::diff_window::revisions(&source);
+    }
+    let (path, old_path) = (path.as_str(), old_path.as_deref());
     let part = |value: String, ink: Color| {
         text(value)
             .font(reading.font)

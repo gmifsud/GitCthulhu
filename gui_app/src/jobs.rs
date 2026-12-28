@@ -1383,6 +1383,30 @@ pub(crate) fn load_patch_in_background(
     )
 }
 
+/// The span of several commits selected in the history, read through the Outgoing reads of the
+/// worktree at `worktree`: [`crate::commit_span::read_span`] on a thread.
+pub(crate) fn read_span_in_background(
+    opener: crate::OutgoingOpenerKeeper,
+    worktree: String,
+    ids: Vec<String>,
+) -> impl Future<Output = Result<crate::commit_span::SpanRead, DomainError>> {
+    in_background(
+        move || crate::commit_span::read_span(opener.as_ref(), &worktree, &ids),
+        || Err(DomainError::Unknown("reading the selected commits was interrupted".to_string())),
+    )
+}
+
+/// One file's net diff across several selected commits: the two sides of `comparison`.
+pub(crate) fn read_span_diff_in_background(
+    reads: crate::outgoing_window::Reads,
+    comparison: core_domain::OutgoingComparison,
+) -> impl Future<Output = Result<core_domain::OutgoingDiff, DomainError>> {
+    in_background(
+        move || reads.0.outgoing_diff(comparison.left.as_ref(), comparison.right.as_ref()),
+        || Err(DomainError::Unknown("reading the diff was interrupted".to_string())),
+    )
+}
+
 /// Both whole texts of one file's diff, for the Diff window, and whether its file can be opened.
 pub(crate) fn read_diff_in_background(
     repo: SharedRepository,

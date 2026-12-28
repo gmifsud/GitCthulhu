@@ -30,6 +30,7 @@ const DESCRIPTION: &str = "Description";
 const OVERVIEW: &str = "Overview";
 const PARENTS: &str = "Parents";
 const CHILDREN: &str = "Children";
+const COMMITS: &str = "Commits";
 const CHIP_PADDING: [f32; 2] = [1.0, 6.0];
 const CHIP_SPACING: f32 = 5.0;
 
@@ -51,6 +52,16 @@ pub(crate) fn files_navigator<'a>(
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
+    if let Some(marked) = app.session().marked_commits() {
+        // Several commits: what they are together, then the files any of them changed.
+        return scrollable(
+            column![several_details(app, marked.len(), tokens, reading), hairline(tokens), several_files_tree(app, marked.len(), tokens, reading)]
+                .width(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into();
+    }
     if shows_object(selection) {
         // One scroll for the whole panel: what it is first, its files under it, and nothing
         // cut off in a short panel.
@@ -165,6 +176,100 @@ fn changed_files_tree<'a>(app: &'a GitApp, selection: &Selection, tokens: Design
         }));
     }
     tree.into()
+}
+
+/// "N files in M commits", then every file any of the selected commits changed, once, folded
+/// into folders. A press on a file shows its one net diff across them.
+fn several_files_tree<'a>(app: &'a GitApp, commits: usize, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let session = app.session();
+    let Some(span) = &session.commit_span else {
+        return muted_note("Loading files…", tokens, reading);
+    };
+    if let Some(error) = &span.error {
+        return container(select_full_text(error.clone(), reading.font, reading.size, tokens.accent_primary, tokens)).padding([8, 12]).into();
+    }
+    let Some(read) = &span.read else {
+        return muted_note("Loading files…", tokens, reading);
+    };
+    let heading = select_label(&crate::commit_span::tree_header(read.files.len(), commits), tokens.text_secondary, tokens, reading);
+    let mut tree = column![container(heading).padding([4, 8])].spacing(0).padding([2, 4]);
+    // Looked up by path once per draw, not once per row.
+    let status: std::collections::HashMap<&str, core_domain::FileStatus> = read.files.iter().map(|file| (file.path.as_str(), file.status)).collect();
+    let paths = read.files.iter().map(|file| file.path.as_str());
+    for data in path_rows(FILES_SCOPE, paths, |key| session.ref_folder_open(key)) {
+        tree = tree.push(steady(match data {
+            RefRow::Folder { key, label, depth, open, leaves } => tree_row(
+                depth,
+                Some(glyph(Icon::fold(open), reading.size, tokens.text_muted, &reading)),
+                Some(glyph(if open { Icon::FolderOpened } else { Icon::Folder }, reading.size, tokens.text_muted, &reading)),
+                row![
+                    container(linked_name(label.clone(), tokens.text_secondary, tokens, reading)).width(Length::Fill),
+                    label_text(&leaves.to_string(), tokens.text_muted, reading),
+                ]
+                .spacing(6)
+                .into(),
+                false,
+                Message::ToggleRefFolder(key),
+                None,
+                tokens,
+                reading,
+            ),
+            RefRow::Leaf { name, label, depth } => {
+                let kind = status.get(name.as_str()).map(|status| match status {
+                    core_domain::FileStatus::Added => core_domain::ChangeKind::Added,
+                    core_domain::FileStatus::Deleted => core_domain::ChangeKind::Deleted,
+                    core_domain::FileStatus::Renamed => core_domain::ChangeKind::Renamed,
+                    _ => core_domain::ChangeKind::Modified,
+                });
+                let focused = session.focused_diff_path.as_deref() == Some(name.as_str());
+                let ink = kind.map_or(tokens.text_primary, |kind| tokens.change_ink(kind));
+                let mark = match kind {
+                    Some(kind) => super::chrome::kind_badge(kind, tokens, reading),
+                    None => glyph(Icon::File, reading.size, tokens.text_muted, &reading),
+                };
+                let line = row![mark, container(linked_name(label.clone(), ink, tokens, reading)).width(Length::Fill)]
+                    .spacing(6)
+                    .align_y(Alignment::Center);
+                tree_row(depth, None, None, line.into(), focused, Message::FocusDiffPath(name), None, tokens, reading)
+            }
+        }));
+    }
+    tree.into()
+}
+
+/// Several commits selected: how many, from when to when, by whom, and each by its short id and
+/// subject. All of it can be selected and copied.
+fn several_details<'a>(app: &'a GitApp, commits: usize, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let session = app.session();
+    let mut body = column![].spacing(6).padding([8, 12]).width(Length::Fill);
+    body = body.push(pane_title(SUMMARY, tokens, reading)).push(subject(&format!("{commits} commits"), tokens, reading));
+    let Some(read) = session.commit_span.as_ref().and_then(|span| span.read.as_ref()) else {
+        // Being read, or it failed: the tree under this says which.
+        return body.into();
+    };
+    let dates = reading.dates();
+    if let Some((first, last)) = crate::commit_span::date_range(&read.picked) {
+        let when = if first == last { dates.full_date(first) } else { format!("{} to {}", dates.full_date(first), dates.full_date(last)) };
+        body = body.push(field("Dates", when, tokens, reading));
+    }
+    body = body.push(field("Authors", crate::commit_span::authors(&read.picked).join(", "), tokens, reading));
+    body = body.push(pane_title(COMMITS, tokens, reading));
+    for commit in read.picked.iter().take(crate::commit_span::LISTED_COMMITS) {
+        body = body.push(
+            row![
+                select_text(short_hash(&commit.id), reading.mono, reading.mono_size, tokens.accent_primary, tokens),
+                container(select_full_text(commit.summary.clone(), reading.font, reading.size, tokens.text_secondary, tokens)).width(Length::Fill),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Start),
+        );
+    }
+    // A very long selection is not drawn row by row; the count says what is not listed, and
+    // "Copy ids" on the rows' menu has them all.
+    if let Some(more) = read.picked.len().checked_sub(crate::commit_span::LISTED_COMMITS).filter(|more| *more > 0) {
+        body = body.push(select_label(&format!("and {more} more"), tokens.text_muted, tokens, reading));
+    }
+    body.into()
 }
 
 /// A folder's or a file's name in a row that is itself a button: whole, wrapping, selectable.
