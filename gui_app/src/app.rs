@@ -1106,6 +1106,11 @@ pub(crate) enum Message {
     BranchRemoval(crate::branch_removal::BranchRemovalMessage),
     /// Changing commits that are already made.
     Tidy(crate::tidy::TidyMessage),
+    /// The Keyboard list of Settings.
+    Keys(crate::keyboard_settings::KeysMessage),
+    /// A key that may be an action's keys was pressed; `typing` when a box had it first. Which
+    /// action it is, if any, is looked up in the user's keys.
+    KeyPressed { key: iced::keyboard::Key, modifiers: iced::keyboard::Modifiers, typing: bool },
     AskCherryPick,
     AskRevert,
     AskReset,
@@ -3845,6 +3850,7 @@ impl GitApp {
                 }
                 Task::none()
             }
+            Message::PaletteMove(_) | Message::ListKey { .. } if self.settings_panel.key_capture.is_some() => Task::none(),
             Message::PaletteMove(step) => {
                 let count = self.palette_results().1.len();
                 if let Some(palette) = &mut self.palette {
@@ -5578,6 +5584,8 @@ impl GitApp {
                 self.settings_panel.query.clear();
                 self.settings_panel.has_keys = false;
                 self.settings_panel.choice_press = false;
+                self.settings_panel.key_capture = None;
+                self.settings_panel.key_note = None;
                 self.settings_panel.shut_menu();
                 // The cross goes from under the pointer, so it never says it was left.
                 self.tip_hover = None;
@@ -6072,6 +6080,8 @@ impl GitApp {
             Message::Blame(message) => self.on_blame(message),
             Message::BranchRemoval(message) => self.on_branch_removal(message),
             Message::Tidy(message) => self.on_tidy(message),
+            Message::Keys(message) => self.on_keys(message),
+            Message::KeyPressed { key, modifiers, typing } => self.on_key_pressed(&key, modifiers, typing),
             Message::BranchFinished(path, result) => {
                 // An unknown path (closed or foreign tab) is dropped whole: no checkout,
                 // no error, no refresh.
@@ -10572,6 +10582,15 @@ impl GitApp {
         if self.context_menu.is_some() {
             subscriptions.push(iced::event::listen_with(|event, status, _id| close_on_unclaimed_right_press(event, status)));
         }
+        // A row of the Keyboard list waits for its keys: every press is heard, whoever took it.
+        if self.settings_panel.key_capture.is_some() {
+            subscriptions.push(iced::event::listen_with(|event, _status, _id| match event {
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+                    Some(Message::Keys(crate::keyboard_settings::KeysMessage::Captured(key, modifiers)))
+                }
+                _ => None,
+            }));
+        }
         // A row or the sidebar's edge held when the window loses focus (Alt+Tab, a system prompt):
         // the release is never heard, so the drag ends there. Listened for only while one is held.
         if self.list_drag.is_some() || self.sidebar_drag.is_some() {
@@ -10691,6 +10710,10 @@ impl GitApp {
 
     /// Dismiss the front-most thing Escape dismisses. `None` when nothing was open.
     fn handle_escape(&mut self) -> Option<Task<Message>> {
+        // A row of the Keyboard list was waiting for its keys: Escape is for it alone.
+        if self.settings_panel.key_capture.take().is_some() {
+            return Some(Task::none());
+        }
         if self.shortcuts_open {
             self.shortcuts_open = false;
             return Some(Task::none());
@@ -10829,8 +10852,8 @@ impl GitApp {
 }
 
 /// Global shortcuts. Text inputs still receive keys; iced delivers both.
-/// Escape and the arrows are special (the catalogue holds no arrow chords); every other chord
-/// comes from the catalogue.
+/// Escape and the arrows are special (no action may have an arrow); every other press that can
+/// be an action's keys is sent on, and looked up in the user's keys where they are known.
 fn shortcut_message(
     key: iced::keyboard::Key,
     modifiers: iced::keyboard::Modifiers,
@@ -10848,9 +10871,7 @@ fn shortcut_message(
             let key = if matches!(key, Key::Named(Named::ArrowLeft)) { ListKeyName::Left } else { ListKeyName::Right };
             Some(Message::ListKey { key, shift: modifiers.shift() })
         }
-        _ => typing_shortcut(&key, modifiers).or_else(|| {
-            crate::actions::action_for(&key, modifiers).map(Message::RunAction)
-        }),
+        _ => fixed_typing_shortcut(&key, modifiers).or_else(|| key_pressed(&key, modifiers, false)),
     }
 }
 
@@ -11081,10 +11102,18 @@ fn branch_or_remote(name: &str, is_local: bool) -> Selection {
     }
 }
 
-/// Shortcuts honoured even while a text input has focus: Escape, Ctrl+C, and the catalogue
-/// actions that [`crate::actions::works_while_typing`] names (palette, history search,
-/// terminal, shortcuts sheet, commit).
+/// Shortcuts honoured even while a text input has focus: Escape, Ctrl+C, and the actions that
+/// [`crate::actions::works_while_typing`] names (palette, history search, terminal, shortcuts
+/// sheet, commit), by whatever keys the user gave them.
 fn typing_shortcut(
+    key: &iced::keyboard::Key,
+    modifiers: iced::keyboard::Modifiers,
+) -> Option<Message> {
+    fixed_typing_shortcut(key, modifiers).or_else(|| key_pressed(key, modifiers, true))
+}
+
+/// The two keys that are not the user's to change.
+fn fixed_typing_shortcut(
     key: &iced::keyboard::Key,
     modifiers: iced::keyboard::Modifiers,
 ) -> Option<Message> {
@@ -11097,10 +11126,15 @@ fn typing_shortcut(
         Key::Character(c) if ctrl && !modifiers.shift() && c.as_str().eq_ignore_ascii_case("c") => {
             Some(Message::CtrlCPressed)
         }
-        _ => crate::actions::action_for(key, modifiers)
-            .filter(|&id| crate::actions::works_while_typing(id))
-            .map(Message::RunAction),
+        _ => None,
     }
+}
+
+/// A press that can be an action's keys, as a message. This function cannot see the user's
+/// keys (the toolkit calls it with the key alone), so `update` looks the action up. A letter
+/// being typed is never such a press, and sends nothing.
+fn key_pressed(key: &iced::keyboard::Key, modifiers: iced::keyboard::Modifiers, typing: bool) -> Option<Message> {
+    crate::keyboard_settings::may_be_keys(key, modifiers).then(|| Message::KeyPressed { key: key.clone(), modifiers, typing })
 }
 
 /// Wrap-around move of the highlighted palette row. An empty list stays at 0.
@@ -11451,6 +11485,7 @@ impl GitApp {
             recent_repositories: &self.settings.recent_repositories,
             current_path: &session.path,
             commands: commands.as_ref(),
+            keys: &self.key_map(),
             show_untracked: self.settings.show_untracked,
             sets: &self.settings.sidebar.sets,
         });
@@ -18569,33 +18604,31 @@ pub(crate) mod tests {
         assert!(app.error.is_none(), "silent: Ctrl+Enter is how a palette row is activated");
     }
 
+    /// The action a press runs while a box has the caret, by the default keys.
+    fn typed(key: iced::keyboard::Key, modifiers: iced::keyboard::Modifiers) -> Option<crate::actions::ActionId> {
+        let Some(Message::KeyPressed { key, modifiers, typing: true }) = typing_shortcut(&key, modifiers) else {
+            return None;
+        };
+        let keys = crate::actions::KeyMap::new(&std::collections::BTreeMap::new());
+        keys.action_for(&key, modifiers).filter(|&id| crate::actions::works_while_typing(id))
+    }
+
     #[test]
     fn ctrl_enter_commits_even_while_a_field_has_focus() {
         use crate::actions::ActionId;
         use iced::keyboard::{key::Named, Key, Modifiers};
-        assert!(matches!(
-            typing_shortcut(&Key::Named(Named::Enter), Modifiers::CTRL),
-            Some(Message::RunAction(ActionId::Commit))
-        ));
+        assert_eq!(typed(Key::Named(Named::Enter), Modifiers::CTRL), Some(ActionId::Commit));
         assert!(typing_shortcut(&Key::Named(Named::Enter), Modifiers::empty()).is_none());
-        assert!(
-            typing_shortcut(&Key::Character("s".into()), Modifiers::CTRL).is_none(),
-            "Ctrl+S stays out of text fields"
-        );
+        assert_eq!(typed(Key::Character("s".into()), Modifiers::CTRL), None, "Ctrl+S stays out of text fields");
     }
 
     #[test]
     fn ctrl_p_and_ctrl_k_work_while_typing() {
+        use crate::actions::ActionId;
         use iced::keyboard::{Key, Modifiers};
-        assert!(matches!(
-            typing_shortcut(&Key::Character("p".into()), Modifiers::CTRL),
-            Some(Message::RunAction(crate::actions::ActionId::QuickOpen))
-        ));
-        assert!(matches!(
-            typing_shortcut(&Key::Character("K".into()), Modifiers::CTRL),
-            Some(Message::RunAction(crate::actions::ActionId::FocusHistorySearch))
-        ));
-        assert!(typing_shortcut(&Key::Character("p".into()), Modifiers::empty()).is_none());
+        assert_eq!(typed(Key::Character("p".into()), Modifiers::CTRL), Some(ActionId::QuickOpen));
+        assert_eq!(typed(Key::Character("K".into()), Modifiers::CTRL), Some(ActionId::FocusHistorySearch));
+        assert!(typing_shortcut(&Key::Character("p".into()), Modifiers::empty()).is_none(), "a letter typed sends nothing");
     }
 
     #[test]

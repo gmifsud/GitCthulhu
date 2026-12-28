@@ -263,6 +263,8 @@ pub(crate) struct PaletteSource<'a> {
     pub current_path: &'a str,
     /// `Some` lists the catalogue actions (the `>` scope), each judged against this context.
     pub commands: Option<&'a ActionContext>,
+    /// The keys of each action as the user has them, shown beside its command.
+    pub keys: &'a crate::actions::KeyMap,
     /// The workspaces, in order: with `commands`, one "Switch to workspace" command for each and one
     /// for All.
     pub sets: &'a [WorkingSet],
@@ -403,7 +405,7 @@ pub(crate) fn palette_items(source: &PaletteSource<'_>) -> Vec<PaletteItem> {
     }
     if let Some(context) = source.commands {
         for spec in ACTIONS {
-            let chord = spec.chord.map(|chord| chord.label());
+            let chord = source.keys.chord_of(spec.id).map(|chord| chord.label());
             let detail = match (chord, availability(spec.id, context)) {
                 (Some(chord), Err(reason)) => format!("{chord} · {reason}"),
                 (Some(chord), Ok(())) => chord,
@@ -870,6 +872,7 @@ mod tests {
             status: None,
             recent_repositories: &recent,
             commands: None,
+            keys: &crate::actions::KeyMap::new(&std::collections::BTreeMap::new()),
             current_path: r"D:\Repos\ISL\ISL-Backend",
             show_untracked: true,
             sets: &[],
@@ -1039,6 +1042,7 @@ mod tests {
                 status: None,
                 recent_repositories: &[],
                 commands,
+                keys: &crate::actions::KeyMap::new(&std::collections::BTreeMap::new()),
                 current_path: "",
                 show_untracked: true,
                 sets,

@@ -44,6 +44,10 @@ pub(crate) struct SettingsPanel {
     pub choice_press: bool,
     /// A size being typed, which may not be one that is allowed yet.
     pub size_draft: Option<(SettingId, String)>,
+    /// The row of the Keyboard list that waits for its keys: the next key press is theirs.
+    pub key_capture: Option<crate::actions::ActionId>,
+    /// What a row of the Keyboard list says about the last keys pressed for it.
+    pub key_note: Option<(crate::actions::ActionId, crate::keyboard_settings::KeyNote)>,
 }
 
 impl SettingsPanel {
@@ -161,17 +165,19 @@ pub(crate) enum SettingsSection {
     Changes,
     WorktreeTabs,
     Agents,
+    Keyboard,
     About,
 }
 
 impl SettingsSection {
-    pub(crate) const ALL: [SettingsSection; 7] = [
+    pub(crate) const ALL: [SettingsSection; 8] = [
         SettingsSection::Appearance,
         SettingsSection::Git,
         SettingsSection::Repository,
         SettingsSection::Changes,
         SettingsSection::WorktreeTabs,
         SettingsSection::Agents,
+        SettingsSection::Keyboard,
         SettingsSection::About,
     ];
 
@@ -183,6 +189,7 @@ impl SettingsSection {
             SettingsSection::Changes => "Changes",
             SettingsSection::WorktreeTabs => "Worktree tabs",
             SettingsSection::Agents => "Agents and models",
+            SettingsSection::Keyboard => "Keyboard",
             SettingsSection::About => "About",
         }
     }
@@ -196,6 +203,7 @@ impl SettingsSection {
             SettingsSection::Changes => "settings-changes",
             SettingsSection::WorktreeTabs => "settings-worktree-tabs",
             SettingsSection::Agents => "settings-agents",
+            SettingsSection::Keyboard => "settings-keyboard",
             SettingsSection::About => "settings-about",
         }
     }
@@ -244,6 +252,8 @@ pub(crate) enum SettingId {
     KeepTab,
     KiloKey,
     KiloModel,
+    /// The keys of every action: one entry that holds the whole list.
+    Keys,
     /// Shown, not set.
     Version,
 }
@@ -609,6 +619,15 @@ pub(crate) const SETTINGS: &[Setting] = &[
         "The model that writes commit messages.",
     ),
     setting(
+        SettingId::Keys,
+        SettingsSection::Keyboard,
+        None,
+        "Keys",
+        "The keys that run each action. Click an action's keys, then press the new ones; Esc cancels. \
+         Keys that code and text use themselves cannot be given to an action, so a key pressed in a \
+         diff is never taken from it.",
+    ),
+    setting(
         SettingId::Version,
         SettingsSection::About,
         Some("GitCthulhu"),
@@ -622,12 +641,22 @@ pub(crate) const SETTINGS: &[Setting] = &[
 /// the setting's section, group, name or description.
 pub(crate) fn found(query: &str) -> impl Iterator<Item = &'static Setting> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    let keys = keys_found(query);
     SETTINGS.iter().filter(move |setting| {
         // The title as the page shows it, so that typing what is read finds it.
         let title = setting.group.map_or_else(|| setting.name.to_string(), |group| format!("{group}: {}", setting.name));
         let texts = [setting.section.label(), &title, setting.about].map(str::to_lowercase);
-        words.iter().all(|word| texts.iter().any(|text| text.contains(word.as_str())))
+        let in_words = words.iter().all(|word| texts.iter().any(|text| text.contains(word.as_str())));
+        // The Keyboard list is one setting with a row for each action: an action's name finds it.
+        in_words || (setting.id == SettingId::Keys && keys)
     })
+}
+
+/// True when what is typed names an action or its default keys.
+fn keys_found(query: &str) -> bool {
+    let defaults = crate::actions::KeyMap::new(&std::collections::BTreeMap::new());
+    let found = crate::keyboard_settings::rows(query, &defaults).next().is_some();
+    found
 }
 
 /// The section the list marks, for a page scrolled to `offset` out of `reach`. `tops` are the

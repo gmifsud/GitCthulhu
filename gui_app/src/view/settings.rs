@@ -649,6 +649,7 @@ fn control<'a>(app: &'a GitApp, id: SettingId, tokens: DesignTokens, reading: Re
             Some(Count(settings.summary_guide, CHARACTERS)),
             |choice: Count| Message::SummaryGuideChosen(choice.0),
         )),
+        SettingId::Keys => Control::Below(super::keyboard::keyboard_list(app, tokens, reading)),
         SettingId::WrapCode => {
             let wraps = look.wrap_code;
             Control::Tick(wraps, Box::new(Message::LookChosen(LookChoices { wrap_code: !wraps, ..look.clone() })))

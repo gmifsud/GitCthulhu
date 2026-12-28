@@ -54,7 +54,6 @@ pub(crate) enum ActionId {
 impl ActionId {
     /// The action's name in the `[keys]` table of the settings file. A name is never changed
     /// once released: the user's keys are stored under it.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by the Keyboard settings in the next commit"))]
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Fetch => "fetch",
@@ -88,7 +87,6 @@ impl ActionId {
     }
 
     /// The action called `name`, or `None` for a name this build does not know.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by the Keyboard settings in the next commit"))]
     pub(crate) fn from_name(name: &str) -> Option<Self> {
         ACTIONS.iter().map(|spec| spec.id).find(|id| id.name() == name)
     }
@@ -164,7 +162,6 @@ impl ChordKey {
     }
 
     /// The key written as `text`: one character, or a name in any case ("f7", "Enter").
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by the Keyboard settings in the next commit"))]
     fn parse(text: &str) -> Option<Self> {
         let mut chars = text.chars();
         if let (Some(c), None) = (chars.next(), chars.next()) {
@@ -214,7 +211,6 @@ impl ChordKey {
     }
 
     /// The key press this key answers to, the way the toolkit reports it.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by the Keyboard settings in the next commit"))]
     fn pressed(self) -> Option<Key> {
         match self.character() {
             Some(c) => Some(Key::Character(c.to_string().as_str().into())),
@@ -251,7 +247,6 @@ impl Chord {
 
     /// The chord written as `text`, or `None` when it is not one. Case, the order of Ctrl, Alt
     /// and Shift, and spaces around `+` do not matter: " ctrl + shift+s" is "Ctrl+Shift+S".
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by the Keyboard settings in the next commit"))]
     pub(crate) fn parse(text: &str) -> Option<Self> {
         let text = text.trim();
         // The key is what follows the last `+`, unless the key is `+` itself ("Ctrl++").
@@ -277,6 +272,20 @@ impl Chord {
         Some(chord)
     }
 
+    /// The chord that `key` pressed with `modifiers` is, or `None` for a key no chord can hold
+    /// (Shift alone, Backspace, a key the toolkit could not name).
+    pub(crate) fn from_key(key: &Key, modifiers: Modifiers) -> Option<Self> {
+        let key = match key {
+            Key::Character(c) => ChordKey::parse(c.as_str())?,
+            Key::Named(named) => match FUNCTION_KEYS.iter().position(|function| function == named) {
+                Some(at) => ChordKey::F(at as u8 + 1),
+                None => NAMED_KEYS.iter().find(|(.., name)| name == named)?.0,
+            },
+            Key::Unidentified => return None,
+        };
+        Some(Self { ctrl: modifiers.control() || modifiers.logo(), shift: modifiers.shift(), alt: modifiers.alt(), key })
+    }
+
     /// True when `key` pressed with `modifiers` is this chord. Ctrl, Shift and Alt must each be
     /// held or not exactly as the chord says, so Ctrl+Alt+S never runs what Ctrl+S does.
     fn matches(&self, key: &Key, modifiers: Modifiers) -> bool {
@@ -288,7 +297,6 @@ impl Chord {
 }
 
 /// Why an action may not be given a chord.
-#[cfg_attr(not(test), expect(dead_code, reason = "used by the Keyboard settings in the next commit"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Refusal {
     /// Code with a caret uses it: arrows, Home, End, Page Up, Page Down, Ctrl+A, Ctrl+C, Ctrl+F,
@@ -300,7 +308,6 @@ pub(crate) enum Refusal {
 
 /// `Some` when no action may have `chord`, with the reason. This is what keeps a key the Diff
 /// pane uses from also running an action after the user changes the keys.
-#[cfg_attr(not(test), expect(dead_code, reason = "used by the Keyboard settings in the next commit"))]
 pub(crate) fn refusal(chord: &Chord) -> Option<Refusal> {
     let mut modifiers = Modifiers::empty();
     // COMMAND is Ctrl here and Cmd on macOS: what `code_area_owns` asks about.
@@ -463,7 +470,8 @@ pub(crate) const ACTIONS: &[ActionSpec] = &[
 ];
 
 /// The action a key press stands for by the default keys, or `None`. Modifiers must match
-/// exactly. The window asks this until it holds a [`KeyMap`] of the user's keys.
+/// exactly. The tests of the default keys ask this; the window asks a [`KeyMap`].
+#[cfg(test)]
 pub(crate) fn action_for(key: &Key, modifiers: Modifiers) -> Option<ActionId> {
     ACTIONS
         .iter()
@@ -472,8 +480,8 @@ pub(crate) fn action_for(key: &Key, modifiers: Modifiers) -> Option<ActionId> {
 }
 
 /// The keys of every action as the user has them: the defaults, changed by the `[keys]` table
-/// of the settings file. Built once when the settings change, not on every key press.
-#[cfg_attr(not(test), expect(dead_code, reason = "used by the Keyboard settings in the next commit"))]
+/// of the settings file. Built from the settings where it is asked for: thirty short texts, so
+/// there is no copy to fall out of step with them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct KeyMap {
     /// One entry for each row of [`ACTIONS`], in its order.
@@ -482,7 +490,6 @@ pub(crate) struct KeyMap {
     not_understood: Vec<(String, String)>,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "used by the Keyboard settings in the next commit"))]
 impl KeyMap {
     /// `keys` is `AppSettings::keys`: an action's name to its keys, "" for none. An entry whose
     /// name this build does not know, whose text is no chord, or whose chord no action may have

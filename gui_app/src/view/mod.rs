@@ -28,6 +28,7 @@ mod history;
 mod history_scrollbar;
 mod hover_row;
 mod inspect;
+mod keyboard;
 mod opening;
 mod lost_stashes;
 mod operation;

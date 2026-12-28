@@ -36,6 +36,7 @@ mod diff_select;
 mod diff_window;
 mod diff_view;
 mod jobs;
+mod keyboard_settings;
 mod layout;
 mod log_filter;
 mod new_worktree;

@@ -11,7 +11,7 @@ use super::chrome::Reading;
 const SHEET_WIDTH: f32 = 520.0;
 const SHEET_TOP: f32 = 56.0;
 const LIST_HEIGHT: f32 = 460.0;
-/// Shown where an action has no default key.
+/// Shown where an action has no keys.
 const NO_CHORD: &str = "no shortcut";
 
 pub(super) fn shortcuts_overlay<'a>(
@@ -23,6 +23,8 @@ pub(super) fn shortcuts_overlay<'a>(
         return None;
     }
     let small = crate::appearance::step_down(reading.size, 2.0, 10.0);
+    // The keys as the user has them, not the defaults.
+    let keys = app.key_map();
 
     // Categories in the order the catalogue first names them.
     let mut categories: Vec<&'static str> = Vec::new();
@@ -50,7 +52,7 @@ pub(super) fn shortcuts_overlay<'a>(
             }),
         );
         for spec in ACTIONS.iter().filter(|spec| spec.category == category) {
-            let chord = spec.chord.map(|chord| chord.label());
+            let chord = keys.chord_of(spec.id).map(|chord| chord.label());
             let bound = chord.is_some();
             list = list.push(
                 row![
