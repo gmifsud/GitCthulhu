@@ -1696,6 +1696,8 @@ pub(crate) fn error_message(error: &DomainError) -> String {
         DomainError::UpstreamHasAnotherName { branch, upstream, .. } => {
             format!("{branch} follows {upstream}, which has another name. Push again to choose where it goes.")
         }
+        // git's own words follow the explanation: the status bar unfolds them under "details".
+        DomainError::WorkflowRefused(refusal) => format!("{}\n\n{}", refusal.explanation(), crate::opening::redact(&refusal.raw)),
         DomainError::Unknown(message) => message.clone(),
     }
 }

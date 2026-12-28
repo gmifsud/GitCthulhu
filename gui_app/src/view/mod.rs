@@ -254,7 +254,7 @@ impl GitApp {
                 .map(|branch| branch.name.clone())
                 .collect();
             let preview = self.merge_preview.as_ref().map(|(_, state)| state);
-            return Some(history_prompt(prompt, &mergeable, &current, preview, tokens, reading));
+            return Some(history_prompt(prompt, &mergeable, &current, preview, self.push_blocked.as_ref(), tokens, reading));
         }
         if let Some(prompt) = &self.stash_prompt {
             return Some(stash_dialog(prompt, tokens, reading));

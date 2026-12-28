@@ -50,6 +50,7 @@ mod reachability;
 mod repository_settings;
 mod ref_tree;
 mod publishing;
+mod push_blocked;
 mod ref_admin;
 mod ref_pills;
 mod selection;

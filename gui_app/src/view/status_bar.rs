@@ -47,7 +47,7 @@ pub(super) fn status_bar<'a>(
         .height(Length::Fixed(height));
 
     if let Some(error) = &app.error {
-        bar = bar.push(error_cluster(error, app.error_expanded, quiet, tokens, reading));
+        bar = bar.push(error_cluster(error, app.error_expanded, app.push_fix_offered(), quiet, tokens, reading));
     } else {
         bar = bar.push(activity_status(app, quiet, tokens, reading));
     }
@@ -84,9 +84,11 @@ pub(super) fn status_bar<'a>(
         .into()
 }
 
+/// `fix` adds the way back to the dialog of a push GitHub refused over a workflow file.
 fn error_cluster<'a>(
     error: &str,
     expanded: bool,
+    fix: bool,
     quiet: f32,
     tokens: DesignTokens,
     reading: Reading,
@@ -102,7 +104,8 @@ fn error_cluster<'a>(
     } else {
         Wrapping::None
     };
-    row![
+    // Cut at its own edge: a long line would otherwise be drawn over what stands to its right.
+    let words = container(
         button(
             text(body)
                 .font(reading.font)
@@ -128,7 +131,21 @@ fn error_cluster<'a>(
                 shadow: Shadow::default(),
             }
         }),
-        row![
+    )
+    .width(Length::Fill)
+    .clip(true);
+    let mut cluster = row![words].spacing(8).align_y(Alignment::Start).width(Length::Fill);
+    if fix {
+        cluster = cluster.push(super::chrome::command_button(
+            "How to fix…",
+            Message::PushBlocked(crate::push_blocked::BlockedMessage::Show),
+            true,
+            tokens,
+            reading,
+        ));
+    }
+    cluster
+        .push(row![
             glyph(
                 Icon::fold(expanded),
                 quiet,
@@ -143,8 +160,8 @@ fn error_cluster<'a>(
                 }),
         ]
         .spacing(4)
-        .align_y(Alignment::Center),
-        button(
+        .align_y(Alignment::Center))
+        .push(button(
             glyph(Icon::Close, quiet, tokens.text_muted, &reading),
         )
         .padding([0, 4])
@@ -161,12 +178,8 @@ fn error_cluster<'a>(
                 border: Border::default(),
                 shadow: Shadow::default(),
             }
-        }),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Start)
-    .width(Length::Fill)
-    .into()
+        }))
+        .into()
 }
 
 /// What the window is doing: the running action and how long it has run, else the last

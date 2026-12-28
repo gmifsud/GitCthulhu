@@ -76,10 +76,23 @@ impl Stopper {
     pub(crate) fn push(&self, repo_path: &str, args: &[&str]) -> Result<(), DomainError> {
         match self.output(repo_path, args, None)? {
             Ok(output) if output.status.success() => Ok(()),
-            Ok(output) => Err(DomainError::Unknown(git_failure_text(&output))),
+            Ok(output) => Err(push_failure(repo_path, git_failure_text(&output))),
             Err(_) => Err(unknown("Push cancelled. If it had already reached the server, the next fetch shows it.")),
         }
     }
+}
+
+/// A failed push, by name when GitHub refused it over a workflow file. Which program signs git
+/// in to that address is read from `credential.helper`, the last value git would use; no
+/// credential is asked for or read.
+pub(crate) fn push_failure(repo_path: &str, text: String) -> DomainError {
+    let Some(mut refusal) = core_domain::workflow_refusal(&text) else {
+        return DomainError::Unknown(text);
+    };
+    let address = core_domain::pushed_to(&text).unwrap_or_else(|| core_domain::GITHUB.to_string());
+    let helper = crate::command::run_git_stdout(repo_path, &["config", "--get-urlmatch", "credential.helper", &address]).unwrap_or_default();
+    refusal.source = core_domain::credential_source(&helper);
+    DomainError::WorkflowRefused(refusal)
 }
 
 fn drain(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {

@@ -400,6 +400,8 @@ pub(crate) struct GitApp {
     pub(crate) parked_error: Option<String>,
     /// Status-bar error shows full text when true; first line only when false.
     pub(crate) error_expanded: bool,
+    /// The push GitHub refused over a workflow file, while its error is the one shown.
+    pub(crate) push_blocked: Option<crate::push_blocked::PushBlocked>,
     pub(crate) tokens: DesignTokens,
     pub(crate) settings_panel: crate::settings_panel::SettingsPanel,
     pub(crate) dock: crate::dock_drag::DockDrag,
@@ -1088,6 +1090,8 @@ pub(crate) enum Message {
     /// Push a branch that follows one of another name: under its own, or to the one it follows.
     ConfirmPushOwnName,
     ConfirmPushUpstream,
+    /// The dialog for a push GitHub refused over a workflow file.
+    PushBlocked(crate::push_blocked::BlockedMessage),
     /// Stop the fetch, pull or push in the tab in front.
     CancelRemote,
     /// Commit the merge, or continue the rebase…, once conflicts are resolved.
@@ -1689,6 +1693,9 @@ pub(crate) enum HistoryPrompt {
     Skip(core_domain::RepoOperation),
     /// `branch` follows `upstream`, a branch of `remote` with another name.
     PushElsewhere { branch: String, remote: String, upstream: String },
+    /// GitHub refused a push over a workflow file: what happened and what to do, from
+    /// `GitApp::push_blocked`.
+    PushBlocked,
 }
 
 /// A stash waiting for its message. `paths` empty stashes every tracked change.
@@ -1938,6 +1945,7 @@ impl GitApp {
             error: None,
             parked_error: None,
             error_expanded: false,
+            push_blocked: None,
             tokens,
             settings_panel,
             dock,
@@ -3791,6 +3799,7 @@ impl GitApp {
             Message::ClearError => {
                 self.error = None;
                 self.error_expanded = false;
+                self.push_blocked = None;
                 Task::none()
             }
             Message::ToggleErrorDetail => {
@@ -4073,6 +4082,7 @@ impl GitApp {
                 let key = session.key();
                 let path = key.path.clone();
                 self.session_mut().state.loading = true;
+                self.session_mut().pushing = Some(crate::push_blocked::PushAgain::Push);
                 self.error = None;
                 let branch = crate::view::current_branch(&self.session().state.branches);
                 self.begin_activity(&path, crate::activity::Action::new("Push", branch, "git push"));
@@ -4092,6 +4102,7 @@ impl GitApp {
                 self.start_publish(&key, remote, branch)
             }
             Message::PushFinished(path, result) => {
+                self.push_ended(&path, &result);
                 let chained = self.session_mut_for(&path).is_some_and(|session| std::mem::take(&mut session.chained_publish));
                 match result {
                     // Asked only over the tab it was pressed in, and never over another question.
@@ -4114,7 +4125,11 @@ impl GitApp {
             }
             Message::AskForcePush => self.ask_force_push(),
             Message::ConfirmForcePush => self.confirm_force_push(),
-            Message::ForcePushFinished(path, result) => self.finish_reload(&path, result.map(|_| ())),
+            Message::ForcePushFinished(path, result) => {
+                let result = result.map(|_| ());
+                self.push_ended(&path, &result);
+                self.finish_reload(&path, result)
+            }
             Message::Pull => {
                 let Some(session) = self.active_session() else {
                     return Task::none();
@@ -6060,6 +6075,7 @@ impl GitApp {
             },
             Message::ConfirmPushOwnName => self.confirm_push_elsewhere(true),
             Message::ConfirmPushUpstream => self.confirm_push_elsewhere(false),
+            Message::PushBlocked(message) => self.on_push_blocked(message),
             Message::CancelRemote => {
                 if let (Some(session), Some(_)) = (self.active_session(), self.cancellable()) {
                     session.adapter.cancel_remote();
@@ -9652,6 +9668,7 @@ impl GitApp {
         let key = session.key();
         let path = key.path.clone();
         session.state.loading = true;
+        session.pushing = Some(crate::push_blocked::PushAgain::Publish(remote.clone()));
         self.error = None;
         self.begin_activity(
             &path,
@@ -9835,6 +9852,7 @@ impl GitApp {
             return self.start_publish(&key, remote, branch);
         }
         self.session_mut().state.loading = true;
+        self.session_mut().pushing = Some(crate::push_blocked::PushAgain::ToUpstream { remote: remote.clone(), upstream: upstream.clone() });
         self.error = None;
         let there = upstream.strip_prefix(&format!("{remote}/")).unwrap_or(&upstream);
         let command = format!("git push {remote} HEAD:{there}");

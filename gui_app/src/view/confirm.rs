@@ -104,11 +104,13 @@ pub(super) fn confirm_detach<'a>(
 }
 
 /// `branches` are what can be merged (every branch but the current one); `current` names HEAD.
+/// `blocked` is the push GitHub refused, for the dialog about it.
 pub(super) fn history_prompt<'a>(
     prompt: &HistoryPrompt,
     branches: &[String],
     current: &str,
     preview: Option<&crate::app::MergePreviewState>,
+    blocked: Option<&crate::push_blocked::PushBlocked>,
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
@@ -187,6 +189,7 @@ pub(super) fn history_prompt<'a>(
         ),
         HistoryPrompt::PushElsewhere { branch, remote, upstream } => push_elsewhere_dialog(branch, remote, upstream, tokens, reading),
         HistoryPrompt::ForcePush { upstream, behind, .. } => force_push_dialog(upstream, *behind, tokens, reading),
+        HistoryPrompt::PushBlocked => push_blocked_dialog(blocked, tokens, reading),
     }
 }
 
@@ -223,6 +226,55 @@ fn push_elsewhere_dialog<'a>(branch: &str, remote: &str, upstream: &str, tokens:
         command_button("Cancel", Message::CancelHistory, true, tokens, reading),
     ];
     modal(card, tokens)
+}
+
+/// What GitHub refused, what to do about it, git's own words on request, and Retry push.
+fn push_blocked_dialog<'a>(blocked: Option<&crate::push_blocked::PushBlocked>, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    use crate::push_blocked::BlockedMessage;
+    let say = move |value: String| {
+        text(value)
+            .font(reading.font)
+            .size(reading.size)
+            .style(move |_| text::Style { color: Some(tokens.text_secondary) })
+    };
+    let code = move |value: String| {
+        text(value)
+            .font(reading.mono)
+            .size(reading.mono_size)
+            .style(move |_| text::Style { color: Some(tokens.accent_primary) })
+    };
+    let mut card = column![heading("GitHub blocked this push".to_string(), tokens, reading)];
+    let Some(blocked) = blocked else {
+        return modal(card.push(command_button("Close", Message::CancelHistory, true, tokens, reading)), tokens);
+    };
+    card = card.push(say(blocked.refusal.explanation())).push(say(blocked.fix_text().to_string()));
+    if let Some(command) = blocked.command() {
+        card = card
+            .push(code(command.to_string()))
+            .push(command_button("Copy command", Message::PushBlocked(BlockedMessage::CopyFix), true, tokens, reading));
+    }
+    if blocked.refusal.fix() == core_domain::WorkflowFix::TokenSettings {
+        card = card.push(command_button("Open token settings", Message::PushBlocked(BlockedMessage::OpenTokenSettings), true, tokens, reading));
+    }
+    if let Some(note) = &blocked.note {
+        card = card.push(say(note.clone()));
+    }
+    let details = if blocked.details { "Hide git's message" } else { "Show git's message" };
+    card = card.push(command_button(details, Message::PushBlocked(BlockedMessage::ToggleDetails), true, tokens, reading));
+    if blocked.details {
+        // Quieter than the command above it: these are words to read, not to run.
+        card = card.push(
+            text(blocked.raw())
+                .font(reading.mono)
+                .size(reading.mono_size)
+                .style(move |_| text::Style { color: Some(tokens.text_muted) }),
+        );
+    }
+    let mut buttons = row![].spacing(8).align_y(Alignment::Center);
+    if blocked.again.is_some() {
+        buttons = buttons.push(accent_button("Retry push", Message::PushBlocked(BlockedMessage::Retry), true, tokens, reading));
+    }
+    modal(card.push(buttons.push(command_button("Close", Message::CancelHistory, true, tokens, reading))), tokens)
 }
 
 /// The force push confirm's title and body: what is replaced, and what the lease guards.

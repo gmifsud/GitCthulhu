@@ -497,6 +497,9 @@ pub enum DomainError {
     /// `branch` follows `upstream`, a branch of `remote` with another name, so git will not guess
     /// which of the two a push is for. Nothing was sent.
     UpstreamHasAnotherName { branch: String, remote: String, upstream: String },
+    /// GitHub refused the push over a workflow file: the sign-in lacks `workflow` access.
+    /// Nothing was sent.
+    WorkflowRefused(crate::push_refusal::WorkflowRefusal),
     Unknown(String),
 }
 
