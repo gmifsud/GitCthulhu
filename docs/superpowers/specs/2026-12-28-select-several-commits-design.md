@@ -1,6 +1,8 @@
 # Select several commits in the history
 
-Status: a design for G, 2026-12-28. Not approved, nothing built.
+Status: approved by G 2026-12-28 ("Recommended one combined diff per file"; on the Diff window following
+only the last clicked commit for now: "Sure go with recommendation"). Rows are selected as drawn, as
+proposed; G did not object. Nothing built yet.
 
 G asked: "I need to be able to select multiple commit by holding shift select with mouse or arrow
 keys or control and click to select specific commits. This should reflect the files involved in the

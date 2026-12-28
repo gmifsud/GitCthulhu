@@ -1,6 +1,8 @@
 # Keys in code areas, and keyboard settings
 
-Status: a design for G, 2026-12-28. Not approved, nothing built.
+Status: approved by G 2026-12-28 ("Keys should behave depending on context. So arrows in a file should
+not trigger events tied with the application. then as you said if a given shortcut is unique to the
+application then sure"). So: keys a code area owns are refused for app actions. Nothing built yet.
 
 G asked: "i need keybinding settings and for keybind in a code space to not get overwritten by the
 application keybinds. i.e. for example. If i press shift + up arrow in the diff panel i should be
