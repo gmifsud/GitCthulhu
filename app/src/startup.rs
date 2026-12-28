@@ -174,6 +174,7 @@ mod tests {
         AppSettings {
             theme: "DeepFocus".to_string(),
             repository_shortcuts: vec!["one".to_string()],
+            keys: Default::default(),
             last_repo_path: path.map(str::to_string),
             ui_font: AppSettings::DEFAULT_UI_FONT.to_string(),
             text_font: String::new(),
