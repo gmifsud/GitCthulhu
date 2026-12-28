@@ -136,6 +136,29 @@ pub(crate) fn zoom_key(key: &Key, modifiers: keyboard::Modifiers) -> Option<i8> 
     }
 }
 
+/// True for a key that code with a caret uses itself: moving, selecting, copying, finding and
+/// the text size. Such a key never reaches the app's shortcuts while the caret is in the code,
+/// and no app action may be given it. [`DiffOverlay::key`] and [`zoom_key`] must agree (tested).
+#[cfg_attr(not(test), expect(dead_code, reason = "the Keyboard settings refuse these keys: next commit"))]
+pub(crate) fn code_area_owns(key: &Key, modifiers: keyboard::Modifiers) -> bool {
+    let command = modifiers.command();
+    match key {
+        Key::Named(
+            Named::ArrowLeft
+            | Named::ArrowRight
+            | Named::ArrowUp
+            | Named::ArrowDown
+            | Named::Home
+            | Named::End
+            | Named::PageUp
+            | Named::PageDown
+            | Named::F3,
+        ) => true,
+        Key::Character(c) => command && ["a", "c", "f", "+", "=", "-"].iter().any(|own| c.as_str().eq_ignore_ascii_case(own)),
+        _ => false,
+    }
+}
+
 /// How many characters fit across one column of text in a diff `width` wide.
 pub(crate) fn visible_columns(columns: &Columns, char_width: f32, width: f32) -> usize {
     let (from, to) = columns.span(if columns.split { Pane::Left } else { Pane::Unified }, width);
@@ -358,7 +381,11 @@ impl canvas::Program<Message> for DiffOverlay {
             }
             Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) if self.focused => {
                 let zoom = zoom_key(&key, modifiers).map(|by| Message::DiffZoom { surface: self.surface, by });
-                (event::Status::Ignored, zoom.or_else(|| self.key(&key, modifiers).map(Message::DiffKey)))
+                let message = zoom.or_else(|| self.key(&key, modifiers).map(Message::DiffKey));
+                // A key used here is taken: the app's own listener hears only ignored keys, and
+                // would walk the history or the changes list with the same press.
+                let status = if message.is_some() { event::Status::Captured } else { event::Status::Ignored };
+                (status, message)
             }
             _ => (event::Status::Ignored, None),
         }
@@ -691,6 +718,57 @@ mod tests {
         };
         assert!(matches!(turn(overlay()), (event::Status::Captured, Some(Message::DiffScrollX { by: 6, .. }))));
         assert!(matches!(turn(wrapped()), (event::Status::Ignored, None)));
+    }
+
+    fn press(overlay: DiffOverlay, key: Key, modifiers: keyboard::Modifiers) -> (event::Status, Option<Message>) {
+        use canvas::Program;
+        let bounds = Rectangle { x: 0.0, y: 0.0, width: 801.0, height: 110.0 };
+        let event = Event::Keyboard(keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: keyboard::key::Physical::Unidentified(keyboard::key::NativeCode::Unidentified),
+            location: keyboard::Location::Standard,
+            modifiers,
+            text: None,
+        });
+        overlay.update(&mut Pointer::default(), event, bounds, mouse::Cursor::Unavailable)
+    }
+
+    /// Shift+Up with the caret in the diff used to move the history or the changes list as well,
+    /// which loaded another diff: the pane flickered and the selection was lost.
+    #[test]
+    fn a_key_the_focused_diff_uses_is_captured() {
+        let shift = keyboard::Modifiers::SHIFT;
+        let up = || Key::Named(Named::ArrowUp);
+        for overlay in [overlay as fn() -> DiffOverlay, wrapped] {
+            assert!(matches!(
+                press(overlay(), up(), shift),
+                (event::Status::Captured, Some(Message::DiffKey(DiffKey::Move(Motion::Up, true))))
+            ));
+            assert!(matches!(press(overlay(), up(), keyboard::Modifiers::empty()), (event::Status::Captured, Some(_))));
+            // Not the diff's key: the app's shortcut still runs.
+            assert!(matches!(press(overlay(), Key::Character("p".into()), keyboard::Modifiers::COMMAND), (event::Status::Ignored, None)));
+            // No caret here: the lists keep their arrows.
+            assert!(matches!(press(DiffOverlay { focused: false, ..overlay() }, up(), shift), (event::Status::Ignored, None)));
+        }
+    }
+
+    #[test]
+    fn code_area_owns_agrees_with_the_pane() {
+        use keyboard::Modifiers;
+        let ctrl = Modifiers::COMMAND;
+        let named = [
+            Named::ArrowLeft, Named::ArrowRight, Named::ArrowUp, Named::ArrowDown, Named::Home, Named::End,
+            Named::PageUp, Named::PageDown, Named::F3, Named::F5, Named::Enter, Named::Escape, Named::Tab,
+        ];
+        let letters = ["a", "c", "f", "+", "=", "-", "p", "s", "r", "k"];
+        let keys = named.into_iter().map(Key::Named).chain(letters.into_iter().map(|c| Key::Character(c.into())));
+        for key in keys {
+            for modifiers in [Modifiers::empty(), Modifiers::SHIFT, ctrl, ctrl | Modifiers::SHIFT] {
+                let used = press(overlay(), key.clone(), modifiers).1.is_some();
+                assert_eq!(code_area_owns(&key, modifiers), used, "{key:?} with {modifiers:?}");
+            }
+        }
     }
 
     #[test]
