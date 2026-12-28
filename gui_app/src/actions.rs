@@ -11,9 +11,11 @@ use crate::tracking::{
 use core_domain::RepoOperation;
 use iced::keyboard::key::Named;
 use iced::keyboard::{Key, Modifiers};
+use std::collections::BTreeMap;
 
 /// Everything the catalogue can run. Add a variant here and a row in [`ACTIONS`]; the
-/// compiler then points at `availability` and `GitApp::message_for` for the rest.
+/// compiler then points at `ActionId::name`, `availability` and `GitApp::message_for` for the
+/// rest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ActionId {
     Fetch,
@@ -49,41 +51,174 @@ pub(crate) enum ActionId {
     OpenSettings,
 }
 
+impl ActionId {
+    /// The action's name in the `[keys]` table of the settings file. A name is never changed
+    /// once released: the user's keys are stored under it.
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by the Keyboard settings in the next commit"))]
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Fetch => "fetch",
+            Self::FetchAll => "fetch_all",
+            Self::Reflog => "reflog",
+            Self::Pull => "pull",
+            Self::Push => "push",
+            Self::ReviewOutgoing => "review_outgoing",
+            Self::Publish => "publish",
+            Self::ForcePush => "force_push",
+            Self::Refresh => "refresh",
+            Self::StageMarked => "stage_marked",
+            Self::UnstageMarked => "unstage_marked",
+            Self::Stash => "stash",
+            Self::Commit => "commit",
+            Self::AmendLastCommit => "amend_last_commit",
+            Self::UndoLastCommit => "undo_last_commit",
+            Self::FindLostStashes => "find_lost_stashes",
+            Self::ToggleTerminal => "toggle_terminal",
+            Self::CycleLayout => "cycle_layout",
+            Self::CycleHunkMode => "cycle_hunk_mode",
+            Self::QuickOpen => "quick_open",
+            Self::CommandPalette => "command_palette",
+            Self::FocusHistorySearch => "focus_history_search",
+            Self::ShowShortcuts => "show_shortcuts",
+            Self::ToggleDiffSplit => "toggle_diff_split",
+            Self::ToggleFileTree => "toggle_file_tree",
+            Self::ToggleInspector => "toggle_inspector",
+            Self::OpenSettings => "open_settings",
+        }
+    }
+
+    /// The action called `name`, or `None` for a name this build does not know.
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by the Keyboard settings in the next commit"))]
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        ACTIONS.iter().map(|spec| spec.id).find(|id| id.name() == name)
+    }
+}
+
 /// The key of a chord. Letters are stored lower-case and match either case.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChordKey {
     Char(char),
-    F5,
+    /// A function key, F1 to F12, by its number.
+    F(u8),
     Enter,
     Backquote,
     Slash,
+    Delete,
+    Insert,
+    Tab,
+    Space,
+    // The keys that code with a caret owns. No action may have them; they are here so that such
+    // a chord can be read, named and refused (`refusal`) rather than not understood.
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    PageUp,
+    PageDown,
 }
+
+/// Every key that has a name rather than a character, with the name it is written by.
+const NAMED_KEYS: &[(ChordKey, &str, Named)] = &[
+    (ChordKey::Enter, "Enter", Named::Enter),
+    (ChordKey::Delete, "Delete", Named::Delete),
+    (ChordKey::Insert, "Insert", Named::Insert),
+    (ChordKey::Tab, "Tab", Named::Tab),
+    (ChordKey::Space, "Space", Named::Space),
+    (ChordKey::Up, "Up", Named::ArrowUp),
+    (ChordKey::Down, "Down", Named::ArrowDown),
+    (ChordKey::Left, "Left", Named::ArrowLeft),
+    (ChordKey::Right, "Right", Named::ArrowRight),
+    (ChordKey::Home, "Home", Named::Home),
+    (ChordKey::End, "End", Named::End),
+    (ChordKey::PageUp, "PageUp", Named::PageUp),
+    (ChordKey::PageDown, "PageDown", Named::PageDown),
+];
+
+/// F1 to F12 as the toolkit names them, in order.
+const FUNCTION_KEYS: [Named; 12] = [
+    Named::F1,
+    Named::F2,
+    Named::F3,
+    Named::F4,
+    Named::F5,
+    Named::F6,
+    Named::F7,
+    Named::F8,
+    Named::F9,
+    Named::F10,
+    Named::F11,
+    Named::F12,
+];
 
 impl ChordKey {
     fn label(self) -> String {
         match self {
             Self::Char(c) => c.to_ascii_uppercase().to_string(),
-            Self::F5 => "F5".to_string(),
-            Self::Enter => "Enter".to_string(),
+            Self::F(number) => format!("F{number}"),
             Self::Backquote => "`".to_string(),
             Self::Slash => "/".to_string(),
+            named => NAMED_KEYS.iter().find(|(key, ..)| *key == named).map(|(_, name, _)| name.to_string()).unwrap_or_default(),
+        }
+    }
+
+    /// The key written as `text`: one character, or a name in any case ("f7", "Enter").
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by the Keyboard settings in the next commit"))]
+    fn parse(text: &str) -> Option<Self> {
+        let mut chars = text.chars();
+        if let (Some(c), None) = (chars.next(), chars.next()) {
+            return match c {
+                '`' => Some(Self::Backquote),
+                '/' => Some(Self::Slash),
+                c if c.is_whitespace() || c.is_control() => None,
+                c => Some(Self::Char(c.to_ascii_lowercase())),
+            };
+        }
+        if let Some((key, ..)) = NAMED_KEYS.iter().find(|(_, name, _)| name.eq_ignore_ascii_case(text)) {
+            return Some(*key);
+        }
+        // "F7". The number is compared as written back, so "F07" and "F+7" are not keys.
+        let number = text.strip_prefix(['f', 'F'])?.parse::<u8>().ok()?;
+        ((1..=12).contains(&number) && text[1..] == number.to_string()).then_some(Self::F(number))
+    }
+
+    /// The character this key types, for a key that has one.
+    fn character(self) -> Option<char> {
+        match self {
+            Self::Char(c) => Some(c),
+            Self::Backquote => Some('`'),
+            Self::Slash => Some('/'),
+            _ => None,
+        }
+    }
+
+    /// The toolkit's name for this key, for a key that types no character.
+    fn named(self) -> Option<Named> {
+        match self {
+            Self::F(number) => FUNCTION_KEYS.get(usize::from(number).checked_sub(1)?).copied(),
+            other => NAMED_KEYS.iter().find(|(key, ..)| *key == other).map(|(.., named)| *named),
         }
     }
 
     fn matches(self, key: &Key) -> bool {
-        match (self, key) {
-            (Self::Char(wanted), Key::Character(c)) => {
+        match key {
+            Key::Character(c) => {
                 let mut chars = c.chars();
-                chars
-                    .next()
-                    .is_some_and(|got| got.eq_ignore_ascii_case(&wanted))
-                    && chars.next().is_none()
+                let got = chars.next();
+                chars.next().is_none() && got.zip(self.character()).is_some_and(|(got, wanted)| got.eq_ignore_ascii_case(&wanted))
             }
-            (Self::Backquote, Key::Character(c)) => c.as_str() == "`",
-            (Self::Slash, Key::Character(c)) => c.as_str() == "/",
-            (Self::F5, Key::Named(Named::F5)) => true,
-            (Self::Enter, Key::Named(Named::Enter)) => true,
-            _ => false,
+            Key::Named(named) => self.named() == Some(*named),
+            Key::Unidentified => false,
+        }
+    }
+
+    /// The key press this key answers to, the way the toolkit reports it.
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by the Keyboard settings in the next commit"))]
+    fn pressed(self) -> Option<Key> {
+        match self.character() {
+            Some(c) => Some(Key::Character(c.to_string().as_str().into())),
+            None => self.named().map(Key::Named),
         }
     }
 }
@@ -93,15 +228,19 @@ impl ChordKey {
 pub(crate) struct Chord {
     pub ctrl: bool,
     pub shift: bool,
+    pub alt: bool,
     pub key: ChordKey,
 }
 
 impl Chord {
-    /// "Ctrl+Shift+P".
+    /// "Ctrl+Shift+P", "Alt+F7". [`Self::parse`] reads it back.
     pub(crate) fn label(&self) -> String {
         let mut parts = Vec::new();
         if self.ctrl {
             parts.push("Ctrl".to_string());
+        }
+        if self.alt {
+            parts.push("Alt".to_string());
         }
         if self.shift {
             parts.push("Shift".to_string());
@@ -109,6 +248,70 @@ impl Chord {
         parts.push(self.key.label());
         parts.join("+")
     }
+
+    /// The chord written as `text`, or `None` when it is not one. Case, the order of Ctrl, Alt
+    /// and Shift, and spaces around `+` do not matter: " ctrl + shift+s" is "Ctrl+Shift+S".
+    #[cfg_attr(not(test), expect(dead_code, reason = "used by the Keyboard settings in the next commit"))]
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        // The key is what follows the last `+`, unless the key is `+` itself ("Ctrl++").
+        let (modifiers, key) = if text == "+" {
+            (None, text)
+        } else if let Some(before) = text.strip_suffix('+') {
+            (Some(before.trim_end().strip_suffix('+')?), "+")
+        } else {
+            match text.rsplit_once('+') {
+                Some((modifiers, key)) => (Some(modifiers), key.trim()),
+                None => (None, text),
+            }
+        };
+        let mut chord = Self { ctrl: false, shift: false, alt: false, key: ChordKey::parse(key)? };
+        for modifier in modifiers.into_iter().flat_map(|modifiers| modifiers.split('+')) {
+            match modifier.trim().to_ascii_lowercase().as_str() {
+                "ctrl" => chord.ctrl = true,
+                "alt" => chord.alt = true,
+                "shift" => chord.shift = true,
+                _ => return None,
+            }
+        }
+        Some(chord)
+    }
+
+    /// True when `key` pressed with `modifiers` is this chord. Ctrl, Shift and Alt must each be
+    /// held or not exactly as the chord says, so Ctrl+Alt+S never runs what Ctrl+S does.
+    fn matches(&self, key: &Key, modifiers: Modifiers) -> bool {
+        self.ctrl == (modifiers.control() || modifiers.logo())
+            && self.shift == modifiers.shift()
+            && self.alt == modifiers.alt()
+            && self.key.matches(key)
+    }
+}
+
+/// Why an action may not be given a chord.
+#[cfg_attr(not(test), expect(dead_code, reason = "used by the Keyboard settings in the next commit"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// Code with a caret uses it: arrows, Home, End, Page Up, Page Down, Ctrl+A, Ctrl+C, Ctrl+F,
+    /// F3, and Ctrl with + and -.
+    CodeAreaKey,
+    /// Pressed in a box, it would be typed rather than run.
+    TypingKey,
+}
+
+/// `Some` when no action may have `chord`, with the reason. This is what keeps a key the Diff
+/// pane uses from also running an action after the user changes the keys.
+#[cfg_attr(not(test), expect(dead_code, reason = "used by the Keyboard settings in the next commit"))]
+pub(crate) fn refusal(chord: &Chord) -> Option<Refusal> {
+    let mut modifiers = Modifiers::empty();
+    // COMMAND is Ctrl here and Cmd on macOS: what `code_area_owns` asks about.
+    modifiers.set(Modifiers::COMMAND, chord.ctrl);
+    modifiers.set(Modifiers::SHIFT, chord.shift);
+    modifiers.set(Modifiers::ALT, chord.alt);
+    if chord.key.pressed().is_some_and(|key| crate::view::code_area_owns(&key, modifiers)) {
+        return Some(Refusal::CodeAreaKey);
+    }
+    let typed = chord.key.character().is_some() || matches!(chord.key, ChordKey::Space | ChordKey::Tab | ChordKey::Enter);
+    (typed && !chord.ctrl && !chord.alt).then_some(Refusal::TypingKey)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -124,6 +327,7 @@ const fn ctrl(key: ChordKey) -> Option<Chord> {
     Some(Chord {
         ctrl: true,
         shift: false,
+        alt: false,
         key,
     })
 }
@@ -132,6 +336,7 @@ const fn ctrl_shift(key: ChordKey) -> Option<Chord> {
     Some(Chord {
         ctrl: true,
         shift: true,
+        alt: false,
         key,
     })
 }
@@ -140,6 +345,7 @@ const fn bare(key: ChordKey) -> Option<Chord> {
     Some(Chord {
         ctrl: false,
         shift: false,
+        alt: false,
         key,
     })
 }
@@ -162,7 +368,7 @@ const fn spec(
 /// Undo and force push have no default chord: a key that rewrites history must be chosen on
 /// purpose.
 pub(crate) const ACTIONS: &[ActionSpec] = &[
-    spec(ActionId::Fetch, "Fetch", "Git", bare(ChordKey::F5)),
+    spec(ActionId::Fetch, "Fetch", "Git", bare(ChordKey::F(5))),
     spec(ActionId::FetchAll, "Fetch every remote", "Git", None),
     spec(ActionId::Reflog, "Reflog of this checkout", "Git", None),
     spec(ActionId::Pull, "Pull", "Git", None),
@@ -256,18 +462,84 @@ pub(crate) const ACTIONS: &[ActionSpec] = &[
     spec(ActionId::OpenSettings, "Settings", "App", None),
 ];
 
-/// The action a key press stands for, or `None`. Modifiers must match exactly.
+/// The action a key press stands for by the default keys, or `None`. Modifiers must match
+/// exactly. The window asks this until it holds a [`KeyMap`] of the user's keys.
 pub(crate) fn action_for(key: &Key, modifiers: Modifiers) -> Option<ActionId> {
-    let ctrl = modifiers.control() || modifiers.logo();
-    let shift = modifiers.shift();
     ACTIONS
         .iter()
-        .find(|spec| {
-            spec.chord.is_some_and(|chord| {
-                chord.ctrl == ctrl && chord.shift == shift && chord.key.matches(key)
-            })
-        })
+        .find(|spec| spec.chord.is_some_and(|chord| chord.matches(key, modifiers)))
         .map(|spec| spec.id)
+}
+
+/// The keys of every action as the user has them: the defaults, changed by the `[keys]` table
+/// of the settings file. Built once when the settings change, not on every key press.
+#[cfg_attr(not(test), expect(dead_code, reason = "used by the Keyboard settings in the next commit"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct KeyMap {
+    /// One entry for each row of [`ACTIONS`], in its order.
+    chords: Vec<Option<Chord>>,
+    /// The entries of the table that changed nothing, as they were written.
+    not_understood: Vec<(String, String)>,
+}
+
+#[cfg_attr(not(test), expect(dead_code, reason = "used by the Keyboard settings in the next commit"))]
+impl KeyMap {
+    /// `keys` is `AppSettings::keys`: an action's name to its keys, "" for none. An entry whose
+    /// name this build does not know, whose text is no chord, or whose chord no action may have
+    /// ([`refusal`]) changes nothing and is listed by [`Self::not_understood`]. It is never
+    /// removed from `keys` here: only the user removes it.
+    pub(crate) fn new(keys: &BTreeMap<String, String>) -> Self {
+        let mut chords: Vec<Option<Chord>> = ACTIONS.iter().map(|spec| spec.chord).collect();
+        let mut not_understood = Vec::new();
+        for (name, text) in keys {
+            let row = ActionId::from_name(name).and_then(|id| ACTIONS.iter().position(|spec| spec.id == id));
+            let chord = match text.trim() {
+                "" => Some(None),
+                text => Chord::parse(text).filter(|chord| refusal(chord).is_none()).map(Some),
+            };
+            match (row.and_then(|row| chords.get_mut(row)), chord) {
+                (Some(slot), Some(chord)) => *slot = chord,
+                _ => not_understood.push((name.clone(), text.clone())),
+            }
+        }
+        Self { chords, not_understood }
+    }
+
+    /// The keys `id` has now, or `None` when it has none.
+    pub(crate) fn chord_of(&self, id: ActionId) -> Option<Chord> {
+        let row = ACTIONS.iter().position(|spec| spec.id == id)?;
+        self.chords.get(row).copied().flatten()
+    }
+
+    /// The action a key press stands for, or `None`. Modifiers must match exactly. When two
+    /// actions have the same keys, the first in the catalogue's order runs ([`Self::clashes`]
+    /// names the other).
+    pub(crate) fn action_for(&self, key: &Key, modifiers: Modifiers) -> Option<ActionId> {
+        ACTIONS
+            .iter()
+            .zip(&self.chords)
+            .find(|(_, chord)| chord.is_some_and(|chord| chord.matches(key, modifiers)))
+            .map(|(spec, _)| spec.id)
+    }
+
+    /// Every pair of actions with the same keys, which only a settings file edited by hand can
+    /// hold: first the action that runs, then the one that does not.
+    pub(crate) fn clashes(&self) -> Vec<(ActionId, ActionId)> {
+        let bound = || ACTIONS.iter().zip(&self.chords).filter_map(|(spec, chord)| Some((spec.id, (*chord)?)));
+        bound()
+            .enumerate()
+            .filter_map(|(at, (loser, chord))| {
+                let (winner, _) = bound().take(at).find(|(_, earlier)| *earlier == chord)?;
+                Some((winner, loser))
+            })
+            .collect()
+    }
+
+    /// The entries of the `[keys]` table that changed nothing, each as (name, text), in the
+    /// table's order.
+    pub(crate) fn not_understood(&self) -> Vec<(String, String)> {
+        self.not_understood.clone()
+    }
 }
 
 /// Actions that must also fire while a text field has focus, because a text field would
@@ -544,6 +816,206 @@ mod tests {
             action_for(&Key::Character("p".into()), Modifiers::empty()),
             None
         );
+    }
+
+    fn keys(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
+        entries.iter().map(|(name, text)| (name.to_string(), text.to_string())).collect()
+    }
+
+    fn chord(text: &str) -> Chord {
+        Chord::parse(text).unwrap_or_else(|| panic!("{text} is a chord"))
+    }
+
+    fn default_chord(id: ActionId) -> Option<Chord> {
+        ACTIONS.iter().find(|spec| spec.id == id).expect("listed").chord
+    }
+
+    #[test]
+    fn a_chord_is_read_back_as_it_is_written() {
+        for spec in ACTIONS {
+            if let Some(default) = spec.chord {
+                assert_eq!(Chord::parse(&default.label()), Some(default), "{}", default.label());
+            }
+        }
+        assert_eq!(chord("Alt+F7"), Chord { ctrl: false, shift: false, alt: true, key: ChordKey::F(7) });
+        assert_eq!(chord("Ctrl+Shift+S"), Chord { ctrl: true, shift: true, alt: false, key: ChordKey::Char('s') });
+        assert_eq!(chord("F5"), default_chord(ActionId::Fetch).unwrap());
+        let written = [
+            "Alt+F7", "Ctrl+Shift+S", "F5", "F1", "F12", "Ctrl+Alt+Shift+Delete", "Insert", "Shift+Tab", "Ctrl+Space", "Ctrl+Enter",
+            "Ctrl+`", "Ctrl+/", "Ctrl++", "Ctrl+-", "Alt+1", "Up", "Shift+PageDown", "Ctrl+Home",
+        ];
+        for text in written {
+            assert_eq!(chord(text).label(), text);
+        }
+        // Case, order and spaces around the plus do not matter on reading.
+        for text in [" ctrl + SHIFT+s ", "shift+ctrl+S", "CTRL+Shift + s"] {
+            assert_eq!(chord(text), chord("Ctrl+Shift+S"), "{text:?}");
+        }
+        assert_eq!(chord("alt + f7").label(), "Alt+F7");
+        assert_eq!(chord("ctrl + +"), chord("Ctrl++"));
+        assert_eq!(chord("+").label(), "+");
+        let no_chords = [
+            "", " ", "Ctrl", "Ctrl+", "+S", "++", "Ctrl++S", "F0", "F13", "F07", "F+7", "Hyper+S", "Ctrl+SS", "twice on the nose", "Ctrl S",
+        ];
+        for text in no_chords {
+            assert_eq!(Chord::parse(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn every_action_has_a_name_of_its_own_that_reads_back() {
+        for (at, spec) in ACTIONS.iter().enumerate() {
+            let name = spec.id.name();
+            assert_eq!(ActionId::from_name(name), Some(spec.id), "{name}");
+            assert!(ACTIONS[..at].iter().all(|earlier| earlier.id.name() != name), "{name} names two actions");
+            assert!(!name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c == '_'), "{name} is not snake case");
+        }
+        assert_eq!(ActionId::StageMarked.name(), "stage_marked");
+        assert_eq!(ActionId::from_name("launch_rocket"), None);
+        assert_eq!(ActionId::from_name("Stage_Marked"), None, "a name is matched as written");
+    }
+
+    #[test]
+    fn alt_is_matched_exactly() {
+        let s = Key::Character("s".into());
+        // Alt held where the chord has none: Ctrl+Alt+S is not Ctrl+S.
+        assert_eq!(action_for(&s, Modifiers::CTRL), Some(ActionId::StageMarked));
+        assert_eq!(action_for(&s, Modifiers::CTRL | Modifiers::ALT), None);
+        assert_eq!(action_for(&Key::Named(Named::F5), Modifiers::ALT), None);
+
+        let map = KeyMap::new(&keys(&[("pull", "Alt+F7"), ("push", "Ctrl+Alt+S")]));
+        let f7 = Key::Named(Named::F7);
+        assert_eq!(map.action_for(&f7, Modifiers::ALT), Some(ActionId::Pull));
+        assert_eq!(map.action_for(&f7, Modifiers::empty()), None);
+        assert_eq!(map.action_for(&f7, Modifiers::ALT | Modifiers::SHIFT), None);
+        assert_eq!(map.action_for(&s, Modifiers::CTRL | Modifiers::ALT), Some(ActionId::Push));
+        assert_eq!(map.action_for(&s, Modifiers::CTRL), Some(ActionId::StageMarked));
+    }
+
+    #[test]
+    fn the_new_keys_answer_to_their_key_presses() {
+        let table = keys(&[
+            ("pull", "Ctrl+Delete"),
+            ("push", "Ctrl+Insert"),
+            ("publish", "Ctrl+Tab"),
+            ("fetch_all", "Ctrl+Space"),
+            ("reflog", "F12"),
+            ("force_push", "Alt+1"),
+        ]);
+        let map = KeyMap::new(&table);
+        assert_eq!(map.not_understood(), [], "all six are chords an action may have");
+        let named = |named| Key::Named(named);
+        assert_eq!(map.action_for(&named(Named::Delete), Modifiers::CTRL), Some(ActionId::Pull));
+        assert_eq!(map.action_for(&named(Named::Insert), Modifiers::CTRL), Some(ActionId::Push));
+        assert_eq!(map.action_for(&named(Named::Tab), Modifiers::CTRL), Some(ActionId::Publish));
+        assert_eq!(map.action_for(&named(Named::Space), Modifiers::CTRL), Some(ActionId::FetchAll));
+        assert_eq!(map.action_for(&named(Named::F12), Modifiers::empty()), Some(ActionId::Reflog));
+        assert_eq!(map.action_for(&named(Named::F11), Modifiers::empty()), None);
+        assert_eq!(map.action_for(&Key::Character("1".into()), Modifiers::ALT), Some(ActionId::ForcePush));
+    }
+
+    #[test]
+    fn without_a_keys_table_every_action_has_its_default_keys() {
+        let map = KeyMap::new(&BTreeMap::new());
+        for spec in ACTIONS {
+            assert_eq!(map.chord_of(spec.id), spec.chord, "{:?}", spec.id);
+            assert_eq!(spec.chord.and_then(|chord| refusal(&chord)), None, "{:?} has keys no action may have", spec.id);
+        }
+        assert_eq!((map.clashes(), map.not_understood()), (vec![], vec![]));
+        assert_eq!(map.action_for(&Key::Named(Named::F5), Modifiers::empty()), Some(ActionId::Fetch));
+        assert_eq!(map.action_for(&Key::Character("P".into()), Modifiers::CTRL | Modifiers::SHIFT), Some(ActionId::CommandPalette));
+    }
+
+    #[test]
+    fn a_changed_entry_moves_the_action_to_its_new_keys() {
+        let map = KeyMap::new(&keys(&[("fetch", "Alt+F7"), ("undo_last_commit", " ctrl + shift + z ")]));
+        assert_eq!(map.chord_of(ActionId::Fetch), Some(chord("Alt+F7")));
+        assert_eq!(map.action_for(&Key::Named(Named::F7), Modifiers::ALT), Some(ActionId::Fetch));
+        assert_eq!(map.action_for(&Key::Named(Named::F5), Modifiers::empty()), None, "the old keys run nothing");
+        assert_eq!(map.chord_of(ActionId::UndoLastCommit).map(|chord| chord.label()).as_deref(), Some("Ctrl+Shift+Z"));
+        assert_eq!(map.chord_of(ActionId::Refresh), default_chord(ActionId::Refresh), "the rest keep theirs");
+        assert_eq!((map.clashes(), map.not_understood()), (vec![], vec![]));
+    }
+
+    #[test]
+    fn an_empty_entry_unbinds() {
+        let map = KeyMap::new(&keys(&[("fetch", ""), ("refresh", "  ")]));
+        assert_eq!(map.chord_of(ActionId::Fetch), None);
+        assert_eq!(map.chord_of(ActionId::Refresh), None);
+        assert_eq!(map.action_for(&Key::Named(Named::F5), Modifiers::empty()), None);
+        assert_eq!(map.action_for(&Key::Character("r".into()), Modifiers::CTRL), None);
+        assert_eq!(map.chord_of(ActionId::StageMarked), default_chord(ActionId::StageMarked));
+        assert_eq!(map.not_understood(), [], "none is a choice, not a mistake");
+    }
+
+    #[test]
+    fn text_that_is_no_chord_keeps_the_default_and_is_reported() {
+        let table = keys(&[
+            ("refresh", "twice on the nose"),
+            ("launch_rocket", "Alt+F7"),
+            ("stash", "Ctrl+Alt+T"),
+            // Chords, but ones no action may have: the Diff pane's own, and a key that types.
+            ("fetch", "Ctrl+C"),
+            ("pull", "P"),
+        ]);
+        let map = KeyMap::new(&table);
+        assert_eq!(map.chord_of(ActionId::Refresh), default_chord(ActionId::Refresh));
+        assert_eq!(map.action_for(&Key::Character("r".into()), Modifiers::CTRL), Some(ActionId::Refresh));
+        assert_eq!(map.chord_of(ActionId::Fetch), default_chord(ActionId::Fetch));
+        assert_eq!(map.chord_of(ActionId::Pull), None, "its default is no keys");
+        assert_eq!(map.action_for(&Key::Named(Named::F7), Modifiers::ALT), None, "a name unknown here runs nothing");
+        assert_eq!(map.chord_of(ActionId::Stash), Some(chord("Ctrl+Alt+T")), "the entry beside them still counts");
+        let entry = |name: &str, text: &str| (name.to_string(), text.to_string());
+        assert_eq!(
+            map.not_understood(),
+            [entry("fetch", "Ctrl+C"), entry("launch_rocket", "Alt+F7"), entry("pull", "P"), entry("refresh", "twice on the nose")],
+            "each as it was written, in the table's order"
+        );
+        assert_eq!(table.len(), 5, "the table itself is left alone: saving keeps all five");
+    }
+
+    #[test]
+    fn the_first_action_wins_a_clash_and_both_are_reported() {
+        // By hand in the file: Stash and Pull both given the keys Refresh has by default.
+        let map = KeyMap::new(&keys(&[("stash", "Ctrl+R"), ("pull", "ctrl+r"), ("fetch", "Ctrl+Shift+I")]));
+        let ctrl_r = chord("Ctrl+R");
+        for id in [ActionId::Pull, ActionId::Refresh, ActionId::Stash] {
+            assert_eq!(map.chord_of(id), Some(ctrl_r), "{id:?} still shows the keys it was given");
+        }
+        // Pull comes before Refresh and Stash in the catalogue, Fetch before Toggle Inspector.
+        assert_eq!(map.action_for(&Key::Character("r".into()), Modifiers::CTRL), Some(ActionId::Pull));
+        assert_eq!(map.action_for(&Key::Character("i".into()), Modifiers::CTRL | Modifiers::SHIFT), Some(ActionId::Fetch));
+        assert_eq!(
+            map.clashes(),
+            [
+                (ActionId::Pull, ActionId::Refresh),
+                (ActionId::Pull, ActionId::Stash),
+                (ActionId::Fetch, ActionId::ToggleInspector),
+            ],
+            "the one that runs, then the one that does not, in the catalogue's order"
+        );
+        assert_eq!(map.not_understood(), []);
+    }
+
+    #[test]
+    fn arrows_and_ctrl_c_are_refused() {
+        let code = [
+            "Up", "Down", "Left", "Right", "Home", "End", "PageUp", "PageDown", "Shift+Up", "Ctrl+Home", "Ctrl+Shift+End", "Alt+Left",
+            "Ctrl+A", "Ctrl+C", "Ctrl+F", "Ctrl+Shift+C", "F3", "Shift+F3", "Ctrl++", "Ctrl+=", "Ctrl+-",
+        ];
+        for text in code {
+            assert_eq!(refusal(&chord(text)), Some(Refusal::CodeAreaKey), "{text}");
+        }
+        for text in ["P", "Shift+P", "7", "Space", "Shift+Space", "Tab", "Shift+Tab", "Enter", "/", "`", "-"] {
+            assert_eq!(refusal(&chord(text)), Some(Refusal::TypingKey), "{text}");
+        }
+        let free = [
+            "F5", "Shift+F5", "F4", "Alt+F7", "Ctrl+P", "Ctrl+Shift+P", "Ctrl+S", "Alt+S", "Alt+1", "Ctrl+Enter", "Ctrl+Space", "Ctrl+Tab",
+            "Alt+Enter", "Delete", "Insert", "Ctrl+`", "Ctrl+/", "Ctrl+B",
+        ];
+        for text in free {
+            assert_eq!(refusal(&chord(text)), None, "{text}");
+        }
     }
 
     #[test]

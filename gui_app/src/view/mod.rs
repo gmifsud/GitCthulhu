@@ -62,6 +62,8 @@ pub(crate) use patch::{patch_kind, patch_stats, wrap_fit};
 /// Where to scroll the palette's list so that a row shows.
 pub(crate) use palette::scroll_to_row as palette_scroll;
 pub(crate) use tidy::show_tidy_row;
+/// The keys code with a caret uses itself, which no action may be given (`actions::refusal`).
+pub(crate) use diff_overlay::code_area_owns;
 /// Where the area under the header starts, which Settings first opens in.
 pub(crate) use top_bar::HEADER_HEIGHT;
 

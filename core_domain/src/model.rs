@@ -1028,6 +1028,11 @@ pub struct AppSettings {
     /// The commands saved under Custom actions on the dock, in the order they were added. The
     /// user's own, the same in every repository; never read from a file in a repository.
     pub custom_actions: Vec<crate::CustomAction>,
+    /// The keys the user gave an action, by the action's name: `stage_marked` to "Ctrl+Shift+S".
+    /// Only what differs from the defaults is here, and "" means the action has no keys. An
+    /// entry is kept as it was read, even a name or keys this build does not understand, so an
+    /// older build does not eat a newer one's settings. The window reads it (`KeyMap`).
+    pub keys: BTreeMap<String, String>,
 }
 
 impl AppSettings {
@@ -1289,6 +1294,7 @@ impl Default for AppSettings {
             sidebar: SidebarSettings::default(),
             repository_choices: Vec::new(),
             custom_actions: Vec::new(),
+            keys: BTreeMap::new(),
         }
     }
 }

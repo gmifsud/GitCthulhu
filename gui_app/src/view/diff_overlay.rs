@@ -139,7 +139,6 @@ pub(crate) fn zoom_key(key: &Key, modifiers: keyboard::Modifiers) -> Option<i8> 
 /// True for a key that code with a caret uses itself: moving, selecting, copying, finding and
 /// the text size. Such a key never reaches the app's shortcuts while the caret is in the code,
 /// and no app action may be given it. [`DiffOverlay::key`] and [`zoom_key`] must agree (tested).
-#[cfg_attr(not(test), expect(dead_code, reason = "the Keyboard settings refuse these keys: next commit"))]
 pub(crate) fn code_area_owns(key: &Key, modifiers: keyboard::Modifiers) -> bool {
     let command = modifiers.command();
     match key {

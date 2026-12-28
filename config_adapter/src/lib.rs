@@ -6,6 +6,7 @@ use core_domain::{AppSettings, ConfigStore, DateChoices, DiffChoices, DomainErro
 mod activity;
 pub use activity::JsonlActivityStore;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Serialize, Deserialize)]
 struct AppSettingsDto {
@@ -119,6 +120,11 @@ struct AppSettingsDto {
     /// Absent in settings written before there were custom actions.
     #[serde(default)]
     pub custom_actions: Vec<CustomActionDto>,
+    /// The `[keys]` table: an action's name to its keys. Absent while every action has its
+    /// default keys. Text on both sides, so that a name or keys this build does not understand
+    /// are read and written back as they are.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub keys: BTreeMap<String, String>,
 }
 
 /// One custom action as it is written in the settings file.
@@ -209,6 +215,7 @@ impl Default for AppSettingsDto {
             sidebar: SidebarSettings::default(),
             repository_choices: Vec::new(),
             custom_actions: Vec::new(),
+            keys: BTreeMap::new(),
         }
     }
 }
@@ -262,6 +269,7 @@ impl From<AppSettingsDto> for AppSettings {
                 .into_iter()
                 .map(|action| core_domain::CustomAction { name: action.name, command: action.command, accepted: action.accepted })
                 .collect(),
+            keys: dto.keys,
         }
     }
 }
@@ -319,6 +327,7 @@ impl From<&AppSettings> for AppSettingsDto {
                     accepted: action.accepted.clone(),
                 })
                 .collect(),
+            keys: domain.keys.clone(),
         }
     }
 }
@@ -1083,6 +1092,67 @@ mod tests {
                 store.save_settings(&settings).expect("save");
                 assert_eq!(store.load_settings().expect("reload"), settings);
             }
+        });
+    }
+
+    #[test]
+    fn the_keys_table_round_trips_and_keeps_unknown_names() {
+        with_store("keys", |store| {
+            let path = store.path().expect("config path");
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("config dir");
+            }
+            // By hand, or by a newer build: a name this build may not know, text that is no
+            // chord, and an action left with no keys.
+            std::fs::write(
+                &path,
+                "theme = \"DeepFocus\"\nrepository_shortcuts = []\n\n[keys]\nstage_marked = \"Ctrl+Shift+S\"\n\
+                 launch_rocket = \"Alt+F7\"\nrefresh = \"twice on the nose\"\nfetch = \"\"\n",
+            )
+            .expect("write settings with keys");
+            let mut settings = store.load_settings().expect("load");
+            let expected: BTreeMap<String, String> = [
+                ("stage_marked", "Ctrl+Shift+S"),
+                ("launch_rocket", "Alt+F7"),
+                ("refresh", "twice on the nose"),
+                ("fetch", ""),
+            ]
+            .into_iter()
+            .map(|(name, keys)| (name.to_string(), keys.to_string()))
+            .collect();
+            assert_eq!(settings.keys, expected, "every entry loads as it was written");
+
+            // Written beside the other tables: none may swallow another.
+            settings.history_columns.refs = Some(200);
+            settings.workspace_tabs =
+                vec![WorkspaceTabs { repository: "r".into(), tabs: vec!["r".into()], active: "r".into() }];
+            store.save_settings(&settings).expect("save");
+            let again = store.load_settings().expect("reload");
+            assert_eq!(again, settings);
+            assert_eq!(again.keys, expected, "and is saved untouched, known or not");
+        });
+    }
+
+    #[test]
+    fn an_old_settings_file_has_no_keys_and_none_are_written_until_one_is_changed() {
+        with_store("keys_old", |store| {
+            let path = store.path().expect("config path");
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("config dir");
+            }
+            std::fs::write(&path, "theme = \"DeepFocus\"\nrepository_shortcuts = []\n").expect("write old settings");
+            let mut settings = store.load_settings().expect("load old settings");
+            assert!(settings.keys.is_empty(), "every action keeps its default keys");
+
+            store.save_settings(&settings).expect("save");
+            let text = std::fs::read_to_string(&path).expect("file");
+            assert!(!text.contains("[keys]"), "the table holds only what differs: {text}");
+
+            settings.keys.insert("fetch".to_string(), "Alt+F7".to_string());
+            store.save_settings(&settings).expect("save");
+            let text = std::fs::read_to_string(&path).expect("file");
+            assert!(text.contains("[keys]") && text.contains("fetch = \"Alt+F7\""), "{text}");
+            assert_eq!(store.load_settings().expect("reload"), settings);
         });
     }
 
