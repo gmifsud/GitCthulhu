@@ -270,7 +270,7 @@ fn diff<'a>(
             reading,
         ));
     }
-    diff_frame(head.into(), patch_pane(app, &layout, tokens, reading), tokens)
+    diff_frame(head.into(), patch_pane(app, layout, tokens, reading), tokens)
 }
 
 /// The Diff pane: its head over what it shows.

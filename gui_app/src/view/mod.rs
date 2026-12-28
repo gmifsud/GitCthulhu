@@ -58,7 +58,7 @@ pub(crate) use repositories::RAIL_WIDTH;
 #[cfg(test)]
 pub(crate) use {confirm::delete_set_question, working_sets::name_fault_text};
 /// A patch's kind and line counts, which the commit suggestion lists for the last commit's files.
-pub(crate) use patch::{patch_kind, patch_stats};
+pub(crate) use patch::{patch_kind, patch_stats, wrap_fit};
 /// Where to scroll the palette's list so that a row shows.
 pub(crate) use palette::scroll_to_row as palette_scroll;
 pub(crate) use tidy::show_tidy_row;

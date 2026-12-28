@@ -417,9 +417,9 @@ pub(crate) const SETTINGS: &[Setting] = &[
         SettingsSection::Appearance,
         Some("Diffs"),
         "Wrap long lines of code",
-        "In the separate Diff, Outgoing and merge windows, a line too long for its column goes on \
-         below instead of off the edge. The Wrap toggle in those windows flips this same choice. \
-         The Diff pane and Compare in this window keep one line a row for now.",
+        "A line too long for its column goes on below instead of off the edge: in the Diff pane, \
+         in Compare, and in the separate Diff, Outgoing and merge windows. The Wrap toggle in \
+         those windows flips this same choice.",
     ),
     setting(
         SettingId::PullMode,

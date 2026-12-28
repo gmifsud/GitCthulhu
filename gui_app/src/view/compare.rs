@@ -363,5 +363,5 @@ fn body<'a>(app: &'a GitApp, state: &'a CompareState, tokens: DesignTokens, read
     if patch.hunks.is_empty() {
         return note("No differences: both sides are the same.".to_string());
     }
-    super::patch::compared(app, &app.diff_layout(Surface::Compare), tokens, reading)
+    super::patch::compared(app, app.diff_layout(Surface::Compare), tokens, reading)
 }

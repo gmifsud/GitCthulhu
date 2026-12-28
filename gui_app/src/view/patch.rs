@@ -44,6 +44,8 @@ const SIDES_HEIGHT: f32 = 24.0;
 /// Rows this far above and below the view are drawn too. More than a tall view, as the pane's
 /// height is not known until it is first scrolled.
 const OVERSCAN_PX: f32 = 2_000.0;
+/// Fewest characters on a row of wrapped text, however narrow the pane.
+const MIN_FIT: usize = 10;
 
 /// The widths and heights a diff is drawn with.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -102,7 +104,7 @@ const ONLY_LINE_ENDS: &str =
 
 pub(super) fn patch_pane<'a>(
     app: &'a GitApp,
-    layout: &diff_view::Layout,
+    layout: diff_view::Layout,
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
@@ -117,12 +119,18 @@ pub(super) fn patch_pane<'a>(
     if session.patches.is_empty() {
         return note_pane("Select a commit or a changed file to see its diff.", tokens, reading);
     }
-    // Stage and discard act on the working tree, so they belong to working-tree files only.
-    let hunk_place = session.hunk_place();
     let line_ends_left_out = app.settings.diffs.line_ends == core_domain::LineEnds::Ignore;
     if line_ends_left_out && matches!(&session.patches[..], [patch] if patch.hunks.is_empty() && !patch.binary) {
         return note_pane(ONLY_LINE_ENDS, tokens, reading);
     }
+    with_width(app, Surface::Pane, layout, move |layout| pane_body(app, layout, tokens, reading))
+}
+
+/// The Diff pane's head and rows. `reading` is the code's.
+fn pane_body<'a>(app: &'a GitApp, layout: &diff_view::Layout, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let session = app.session();
+    // Stage and discard act on the working tree, so they belong to working-tree files only.
+    let hunk_place = session.hunk_place();
     let hunks = hunk_place.map(|place| Hunks {
         place,
         chosen: chosen_by_hunk(session, layout, app.diff_split),
@@ -154,10 +162,55 @@ pub(super) fn patch_pane<'a>(
 }
 
 /// A diff to read only, in the Compare window.
-pub(super) fn compared<'a>(app: &'a GitApp, layout: &diff_view::Layout, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+pub(super) fn compared<'a>(app: &'a GitApp, layout: diff_view::Layout, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let reading = reading.for_code(&app.settings).with_code_size(app.diff_code_size(Surface::Compare));
-    let measures = Measures::of(layout, app.diff_split, 0, reading);
-    diff_list(app, Surface::Compare, layout, measures, None, None, tokens, reading)
+    with_width(app, Surface::Compare, layout, move |layout| {
+        let measures = Measures::of(layout, app.diff_split, 0, reading);
+        diff_list(app, Surface::Compare, layout, measures, None, None, tokens, reading)
+    })
+}
+
+/// `draw` with a diff's lines. Where long lines wrap, how many characters fit on a row depends
+/// on how wide the diff is, and that is known only as it is laid out. The width is kept for the
+/// reducer ([`GitApp::diff_layout`]), so the rows drawn and the scrolling count the same
+/// heights, and the lines are laid out again here when it is not the one they were made for.
+/// Nothing is sent: the next message finds the width already there (ADR 0007).
+fn with_width<'a>(
+    app: &'a GitApp,
+    surface: Surface,
+    layout: diff_view::Layout,
+    draw: impl Fn(&diff_view::Layout) -> Element<'a, Message> + 'a,
+) -> Element<'a, Message> {
+    if !app.settings.look.wrap_code {
+        return draw(&layout);
+    }
+    iced::widget::responsive(move |size| {
+        if app.note_diff_width(surface, size.width - MARKS_WIDTH) {
+            draw(&app.diff_layout(surface))
+        } else {
+            draw(&layout)
+        }
+    })
+    .into()
+}
+
+/// Characters on a row of text of a diff whose long lines wrap, with rows `width` wide. The rows
+/// are drawn and scrolled by this one number, worked out from the widths they are drawn with.
+pub(crate) fn wrap_fit(app: &GitApp, surface: Surface, layout: &diff_view::Layout, width: f32) -> usize {
+    let reading = super::chrome::reading(&app.settings).for_code(&app.settings).with_code_size(app.diff_code_size(surface));
+    let place = app.active_session().filter(|_| surface == Surface::Pane).and_then(|session| session.hunk_place());
+    let measures = Measures::of(layout, app.diff_split, place.map_or(0, button_count), reading);
+    fit(measures.columns(), char_width(reading), width)
+}
+
+/// Characters that fit across one column of text in rows `width` wide. The scroll bar lies over
+/// the right edge of the rows, so its width is left free; side by side both columns wrap alike.
+fn fit(columns: Columns, char_width: f32, width: f32) -> usize {
+    let (from, to) = columns.span(if columns.split { Pane::Left } else { Pane::Unified }, width);
+    if char_width <= 0.0 {
+        return MIN_FIT;
+    }
+    (((to - from - SCROLL_BAR_WIDTH) / char_width).floor().max(0.0) as usize).max(MIN_FIT)
 }
 
 /// What each side of the diff is: its branch, its version and, where one file is shown, its path.
@@ -232,14 +285,16 @@ fn diff_list<'a>(
     };
     let tops = crate::diff_select::tops(layout);
     let near = near_view(&tops, offset, viewport);
-    let mut body = diff_rows(app, surface, layout, &tops, near, measures, hunks, tokens, reading);
+    let span = drawn_span(&tops, offset, viewport);
+    let mut body = diff_rows(app, surface, layout, &tops, near, span, measures, hunks, tokens, reading);
     if let Some(more) = more {
         body = body.push(more);
     }
     let marked = marks(layout, &tops);
     // The bar that moves long lines sideways, under the rows and as wide as they are. It keeps
-    // its place whether or not there is anything to scroll, so the rows do not jump.
-    let sideways = app.settings.look.static_scroll_bars.then(|| {
+    // its place whether or not there is anything to scroll, so the rows do not jump. Wrapped
+    // lines have nothing off to the side, and no bar.
+    let sideways = (app.settings.look.static_scroll_bars && layout.wrap.is_none()).then(|| {
         let bar = SidewaysBar {
             surface,
             columns: measures.columns(),
@@ -287,10 +342,41 @@ fn diff_list<'a>(
 /// diff is held to the end of this one, as the list holds it.
 fn near_view(tops: &[f32], offset: f32, viewport: f32) -> std::ops::Range<usize> {
     let count = tops.len() - 1;
-    let offset = offset.min(tops[count] - viewport).max(0.0);
-    let first = tops.partition_point(|top| *top <= offset - OVERSCAN_PX).saturating_sub(1);
-    let last = tops.partition_point(|top| *top < offset + viewport + OVERSCAN_PX).min(count);
+    let (from, to) = drawn_span(tops, offset, viewport);
+    let first = tops.partition_point(|top| *top <= from).saturating_sub(1);
+    let last = tops.partition_point(|top| *top < to).min(count);
     first.min(last)..last
+}
+
+/// The heights between which rows are drawn: the view and [`OVERSCAN_PX`] around it.
+fn drawn_span(tops: &[f32], offset: f32, viewport: f32) -> (f32, f32) {
+    let offset = offset.min(tops[tops.len() - 1] - viewport).max(0.0);
+    (offset - OVERSCAN_PX, offset + viewport + OVERSCAN_PX)
+}
+
+/// The rows of text to draw of a line that wraps onto `rows` of them from height `top` down:
+/// those within `span`. One line can be many views tall (a minified file), and building all of
+/// it would cost as much as the file is long, not as much as is on show.
+fn near_rows(top: f32, rows: usize, row: f32, (from, to): (f32, f32)) -> std::ops::Range<usize> {
+    let first = (((from - top) / row).floor().max(0.0) as usize).min(rows);
+    let last = (((to - top) / row).ceil().max(0.0) as usize).clamp(first, rows);
+    first..last
+}
+
+/// How a line is drawn where long lines wrap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Wrap {
+    /// Characters on a row of text.
+    fit: usize,
+    /// Rows of text the line takes: those of its longer side.
+    rows: usize,
+    /// The ones near the view, which are built.
+    near: std::ops::Range<usize>,
+}
+
+/// The height of a line: a row of text, or as many as it wraps onto.
+fn tall(wrap: Option<&Wrap>, measures: Measures) -> f32 {
+    measures.row * wrap.map_or(1, |wrap| wrap.rows) as f32
 }
 
 /// The find bar over a diff: the text, "3 of 12", previous, next and close.
@@ -371,6 +457,8 @@ fn selectable<'a>(
         focused: app.diff_focus == Some(surface),
         page: app.diff_page(surface),
         first_col: app.diff_columns(surface).first,
+        wrap: layout.wrap,
+        seen_width: Some(app.diff_width(surface).clone()),
         row: measures.row,
         tokens,
     };
@@ -423,6 +511,7 @@ fn diff_rows<'a>(
     layout: &diff_view::Layout,
     tops: &[f32],
     near: std::ops::Range<usize>,
+    span: (f32, f32),
     measures: Measures,
     hunks: Option<Hunks>,
     tokens: DesignTokens,
@@ -459,13 +548,18 @@ fn diff_rows<'a>(
             colours = colours_of(path);
         }
         let buttons = beside.remove(&at);
+        let wrap = layout.wrap.map(|fit| {
+            let rows = layout.rows_of(&layout.lines[at]);
+            Wrap { fit, rows, near: near_rows(tops[at], rows, measures.row, span) }
+        });
+        let wrap = wrap.as_ref();
         body = body.push(match &layout.lines[at] {
             Line::File { path } => file_row(path, tokens, reading),
             Line::Note { text } => note_row(text, NOTE_HEIGHT, tokens, reading),
             Line::Fold { path, first, count } => fold_row(surface, path, *first, *count, measures.row, tokens, reading),
-            Line::Split { left, right } => split_row(left, right, first_col, colours, buttons, measures, tokens, reading),
+            Line::Split { left, right } => split_row(left, right, first_col, wrap, colours, buttons, measures, tokens, reading),
             Line::Unified { old, new, kind, text } => {
-                unified_row((*old, *new), *kind, text, first_col, colours, buttons, measures, tokens, reading)
+                unified_row((*old, *new), *kind, text, first_col, wrap, colours, buttons, measures, tokens, reading)
             }
         });
     }
@@ -683,9 +777,10 @@ fn chosen_by_hunk(session: &crate::session::WorktreeSession, layout: &diff_view:
         .collect()
 }
 
-fn line_number<'a>(number: Option<u32>, changed: bool, measures: Measures, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+/// A line's number in its gutter, `tall` high: on the first row of a line that wraps.
+fn line_number<'a>(number: Option<u32>, changed: bool, tall: f32, measures: Measures, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let ink = if changed { tokens.diff_number_changed } else { tokens.diff_number };
-    container(
+    let number = container(
         text(number.map(|n| n.to_string()).unwrap_or_default())
             .font(reading.mono)
             .size(number_size(reading))
@@ -696,19 +791,24 @@ fn line_number<'a>(number: Option<u32>, changed: bool, measures: Measures, token
     .height(Length::Fixed(measures.row))
     .align_x(Alignment::End)
     .align_y(Alignment::Center)
-    .padding([0.0, NUMBER_PAD])
-    .style(wash(tokens.diff_gutter))
-    .into()
+    .padding([0.0, NUMBER_PAD]);
+    if tall > measures.row {
+        container(number).height(Length::Fixed(tall)).style(wash(tokens.diff_gutter)).into()
+    } else {
+        number.style(wash(tokens.diff_gutter)).into()
+    }
 }
 
-/// The strip the buttons are in, on the rows that have them and on those that do not.
-fn button_strip<'a>(buttons: Option<Element<'a, Message>>, width: f32, measures: Measures, tokens: DesignTokens) -> Element<'a, Message> {
+/// The strip the buttons are in, on the rows that have them and on those that do not, `tall`
+/// high: the buttons are beside the first row of a line that wraps.
+fn button_strip<'a>(buttons: Option<Element<'a, Message>>, width: f32, tall: f32, measures: Measures, tokens: DesignTokens) -> Element<'a, Message> {
     let buttons = buttons.unwrap_or_else(|| Space::new(Length::Shrink, Length::Shrink).into());
-    container(buttons)
-        .center_x(Length::Fixed(width))
-        .center_y(Length::Fixed(measures.row))
-        .style(wash(tokens.diff_gutter))
-        .into()
+    let strip = container(buttons).center_x(Length::Fixed(width)).center_y(Length::Fixed(measures.row));
+    if tall > measures.row {
+        container(strip).height(Length::Fixed(tall)).style(wash(tokens.diff_gutter)).into()
+    } else {
+        strip.style(wash(tokens.diff_gutter)).into()
+    }
 }
 
 /// Background of a side, and of its changed words. Red is what went and green what came: a
@@ -784,12 +884,83 @@ fn code<'a>(
     tokens: DesignTokens,
     reading: Reading,
 ) -> iced::widget::Row<'a, Message> {
+    drawn_words(words(&from_column(pieces, first_col), first_col, runs), changed_line, word_wash, measures, tokens, reading)
+}
+
+/// The pieces of a line that wraps at `fit` characters, a row of text at a time, for its rows
+/// `rows` only. The line is read once, up to the last row asked for.
+fn wrapped_pieces(pieces: &[diff_view::Piece], fit: usize, rows: std::ops::Range<usize>) -> Vec<Vec<diff_view::Piece>> {
+    let mut cut = vec![Vec::new(); rows.len()];
+    let (from, to) = (rows.start * fit, rows.end * fit);
+    let mut at = 0;
+    for piece in pieces {
+        let length = piece.text.chars().count();
+        let (start, end) = (at.max(from), (at + length).min(to));
+        if start < end {
+            let mut left = piece.text.chars().skip(start - at);
+            let mut col = start;
+            while col < end {
+                let stop = ((col / fit + 1) * fit).min(end);
+                let text = left.by_ref().take(stop - col).collect();
+                cut[col / fit - rows.start].push(diff_view::Piece { text, changed: piece.changed });
+                col = stop;
+            }
+        }
+        at += length;
+        if at >= to {
+            break;
+        }
+    }
+    cut
+}
+
+/// A line of code that wraps: its rows near the view, one under the other, and room for the
+/// others. iced's own wrapping would break each word's text apart from the rest, so the line is
+/// cut at a character count instead. A character wider than the font's cell (CJK, emoji) may be
+/// clipped at the end of a row.
+#[allow(clippy::too_many_arguments)]
+fn wrapped_code<'a>(
+    pieces: &[diff_view::Piece],
+    runs: &[Run],
+    changed_line: bool,
+    word_wash: Color,
+    wrap: &Wrap,
+    measures: Measures,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> iced::widget::Column<'a, Message> {
+    let room = |rows: usize| Space::with_height(Length::Fixed(rows as f32 * measures.row));
+    let mut drawn = column![];
+    if wrap.near.start > 0 {
+        drawn = drawn.push(room(wrap.near.start));
+    }
+    for (row, pieces) in wrap.near.clone().zip(wrapped_pieces(pieces, wrap.fit, wrap.near.clone())) {
+        let first = row * wrap.fit;
+        // The colours from this row on: looked up, not walked from the start of a long line.
+        let runs = &runs[runs.partition_point(|run| run.to <= first)..];
+        drawn = drawn.push(drawn_words(words(&pieces, first, runs), changed_line, word_wash, measures, tokens, reading));
+    }
+    if wrap.near.end < wrap.rows {
+        drawn = drawn.push(room(wrap.rows - wrap.near.end));
+    }
+    drawn
+}
+
+/// One row of code. `changed_line` for one on a wash.
+fn drawn_words<'a>(
+    words: Vec<Word>,
+    changed_line: bool,
+    word_wash: Color,
+    measures: Measures,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> iced::widget::Row<'a, Message> {
     let height = Length::Fixed(measures.row);
     // One text widget per word, not `rich_text`: iced 0.13 ignores `Wrapping::None`, and a
     // rich paragraph broke at the first highlighted span, so the fixed-height row clipped
     // everything after the change.
     let mut drawn = row![].height(height).align_y(Alignment::Center);
-    for word in words(&from_column(pieces, first_col), first_col, runs) {
+    for word in words {
         let on = match (word.changed, changed_line) {
             (true, _) => On::Word,
             (false, true) => On::Line,
@@ -810,20 +981,28 @@ fn code<'a>(
     drawn
 }
 
+#[allow(clippy::too_many_arguments)]
 fn side_cell<'a>(
     side: &Side,
     old_side: bool,
     first_col: usize,
+    wrap: Option<&Wrap>,
     runs: &[Run],
     measures: Measures,
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
     let (line_wash, word_wash) = cell_washes(side.cell, old_side, tokens);
-    let height = Length::Fixed(measures.row);
+    let tall = tall(wrap, measures);
+    let height = Length::Fixed(tall);
+    let changed = side.cell != Cell::Context;
+    let code: Element<'a, Message> = match wrap {
+        Some(wrap) => wrapped_code(&side.pieces, runs, changed, word_wash, wrap, measures, tokens, reading).into(),
+        None => code(&side.pieces, first_col, runs, changed, word_wash, measures, tokens, reading).into(),
+    };
     row![
-        line_number(side.number, side.cell != Cell::Context, measures, tokens, reading),
-        container(code(&side.pieces, first_col, runs, side.cell != Cell::Context, word_wash, measures, tokens, reading))
+        line_number(side.number, changed, tall, measures, tokens, reading),
+        container(code)
             .width(Length::Fill)
             .height(height)
             .align_y(Alignment::Center)
@@ -841,6 +1020,7 @@ fn split_row<'a>(
     left: &Side,
     right: &Side,
     first_col: usize,
+    wrap: Option<&Wrap>,
     colours: Option<&FileColours>,
     buttons: Option<Element<'a, Message>>,
     measures: Measures,
@@ -850,12 +1030,13 @@ fn split_row<'a>(
     let runs = |number, old_side| colours.map_or(&[][..], |colours| colours.line(number, old_side));
     // An unchanged line is known by its new number, on both sides.
     let old = if left.cell == Cell::Context { runs(right.number, false) } else { runs(left.number, true) };
+    let tall = tall(wrap, measures);
     row![
-        side_cell(left, true, first_col, old, measures, tokens, reading),
-        button_strip(buttons, measures.divider(), measures, tokens),
-        side_cell(right, false, first_col, runs(right.number, false), measures, tokens, reading),
+        side_cell(left, true, first_col, wrap, old, measures, tokens, reading),
+        button_strip(buttons, measures.divider(), tall, measures, tokens),
+        side_cell(right, false, first_col, wrap, runs(right.number, false), measures, tokens, reading),
     ]
-    .height(Length::Fixed(measures.row))
+    .height(Length::Fixed(tall))
     .width(Length::Fill)
     .into()
 }
@@ -866,6 +1047,7 @@ fn unified_row<'a>(
     kind: DiffLineKind,
     value: &str,
     first_col: usize,
+    wrap: Option<&Wrap>,
     colours: Option<&FileColours>,
     buttons: Option<Element<'a, Message>>,
     measures: Measures,
@@ -877,7 +1059,8 @@ fn unified_row<'a>(
         DiffLineKind::Removed => ("-", tokens.removed_line_bg),
         DiffLineKind::Context => (" ", Color::TRANSPARENT),
     };
-    let height = Length::Fixed(measures.row);
+    let tall = tall(wrap, measures);
+    let height = Length::Fixed(tall);
     let changed = kind != DiffLineKind::Context;
     let removed = kind == DiffLineKind::Removed;
     let runs = colours.map_or(&[][..], |colours| colours.line(if removed { old } else { new }, removed));
@@ -887,16 +1070,21 @@ fn unified_row<'a>(
         .size(reading.mono_size)
         .style(move |_| text::Style { color: Some(tokens.diff_text) });
     let mut line = row![
-        line_number(old, changed, measures, tokens, reading),
-        line_number(new, changed, measures, tokens, reading),
+        line_number(old, changed, tall, measures, tokens, reading),
+        line_number(new, changed, tall, measures, tokens, reading),
     ];
     if measures.buttons > 0.0 {
-        line = line.push(button_strip(buttons, measures.buttons, measures, tokens));
+        line = line.push(button_strip(buttons, measures.buttons, tall, measures, tokens));
     }
+    let code: Element<'a, Message> = match wrap {
+        Some(wrap) => wrapped_code(&pieces, runs, changed, Color::TRANSPARENT, wrap, measures, tokens, reading).into(),
+        None => code(&pieces, first_col, runs, changed, Color::TRANSPARENT, measures, tokens, reading).into(),
+    };
     line.push(
         container(row![
+            // At the top: beside the first row of a line that wraps.
             container(mark).width(Length::Fixed(MARK_WIDTH)).align_x(Alignment::Center),
-            code(&pieces, first_col, runs, changed, Color::TRANSPARENT, measures, tokens, reading),
+            code,
         ])
         .width(Length::Fill)
         .height(height)
@@ -1065,6 +1253,61 @@ mod tests {
         assert_eq!(near_view(&tops, 100_000.0, 400.0), 4_900..5_120);
         assert_eq!(near_view(&tops, 900_000.0, 400.0), 9_880..10_000, "held to the end");
         assert_eq!(near_view(&[0.0], 0.0, 400.0), 0..0, "nothing to show");
+    }
+
+    #[test]
+    fn a_wrapped_line_is_cut_a_row_of_text_at_a_time_and_keeps_its_marks() {
+        let piece = |text: &str, changed| diff_view::Piece { text: text.to_string(), changed };
+        let pieces = vec![piece("let ", false), piece("total", true), piece(" = 1;", false)];
+        // Fourteen characters, five a row.
+        let all = wrapped_pieces(&pieces, 5, 0..3);
+        assert_eq!(all, [
+            vec![piece("let ", false), piece("t", true)],
+            vec![piece("otal", true), piece(" ", false)],
+            vec![piece("= 1;", false)],
+        ]);
+        let joined: String = all.iter().flatten().map(|piece| piece.text.as_str()).collect();
+        assert_eq!(joined, "let total = 1;", "nothing is left out");
+        assert_eq!(wrapped_pieces(&pieces, 5, 1..2), [all[1].clone()], "one row asked for");
+        assert_eq!(wrapped_pieces(&pieces, 5, 2..4), [all[2].clone(), vec![]], "the other side of the row is longer");
+        assert_eq!(wrapped_pieces(&[], 5, 0..1), [vec![]], "an empty line has a row");
+        assert_eq!(wrapped_pieces(&pieces, 14, 0..1), std::slice::from_ref(&pieces), "it just fits");
+    }
+
+    #[test]
+    fn a_very_long_line_builds_only_its_rows_near_the_view() {
+        // A minified file: one line of 200,000 characters, a hundred to a row of 18 px.
+        let (characters, fit, row, viewport) = (200_000, 100, 18.0, 400.0);
+        let rows = diff_view::rows_for(characters, fit);
+        assert_eq!(rows, 2_000);
+        let tops = [0.0, rows as f32 * row];
+        let pieces = [diff_view::Piece { text: "x".repeat(characters), changed: false }];
+        let most = ((viewport + OVERSCAN_PX * 2.0) / row) as usize + 2;
+        for offset in [0.0, 18_000.0, 35_600.0, 900_000.0] {
+            assert_eq!(near_view(&tops, offset, viewport), 0..1, "the line is in view");
+            let near = near_rows(tops[0], rows, row, drawn_span(&tops, offset, viewport));
+            assert!(!near.is_empty() && near.len() <= most, "{} rows built at {offset}", near.len());
+            let built = wrapped_pieces(&pieces, fit, near.clone());
+            assert_eq!(built.len(), near.len());
+            assert!(built.iter().all(|row| row.iter().map(|piece| piece.text.len()).sum::<usize>() == fit));
+        }
+        assert_eq!(near_rows(0.0, rows, row, drawn_span(&tops, 0.0, viewport)).start, 0, "from its first row");
+        assert_eq!(near_rows(0.0, rows, row, drawn_span(&tops, 900_000.0, viewport)).end, rows, "to its last");
+        let middle = near_rows(0.0, rows, row, drawn_span(&tops, 18_000.0, viewport));
+        assert!(middle.contains(&1_000) && middle.contains(&1_022), "what is in view is among them: {middle:?}");
+        // A line of one row is all there is to build.
+        assert_eq!(near_rows(500.0, 1, row, drawn_span(&[0.0, 5_000.0], 0.0, viewport)), 0..1);
+    }
+
+    #[test]
+    fn as_many_characters_wrap_as_fit_beside_the_scroll_bar() {
+        let measures = Measures { split: true, row: 18.0, number: 30.0, buttons: 40.0 };
+        // Each side is 400 wide with a gutter of 34: 366 less the bar's 12, at 8 a character.
+        assert_eq!(fit(measures.columns(), 8.0, 840.0), 44);
+        let unified = Measures { split: false, ..measures }.columns();
+        assert_eq!(fit(unified, 8.0, 840.0), ((840.0 - unified.gutter - SCROLL_BAR_WIDTH) / 8.0) as usize);
+        assert_eq!(fit(measures.columns(), 8.0, 60.0), MIN_FIT, "a pane too narrow for its gutters");
+        assert_eq!(fit(measures.columns(), 0.0, 840.0), MIN_FIT, "no width known");
     }
 
     #[test]

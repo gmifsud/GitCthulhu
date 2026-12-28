@@ -106,6 +106,9 @@ pub(crate) struct Layout {
     pub hidden: usize,
     /// Height of a row of text.
     pub row: f32,
+    /// Long lines go on below: the characters that fit across a column of text. `None` keeps
+    /// one line a row.
+    pub wrap: Option<usize>,
 }
 
 /// How to lay a diff out.
@@ -130,8 +133,29 @@ impl Layout {
         match line {
             Line::File { .. } => FILE_HEIGHT,
             Line::Note { .. } => NOTE_HEIGHT,
-            Line::Fold { .. } | Line::Split { .. } | Line::Unified { .. } => self.row,
+            Line::Fold { .. } => self.row,
+            Line::Split { .. } | Line::Unified { .. } => self.row * self.rows_of(line) as f32,
         }
+    }
+
+    /// The same lines with long ones wrapped at `fit` characters, or not at all.
+    pub(crate) fn wrapped(self, fit: Option<usize>) -> Self {
+        Self { wrap: fit.filter(|fit| *fit > 0), ..self }
+    }
+
+    /// Rows of text a line is drawn on: one, or as many as its longer side needs when long
+    /// lines wrap. Side by side both halves are one row of the list, so they are as tall.
+    pub(crate) fn rows_of(&self, line: &Line) -> usize {
+        let Some(fit) = self.wrap else {
+            return 1;
+        };
+        let side = |side: &Side| side.pieces.iter().map(|piece| piece.text.chars().count()).sum::<usize>();
+        let characters = match line {
+            Line::Split { left, right } => side(left).max(side(right)),
+            Line::Unified { text, .. } => text.chars().count(),
+            _ => return 1,
+        };
+        rows_for(characters, fit)
     }
 
     /// The hunk that line `at` is part of.
@@ -160,6 +184,20 @@ impl Layout {
         let top: f32 = self.lines.iter().take(index).map(|line| self.height_of(line)).sum();
         (top - JUMP_MARGIN_ROWS * self.row).max(0.0)
     }
+}
+
+/// Rows that `characters` wrapped at `fit` take: an empty line still has one.
+pub(crate) fn rows_for(characters: usize, fit: usize) -> usize {
+    characters.div_ceil(fit.max(1)).max(1)
+}
+
+/// Where character boundary `col` of a line of `characters` is once wrapped at `fit`: its row,
+/// and the characters before it on that row. The end of a line that fills its last row stays on
+/// that row, at its right edge.
+pub(crate) fn wrapped_at(col: usize, characters: usize, fit: usize) -> (usize, usize) {
+    let fit = fit.max(1);
+    let row = (col / fit).min(rows_for(characters, fit) - 1);
+    (row, col - row * fit)
 }
 
 /// The difference one step from `current` among `count`. With none current, forward is the
@@ -225,7 +263,7 @@ pub(crate) fn layout(patches: &[Patch], shape: &Shape<'_>) -> Layout {
             unchanged(&mut lines, &patch.path, next, count, shape, &mut opened);
         }
     }
-    Layout { lines, hunks, hidden, row: shape.row }
+    Layout { lines, hunks, hidden, row: shape.row, wrap: None }
 }
 
 /// The `count` unchanged lines from `next` (old and new line) on: themselves where they are open
@@ -785,6 +823,64 @@ mod tests {
     #[test]
     fn a_row_is_as_tall_as_its_text_needs() {
         assert_eq!([6.0, 9.0, 13.0, 18.0].map(row_height), [10.0, 13.0, 18.0, 24.0]);
+    }
+
+    /// Two files: a 25-character line changed to one of 7 in the first, a short line in the second.
+    fn long_and_short(split: bool) -> Layout {
+        let long = "abcdefghijklmnopqrstuvwxy";
+        let patches = [
+            patch("a.rs", vec![hunk("@@ -1,2 +1,2 @@", &[(C, "short"), (R, long), (A, "shorter")])]),
+            patch("b.rs", vec![hunk("@@ -1 +1 @@", &[(C, "")])]),
+        ];
+        layout(&patches, &shape(100, split))
+    }
+
+    #[test]
+    fn a_wrapped_line_is_as_tall_as_the_rows_its_longer_side_needs() {
+        // a.rs, short, long|shorter, b.rs, an empty line.
+        let laid = long_and_short(true).wrapped(Some(10));
+        let rows: Vec<usize> = laid.lines.iter().map(|line| laid.rows_of(line)).collect();
+        assert_eq!(rows, [1, 1, 3, 1, 1], "25 characters at 10 a row; an empty line still has a row");
+        let heights: Vec<f32> = laid.lines.iter().map(|line| laid.height_of(line)).collect();
+        assert_eq!(heights, [FILE_HEIGHT, ROW, 3.0 * ROW, FILE_HEIGHT, ROW]);
+
+        // short, -long, +shorter in one column: each line by its own length.
+        let unified = long_and_short(false).wrapped(Some(10));
+        let rows: Vec<usize> = unified.lines.iter().map(|line| unified.rows_of(line)).collect();
+        assert_eq!(rows, [1, 1, 3, 1, 1, 1]);
+        assert_eq!(unified.wrapped(Some(25)).rows_of(&Line::Unified { old: None, new: None, kind: C, text: "x".repeat(25) }), 1, "it just fits");
+        let fold = Line::Fold { path: "a.rs".into(), first: 1, count: 400 };
+        assert_eq!(long_and_short(true).wrapped(Some(1)).height_of(&fold), ROW, "a fold is one row");
+    }
+
+    #[test]
+    fn lines_below_a_wrapped_one_start_lower() {
+        let laid = long_and_short(true).wrapped(Some(10));
+        // Line 4 is under the file row, a row, three rows and a file row.
+        assert_eq!(laid.offset_of(4), FILE_HEIGHT + ROW + 3.0 * ROW + FILE_HEIGHT - 3.0 * ROW);
+        assert_eq!(laid.offset_of(3), FILE_HEIGHT + ROW + 3.0 * ROW - 3.0 * ROW);
+    }
+
+    #[test]
+    fn with_no_wrap_every_line_is_one_row_as_it_was() {
+        for laid in [long_and_short(true), long_and_short(true).wrapped(None), long_and_short(true).wrapped(Some(0))] {
+            assert_eq!(laid.wrap, None, "no room known is no wrap");
+            assert!(laid.lines.iter().all(|line| laid.rows_of(line) == 1));
+            let heights: Vec<f32> = laid.lines.iter().map(|line| laid.height_of(line)).collect();
+            assert_eq!(heights, [FILE_HEIGHT, ROW, ROW, FILE_HEIGHT, ROW]);
+            assert_eq!(laid.offset_of(4), FILE_HEIGHT + ROW + ROW + FILE_HEIGHT - 3.0 * ROW);
+        }
+    }
+
+    #[test]
+    fn a_column_of_a_wrapped_line_has_a_row_and_a_place_on_it() {
+        assert_eq!([rows_for(0, 10), rows_for(10, 10), rows_for(11, 10)], [1, 1, 2]);
+        assert_eq!(wrapped_at(0, 25, 10), (0, 0));
+        assert_eq!(wrapped_at(9, 25, 10), (0, 9));
+        assert_eq!(wrapped_at(10, 25, 10), (1, 0), "the first character of the second row");
+        assert_eq!(wrapped_at(25, 25, 10), (2, 5), "the end of the line");
+        assert_eq!(wrapped_at(20, 20, 10), (1, 10), "the end of a line that fills its last row");
+        assert_eq!(wrapped_at(0, 0, 10), (0, 0));
     }
 
     #[test]

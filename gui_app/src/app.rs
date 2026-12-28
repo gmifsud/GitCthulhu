@@ -196,6 +196,10 @@ pub(crate) struct GitApp {
     pub(crate) diff_autoscroll: Option<(crate::diff_select::Surface, bool)>,
     /// Height of the Diff pane, from its last scroll. Zero until it has scrolled.
     pub(crate) diff_viewport: f32,
+    /// How wide the rows of each diff were last drawn: the Diff pane's, then Compare's. Zero
+    /// until it has been drawn. The view keeps it as it lays the rows out, with no message
+    /// (ADR 0007): the characters on a row of wrapped text follow from it, here and there.
+    diff_widths: [std::rc::Rc<std::cell::Cell<f32>>; 2],
     /// When the work that holds the window began: see [`Self::holding_label`].
     pub(crate) held_since: Option<std::time::Instant>,
     /// Right-click menu over a commit or local branch.
@@ -1804,6 +1808,7 @@ impl GitApp {
             diff_find: None,
             diff_autoscroll: None,
             diff_viewport: 0.0,
+            diff_widths: Default::default(),
             context_menu: None,
             confirm_detach: None,
             tip_hover: None,
@@ -2588,8 +2593,34 @@ impl GitApp {
         crate::appearance::zoomed(crate::appearance::FontRole::Code.size(&self.settings), steps)
     }
 
+    /// Where the width of a diff's rows is kept.
+    pub(crate) fn diff_width(&self, surface: crate::diff_select::Surface) -> &std::rc::Rc<std::cell::Cell<f32>> {
+        &self.diff_widths[match surface {
+            crate::diff_select::Surface::Pane => 0,
+            crate::diff_select::Surface::Compare => 1,
+        }]
+    }
+
+    /// The rows of a diff are `width` wide. Whether that is news.
+    pub(crate) fn note_diff_width(&self, surface: crate::diff_select::Surface, width: f32) -> bool {
+        self.diff_width(surface).replace(width) != width
+    }
+
+    /// The width a diff's long lines wrap in, where they wrap and it is known.
+    fn diff_wrap_width(&self, surface: crate::diff_select::Surface) -> Option<f32> {
+        let width = self.diff_width(surface).get();
+        (self.settings.look.wrap_code && width > 0.0).then_some(width)
+    }
+
     /// A diff's lines, as it draws them.
     pub(crate) fn diff_layout(&self, surface: crate::diff_select::Surface) -> crate::diff_view::Layout {
+        let laid = self.diff_lines(surface);
+        let fit = self.diff_wrap_width(surface).map(|width| crate::view::wrap_fit(self, surface, &laid, width));
+        laid.wrapped(fit)
+    }
+
+    /// A diff's lines, one row each.
+    fn diff_lines(&self, surface: crate::diff_select::Surface) -> crate::diff_view::Layout {
         use crate::diff_select::Surface;
         let nothing = crate::diff_folds::DiffFolds::default();
         let shape = crate::diff_view::Shape {
@@ -2679,20 +2710,30 @@ impl GitApp {
         }
     }
 
-    /// Scroll a diff just far enough to show `line`.
-    fn scroll_diff_to(&mut self, surface: crate::diff_select::Surface, line: usize) -> Task<Message> {
+    /// Scroll a diff just far enough to show the line `at` is on, or of a line that wraps, the
+    /// row of text it is on.
+    fn scroll_diff_to(&mut self, surface: crate::diff_select::Surface, at: crate::diff_select::Pos) -> Task<Message> {
         let layout = self.diff_layout(surface);
         let Some((_, offset, viewport)) = self.diff_view_state(surface) else {
             return Task::none();
         };
         let tops = crate::diff_select::tops(&layout);
-        let (Some(top), Some(bottom)) = (tops.get(line), tops.get(line + 1)) else {
+        let (Some(top), Some(bottom)) = (tops.get(at.line), tops.get(at.line + 1)) else {
             return Task::none();
         };
-        let target = if *top < *offset {
-            *top
-        } else if *bottom > *offset + viewport {
-            *bottom - viewport
+        let rows = layout.rows_of(&layout.lines[at.line]);
+        let (top, bottom) = match layout.wrap {
+            // As the caret is drawn: on the row its column is in, and no lower than the last.
+            Some(fit) if rows > 1 => {
+                let top = *top + (at.col / fit).min(rows - 1) as f32 * layout.row;
+                (top, top + layout.row)
+            }
+            _ => (*top, *bottom),
+        };
+        let target = if top < *offset {
+            top
+        } else if bottom > *offset + viewport {
+            bottom - viewport
         } else {
             return Task::none();
         };
@@ -2719,10 +2760,16 @@ impl GitApp {
 
     /// How far a diff's text is scrolled sideways.
     pub(crate) fn diff_columns(&self, surface: crate::diff_select::Surface) -> crate::diff_select::Columns {
-        match surface {
+        let columns = match surface {
             crate::diff_select::Surface::Pane => self.active_session().map(|session| session.diff_columns).unwrap_or_default(),
             crate::diff_select::Surface::Compare => self.compare.as_ref().map(|compare| compare.columns).unwrap_or_default(),
+        };
+        // Wrapped lines start at their first character. Where the text was scrolled to is kept
+        // for when they no longer wrap.
+        if self.diff_wrap_width(surface).is_some() {
+            return crate::diff_select::Columns { first: 0, ..columns };
         }
+        columns
     }
 
     fn diff_columns_mut(&mut self, surface: crate::diff_select::Surface) -> Option<&mut crate::diff_select::Columns> {
@@ -2734,10 +2781,11 @@ impl GitApp {
 
     /// Bring a diff's caret into view: down or up to its line, and sideways to its column.
     fn follow_caret(&mut self, surface: crate::diff_select::Surface, caret: crate::diff_select::Pos) -> Task<Message> {
-        if let Some(columns) = self.diff_columns_mut(surface) {
+        let wrapped = self.diff_wrap_width(surface).is_some();
+        if let Some(columns) = self.diff_columns_mut(surface).filter(|_| !wrapped) {
             *columns = columns.following(caret.col);
         }
-        self.scroll_diff_to(surface, caret.line)
+        self.scroll_diff_to(surface, caret)
     }
 
     /// Lines a Page key moves a diff's caret by: a screenful, less one line of overlap.
@@ -3101,10 +3149,12 @@ impl GitApp {
         if self.settings.look.wrap_code == wrap {
             return Task::none();
         }
+        let places = self.diff_places();
         self.settings.look.wrap_code = wrap;
         self.apply_settings_to_sessions();
         self.tell_window_settings(!in_diff_window, in_diff_window);
-        self.persist_settings(self.settings.clone())
+        let kept = self.keep_diff_places(places);
+        Task::batch([self.persist_settings(self.settings.clone()), kept])
     }
 
     /// A font or the text size changed: show it everywhere and save it.
@@ -5364,7 +5414,11 @@ impl GitApp {
                     return Task::none();
                 }
                 *selection = Some(moved);
-                self.scroll_diff_to(surface, moved.caret.line)
+                self.scroll_diff_to(surface, moved.caret)
+            }
+            // Wrapped lines have nothing off to the side.
+            Message::DiffScrollX { surface, .. } | Message::DiffScrollXTo { surface, .. } if self.diff_wrap_width(surface).is_some() => {
+                Task::none()
             }
             Message::DiffScrollX { surface, by } => {
                 let longest = crate::diff_select::longest_line(&self.diff_layout(surface));
@@ -5382,6 +5436,9 @@ impl GitApp {
                 Task::none()
             }
             Message::DiffZoom { surface, by } => {
+                // Wrapped lines above the view take more rows or fewer at another size: the line
+                // at the top stays there.
+                let place = self.diff_wrap_width(surface).and_then(|_| self.top_line(surface));
                 // Only the diff under the pointer: the code size of the settings stays as it is.
                 let key = self.diff_zoom_key(surface);
                 let before = self.diff_zooms.get(&key).copied().unwrap_or(0);
@@ -5397,7 +5454,7 @@ impl GitApp {
                 } else {
                     self.diff_zooms.insert(key, steps);
                 }
-                Task::none()
+                self.keep_top_line(surface, place)
             }
             Message::CompareDiffScrolled { offset, height } => {
                 if let Some(compare) = &mut self.compare {
@@ -5651,12 +5708,14 @@ impl GitApp {
                 // Half a colour typed: what is on screen stays until it is a whole one.
                 let half = look.accent == core_domain::AccentChoice::Own && look.own_accent_rgb().is_none();
                 let same_theme = look.theme == self.settings.look.theme;
+                let places = (look.wrap_code != self.settings.look.wrap_code).then(|| self.diff_places());
                 self.settings.look = look;
                 if !(half && same_theme) {
                     self.show_look(follows_system(&self.settings) && crate::system_theme::light());
                 }
                 self.apply_settings_to_sessions();
-                self.persist_settings(self.settings.clone())
+                let kept = places.map_or_else(Task::none, |places| self.keep_diff_places(places));
+                Task::batch([self.persist_settings(self.settings.clone()), kept])
             }
             Message::SystemThemeSeen { light } => {
                 if follows_system(&self.settings) && light != self.tokens.is_light() {
@@ -16206,6 +16265,112 @@ pub(crate) mod tests {
         assert_eq!(app.session().diff_columns, crate::diff_select::Columns { first: 3, visible: 12 });
         let _ = app.update(Message::DiffScrollXTo { surface: Surface::Pane, first: 900, visible: 12 });
         assert_eq!(app.session().diff_columns.first, 4, "no further than the longest line's end");
+    }
+
+    /// The diff of [`app_with_a_diff`] with long lines wrapped, in a pane too narrow for more
+    /// than ten characters a row: "fn main() {" and the changed pair are two rows each.
+    fn app_with_a_wrapped_diff() -> (GitApp, f32) {
+        use crate::diff_select::Surface;
+        let mut app = app_with_a_diff();
+        app.settings.look.wrap_code = true;
+        assert!(app.note_diff_width(Surface::Pane, 100.0), "as the view does when it lays the rows out");
+        let layout = app.diff_layout(Surface::Pane);
+        assert_eq!(layout.wrap, Some(10));
+        let rows: Vec<usize> = layout.lines.iter().map(|line| layout.rows_of(line)).collect();
+        assert_eq!(rows, [2, 2, 1]);
+        app.diff_viewport = layout.row * 2.0;
+        (app, layout.row)
+    }
+
+    #[test]
+    fn a_diff_wraps_its_long_lines_once_its_width_is_known() {
+        use crate::diff_select::Surface;
+        let mut app = app_with_a_diff();
+        let plain = crate::diff_select::tops(&app.diff_layout(Surface::Pane));
+        app.settings.look.wrap_code = true;
+        assert_eq!(app.diff_layout(Surface::Pane).wrap, None, "not drawn yet: no width to wrap in");
+        assert!(app.note_diff_width(Surface::Pane, 100.0));
+        assert!(!app.note_diff_width(Surface::Pane, 100.0), "the same width again is no news");
+        let layout = app.diff_layout(Surface::Pane);
+        assert_eq!(layout.wrap, Some(crate::view::wrap_fit(&app, Surface::Pane, &layout, 100.0)), "the number the rows are drawn with");
+        assert_eq!(app.diff_layout(Surface::Compare).wrap, None, "Compare has its own width");
+        assert!(app.note_diff_width(Surface::Pane, 2_000.0));
+        assert!(app.diff_layout(Surface::Pane).wrap > Some(100), "a wider pane takes more on a row");
+
+        app.settings.look.wrap_code = false;
+        let layout = app.diff_layout(Surface::Pane);
+        assert_eq!((layout.wrap, crate::diff_select::tops(&layout)), (None, plain), "off: one line a row, as it was");
+    }
+
+    #[test]
+    fn nothing_scrolls_sideways_while_long_lines_wrap() {
+        use crate::diff_select::{Columns, DiffKey, Grain, Motion, Pane, Pos, Surface};
+        let (mut app, _) = app_with_a_wrapped_diff();
+        // Scrolled sideways before wrap was put on.
+        app.session_mut().diff_columns = Columns { first: 5, visible: 10 };
+        assert_eq!(app.diff_columns(Surface::Pane).first, 0, "every line is drawn from its first character");
+
+        let _ = app.update(Message::DiffPress { surface: Surface::Pane, pane: Pane::Right, pos: Pos { line: 1, col: 0 }, grain: Grain::Caret, visible: 10 });
+        let _ = app.update(Message::DiffKey(DiffKey::Move(Motion::End, false)));
+        assert_eq!(app.session().diff_selection.map(|held| held.caret), Some(Pos { line: 1, col: 16 }));
+        let _ = app.update(Message::DiffScrollX { surface: Surface::Pane, by: 3 });
+        let _ = app.update(Message::DiffScrollXTo { surface: Surface::Pane, first: 2, visible: 12 });
+        assert_eq!(app.session().diff_columns, Columns { first: 5, visible: 10 }, "the caret, the wheel and the bar move nothing");
+
+        app.settings.look.wrap_code = false;
+        assert_eq!(app.diff_columns(Surface::Pane).first, 5, "not wrapped: where it was");
+    }
+
+    #[test]
+    fn the_caret_of_a_wrapped_line_is_followed_to_the_row_it_is_on() {
+        use crate::diff_select::{DiffKey, Grain, Motion, Pane, Pos, Surface};
+        // Two rows of text fit in the view.
+        let (mut app, row) = app_with_a_wrapped_diff();
+        let _ = app.update(Message::DiffPress { surface: Surface::Pane, pane: Pane::Right, pos: Pos { line: 0, col: 0 }, grain: Grain::Caret, visible: 10 });
+        let caret = |app: &GitApp| app.session().diff_selection.expect("a caret").caret;
+
+        let _ = app.update(Message::DiffKey(DiffKey::Move(Motion::Down, false)));
+        assert_eq!((caret(&app), app.session().diff_offset), (Pos { line: 0, col: 10 }, 0.0), "the second row of the line, in view");
+        let _ = app.update(Message::DiffKey(DiffKey::Move(Motion::Down, false)));
+        assert_eq!(caret(&app), Pos { line: 1, col: 0 });
+        assert_eq!(app.session().diff_offset, row, "the first row of the next line is shown, not all of the line");
+        let _ = app.update(Message::DiffKey(DiffKey::Move(Motion::End, false)));
+        assert_eq!((caret(&app), app.session().diff_offset), (Pos { line: 1, col: 16 }, row * 2.0), "its second row");
+        let _ = app.update(Message::DiffKey(DiffKey::Move(Motion::PageUp(app.diff_page(Surface::Pane)), false)));
+        assert_eq!((caret(&app), app.session().diff_offset), (Pos { line: 1, col: 6 }, row * 2.0), "a page of one row, already in view");
+    }
+
+    #[test]
+    fn turning_wrap_on_or_off_keeps_the_line_at_the_top_of_the_view() {
+        use crate::diff_select::Surface;
+        use core_domain::LookChoices;
+        let (mut app, row) = app_with_a_wrapped_diff();
+        app.settings.look.wrap_code = false;
+        // The closing brace, line 3 of the file, is at the top.
+        app.session_mut().diff_offset = row * 2.0;
+        let top = |app: &GitApp| crate::blame::line_shown_at(&app.diff_layout(Surface::Pane), app.session().diff_offset);
+        assert_eq!(top(&app), Some(3));
+
+        let _ = app.update(Message::LookChosen(LookChoices { wrap_code: true, ..app.settings.look.clone() }));
+        assert_eq!((app.session().diff_offset, top(&app)), (row * 4.0, Some(3)), "under two lines of two rows each");
+        let _ = app.update(Message::LookChosen(LookChoices { wrap_code: false, ..app.settings.look.clone() }));
+        assert_eq!((app.session().diff_offset, top(&app)), (row * 2.0, Some(3)));
+        // The Wrap toggle of the Diff window flips the same choice.
+        let _ = app.window_chose_wrap(true, true);
+        assert_eq!((app.session().diff_offset, top(&app)), (row * 4.0, Some(3)));
+    }
+
+    #[test]
+    fn zooming_a_wrapped_diff_keeps_the_line_at_the_top_of_the_view() {
+        use crate::diff_select::Surface;
+        let (mut app, row) = app_with_a_wrapped_diff();
+        app.session_mut().diff_offset = row * 4.0;
+        let top = |app: &GitApp| crate::blame::line_shown_at(&app.diff_layout(Surface::Pane), app.session().diff_offset);
+        assert_eq!(top(&app), Some(3));
+        let _ = app.update(Message::DiffZoom { surface: Surface::Pane, by: 2 });
+        let taller = app.diff_layout(Surface::Pane).row;
+        assert!(taller > row);
+        assert_eq!((app.session().diff_offset, top(&app)), (taller * 4.0, Some(3)));
     }
 
     #[test]

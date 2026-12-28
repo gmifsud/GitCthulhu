@@ -236,8 +236,8 @@ pub struct LookChoices {
     /// Code keeps its scroll bars on show: the one under the Diff pane and Compare, and both
     /// in the Diff and Outgoing windows. Off, those windows' bars hide until the pointer nears.
     pub static_scroll_bars: bool,
-    /// Long lines of code wrap in the Diff, Outgoing and merge windows. The Diff pane and Compare
-    /// keep one line a row. A window's own Wrap toggle flips this same choice.
+    /// Long lines of code wrap: in the Diff pane, in Compare, and in the Diff, Outgoing and merge
+    /// windows. A window's own Wrap toggle flips this same choice.
     pub wrap_code: bool,
 }
 

@@ -94,6 +94,13 @@ pub(crate) struct DiffOverlay {
     pub page: usize,
     /// The first character drawn: the text is scrolled sideways by this many.
     pub first_col: usize,
+    /// Long lines go on below: the characters on each row of text
+    /// ([`crate::diff_view::Layout::wrap`]). The text is then never scrolled sideways.
+    pub wrap: Option<usize>,
+    /// Where to keep the width the rows are drawn at while they do not wrap, so that it is
+    /// known when wrapping is turned on ([`crate::app::GitApp::diff_width`]). While they wrap,
+    /// the rows are made for a width and keep it themselves.
+    pub seen_width: Option<std::rc::Rc<std::cell::Cell<f32>>>,
     /// Height of a row of text.
     pub row: f32,
     pub tokens: DesignTokens,
@@ -148,35 +155,70 @@ pub(crate) struct Pointer {
 }
 
 impl DiffOverlay {
-    /// The widths of the characters drawn of one line: those not scrolled off sideways.
-    fn drawn(&self, pane: Pane, line: usize) -> Option<&[f32]> {
+    /// The widths of the characters drawn of one line from character `first` on: those not
+    /// scrolled off sideways, or the `fit` of one row of a wrapped line.
+    fn drawn(&self, pane: Pane, line: usize, first: usize, fit: Option<usize>) -> Option<&[f32]> {
         let widths = &self.widths.as_ref()?.get(line)?[usize::from(pane == Pane::Right)];
-        Some(widths.get(self.first_col..).unwrap_or_default())
+        let widths = widths.get(first..).unwrap_or_default();
+        Some(&widths[..fit.map_or(widths.len(), |fit| fit.min(widths.len()))])
     }
 
-    /// The character boundary of `line` nearest `x`.
-    fn col_at(&self, pane: Pane, line: usize, x: f32, width: f32) -> usize {
-        let Some(widths) = self.drawn(pane, line) else {
-            return self.first_col + self.columns.col_at(pane, x, width, self.char_width);
+    /// Rows of text `line` is drawn on: more than one for a long line that wraps.
+    fn rows(&self, line: usize) -> usize {
+        match (self.tops.get(line), self.tops.get(line + 1)) {
+            (Some(top), Some(bottom)) if self.row > 0.0 => (((bottom - top) / self.row).round() as usize).max(1),
+            _ => 1,
+        }
+    }
+
+    /// The first character of the row of `line` at height `y`: where the text was scrolled
+    /// sideways to, or the start of that row of a wrapped line. A height above or below the line
+    /// counts as its first or last row.
+    fn first_at(&self, line: usize, y: f32) -> usize {
+        let Some(fit) = self.wrap else {
+            return self.first_col;
+        };
+        let top = self.tops.get(line).copied().unwrap_or(0.0);
+        let row = if self.row > 0.0 { ((y - top) / self.row).floor().max(0.0) as usize } else { 0 };
+        row.min(self.rows(line) - 1) * fit
+    }
+
+    /// The character boundary of `line` nearest `at`.
+    fn col_at(&self, pane: Pane, line: usize, at: Point, width: f32) -> usize {
+        let first = self.first_at(line, at.y);
+        let Some(widths) = self.drawn(pane, line, first, self.wrap) else {
+            let along = self.columns.col_at(pane, at.x, width, self.char_width);
+            // Past the end of a wrapped row is its end, not a character of the row below.
+            return first + self.wrap.map_or(along, |fit| along.min(fit));
         };
         let mut left = self.columns.span(pane, width).0;
         for (passed, wide) in widths.iter().enumerate() {
-            if x < left + wide / 2.0 {
-                return self.first_col + passed;
+            if at.x < left + wide / 2.0 {
+                return first + passed;
             }
             left += wide;
         }
-        self.first_col + widths.len()
+        first + widths.len()
     }
 
-    /// Where the boundary before character `col` of `line` is drawn, within the text's span.
-    fn x_at(&self, pane: Pane, line: usize, col: usize, width: f32) -> f32 {
+    /// Where the boundary before character `col` of `line` is drawn, within the text's span, and
+    /// on which of the line's rows: the first, unless long lines wrap. The rows of a line are
+    /// those of its longer side, so the end of a side that fills its rows is at the start of the
+    /// next.
+    fn x_at(&self, pane: Pane, line: usize, col: usize, width: f32) -> (f32, usize) {
         let (from, to) = self.columns.span(pane, width);
-        let along = match self.drawn(pane, line) {
-            Some(widths) => widths.iter().take(col.saturating_sub(self.first_col)).sum(),
-            None => (col as f32 - self.first_col as f32) * self.char_width,
+        let (row, first) = match self.wrap {
+            Some(fit) => {
+                let row = (col / fit.max(1)).min(self.rows(line) - 1);
+                (row, row * fit)
+            }
+            None => (0, self.first_col),
         };
-        (from + along).clamp(from, to)
+        let along = match self.drawn(pane, line, first, self.wrap) {
+            Some(widths) => widths.iter().take(col.saturating_sub(first)).sum(),
+            None => (col as f32 - first as f32) * self.char_width,
+        };
+        ((from + along).clamp(from, to), row)
     }
 
     /// The text position under a point of the overlay, when that point is on a text row.
@@ -186,14 +228,41 @@ impl DiffOverlay {
             return None;
         }
         let pane = self.columns.pane_at(at.x, width);
-        Some((pane, Pos { line, col: self.col_at(pane, line, at.x, width) }))
+        Some((pane, Pos { line, col: self.col_at(pane, line, at, width) }))
     }
 
     /// While dragging, the pointer may leave the text: the nearest line still counts.
     fn drag_target(&self, at: Point, width: f32, pane: Pane) -> Pos {
         let last = self.tops.len().saturating_sub(2);
         let line = if at.y < 0.0 { 0 } else { line_at(&self.tops, at.y).unwrap_or(last) };
-        Pos { line, col: self.col_at(pane, line, at.x, width) }
+        Pos { line, col: self.col_at(pane, line, at, width) }
+    }
+
+    /// What to wash for a selection in a pane `width` wide: one rectangle for each row of text
+    /// it covers, so a wrapped line has as many as it has rows.
+    fn washes(&self, held: &DiffSelection, width: f32) -> Vec<Rectangle> {
+        let (from, to) = self.columns.span(held.pane, width);
+        let (start, end) = held.range();
+        let mut washes = Vec::new();
+        if held.is_caret() {
+            return washes;
+        }
+        for line in start.line..=end.line {
+            if !self.text_rows.get(line).copied().unwrap_or(false) {
+                continue;
+            }
+            let Some(top) = self.tops.get(line) else { break };
+            let first = if line == start.line { self.x_at(held.pane, line, start.col, width) } else { (from, 0) };
+            let last = if line == end.line { self.x_at(held.pane, line, end.col, width) } else { (to, self.rows(line) - 1) };
+            for row in first.1..=last.1 {
+                let left = if row == first.1 { first.0 } else { from };
+                let right = if row == last.1 { last.0 } else { to };
+                if right > left {
+                    washes.push(Rectangle::new(Point::new(left, *top + row as f32 * self.row), Size::new(right - left, self.row)));
+                }
+            }
+        }
+        washes
     }
 
     /// How many characters fit across one column of text.
@@ -270,7 +339,8 @@ impl canvas::Program<Message> for DiffOverlay {
                 // Taken here, so the list does not also scroll.
                 (event::Status::Captured, wheel_zoom(delta).map(|by| Message::DiffZoom { surface: self.surface, by }))
             }
-            Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
+            // Wrapped text has nothing off to the side.
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) if self.wrap.is_none() && cursor.is_over(bounds) => {
                 match wheel_columns(delta, state.shift, self.char_width) {
                     // Taken here, so the list does not also scroll up or down.
                     0 => (event::Status::Ignored, None),
@@ -303,29 +373,20 @@ impl canvas::Program<Message> for DiffOverlay {
         _cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
+        if let (Some(seen), None) = (&self.seen_width, self.wrap) {
+            seen.set(bounds.width);
+        }
         if let Some(held) = self.selection {
-            let (from, to) = self.columns.span(held.pane, bounds.width);
-            let x_of = |at: Pos| self.x_at(held.pane, at.line, at.col, bounds.width);
-            let (start, end) = held.range();
             let wash = Color { a: 0.32, ..self.tokens.accent_primary };
-            if !held.is_caret() {
-                for line in start.line..=end.line {
-                    if !self.text_rows.get(line).copied().unwrap_or(false) {
-                        continue;
-                    }
-                    let Some(top) = self.tops.get(line) else { break };
-                    let left = if line == start.line { x_of(start) } else { from };
-                    let right = if line == end.line { x_of(end) } else { to };
-                    if right > left {
-                        frame.fill_rectangle(Point::new(left, *top), Size::new(right - left, self.row), wash);
-                    }
-                }
+            for part in self.washes(&held, bounds.width) {
+                frame.fill_rectangle(part.position(), part.size(), wash);
             }
             // A caret scrolled out of view sideways is not drawn at the edge.
-            if self.focused && held.caret.col >= self.first_col {
+            if self.focused && (self.wrap.is_some() || held.caret.col >= self.first_col) {
                 if let Some(top) = self.tops.get(held.caret.line) {
+                    let (x, row) = self.x_at(held.pane, held.caret.line, held.caret.col, bounds.width);
                     frame.fill_rectangle(
-                        Point::new(x_of(held.caret), *top + 2.0),
+                        Point::new(x, *top + row as f32 * self.row + 2.0),
                         Size::new(CARET_WIDTH, self.row - 4.0),
                         self.tokens.code_strong(),
                     );
@@ -499,6 +560,8 @@ mod tests {
             focused: true,
             page: 20,
             first_col: 0,
+            wrap: None,
+            seen_width: None,
             row: 20.0,
             tokens: DesignTokens::deep_focus(),
         }
@@ -519,11 +582,11 @@ mod tests {
         let col = |x| overlay.hit(Point::new(x, 55.0), 801.0).expect("a text row").1.col;
         assert_eq!([col(44.0), col(47.0), col(53.0), col(57.0), col(59.0), col(75.0)], [0, 1, 2, 2, 3, 4]);
         assert!(col(300.0) >= 4, "past the end of the line");
-        assert_eq!(overlay.x_at(Pane::Left, 2, 3, 801.0), 64.0);
-        assert_eq!(overlay.x_at(Pane::Right, 2, 1, 801.0), 445.0 + 12.0);
+        assert_eq!(overlay.x_at(Pane::Left, 2, 3, 801.0), (64.0, 0));
+        assert_eq!(overlay.x_at(Pane::Right, 2, 1, 801.0), (445.0 + 12.0, 0));
 
         let scrolled = DiffOverlay { first_col: 2, ..uneven() };
-        assert_eq!(scrolled.x_at(Pane::Left, 2, 3, 801.0), 44.0 + 12.0, "counted from the first letter drawn");
+        assert_eq!(scrolled.x_at(Pane::Left, 2, 3, 801.0).0, 44.0 + 12.0, "counted from the first letter drawn");
         assert_eq!(scrolled.hit(Point::new(55.0, 55.0), 801.0).expect("text").1.col, 3);
     }
 
@@ -559,6 +622,75 @@ mod tests {
         let overlay = DiffOverlay { first_col: 30, ..overlay() };
         assert_eq!(overlay.hit(Point::new(60.0, 55.0), 801.0), Some((Pane::Left, Pos { line: 2, col: 32 })));
         assert_eq!(overlay.visible_columns(801.0), 44, "(400 - 44) / 8");
+    }
+
+    /// Ten characters a row, and line 2 long enough for two rows.
+    fn wrapped() -> DiffOverlay {
+        DiffOverlay { tops: vec![0.0, 26.0, 50.0, 90.0, 110.0], wrap: Some(10), ..overlay() }
+    }
+
+    #[test]
+    fn a_press_on_a_lower_row_of_a_wrapped_line_names_the_character_there() {
+        let overlay = wrapped();
+        let hit = |x, y| overlay.hit(Point::new(x, y), 801.0);
+        assert_eq!(hit(60.0, 55.0), Some((Pane::Left, Pos { line: 2, col: 2 })), "its first row");
+        assert_eq!(hit(60.0, 75.0), Some((Pane::Left, Pos { line: 2, col: 12 })), "its second row");
+        assert_eq!(hit(300.0, 55.0), Some((Pane::Left, Pos { line: 2, col: 10 })), "past the end of a row: its end");
+        assert_eq!(hit(300.0, 75.0), Some((Pane::Left, Pos { line: 2, col: 20 })));
+        assert_eq!(hit(60.0, 95.0), Some((Pane::Left, Pos { line: 3, col: 2 })), "the line below starts lower");
+        // Scrolled sideways before wrap was put on: that is not counted.
+        let scrolled = DiffOverlay { first_col: 30, ..wrapped() };
+        assert_eq!(scrolled.hit(Point::new(60.0, 75.0), 801.0), Some((Pane::Left, Pos { line: 2, col: 12 })));
+    }
+
+    #[test]
+    fn a_caret_past_the_first_row_of_a_wrapped_line_is_drawn_on_its_row() {
+        let overlay = wrapped();
+        assert_eq!(overlay.x_at(Pane::Left, 2, 3, 801.0), (44.0 + 24.0, 0));
+        assert_eq!(overlay.x_at(Pane::Left, 2, 12, 801.0), (44.0 + 16.0, 1));
+        assert_eq!(overlay.x_at(Pane::Left, 2, 10, 801.0), (44.0, 1), "the first character of the second row");
+        assert_eq!(overlay.x_at(Pane::Left, 2, 20, 801.0), (44.0 + 80.0, 1), "the end of the line stays on its last row");
+        assert_eq!(overlay.x_at(Pane::Left, 3, 4, 801.0), (44.0 + 32.0, 0), "a line of one row");
+        // Letters of different widths, two a row: "ii" then "MM".
+        let uneven = DiffOverlay { tops: wrapped().tops, wrap: Some(2), ..uneven() };
+        assert_eq!(uneven.x_at(Pane::Left, 2, 3, 801.0), (44.0 + 12.0, 1));
+        assert_eq!(uneven.hit(Point::new(55.0, 75.0), 801.0).expect("text").1.col, 3);
+        assert_eq!(uneven.hit(Point::new(55.0, 55.0), 801.0).expect("text").1.col, 2, "the end of the first row");
+    }
+
+    #[test]
+    fn a_selection_is_washed_a_row_of_text_at_a_time() {
+        let held = |anchor: (usize, usize), caret: (usize, usize)| DiffSelection {
+            pane: Pane::Left,
+            anchor: Pos { line: anchor.0, col: anchor.1 },
+            caret: Pos { line: caret.0, col: caret.1 },
+        };
+        let rect = |x: f32, y: f32, width: f32| Rectangle::new(Point::new(x, y), Size::new(width, 20.0));
+        let overlay = wrapped();
+        // From the fourth character of line 2 to the third of its second row.
+        assert_eq!(overlay.washes(&held((2, 3), (2, 12)), 801.0), [rect(68.0, 50.0, 400.0 - 68.0), rect(44.0, 70.0, 16.0)]);
+        assert_eq!(
+            overlay.washes(&held((3, 2), (2, 12)), 801.0),
+            [rect(60.0, 70.0, 400.0 - 60.0), rect(44.0, 90.0, 16.0)],
+            "dragged upwards, from the line below"
+        );
+        assert_eq!(overlay.washes(&held((2, 3), (2, 3)), 801.0), [], "a caret");
+        // Not wrapped: one rectangle a line, as it was.
+        let plain = self::overlay();
+        assert_eq!(plain.washes(&held((2, 3), (3, 2)), 801.0), [rect(68.0, 50.0, 400.0 - 68.0), rect(44.0, 70.0, 16.0)]);
+    }
+
+    #[test]
+    fn the_wheel_moves_nothing_sideways_while_long_lines_wrap() {
+        use canvas::Program;
+        let turn = |overlay: DiffOverlay| {
+            let bounds = Rectangle { x: 0.0, y: 0.0, width: 801.0, height: 110.0 };
+            let event = Event::Mouse(mouse::Event::WheelScrolled { delta: mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 } });
+            let mut held = Pointer { shift: true, ..Pointer::default() };
+            overlay.update(&mut held, event, bounds, mouse::Cursor::Available(Point::new(60.0, 55.0)))
+        };
+        assert!(matches!(turn(overlay()), (event::Status::Captured, Some(Message::DiffScrollX { by: 6, .. }))));
+        assert!(matches!(turn(wrapped()), (event::Status::Ignored, None)));
     }
 
     #[test]
@@ -621,6 +753,10 @@ mod tests {
         let overlay = overlay();
         assert_eq!(overlay.drag_target(Point::new(60.0, -40.0), 801.0, Pane::Left).line, 0);
         assert_eq!(overlay.drag_target(Point::new(60.0, 9_000.0), 801.0, Pane::Left).line, 3);
+        let wrapped = wrapped();
+        assert_eq!(wrapped.drag_target(Point::new(60.0, 75.0), 801.0, Pane::Left), Pos { line: 2, col: 12 }, "the row under the pointer");
+        assert_eq!(wrapped.drag_target(Point::new(60.0, -40.0), 801.0, Pane::Left), Pos { line: 0, col: 2 });
+        assert_eq!(wrapped.drag_target(Point::new(60.0, 9_000.0), 801.0, Pane::Left), Pos { line: 3, col: 2 });
     }
 
     #[test]

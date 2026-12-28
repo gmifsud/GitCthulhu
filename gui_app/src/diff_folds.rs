@@ -318,19 +318,38 @@ impl GitApp {
 
     /// The first line of the file in view, and how far below the top of the view it starts. With
     /// several files a number does not say which line it is.
-    fn top_line(&mut self, surface: Surface) -> Option<(u32, f32)> {
+    pub(crate) fn top_line(&mut self, surface: Surface) -> Option<(u32, f32)> {
         let layout = self.diff_layout(surface);
         let (_, offset, _) = self.diff_view_state(surface)?;
         let number = crate::blame::line_shown_at(&layout, *offset)?;
         Some((number, row_of(&layout, number)? - *offset))
     }
 
-    fn keep_top_line(&mut self, surface: Surface, place: Option<(u32, f32)>) -> Task<Message> {
+    pub(crate) fn keep_top_line(&mut self, surface: Surface, place: Option<(u32, f32)>) -> Task<Message> {
         let layout = self.diff_layout(surface);
         match place.and_then(|(number, below)| Some(row_of(&layout, number)? - below)) {
             Some(offset) => self.scroll_diff(surface, offset),
             None => Task::none(),
         }
+    }
+
+    /// Where both diffs are, before long lines start or stop wrapping.
+    pub(crate) fn diff_places(&mut self) -> [(Surface, Option<(u32, f32)>); 2] {
+        [Surface::Pane, Surface::Compare].map(|surface| (surface, self.top_line(surface)))
+    }
+
+    /// Put both diffs back where they were: on the line each had at its top or, with several
+    /// files, as far down as it was. The list is told either way: it is built anew when wrapping
+    /// is turned on or off, and would start from its top.
+    pub(crate) fn keep_diff_places(&mut self, places: [(Surface, Option<(u32, f32)>); 2]) -> Task<Message> {
+        Task::batch(places.map(|(surface, place)| {
+            let layout = self.diff_layout(surface);
+            let kept = place.and_then(|(number, below)| Some(row_of(&layout, number)? - below));
+            match kept.or_else(|| self.diff_view_state(surface).map(|(_, offset, _)| *offset)) {
+                Some(offset) => self.scroll_diff(surface, offset),
+                None => Task::none(),
+            }
+        }))
     }
 }
 

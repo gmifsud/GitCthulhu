@@ -5,7 +5,7 @@
 //! A selection stays in the column it began in: the old side, the new side, or the single
 //! column of a unified diff. Copying a side never drags in the other side's text.
 
-use crate::diff_view::{Cell, Layout, Line, Side};
+use crate::diff_view::{rows_for, wrapped_at, Cell, Layout, Line, Side};
 use core_domain::LineChoice;
 
 /// Which diff a selection is in: the Diff pane, or the Compare window's.
@@ -245,9 +245,43 @@ pub(crate) fn select_all(layout: &Layout, pane: Pane) -> Option<DiffSelection> {
     })
 }
 
+/// One row of text up or down from `at` in a diff whose long lines wrap at `fit`: within a long
+/// line, else onto the line above or below. `None` at either end of the diff.
+fn row_step(layout: &Layout, pane: Pane, at: Pos, fit: usize, down: bool) -> Option<Pos> {
+    let has = |index: usize| text_at(layout, pane, index).is_some();
+    let here = length(layout, pane, at.line);
+    let (row, within) = wrapped_at(at.col, here, fit);
+    if down {
+        if row + 1 < rows_for(here, fit) {
+            return Some(Pos { line: at.line, col: (at.col + fit).min(here) });
+        }
+        let line = (at.line + 1..layout.lines.len()).find(|&index| has(index))?;
+        Some(Pos { line, col: within.min(length(layout, pane, line)) })
+    } else {
+        if row > 0 {
+            return Some(Pos { line: at.line, col: at.col - fit });
+        }
+        let line = (0..at.line).rev().find(|&index| has(index))?;
+        let there = length(layout, pane, line);
+        Some(Pos { line, col: ((rows_for(there, fit) - 1) * fit + within).min(there) })
+    }
+}
+
 /// The selection after a caret movement. Without `extend` the selection collapses to the caret.
 pub(crate) fn moved(layout: &Layout, held: DiffSelection, motion: Motion, extend: bool) -> DiffSelection {
     let pane = held.pane;
+    // With long lines wrapped, up, down and a page count the rows of text drawn, not the lines.
+    let rows = match motion {
+        Motion::Up => Some((false, 1)),
+        Motion::Down => Some((true, 1)),
+        Motion::PageUp(count) => Some((false, count.max(1))),
+        Motion::PageDown(count) => Some((true, count.max(1))),
+        _ => None,
+    };
+    if let (Some(fit), Some((down, count))) = (layout.wrap, rows) {
+        let caret = (0..count).fold(held.caret, |at, _| row_step(layout, pane, at, fit, down).unwrap_or(at));
+        return DiffSelection { pane, anchor: if extend { held.anchor } else { caret }, caret };
+    }
     let has = |index: usize| text_at(layout, pane, index).is_some();
     let above = |from: usize| (0..from).rev().find(|&index| has(index));
     let below = |from: usize| (from + 1..layout.lines.len()).find(|&index| has(index));
@@ -422,6 +456,7 @@ mod tests {
             hunks: vec![],
             hidden: 0,
             row: 20.0,
+            wrap: None,
         }
     }
 
@@ -589,6 +624,7 @@ mod tests {
             hunks: vec![],
             hidden: 0,
             row: 20.0,
+            wrap: None,
         };
         let all = select_all(&layout, Pane::Unified).expect("text");
         assert_eq!(selected_text(&layout, &all), "old\nnew");
@@ -635,6 +671,36 @@ mod tests {
         assert_eq!(view.scrolled(-5, 100).first, 0);
         assert_eq!(view.scrolled(5, 20).first, 0, "everything fits: nothing to scroll");
         assert_eq!(longest_line(&split()), 16);
+    }
+
+    #[test]
+    fn in_wrapped_lines_up_and_down_go_a_row_of_text_at_a_time() {
+        // At ten characters a row: line 2 (11 characters) and line 3 (15 on the old side) are two rows each.
+        let layout = split().wrapped(Some(10));
+        let caret = |line, col| held(Pane::Left, at(line, col), at(line, col));
+        let down = |line, col| moved(&layout, caret(line, col), Motion::Down, false).caret;
+        let up = |line, col| moved(&layout, caret(line, col), Motion::Up, false).caret;
+        assert_eq!(down(2, 3), at(2, 11), "the second row of the same line, which ends sooner");
+        assert_eq!(down(2, 11), at(3, 1), "then the line below, as far along its row");
+        assert_eq!(down(3, 1), at(3, 11));
+        assert_eq!(down(3, 11), at(6, 1), "past the filler and the fold");
+        assert_eq!(down(6, 1), at(6, 1), "nowhere to go: stays");
+        assert_eq!(up(6, 1), at(3, 11), "the last row of the line above");
+        assert_eq!(up(3, 11), at(3, 1));
+        assert_eq!(up(3, 1), at(2, 11));
+        assert_eq!(up(2, 1), at(2, 1));
+        assert_eq!(moved(&layout, caret(2, 3), Motion::PageDown(3), false).caret, at(3, 11), "a page counts rows of text");
+        assert_eq!(moved(&layout, caret(3, 11), Motion::PageUp(2), true), held(Pane::Left, at(3, 11), at(2, 11)));
+        // Not wrapped: a line at a time, as it was.
+        assert_eq!(moved(&split(), caret(2, 3), Motion::Down, false).caret, at(3, 3));
+    }
+
+    #[test]
+    fn the_lines_under_a_wrapped_one_start_lower() {
+        let layout = split().wrapped(Some(10));
+        assert_eq!(tops(&layout), [0.0, 26.0, 46.0, 86.0, 126.0, 166.0, 186.0, 206.0]);
+        assert_eq!(line_at(&tops(&layout), 100.0), Some(3), "the second row of line 3");
+        assert_eq!(tops(&split()), [0.0, 26.0, 46.0, 66.0, 86.0, 106.0, 126.0, 146.0], "not wrapped: as it was");
     }
 
     #[test]
