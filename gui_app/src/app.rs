@@ -10386,6 +10386,8 @@ impl GitApp {
             }
             Kind::AskRef(question) => self.on_ref_message(RefMessage::Ask(question)),
             Kind::FetchAll => self.on_ref_message(RefMessage::FetchAll),
+            Kind::FetchBranch { name } => self.on_ref_message(RefMessage::FetchBranch(name)),
+            Kind::PullBranch { name } => self.on_ref_message(RefMessage::PullBranch(name)),
             Kind::MergeIntoCurrent { name } => {
                 select(self, branch_or_remote(&name, self.has_local_branch(&name)));
                 self.update(Message::AskMerge)

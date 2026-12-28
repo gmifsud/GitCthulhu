@@ -2,7 +2,7 @@
 //! behind those.
 //! Design: `docs/superpowers/specs/2026-12-22-tags-and-remotes-design.md`.
 
-use crate::activity::{Action, ADD_REMOTE, CREATE_AND_PUSH_TAG, DELETE_REMOTE_BRANCH, DELETE_TAG_EVERYWHERE, FETCH_ALL, PUSH_TAG};
+use crate::activity::{Action, ADD_REMOTE, CREATE_AND_PUSH_TAG, DELETE_REMOTE_BRANCH, DELETE_TAG_EVERYWHERE, FETCH_ALL, FETCH_BRANCH, PULL_BRANCH, PUSH_TAG};
 use crate::app::{GitApp, Message, WAIT_FOR_GIT};
 use crate::jobs::{error_message, in_background};
 use crate::opening::redact;
@@ -186,6 +186,10 @@ pub(crate) enum RefMessage {
     Bisect(BisectMessage),
     Read(SessionKey, Result<RefPrompt, DomainError>),
     FetchAll,
+    /// Fetch the branch this local branch follows, whatever is checked out.
+    FetchBranch(String),
+    /// Bring this local branch up to the branch it follows, forwards only, whatever is checked out.
+    PullBranch(String),
     NameChanged(String),
     /// The dialog's other field: a tag's message, a remote's address.
     TextChanged(String),
@@ -209,6 +213,9 @@ pub(crate) enum RefAction {
     EditRemote { name: String, new_name: String, address: Option<String> },
     RemoveRemote { name: String },
     FetchAll { prune: bool },
+    FetchBranch { branch: String },
+    /// Forwards only. A worktree that has `branch` checked out gets the files too.
+    PullBranch { branch: String },
     /// Add `remote` at `address`, then push `branch` there as `name` and track it.
     PublishNew { remote: String, address: String, branch: String, name: String },
     /// Push `branch` to `remote` as `name` and track it.
@@ -296,6 +303,15 @@ impl RefAction {
             }
             Self::RemoveRemote { name } => repo.remove_remote(name).map(|()| None),
             Self::FetchAll { prune } => repo.fetch_all(*prune).map(|()| None),
+            Self::FetchBranch { branch } => repo.fetch_branch(branch).map(|()| None),
+            // It is not the branch in front, so nothing else on screen says what came of it.
+            Self::PullBranch { branch } => repo.pull_branch(branch).map(|gained| {
+                Some(match gained {
+                    0 => format!("{branch} was already up to date."),
+                    1 => format!("{branch} is 1 commit further on."),
+                    more => format!("{branch} is {more} commits further on."),
+                })
+            }),
             // The remote stays when the push fails: the address was the work, and Push then
             // publishes to it.
             Self::PublishNew { remote, address, branch, name } => {
@@ -420,6 +436,15 @@ impl RefAction {
             Self::FetchAll { prune } => {
                 Action::new(FETCH_ALL, "all remotes", if *prune { "git fetch --all --prune" } else { "git fetch --all" })
             }
+            // Which remote and branch is git's to say when it runs; the window has only the counts.
+            Self::FetchBranch { branch } => {
+                Action::new(FETCH_BRANCH, branch.clone(), format!("git fetch <remote> <the branch {branch} follows>"))
+            }
+            Self::PullBranch { branch } => Action::new(
+                PULL_BRANCH,
+                branch.clone(),
+                format!("git fetch <remote> <the branch {branch} follows>:{branch} (fast-forward only)"),
+            ),
             Self::PublishNew { remote, address, branch, name } => Action::new(
                 PUBLISH,
                 format!("{branch} to {remote}/{name}"),
@@ -521,6 +546,8 @@ impl GitApp {
                 }
             }
             RefMessage::FetchAll => self.run_ref(RefAction::FetchAll { prune: self.git_here().fetch_prune }),
+            RefMessage::FetchBranch(branch) => self.run_ref(RefAction::FetchBranch { branch }),
+            RefMessage::PullBranch(branch) => self.run_ref(RefAction::PullBranch { branch }),
             RefMessage::AskPublish => {
                 let Some(session) = self.active_session() else {
                     return Task::none();
@@ -1118,6 +1145,33 @@ mod tests {
         let _ = app.update(Message::ContextMenuAction(push));
         assert_eq!(running(&app), ("Push tag".into(), "git push origin refs/tags/v0".into()));
         assert_eq!(app.cancellable(), Some("Push tag"));
+    }
+
+    #[test]
+    fn a_branch_that_is_not_checked_out_is_fetched_or_pulled_by_name() {
+        let mut app = app();
+        send(&mut app, RefMessage::FetchBranch("feature".into()));
+        assert_eq!(running(&app), ("Fetch branch".into(), "git fetch <remote> <the branch feature follows>".into()));
+        assert_eq!(app.cancellable(), Some("Fetch branch"));
+
+        let mut app = self::app();
+        send(&mut app, RefMessage::PullBranch("feature".into()));
+        assert_eq!(
+            running(&app),
+            ("Pull branch".into(), "git fetch <remote> <the branch feature follows>:feature (fast-forward only)".into())
+        );
+        assert_eq!(app.cancellable(), Some("Pull branch"));
+
+        let repo = FakeGitRepository::ok();
+        assert_eq!(RefAction::FetchBranch { branch: "feature".into() }.run(&repo), Ok(None));
+        let pull = RefAction::PullBranch { branch: "feature".into() };
+        assert_eq!(pull.run(&repo), Ok(Some("feature was already up to date.".to_string())));
+        assert_eq!(calls(&repo), ["fetch_branch feature", "pull_branch feature"]);
+        for (pulled, said) in [(1, "feature is 1 commit further on."), (69, "feature is 69 commits further on.")] {
+            let repo = FakeGitRepository { pulled, ..FakeGitRepository::ok() };
+            assert_eq!(pull.run(&repo), Ok(Some(said.to_string())));
+        }
+        pull.run(&failing("pull_branch")).expect_err("refused");
     }
 
     #[test]

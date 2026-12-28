@@ -168,6 +168,10 @@ pub(crate) enum ContextActionKind {
     /// Open one of the dialogs that git is asked about first.
     AskRef(crate::ref_admin::RefQuestion),
     FetchAll,
+    /// Fetch the branch a local branch follows; it need not be checked out.
+    FetchBranch { name: String },
+    /// Fast-forward a local branch to the branch it follows; it need not be checked out.
+    PullBranch { name: String },
     MergeIntoCurrent { name: String },
     /// Merge this commit, whatever branch it is on, into the current branch.
     MergeCommit { id: String },
@@ -342,6 +346,37 @@ fn page_action(page: &PageLink) -> Option<ContextAction> {
     }
 }
 
+/// "Pull" for local branch `name`, which need not be checked out. It only ever fast-forwards, so
+/// the row says how many commits would come (as of the last fetch), and is grey with the reason
+/// when the branch has diverged. A branch another worktree has checked out is pulled there, files
+/// and all, so the row names that worktree. `current`: it is the branch of the tab in front.
+fn pull_action(name: &str, current: bool, catalogue: &[Worktree], branches: &[Branch], can_run: bool) -> ContextAction {
+    let kind = ContextActionKind::PullBranch { name: name.to_string() };
+    let (ahead, behind) = branches
+        .iter()
+        .find(|branch| !branch.is_remote && branch.name == name)
+        .map_or((0, 0), |branch| (branch.ahead, branch.behind));
+    let other_worktree = (!current)
+        .then(|| catalogue.iter().find(|row| row.branch == name))
+        .flatten()
+        .map(|row| crate::session::basename(&row.path));
+    if ahead > 0 && behind > 0 {
+        let how = match &other_worktree {
+            _ if current => "use Pull in the top bar to merge or rebase".to_string(),
+            Some(folder) => format!("merge or rebase in worktree '{folder}'"),
+            None => "check it out to merge or rebase".to_string(),
+        };
+        return action(format!("Pull (diverged: {how})"), false, kind);
+    }
+    let count = match behind {
+        0 => String::new(),
+        1 => " 1 commit".to_string(),
+        more => format!(" {more} commits"),
+    };
+    let place = other_worktree.map_or_else(String::new, |folder| format!(" into worktree '{folder}'"));
+    action(format!("Pull{count}{place}"), can_run, kind)
+}
+
 /// Whether `branch` is already checked out in some catalogue worktree.
 pub(crate) fn branch_checked_out_elsewhere(catalogue: &[Worktree], branch: &str) -> bool {
     catalogue.iter().any(|row| row.branch == branch)
@@ -500,6 +535,8 @@ pub(crate) fn context_actions(
                     idle && active_head != Some(tip.as_str()),
                     ContextActionKind::DetachHead { commit_id: tip.clone() },
                 ),
+                action("Fetch", idle && !remotes.is_empty(), ContextActionKind::FetchBranch { name: name.clone() }),
+                pull_action(name, current, catalogue, branches, idle && !remotes.is_empty()),
                 // By name, so a branch that is not checked out is listed without switching to it.
                 action(
                     crate::outgoing_window::REVIEW_LABEL,
@@ -1967,6 +2004,73 @@ mod tests {
     fn gitignore_pattern_adds_slash_for_dirs() {
         assert_eq!(gitignore_pattern("scripts", true), "scripts/");
         assert_eq!(gitignore_pattern("a.rs", false), "a.rs");
+    }
+
+    fn behind(name: &str, head: bool, ahead: usize, behind: usize) -> Branch {
+        Branch { ahead, behind, ..branch(name, false, head) }
+    }
+
+    #[test]
+    fn a_local_branch_is_fetched_and_pulled_from_its_menu_without_checking_it_out() {
+        let branches = [branch("main", false, true), behind("feature", false, 0, 69), behind("one", false, 0, 1), behind("level", false, 0, 0)];
+        let menu = |name: &str| with_remotes(&local(name), &branches, false, &["origin"]);
+
+        let actions = menu("feature");
+        let (fetch, pull) = (find(&actions, "Fetch"), find(&actions, "Pull"));
+        assert_eq!((fetch.label.as_str(), fetch.enabled), ("Fetch", true));
+        assert_eq!(fetch.kind, ContextActionKind::FetchBranch { name: "feature".into() });
+        assert_eq!((pull.label.as_str(), pull.enabled), ("Pull 69 commits", true));
+        assert_eq!(pull.kind, ContextActionKind::PullBranch { name: "feature".into() });
+        // With what else goes to and from the remote, above what only reads.
+        let at = |label: &str| actions.iter().position(|action| action.label.starts_with(label)).expect("there");
+        assert_eq!((at("Fetch") + 1, at("Pull") + 1), (at("Pull"), at("Review outgoing commits")));
+
+        assert_eq!(find(&menu("one"), "Pull").label, "Pull 1 commit");
+        // Nothing known to come: the pull fetches first, and may find something.
+        assert_eq!((find(&menu("level"), "Pull").label.as_str(), find(&menu("level"), "Pull").enabled), ("Pull", true));
+        // The branch in front is pulled as any other, forwards only.
+        assert_eq!(find(&with_remotes(&local("main"), &[behind("main", true, 0, 3)], false, &["origin"]), "Pull").label, "Pull 3 commits");
+    }
+
+    #[test]
+    fn a_branch_that_has_diverged_is_not_pulled_and_the_row_says_why() {
+        let branches = [branch("main", false, true), behind("feature", false, 2, 69)];
+        let pull = find(&with_remotes(&local("feature"), &branches, false, &["origin"]), "Pull").clone();
+        assert_eq!((pull.label.as_str(), pull.enabled), ("Pull (diverged: check it out to merge or rebase)", false));
+        // Only ahead: nothing known to come, and git refuses by itself if that has changed.
+        let ahead = [behind("feature", false, 2, 0)];
+        assert!(find(&with_remotes(&local("feature"), &ahead, false, &["origin"]), "Pull").enabled);
+
+        let in_front = [behind("main", true, 2, 69)];
+        let pull = find(&with_remotes(&local("main"), &in_front, false, &["origin"]), "Pull").clone();
+        assert_eq!((pull.label.as_str(), pull.enabled), ("Pull (diverged: use Pull in the top bar to merge or rebase)", false));
+    }
+
+    #[test]
+    fn a_branch_in_another_worktree_is_pulled_there_and_the_row_names_it() {
+        let branches = [branch("main", false, true), behind("feature", false, 0, 69), behind("split", false, 1, 2)];
+        let catalogue = [wt(r"D:\repo", "main"), wt(r"D:\trees\repo-feature", "feature"), wt("/trees/split/", "split")];
+        let menu = |name: &str| context_actions_with(&local(name), &catalogue, &branches, &["origin"]);
+        assert_eq!(find(&menu("feature"), "Pull").label, "Pull 69 commits into worktree 'repo-feature'");
+        assert!(find(&menu("feature"), "Pull").enabled);
+        assert_eq!(find(&menu("feature"), "Fetch").label, "Fetch", "a fetch changes no file");
+        let split = find(&menu("split"), "Pull").clone();
+        assert_eq!((split.label.as_str(), split.enabled), ("Pull (diverged: merge or rebase in worktree 'split')", false));
+        // The worktree in front is where he is: no need to name it.
+        assert_eq!(find(&menu("main"), "Pull").label, "Pull");
+    }
+
+    #[test]
+    fn without_a_remote_there_is_nothing_to_fetch_or_pull() {
+        let actions = with_remotes(&local("feature"), &[behind("feature", false, 0, 0)], false, &[]);
+        assert!(!find(&actions, "Fetch").enabled && !find(&actions, "Pull").enabled);
+        let busy = while_busy(&local("feature"));
+        assert!(!find(&busy, "Fetch").enabled && !find(&busy, "Pull").enabled);
+    }
+
+    fn context_actions_with(target: &ContextTarget, catalogue: &[Worktree], branches: &[Branch], remotes: &[&str]) -> Vec<ContextAction> {
+        let remotes: Vec<String> = remotes.iter().map(|remote| remote.to_string()).collect();
+        super::context_actions(target, catalogue, branches, None, false, false, ListFacts::default(), &PageLink::NotAsked, &remotes)
     }
 
     fn local(name: &str) -> ContextTarget {
