@@ -185,6 +185,18 @@ pub(crate) fn step_commit(index: &HistoryIndex, current: Option<&str>, step: i32
     Some(index.rows[target].commit_id.clone())
 }
 
+/// The ids of the rows from `a` to `b` as the list draws them, both included, top row first
+/// whichever of the two is higher. `None` when either is not drawn (filtered out, or gone).
+///
+/// Looks through the rows once, so it is for a click, not for every redraw (ADR 0007).
+#[cfg_attr(not(test), expect(dead_code, reason = "wired into the history in the next commit"))]
+pub(crate) fn ids_between(index: &HistoryIndex, a: &str, b: &str) -> Option<Vec<String>> {
+    let position = |id: &str| index.rows.iter().position(|row| row.commit_id == id);
+    let (a, b) = (position(a)?, position(b)?);
+    let (first, last) = (a.min(b), a.max(b));
+    Some(index.rows[first..=last].iter().map(|row| row.commit_id.clone()).collect())
+}
+
 #[cfg(test)]
 pub(crate) fn index_of(ids: &[&str]) -> HistoryIndex {
     let rows: Vec<IndexRow> = ids
@@ -346,6 +358,24 @@ mod tests {
         assert_eq!(index.fit_down_to(4), need(300.0, 200.0), "never narrower than above");
         assert_eq!(index.fit_down_to(0), ColumnFit::default(), "nothing drawn");
         assert_eq!(index.fit_down_to(99), need(300.0, 200.0), "past the end holds at the last row");
+    }
+
+    #[test]
+    fn the_ids_between_two_commits_are_the_drawn_rows_in_drawn_order() {
+        let index = index_of(&["a", "b", "c", "d"]);
+        let ids = |a, b| ids_between(&index, a, b);
+        assert_eq!(ids("b", "d"), Some(vec!["b".to_string(), "c".to_string(), "d".to_string()]));
+        assert_eq!(ids("d", "b"), ids("b", "d"), "drawn order, whichever end is named first");
+        assert_eq!(ids("c", "c"), Some(vec!["c".to_string()]), "both ends are included");
+        assert_eq!(ids("a", "d").map(|ids| ids.len()), Some(4));
+    }
+
+    #[test]
+    fn there_is_nothing_between_commits_that_are_not_both_drawn() {
+        let index = index_of(&["a", "b", "c"]);
+        assert_eq!(ids_between(&index, "gone", "c"), None);
+        assert_eq!(ids_between(&index, "a", "gone"), None);
+        assert_eq!(ids_between(&index_of(&[]), "a", "a"), None);
     }
 
     #[test]

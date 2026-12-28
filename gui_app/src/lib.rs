@@ -8,6 +8,7 @@ mod app;
 mod appearance;
 mod changes;
 mod commit_graph;
+mod commit_marks;
 mod clone_source;
 mod code_themes;
 mod commit_panel;
