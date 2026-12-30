@@ -133,6 +133,7 @@ impl DesignTokens {
         tokens.worktrees = WORKTREE_COLOURS.map(|hex| readable(hex_color(hex), ground));
         tokens.lanes = LANE_COLOURS.map(|hex| readable(hex_color(hex), ground));
         tokens.wear(look.code_theme(tokens.is_light()));
+        tokens.tint(look);
         tokens
     }
 
@@ -199,7 +200,7 @@ impl DesignTokens {
     /// what it has itself. Most are those of the Diff pane; the rest are for what the pane has not.
     pub(crate) fn window_colours(&self) -> BTreeMap<String, String> {
         let code = crate::code_themes::colours(self.code_theme);
-        if self.theme == ThemeChoice::Dark && code.is_none() {
+        if self.theme == ThemeChoice::Dark && code.is_none() && !self.change.chosen {
             return BTreeMap::new();
         }
         let light = if code.is_some() { self.code_is_light() } else { self.is_light() };
@@ -228,10 +229,12 @@ impl DesignTokens {
             ("dim_text", self.diff_quiet),
             ("line_number", self.diff_number),
             ("changed_line_number", self.diff_number_changed),
-            // One band for every kind of change. A Diff window built before 2026-12-30 asks for the three.
-            ("added_line", self.change_band()),
-            ("changed_line", self.change_band()),
-            ("removed_line", self.change_band()),
+            ("added_line", self.added_bg),
+            ("changed_line", self.modified_bg),
+            ("removed_line", self.removed_line_bg),
+            // Behind a line of a diff, as chosen under Settings: the three above are the merge window's.
+            ("diff_added_line", self.change_line(false)),
+            ("diff_removed_line", self.change_line(true)),
             ("added_word", self.added_word_bg),
             ("changed_word", self.modified_word_bg),
             ("removed_word", self.removed_word_bg),
@@ -418,6 +421,7 @@ impl DesignTokens {
             code_constant: hex_color(0xE6AFDE),
             code_operator: of(0xE2E6EA, 0xE6E6E7),
             code_punctuation: of(0xE2E6EA, 0xE6E6E7),
+            change: crate::code_themes::ChangeColours::UNSET,
             incoming: hex_color(0x8CC4FF),
             outgoing: hex_color(0xD0B4FF),
             ..Self::deep_focus()
@@ -479,6 +483,7 @@ impl DesignTokens {
             code_constant: hex_color(0x871094),
             code_operator: text_primary,
             code_punctuation: text_primary,
+            change: crate::code_themes::ChangeColours::UNSET,
             added_mark: hex_color(0x4CAF5B),
             modified_mark: hex_color(0x5A8DD6),
             removed_mark: hex_color(0xD64545),
@@ -661,7 +666,7 @@ mod tests {
         let mut faint = Vec::new();
         for theme in &THEMES[1..] {
             let colours = tokens(*theme).window_colours();
-            assert_eq!(colours.len(), 47, "each colour the window has: DiffWindowTests lists them");
+            assert_eq!(colours.len(), 49, "each colour the window has: DiffWindowTests lists them");
             let of = |name: &str| hex_color(u32::from_str_radix(&colours[name][1..], 16).expect("hex"));
             let mut check = |ink: &str, grounds: &[&str], least: f32| {
                 for ground in grounds {

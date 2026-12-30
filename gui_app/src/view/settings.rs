@@ -49,6 +49,8 @@ const READING: &str = "Reading git's configuration…";
 const NOT_SET: &str = "not set";
 const COLUMNS: &str = "columns";
 const CHARACTERS: &str = "characters";
+const PER_CENT: &str = "%";
+const LINE_SWATCH: f32 = 28.0;
 const FOLLOW_UI_SIZE: &str = "Follow the UI size";
 
 /// Wraps [`WorktreeTabRetention`] so the Settings pick list can show friendly labels.
@@ -650,6 +652,30 @@ fn control<'a>(app: &'a GitApp, id: SettingId, tokens: DesignTokens, reading: Re
             |choice: Count| Message::SummaryGuideChosen(choice.0),
         )),
         SettingId::Keys => Control::Below(super::keyboard::keyboard_list(app, tokens, reading)),
+        SettingId::AddedLines | SettingId::RemovedLines => {
+            let removed = id == SettingId::RemovedLines;
+            let (typed, strength) =
+                if removed { (&settings.look.removed_line, look.removed_line_strength) } else { (&settings.look.added_line, look.added_line_strength) };
+            let typed_look = look.clone();
+            let own = field(if removed { "The theme's red, or six digits" } else { "The theme's green, or six digits" }, typed, tokens, reading)
+                .on_input(move |colour| {
+                    let look = typed_look.clone();
+                    Message::LookChosen(if removed { LookChoices { removed_line: colour, ..look } } else { LookChoices { added_line: colour, ..look } })
+                });
+            let strengths = pick
+                .unplaced(counts(LookChoices::LINE_STRENGTHS.map(u16::from), u16::from(strength), PER_CENT), Some(Count(u16::from(strength), PER_CENT)), move |choice: Count| {
+                    let (look, strength) = (look.clone(), choice.0 as u8);
+                    Message::LookChosen(if removed { LookChoices { removed_line_strength: strength, ..look } } else { LookChoices { added_line_strength: strength, ..look } })
+                })
+                .width(Length::Fixed(ACCENT_WIDTH));
+            // The line as it will be, with code's text on it.
+            let (line, ink) = (tokens.change_line(removed), tokens.ink_on(None, removed));
+            let swatch = container(text(if removed { "-" } else { "+" }).font(reading.mono).size(reading.mono_size).style(move |_| text::Style { color: Some(ink) }))
+                .center_x(Length::Fixed(LINE_SWATCH * 2.0))
+                .center_y(Length::Fixed(LINE_SWATCH))
+                .style(move |_| container::Style { background: Some(line.into()), ..Default::default() });
+            Control::Below(row![own, pick.gated(strengths), swatch].spacing(tokens.space.cluster_gap).align_y(Alignment::Center).into())
+        }
         SettingId::WrapCode => {
             let wraps = look.wrap_code;
             Control::Tick(wraps, Box::new(Message::LookChosen(LookChoices { wrap_code: !wraps, ..look.clone() })))

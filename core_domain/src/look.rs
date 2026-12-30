@@ -239,6 +239,14 @@ pub struct LookChoices {
     /// Long lines of code wrap: in the Diff pane, in Compare, and in the Diff, Outgoing and merge
     /// windows. A window's own Wrap toggle flips this same choice.
     pub wrap_code: bool,
+    /// The colour behind an added line of a diff and behind a removed one, as typed (so each may
+    /// be half a colour); empty is the theme's green or red. Read them through
+    /// [`Self::added_line_rgb`] and [`Self::removed_line_rgb`].
+    pub added_line: String,
+    pub removed_line: String,
+    /// How much of that colour is over the code's ground, in hundredths: 0 is none, 100 all of it.
+    pub added_line_strength: u8,
+    pub removed_line_strength: u8,
 }
 
 // Written out, not derived: a derived default would have the scroll bars off.
@@ -252,6 +260,10 @@ impl Default for LookChoices {
             code_theme_light: CodeTheme::default(),
             static_scroll_bars: true,
             wrap_code: false,
+            added_line: String::new(),
+            removed_line: String::new(),
+            added_line_strength: Self::LINE_STRENGTH,
+            removed_line_strength: Self::LINE_STRENGTH,
         }
     }
 }
@@ -269,6 +281,10 @@ struct LookFile {
     code_theme_light: Option<CodeTheme>,
     static_scroll_bars: bool,
     wrap_code: bool,
+    added_line: String,
+    removed_line: String,
+    added_line_strength: u8,
+    removed_line_strength: u8,
 }
 
 impl Default for LookFile {
@@ -283,6 +299,10 @@ impl Default for LookFile {
             code_theme_light: None,
             static_scroll_bars: look.static_scroll_bars,
             wrap_code: look.wrap_code,
+            added_line: look.added_line,
+            removed_line: look.removed_line,
+            added_line_strength: look.added_line_strength,
+            removed_line_strength: look.removed_line_strength,
         }
     }
 }
@@ -299,6 +319,11 @@ impl From<LookFile> for LookChoices {
             code_theme_light: side(file.code_theme_light, true),
             static_scroll_bars: file.static_scroll_bars,
             wrap_code: file.wrap_code,
+            added_line: file.added_line,
+            removed_line: file.removed_line,
+            // A file changed by hand may hold more than all of a colour.
+            added_line_strength: file.added_line_strength.min(100),
+            removed_line_strength: file.removed_line_strength.min(100),
         }
     }
 }
@@ -311,6 +336,14 @@ pub(crate) fn yes() -> bool {
 #[allow(clippy::trivially_copy_pass_by_ref)] // serde hands `skip_serializing_if` a reference
 pub(crate) fn is_yes(value: &bool) -> bool {
     *value
+}
+
+/// A typed colour as `0xRRGGBB`: six hexadecimal digits, with or without a `#`.
+fn typed_rgb(typed: &str) -> Option<u32> {
+    let typed = typed.trim();
+    let digits = typed.strip_prefix('#').unwrap_or(typed);
+    let whole = digits.len() == 6 && digits.bytes().all(|digit| digit.is_ascii_hexdigit());
+    whole.then(|| u32::from_str_radix(digits, 16).ok()).flatten()
 }
 
 impl LookChoices {
@@ -336,12 +369,24 @@ impl LookChoices {
         self
     }
 
+    /// How strong a changed line's colour is until another strength is chosen, in hundredths.
+    pub const LINE_STRENGTH: u8 = 50;
+    /// The strengths Settings offers.
+    pub const LINE_STRENGTHS: [u8; 11] = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
+
     /// The typed colour as `0xRRGGBB`: six hexadecimal digits, with or without a `#`.
     pub fn own_accent_rgb(&self) -> Option<u32> {
-        let typed = self.own_accent.trim();
-        let digits = typed.strip_prefix('#').unwrap_or(typed);
-        let whole = digits.len() == 6 && digits.bytes().all(|digit| digit.is_ascii_hexdigit());
-        whole.then(|| u32::from_str_radix(digits, 16).ok()).flatten()
+        typed_rgb(&self.own_accent)
+    }
+
+    /// The colour typed for an added line; `None` while it is empty or half typed: the theme's green.
+    pub fn added_line_rgb(&self) -> Option<u32> {
+        typed_rgb(&self.added_line)
+    }
+
+    /// As [`Self::added_line_rgb`], for a removed line and the theme's red.
+    pub fn removed_line_rgb(&self) -> Option<u32> {
+        typed_rgb(&self.removed_line)
     }
 }
 
@@ -372,6 +417,20 @@ mod tests {
         assert!(light.contains(&CodeTheme::GithubLight) && !light.contains(&CodeTheme::Dracula));
         assert_eq!(dark.len() + light.len(), CodeTheme::ALL.len() + 1, "each is on one side, As the window on both");
         assert!(dark.len() >= 17 && light.len() >= 9);
+    }
+
+    #[test]
+    fn a_changed_lines_colour_and_strength_are_kept_and_a_file_without_them_has_the_defaults() {
+        let older: LookChoices = serde_json::from_str(r#"{"theme":"dark"}"#).expect("reads");
+        assert_eq!((older.added_line_rgb(), older.removed_line_rgb()), (None, None), "the theme's green and red");
+        assert_eq!((older.added_line_strength, older.removed_line_strength), (50, 50));
+        let look = LookChoices { added_line: "#2EA043".into(), removed_line: "f85".into(), removed_line_strength: 30, ..Default::default() };
+        assert_eq!(look.added_line_rgb(), Some(0x2E_A043));
+        assert_eq!(look.removed_line_rgb(), None, "half typed: the theme's red until it is whole");
+        let again: LookChoices = serde_json::from_str(&serde_json::to_string(&look).expect("writes")).expect("reads");
+        assert_eq!(again, look, "what was typed is kept as typed");
+        let by_hand: LookChoices = serde_json::from_str(r#"{"added_line_strength":250}"#).expect("reads");
+        assert_eq!(by_hand.added_line_strength, 100);
     }
 
     #[test]

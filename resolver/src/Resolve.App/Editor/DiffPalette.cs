@@ -24,7 +24,14 @@ internal static class DiffPalette
         [nameof(DimText)] = Brush("#9DA0A8"),
         [nameof(LineNumber)] = Brush("#4B5059"),
         [nameof(ChangedLineNumber)] = Brush("#A1A3AB"),
-        [nameof(ChangedLine)] = Brush("#2C2D31"),
+        [nameof(AddedLine)] = Brush("#294436"),
+        [nameof(ChangedLine)] = Brush("#2A3A55"),
+        [nameof(RemovedLine)] = Brush("#4A2B2E"),
+        [nameof(DiffAddedLine)] = Brush("#3F6C44"),
+        [nameof(DiffRemovedLine)] = Brush("#7F4644"),
+        [nameof(AddedWord)] = Brush("#3E6B4B"),
+        [nameof(ChangedWord)] = Brush("#3D5A8A"),
+        [nameof(RemovedWord)] = Brush("#6E373C"),
         [nameof(AddedMark)] = Brush("#5FB865"),
         [nameof(ChangedMark)] = Brush("#5A8DD6"),
         [nameof(RemovedMark)] = Brush("#E06C66"),
@@ -75,10 +82,17 @@ internal static class DiffPalette
     internal static IBrush DimText => Of();
     internal static IBrush LineNumber => Of();
     internal static IBrush ChangedLineNumber => Of();
-    // The band behind an added, a removed or a changed line: the ground a little towards the text, in no change's
-    // colour, so every syntax colour reads on it as on an unchanged line (a red word on a red wash did not).
+    internal static IBrush AddedLine => Of();
     internal static IBrush ChangedLine => Of();
-    // What says which change it is: the change-mark bar's marks, a changed line's edge and the line under a changed word.
+    internal static IBrush RemovedLine => Of();
+    // Behind an added and a removed line of a diff: the colour and strength chosen under Settings, stronger than the
+    // merge window's washes above. Code on one is drawn through OnWash, so a red word reads on a red line.
+    internal static IBrush DiffAddedLine => Of();
+    internal static IBrush DiffRemovedLine => Of();
+    internal static IBrush AddedWord => Of();
+    internal static IBrush ChangedWord => Of();
+    internal static IBrush RemovedWord => Of();
+    // The change-mark bar's marks: the line washes are too dark to see at two pixels on the editor background.
     internal static IBrush AddedMark => Of();
     internal static IBrush ChangedMark => Of();
     internal static IBrush RemovedMark => Of();
@@ -150,6 +164,7 @@ internal static class DiffPalette
             return false;
         }
         _now = next;
+        Lifted.Clear();
         Version++;
         return true;
     }
@@ -167,6 +182,60 @@ internal static class DiffPalette
     }
 
     internal static Color Colour(IBrush brush) => ((ISolidColorBrush)brush).Color;
+
+    private static readonly Dictionary<(Color Ink, Color Wash, double Least), IBrush> Lifted = [];
+
+    /// <summary>
+    /// <paramref name="ink"/> as it is drawn on <paramref name="wash"/>: itself where its contrast there is
+    /// <paramref name="least"/> or more, else the nearest shade towards white or black (whichever reads better on the
+    /// wash) that has it. As GitCthulhu's own Diff pane shades its colours.
+    /// </summary>
+    internal static IBrush OnWash(IBrush ink, IBrush wash, double least)
+    {
+        var key = (Colour(ink), Colour(wash), least);
+        if (!Lifted.TryGetValue(key, out var lifted))
+        {
+            var end = Contrast(Colors.Black, key.Item2) >= Contrast(Colors.White, key.Item2) ? Colors.Black : Colors.White;
+            var shade = end;
+            for (var step = 0; step <= LiftSteps; step++)
+            {
+                var part = step / (double)LiftSteps;
+                var tried = Color.FromRgb(Mixed(key.Item1.R, end.R, part), Mixed(key.Item1.G, end.G, part), Mixed(key.Item1.B, end.B, part));
+                if (Contrast(tried, key.Item2) >= least)
+                {
+                    shade = tried;
+                    break;
+                }
+            }
+
+            lifted = shade == key.Item1 ? ink : new ImmutableSolidColorBrush(shade);
+            Lifted[key] = lifted;
+        }
+
+        return lifted;
+    }
+
+    private const int LiftSteps = 50;
+
+    private static byte Mixed(byte from, byte to, double part) => (byte)Math.Round(from + ((to - from) * part));
+
+    /// <summary>The WCAG contrast of two colours, 1 to 21.</summary>
+    internal static double Contrast(Color one, Color other)
+    {
+        var (light, dark) = (Math.Max(Luminance(one), Luminance(other)), Math.Min(Luminance(one), Luminance(other)));
+        return (light + 0.05) / (dark + 0.05);
+    }
+
+    private static double Luminance(Color colour)
+    {
+        static double Linear(byte channel)
+        {
+            var value = channel / 255.0;
+            return value <= 0.04045 ? value / 12.92 : Math.Pow((value + 0.055) / 1.055, 2.4);
+        }
+
+        return (0.2126 * Linear(colour.R)) + (0.7152 * Linear(colour.G)) + (0.0722 * Linear(colour.B));
+    }
 
     private static string ResourceKey(string name) => "Diff" + name;
 

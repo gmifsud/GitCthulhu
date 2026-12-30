@@ -226,6 +226,8 @@ pub(crate) enum SettingId {
     TabWidth,
     StaticScrollBars,
     WrapCode,
+    AddedLines,
+    RemovedLines,
     PullMode,
     MergeNoFf,
     FetchPrune,
@@ -430,6 +432,23 @@ pub(crate) const SETTINGS: &[Setting] = &[
         "A line too long for its column goes on below instead of off the edge: in the Diff pane, \
          in Compare, and in the separate Diff, Outgoing and merge windows. The Wrap toggle in \
          those windows flips this same choice.",
+    ),
+    setting(
+        SettingId::AddedLines,
+        SettingsSection::Appearance,
+        Some("Diffs"),
+        "Added lines",
+        "The colour behind an added line, and how strong it is over the background: in the \
+         Diff pane and in the Diff and Outgoing windows. Your own colour is six digits, such as \
+         2EA043; left empty it is the theme's green. What is written on the line is drawn a little \
+         lighter or darker where the colour would make it hard to read.",
+    ),
+    setting(
+        SettingId::RemovedLines,
+        SettingsSection::Appearance,
+        Some("Diffs"),
+        "Removed lines",
+        "As Added lines, for a removed line and the theme's red, such as F85149.",
     ),
     setting(
         SettingId::PullMode,
@@ -747,6 +766,8 @@ mod tests {
     fn a_title_is_found_as_it_reads() {
         assert_eq!(ids("pull: mode"), [SettingId::PullMode]);
         assert_eq!(ids("diffs: wrap"), [SettingId::WrapCode]);
+        assert_eq!(ids("removed lines"), [SettingId::RemovedLines]);
+        assert_eq!(ids("diffs: added"), [SettingId::AddedLines, SettingId::RemovedLines], "the second is told by the first");
     }
 
     #[test]

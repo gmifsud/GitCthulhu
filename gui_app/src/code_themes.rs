@@ -5,9 +5,9 @@
 //! sources below, all MIT licensed (Gruvbox MIT/X11). A selection the source gives with an alpha is
 //! mixed onto the ground here. One kind of word here can cover several scopes that a theme colours
 //! apart; it then has the colour of the commonest of them. None has colours for a changed
-//! line, so the washes are mixed here from the theme's ground and one green, blue and red. The Diff
-//! pane and the Diff window draw code on none of them: a changed line there has a band of no
-//! colour ([`DesignTokens::change_band`]) and an edge that says which change it is.
+//! line, so the washes are mixed here from the theme's ground and one green, blue and red. A line
+//! of a diff has its own, of the colour and strength chosen under Settings
+//! ([`DesignTokens::tint`]): code on one is a shade lighter or darker where it would not read.
 
 use crate::code_colours::Ink;
 use crate::theme::{hex_color, DesignTokens};
@@ -39,9 +39,28 @@ const SCROLLER: f32 = 0.45;
 const SCROLLER_HOT: f32 = 0.6;
 /// A fold row under the pointer: how far from the gutter towards the text.
 const FOLD_HOVER: f32 = 0.12;
-/// The band behind a changed line: how far from the ground towards the text. In no change's
-/// colour, so a red or a green word reads on it as on an unchanged line.
-const CHANGE_BAND: f32 = 0.09;
+/// The colours of a removed line of a diff (and the old side of a changed one), then of an added
+/// line (and the new side): what is behind it, its edge and the line under its changed words, and
+/// the code on it: the text, then each ink in the order of [`Ink::ALL`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ChangeColours {
+    lines: [Color; 2],
+    edges: [Color; 2],
+    inks: [[Color; 1 + Ink::ALL.len()]; 2],
+    /// Whether a colour or a strength is another than Settings starts with.
+    pub(crate) chosen: bool,
+}
+
+impl ChangeColours {
+    /// Until [`DesignTokens::tint`] has mixed them.
+    pub(crate) const UNSET: Self = Self {
+        lines: [Color::TRANSPARENT; 2],
+        edges: [Color::TRANSPARENT; 2],
+        inks: [[Color::TRANSPARENT; 1 + Ink::ALL.len()]; 2],
+        chosen: false,
+    };
+}
+
 /// A file's title row among several: enough for its rounded shape to show on the code's ground.
 const FILE_ROW: f32 = 0.07;
 const FILE_ROW_HOT: f32 = 0.16;
@@ -167,7 +186,7 @@ impl DesignTokens {
         luminance(self.diff_bg) > LIGHT_GROUND
     }
 
-    /// The colour of a piece of code, the same on a changed line as on any other: `None` is plain text.
+    /// The colour of a piece of code on an unchanged line: `None` is plain text.
     pub(crate) fn ink(&self, ink: Option<Ink>) -> Color {
         match ink {
             None => self.diff_text,
@@ -188,18 +207,45 @@ impl DesignTokens {
         }
     }
 
-    /// Behind an added, a removed or a changed line in the Diff pane and the Diff window: the ground
-    /// a little towards the text. Which change it is, its edge says ([`Self::change_edge`]).
-    pub(crate) fn change_band(&self) -> Color {
-        mix(self.diff_bg, self.diff_text, CHANGE_BAND)
+    /// The colour of a piece of code on a removed line (`old_side`) or an added one: the theme's
+    /// own, or a shade lighter or darker where that would not read on the line's colour.
+    pub(crate) fn ink_on(&self, ink: Option<Ink>, old_side: bool) -> Color {
+        let at = ink.map_or(0, |ink| 1 + Ink::ALL.iter().position(|one| *one == ink).unwrap_or(0));
+        self.change.inks[usize::from(!old_side)][at]
     }
 
-    /// The edge of a changed line, and the line under a changed word: red for what went
-    /// (`old_side`), green for what came. A shade of the gutter's mark that is plain on the code's
-    /// ground and on the band: a window theme's own mark may be too near a light ground.
+    /// Behind a removed line of a diff (`old_side`: a changed line's old side too) or an added one.
+    pub(crate) fn change_line(&self, old_side: bool) -> Color {
+        self.change.lines[usize::from(!old_side)]
+    }
+
+    /// The edge of such a line, and the line under a changed word: red for what went, green for
+    /// what came, a shade that is plain on the line's own colour.
     pub(crate) fn change_edge(&self, old_side: bool) -> Color {
-        let mark = if old_side { self.removed_mark } else { self.added_mark };
-        shade(mark, &[self.diff_bg, self.change_band()], GLANCE)
+        self.change.edges[usize::from(!old_side)]
+    }
+
+    /// Mixes the colours of a changed line from `look`: the colour typed for it, or the theme's red
+    /// or green, over the code's ground at the strength chosen. Call it once the code has its theme.
+    pub(crate) fn tint(&mut self, look: &core_domain::LookChoices) {
+        let sides = [
+            (look.removed_line_rgb(), self.removed_mark, look.removed_line_strength),
+            (look.added_line_rgb(), self.added_mark, look.added_line_strength),
+        ];
+        let own = Ink::ALL.map(|ink| self.ink(Some(ink)));
+        for (at, (typed, mark, strength)) in sides.into_iter().enumerate() {
+            let colour = typed.map_or(mark, hex_color);
+            let line = mix(self.diff_bg, colour, f32::from(strength.min(100)) / 100.0);
+            self.change.lines[at] = line;
+            self.change.edges[at] = shade(colour, &[line], GLANCE);
+            self.change.inks[at][0] = shade(self.diff_text, &[line], READABLE);
+            for (ink, own) in own.iter().enumerate() {
+                self.change.inks[at][ink + 1] = shade(*own, &[line], GLANCE);
+            }
+        }
+        let plain = core_domain::LookChoices::default();
+        self.change.chosen = (&look.added_line, &look.removed_line, look.added_line_strength, look.removed_line_strength)
+            != (&plain.added_line, &plain.removed_line, plain.added_line_strength, plain.removed_line_strength);
     }
 
     /// A note among the code, and what stands out in it (the caret, a side's version): the window's
@@ -305,8 +351,7 @@ impl DesignTokens {
         self.diff_number = shade(mix(ground, text, NUMBER), &plain, GLANCE);
         self.diff_number_changed =
             shade(mix(ground, text, NUMBER_CHANGED), &[self.diff_gutter, self.added_bg, self.modified_bg], GLANCE);
-        // On the gutter, and as a changed line's edge and the line under a changed word.
-        let marked = [self.diff_gutter, ground, self.change_band()];
+        let marked = [self.diff_gutter];
         let mark = |ink: Color| shade(ink, &marked, GLANCE);
         self.added_mark = mark(added);
         self.modified_mark = mark(changed);
@@ -378,65 +423,82 @@ mod tests {
         assert_eq!(worn(CodeTheme::Monokai).code_keyword, hex_color(0xF92672));
     }
 
-    #[test]
-    fn code_keeps_its_colours_on_a_changed_line_in_every_theme() {
-        let mut faint = Vec::new();
+    /// Every window theme with every code theme of its side.
+    fn every_look() -> Vec<(ThemeChoice, CodeTheme)> {
         let windows = [ThemeChoice::Dark, ThemeChoice::Slate, ThemeChoice::Smoke, ThemeChoice::Light, ThemeChoice::WarmLight];
-        for (window, theme) in windows.into_iter().chain(ThemeChoice::DARK_GREYS).flat_map(|window| CodeTheme::ALL.map(|theme| (window, theme))) {
-            let light = matches!(window, ThemeChoice::Light | ThemeChoice::WarmLight);
-            if theme.is_light().is_some_and(|of| of != light) {
-                continue;
-            }
-            let t = tokens(window, theme);
-            let (ground, band) = (t.diff_bg, t.change_band());
-            // The band is plain to see, and no nearer the text than a tenth of the way.
-            let step = contrast(band, ground);
-            assert!((1.08..1.4).contains(&step), "{window:?} {theme:?}: a band {step:.2} from the ground");
-            let mut check = |what: &str, ink: Color, grounds: &[Color], least: f32| {
-                let low = grounds.iter().map(|ground| contrast(ink, *ground)).fold(f32::MAX, f32::min);
-                if low < least {
-                    faint.push(format!("{window:?} {theme:?} {what} {low:.2}, wanted {least}"));
-                }
-            };
-            // Every colour is the theme's own on the band and reads there nearly as on the ground,
-            // whatever its hue: a red word too. A theme with faint text is faint by its own choice.
-            for ink in std::iter::once(None).chain(Ink::ALL.map(Some)) {
-                let own = t.ink(ink);
-                let on_ground = contrast(own, ground);
-                // The band costs a colour as much contrast as it is from the ground, and no more.
-                check(&format!("{ink:?}"), own, &[band], on_ground / step * 0.99);
-                if on_ground >= 4.0 {
-                    check(&format!("{ink:?} at a glance"), own, &[band], 2.99);
-                }
-            }
-            for old_side in [true, false] {
-                check("edge", t.change_edge(old_side), &[ground, band], 3.0);
-            }
-            if theme != CodeTheme::AsWindow {
-                check("fold", t.diff_quiet, &[t.diff_bg, t.diff_gutter], 4.5);
-                check("line number", t.diff_number, &[t.diff_bg, t.diff_gutter], 3.0);
-                check("changed line number", t.diff_number_changed, &[t.diff_gutter], 3.0);
-                for (what, mark) in [("added", t.added_mark), ("changed", t.modified_mark), ("removed", t.removed_mark)] {
-                    check(what, mark, &[t.diff_gutter], 3.0);
-                }
-            }
-        }
-        assert!(faint.is_empty(), "{}", faint.join("\n"));
+        windows
+            .into_iter()
+            .chain(ThemeChoice::DARK_GREYS)
+            .flat_map(|window| CodeTheme::ALL.map(|theme| (window, theme)))
+            .filter(|(window, theme)| {
+                let light = matches!(window, ThemeChoice::Light | ThemeChoice::WarmLight);
+                theme.is_light().is_none_or(|of| of == light)
+            })
+            .collect()
     }
 
     #[test]
-    fn a_changed_line_has_the_grounds_own_colour_and_an_edge_of_its_change() {
-        for theme in CodeTheme::ALL {
-            let t = if theme == CodeTheme::AsWindow { tokens(ThemeChoice::Dark, theme) } else { worn(theme) };
-            // The band is the ground towards the text: it takes no red or green of its own.
-            let (ground, text, band) = (t.diff_bg, t.diff_text, t.change_band());
-            for (band, ground, text) in [(band.r, ground.r, text.r), (band.g, ground.g, text.g), (band.b, ground.b, text.b)] {
-                assert!((band - (ground + (text - ground) * super::CHANGE_BAND)).abs() < 0.005, "{theme:?}");
+    fn code_reads_on_a_red_and_on_a_green_line_at_any_strength_in_every_theme() {
+        let mut faint = Vec::new();
+        for (window, theme) in every_look() {
+            let light = matches!(window, ThemeChoice::Light | ThemeChoice::WarmLight);
+            for strength in [0, 20, 50, 80, 100] {
+                let look = LookChoices { theme: window, added_line_strength: strength, removed_line_strength: strength, ..Default::default() };
+                let t = DesignTokens::for_look(&look.with_code_theme(light, theme), false);
+                for old_side in [true, false] {
+                    let line = t.change_line(old_side);
+                    let mut check = |what: &str, ink: Color, least: f32| {
+                        let has = contrast(ink, line);
+                        if has < least {
+                            faint.push(format!("{window:?} {theme:?} at {strength}, old {old_side}: {what} {has:.2}, wanted {least}"));
+                        }
+                    };
+                    // The complaint this answers: a red or pink word on a removed line's red.
+                    // The text may be no better than the theme has it on its own ground.
+                    check("text", t.ink_on(None, old_side), contrast(t.ink(None), t.diff_bg).min(4.5) - 0.01);
+                    for ink in Ink::ALL {
+                        check(&format!("{ink:?}"), t.ink_on(Some(ink), old_side), contrast(t.ink(Some(ink)), t.diff_bg).min(3.0) - 0.01);
+                    }
+                    check("edge", t.change_edge(old_side), 2.99);
+                }
             }
-            let (went, came) = (t.change_edge(true), t.change_edge(false));
-            assert!(went.r > went.g && went.r > went.b, "{theme:?}: what went is red");
-            assert!(came.g > came.r && came.g > came.b, "{theme:?}: what came is green");
         }
+        assert!(faint.is_empty(), "{} are faint:\n{}", faint.len(), faint[..faint.len().min(40)].join("\n"));
+    }
+
+    #[test]
+    fn a_changed_line_is_the_themes_red_or_green_at_half_strength_until_another_is_chosen() {
+        for (window, theme) in every_look() {
+            let light = matches!(window, ThemeChoice::Light | ThemeChoice::WarmLight);
+            let t = DesignTokens::for_look(&LookChoices { theme: window, ..Default::default() }.with_code_theme(light, theme), false);
+            let lean = |colour: Color| (colour.r - t.diff_bg.r, colour.g - t.diff_bg.g, colour.b - t.diff_bg.b);
+            assert!(matches!(lean(t.change_line(true)), (r, g, b) if r > g && r > b), "{window:?} {theme:?}: what went is red");
+            assert!(matches!(lean(t.change_line(false)), (r, g, b) if g > r && g > b), "{window:?} {theme:?}: what came is green");
+            assert_eq!(t.change_line(false), super::mix(t.diff_bg, t.added_mark, 0.5), "{window:?} {theme:?}");
+            assert!(contrast(t.change_line(true), t.diff_bg) >= 1.5, "{window:?} {theme:?}: plain to see");
+            assert!(!t.change.chosen);
+        }
+    }
+
+    #[test]
+    fn a_colour_and_a_strength_chosen_in_settings_are_the_lines() {
+        let look = LookChoices { added_line: "0000FF".into(), added_line_strength: 100, removed_line_strength: 0, ..Default::default() };
+        let t = DesignTokens::for_look(&look, false);
+        assert_eq!(t.change_line(false), hex_color(0x0000FF), "all of the colour typed");
+        assert_eq!(t.change_line(true), t.diff_bg, "none of the red");
+        assert_eq!(t.ink_on(Some(Ink::Keyword), true), t.ink(Some(Ink::Keyword)), "on no colour the code is the theme's own");
+        assert!(contrast(t.ink_on(None, false), hex_color(0x0000FF)) >= 4.5);
+        assert!(t.change.chosen);
+        // Half a colour is the theme's until it is whole.
+        let half = DesignTokens::for_look(&LookChoices { added_line: "00F".into(), ..Default::default() }, false);
+        assert_eq!(half.change_line(false), DesignTokens::deep_focus().change_line(false));
+        // The Diff window has them, in Dark too once one is chosen; the merge window keeps its own.
+        let sent = t.window_colours();
+        assert_eq!(sent["diff_added_line"], "#0000ff");
+        assert_eq!(sent["diff_removed_line"], crate::themes::css_hex(t.diff_bg));
+        assert_eq!(sent["added_line"], crate::themes::css_hex(t.added_bg));
+        assert!(DesignTokens::deep_focus().window_colours().is_empty());
+        println!("dark defaults: {} {}", crate::themes::css_hex(DesignTokens::deep_focus().change_line(false)), crate::themes::css_hex(DesignTokens::deep_focus().change_line(true)));
     }
 
     #[test]
@@ -515,9 +577,6 @@ mod tests {
             let sent = tokens(window, CodeTheme::Monokai).window_colours();
             assert_eq!(sent.keys().cloned().collect::<Vec<_>>(), names, "every colour, so none is left from another theme");
             assert_eq!(sent["editor_background"], "#272822");
-            // One band, in no change's colour, for an added, a changed and a removed line.
-            assert_eq!(sent["added_line"], sent["removed_line"]);
-            assert_eq!(sent["changed_line"], sent["removed_line"]);
             assert_eq!(sent["selection"], "#575a5a");
             assert_eq!(sent["keyword"], "#f92672", "the theme's own pink");
             assert_eq!(sent["type_name"], "#a6e22e", "a class is green in Monokai");

@@ -934,6 +934,10 @@ mod tests {
                     code_theme_light: core_domain::CodeTheme::OneLight,
                     static_scroll_bars: false,
                     wrap_code: true,
+                    added_line: "2EA043".to_string(),
+                    removed_line: String::new(),
+                    added_line_strength: 30,
+                    removed_line_strength: 70,
                 };
             store.save_settings(&settings).expect("save");
             assert_eq!(store.load_settings().expect("reload"), settings);

@@ -126,11 +126,11 @@ public sealed class DiffWindowTests : IDisposable
     {
         string[] sent =
         [
-            "accent", "accent_hover", "accent_pressed", "accent_text", "added_mark", "attribute_name",
-            "changed_line", "changed_line_number", "changed_mark", "comment", "constant", "current_row", "current_row_outline",
-            "dim_text", "disabled_icon", "editor_background", "field_name", "file_list", "filler", "find_current", "find_match", "focus_border",
+            "accent", "accent_hover", "accent_pressed", "accent_text", "added_line", "added_mark", "added_word", "attribute_name",
+            "changed_line", "changed_line_number", "changed_mark", "changed_word", "comment", "constant", "current_row", "current_row_outline",
+            "diff_added_line", "diff_removed_line", "dim_text", "disabled_icon", "editor_background", "field_name", "file_list", "filler", "find_current", "find_match", "focus_border",
             "fold_row", "gutter", "hover", "keyword", "line_number", "method_call", "number", "on_accent", "operator", "preprocessor", "pressed",
-            "punctuation", "removed_mark", "selection", "separator", "string_literal", "tag_name", "text",
+            "punctuation", "removed_line", "removed_mark", "removed_word", "selection", "separator", "string_literal", "tag_name", "text",
             "type_name", "variable",
         ];
         Assert.Equal(sent, DiffPalette.Names.Order(StringComparer.Ordinal));

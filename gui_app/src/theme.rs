@@ -137,6 +137,9 @@ pub(crate) struct DesignTokens {
     pub code_constant: Color,
     pub code_operator: Color,
     pub code_punctuation: Color,
+    /// The colours of an added and a removed line of a diff. Read them through `change_line`,
+    /// `change_edge` and `ink_on`.
+    pub change: crate::code_themes::ChangeColours,
     /// The marks beside the scrollbar.
     pub added_mark: Color,
     pub modified_mark: Color,
@@ -158,6 +161,13 @@ impl DesignTokens {
     /// Deep charcoal shell, ember accent — tuned for a local Git client that
     /// spends most of its life on history and staging, not marketing chrome.
     pub(crate) fn deep_focus() -> Self {
+        let mut tokens = Self::deep_focus_untinted();
+        tokens.tint(&core_domain::LookChoices::default());
+        tokens
+    }
+
+    /// [`Self::deep_focus`] before a changed line has its colours, which are mixed from the rest.
+    pub(crate) fn deep_focus_untinted() -> Self {
         Self {
             theme: core_domain::ThemeChoice::Dark,
             code_theme: core_domain::CodeTheme::AsWindow,
@@ -212,6 +222,7 @@ impl DesignTokens {
             code_constant: hex_color(0xC77DBB),
             code_operator: hex_color(0xBCBEC4),
             code_punctuation: hex_color(0xBCBEC4),
+            change: crate::code_themes::ChangeColours::UNSET,
             added_mark: hex_color(0x5FB865),
             modified_mark: hex_color(0x5A8DD6),
             removed_mark: hex_color(0xE06C66),

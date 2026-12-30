@@ -107,19 +107,26 @@ public sealed partial class DiffView
         SideOf(row, side) is not null && ((DiffRow.Line)Rows.Rows[row]).Kind != RowKind.Equal;
 
     /// <summary>
-    /// The band behind the row's side: one for an added, a removed and a changed line, in no change's colour, so the
-    /// code keeps its syntax colours on it. Null where <see cref="TintAt"/> is.
+    /// The colour behind the row's side: red for what went (the old side), green for what came (the new), each the
+    /// colour and strength chosen under Settings. Null where <see cref="TintAt"/> is.
     /// </summary>
-    internal IBrush? WashAt(int row, DiffSide side) => TintAt(row, side) is null ? null : DiffPalette.ChangedLine;
+    internal IBrush? WashAt(int row, DiffSide side) => TintAt(row, side) is null ? null : LineWash(side);
 
     /// <summary>
-    /// The edge at the left of the row's side, which says what the band does not: red for what went (the old side),
-    /// green for what came (the new). Null where <see cref="TintAt"/> is.
+    /// The edge at the left of the row's side, in its change's colour, a shade that is plain on the wash. Null where
+    /// <see cref="TintAt"/> is.
     /// </summary>
     internal IBrush? EdgeAt(int row, DiffSide side) => TintAt(row, side) is null ? null : WordMark(side);
 
-    /// <summary>The line under a changed word: red on the old side, green on the new.</summary>
-    internal static IBrush WordMark(DiffSide side) => side == DiffSide.Old ? DiffPalette.RemovedMark : DiffPalette.AddedMark;
+    internal static IBrush LineWash(DiffSide side) => side == DiffSide.Old ? DiffPalette.DiffRemovedLine : DiffPalette.DiffAddedLine;
+
+    /// <summary>The line under a changed word, and a changed line's edge: red on the old side, green on the new, plain on that side's wash.</summary>
+    internal static IBrush WordMark(DiffSide side) =>
+        DiffPalette.OnWash(side == DiffSide.Old ? DiffPalette.RemovedMark : DiffPalette.AddedMark, LineWash(side), GlanceContrast);
+
+    /// <summary>What code has on a changed line's wash at least: its text, and each of its syntax colours.</summary>
+    internal const double TextContrast = 4.5;
+    internal const double GlanceContrast = 3.0;
 
     internal static RegionTint? TintOf(RowKind kind) => kind switch
     {
@@ -536,7 +543,7 @@ public sealed partial class DiffView
         {
             if (!_layouts.Remove(key, out text))
             {
-                text = CreateLayout(side, line, width);
+                text = CreateLayout(side, line, width, WashAt(row, side));
                 LayoutsCreated++;
             }
 
@@ -600,7 +607,7 @@ public sealed partial class DiffView
     /// The line cut to <see cref="DrawnLineLimit"/> characters then "…", tabs expanded, in its syntax colours; wrapped to
     /// a text column of <paramref name="width"/> while wrapping.
     /// </summary>
-    private SideText CreateLayout(DiffSide side, int line, double width)
+    private SideText CreateLayout(DiffSide side, int line, double width, IBrush? wash)
     {
         var source = (side == DiffSide.Old ? _document.OldLines : _document.NewLines)[line];
         var (text, columnOf) = DrawnText(source);
@@ -610,10 +617,10 @@ public sealed partial class DiffView
             text,
             _typeface,
             _fontSize,
-            DiffPalette.Text,
+            wash is null ? DiffPalette.Text : DiffPalette.OnWash(DiffPalette.Text, wash, TextContrast),
             textWrapping: _wrap ? TextWrapping.Wrap : TextWrapping.NoWrap,
             maxWidth: _wrap ? Math.Max(1, width - (2 * TextPadding)) : double.PositiveInfinity,
-            textStyleOverrides: spans.Count == 0 ? null : StyleOverrides(spans, columnOf, sourceLength, text.Length));
+            textStyleOverrides: spans.Count == 0 ? null : StyleOverrides(spans, columnOf, sourceLength, text.Length, wash));
         return new SideText(text, layout, columnOf, sourceLength);
     }
 
@@ -665,7 +672,7 @@ public sealed partial class DiffView
     /// Colour spans as non-overlapping text run overrides: applied in order so later spans win, clamped to the drawn
     /// source (never the "…"), mapped through the tab expansion.
     /// </summary>
-    private ValueSpan<TextRunProperties>[] StyleOverrides(IReadOnlyList<ColourSpan> spans, int[]? columnOf, int sourceLength, int drawnLength)
+    private ValueSpan<TextRunProperties>[] StyleOverrides(IReadOnlyList<ColourSpan> spans, int[]? columnOf, int sourceLength, int drawnLength, IBrush? wash)
     {
         var colourOf = new int[drawnLength];
         Array.Fill(colourOf, -1);
@@ -693,6 +700,8 @@ public sealed partial class DiffView
             if (colourOf[start] >= 0)
             {
                 var brush = BrushOf(spans[colourOf[start]].Colour);
+                // On a changed line a colour too near the wash's is a shade lighter or darker: a red word on a red line.
+                brush = wash is null ? brush : DiffPalette.OnWash(brush, wash, GlanceContrast);
                 overrides.Add(new ValueSpan<TextRunProperties>(
                     start,
                     end - start,

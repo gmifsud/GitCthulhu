@@ -966,47 +966,62 @@ public sealed class DiffViewTests : IDisposable
     }
 
     [AvaloniaFact]
-    public void AChangedLineHasABandOfNoColourAndAnEdgeOfItsSides()
+    public void AChangedLineIsRedOnTheOldSideAndGreenOnTheNewWithAnEdgeOfItsSide()
     {
         var (left, right, hunks) = OneChangedLineInContext();
         var (_, _, view, _) = HostDiff(left, right, hunks);
 
-        // No red or green behind the code: a red or pink word would not read on it.
-        Assert.Same(DiffPalette.ChangedLine, view.WashAt(4, DiffSide.Old));
-        Assert.Same(DiffPalette.ChangedLine, view.WashAt(4, DiffSide.New));
-        Assert.Same(DiffPalette.RemovedMark, view.EdgeAt(4, DiffSide.Old));
-        Assert.Same(DiffPalette.AddedMark, view.EdgeAt(4, DiffSide.New));
-        Assert.Same(DiffPalette.RemovedMark, DiffView.WordMark(DiffSide.Old));
-        Assert.Same(DiffPalette.AddedMark, DiffView.WordMark(DiffSide.New));
+        Assert.Same(DiffPalette.DiffRemovedLine, view.WashAt(4, DiffSide.Old));
+        Assert.Same(DiffPalette.DiffAddedLine, view.WashAt(4, DiffSide.New));
+        Assert.Same(DiffView.WordMark(DiffSide.Old), view.EdgeAt(4, DiffSide.Old));
+        Assert.Same(DiffView.WordMark(DiffSide.New), view.EdgeAt(4, DiffSide.New));
         Assert.Null(view.WashAt(3, DiffSide.Old));                       // an unchanged line has neither
         Assert.Null(view.EdgeAt(3, DiffSide.Old));
     }
 
     [AvaloniaFact]
-    public void AnAddedAndARemovedLineHaveTheSameBandAndTheirOwnEdge()
+    public void ARemovedLineIsRedAndAnAddedLineGreen()
     {
         var (left, right, hunks) = RemovedAndAdded();
         var (_, _, view, _) = HostDiff(left, right, hunks);
         var removed = view.Rows.RowOfOldLine(2);
         var added = view.Rows.RowOfNewLine(6);
 
-        Assert.Same(DiffPalette.ChangedLine, view.WashAt(removed, DiffSide.Old));
-        Assert.Same(DiffPalette.ChangedLine, view.WashAt(added, DiffSide.New));
-        Assert.Same(DiffPalette.RemovedMark, view.EdgeAt(removed, DiffSide.Old));
-        Assert.Same(DiffPalette.AddedMark, view.EdgeAt(added, DiffSide.New));
+        Assert.Same(DiffPalette.DiffRemovedLine, view.WashAt(removed, DiffSide.Old));
+        Assert.Same(DiffPalette.DiffAddedLine, view.WashAt(added, DiffSide.New));
+        Assert.NotNull(view.EdgeAt(removed, DiffSide.Old));
         Assert.Null(view.EdgeAt(removed, DiffSide.New));                 // the filler side
+
+        var (red, green) = (DiffPalette.Colour(DiffPalette.DiffRemovedLine), DiffPalette.Colour(DiffPalette.DiffAddedLine));
+        Assert.True(red.R > red.G && red.R > red.B);
+        Assert.True(green.G > green.R && green.G > green.B);
     }
 
+    private static readonly string[] SyntaxNames = ["keyword", "string_literal", "comment", "number", "field_name", "constant"];
+
     [AvaloniaFact]
-    public void TheBandIsTheGroundALittleTowardsTheTextInNoChangesColour()
+    public void EveryCodeColourReadsOnARedAndOnAGreenLine()
     {
-        var (ground, text, band) = (DiffPalette.Colour(DiffPalette.EditorBackground), DiffPalette.Colour(DiffPalette.Text), DiffPalette.Colour(DiffPalette.ChangedLine));
-        Assert.NotEqual(ground, band);
-        foreach (var (from, to, at) in new[] { (ground.R, text.R, band.R), (ground.G, text.G, band.G), (ground.B, text.B, band.B) })
+        // The complaint this answers: a red or pink keyword on a removed line's red.
+        foreach (var wash in new[] { DiffPalette.DiffRemovedLine, DiffPalette.DiffAddedLine })
         {
-            // Each channel a tenth of the way or less: the syntax colours read on it as on the ground.
-            Assert.InRange(at - from, 1, Math.Ceiling((to - from) * 0.1));
+            var ground = DiffPalette.Colour(wash);
+            Assert.True(DiffPalette.Contrast(DiffPalette.Colour(DiffPalette.OnWash(DiffPalette.Text, wash, DiffView.TextContrast)), ground) >= DiffView.TextContrast);
+            IBrush[] inks =
+            [
+                .. SyntaxNames.Select(name => (IBrush)new Avalonia.Media.Immutable.ImmutableSolidColorBrush(DiffPalette.SyntaxColourOfSent(name)!.Value)),
+                DiffPalette.RemovedMark, DiffPalette.AddedMark,
+            ];
+            foreach (var ink in inks)
+            {
+                var drawn = DiffPalette.OnWash(ink, wash, DiffView.GlanceContrast);
+                Assert.True(DiffPalette.Contrast(DiffPalette.Colour(drawn), ground) >= DiffView.GlanceContrast);
+                Assert.Same(drawn, DiffPalette.OnWash(ink, wash, DiffView.GlanceContrast));     // made once
+            }
         }
+
+        // One that reads already is left as the theme has it.
+        Assert.Same(DiffPalette.Text, DiffPalette.OnWash(DiffPalette.Text, DiffPalette.EditorBackground, DiffView.TextContrast));
     }
 
     [AvaloniaFact]

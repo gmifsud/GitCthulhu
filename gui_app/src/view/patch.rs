@@ -910,17 +910,17 @@ fn button_strip<'a>(buttons: Option<Element<'a, Message>>, width: f32, tall: f32
     }
 }
 
-/// Background of a side, and the colour of its edge and of the line under its changed words.
-/// The background of a change is a band of no colour, so the code keeps its own colours on it;
-/// the edge says which change it is. Red is what went and green what came: a changed line is
-/// both, so its old side (`old_side`) is red and its new side green.
-fn cell_washes(cell: Cell, old_side: bool, tokens: DesignTokens) -> (Color, Color) {
+/// Background of a side, the colour of its edge and of the line under its changed words, and
+/// which change's colours its code has (`None`: the theme's own). Red is what went and green what
+/// came: a changed line is both, so its old side (`old_side`) is red and its new side green.
+fn cell_washes(cell: Cell, old_side: bool, tokens: DesignTokens) -> (Color, Color, Option<bool>) {
+    let of = |old_side: bool| (tokens.change_line(old_side), tokens.change_edge(old_side), Some(old_side));
     match cell {
-        Cell::Context => (Color::TRANSPARENT, Color::TRANSPARENT),
-        Cell::Removed => (tokens.change_band(), tokens.change_edge(true)),
-        Cell::Added => (tokens.change_band(), tokens.change_edge(false)),
-        Cell::Changed => (tokens.change_band(), tokens.change_edge(old_side)),
-        Cell::Empty => (tokens.diff_filler, Color::TRANSPARENT),
+        Cell::Context => (Color::TRANSPARENT, Color::TRANSPARENT, None),
+        Cell::Removed => of(true),
+        Cell::Added => of(false),
+        Cell::Changed => of(old_side),
+        Cell::Empty => (tokens.diff_filler, Color::TRANSPARENT, None),
     }
 }
 
@@ -979,18 +979,20 @@ fn words(pieces: &[diff_view::Piece], first: usize, runs: &[Run]) -> Vec<Word> {
     words
 }
 
-/// A line of code, from character `first_col` on. `word_mark` is the line under its changed words.
+/// A line of code, from character `first_col` on. `on` is the side of the change it is of;
+/// `word_mark` is the line under its changed words.
 #[allow(clippy::too_many_arguments)]
 fn code<'a>(
     pieces: &[diff_view::Piece],
     first_col: usize,
     runs: &[Run],
+    on: Option<bool>,
     word_mark: Color,
     measures: Measures,
     tokens: DesignTokens,
     reading: Reading,
 ) -> iced::widget::Row<'a, Message> {
-    drawn_words(words(&from_column(pieces, first_col), first_col, runs), word_mark, measures, tokens, reading)
+    drawn_words(words(&from_column(pieces, first_col), first_col, runs), on, word_mark, measures, tokens, reading)
 }
 
 /// The pieces of a line that wraps at `fit` characters, a row of text at a time, for its rows
@@ -1028,6 +1030,7 @@ fn wrapped_pieces(pieces: &[diff_view::Piece], fit: usize, rows: std::ops::Range
 fn wrapped_code<'a>(
     pieces: &[diff_view::Piece],
     runs: &[Run],
+    on: Option<bool>,
     word_mark: Color,
     wrap: &Wrap,
     measures: Measures,
@@ -1043,7 +1046,7 @@ fn wrapped_code<'a>(
         let first = row * wrap.fit;
         // The colours from this row on: looked up, not walked from the start of a long line.
         let runs = &runs[runs.partition_point(|run| run.to <= first)..];
-        drawn = drawn.push(drawn_words(words(&pieces, first, runs), word_mark, measures, tokens, reading));
+        drawn = drawn.push(drawn_words(words(&pieces, first, runs), on, word_mark, measures, tokens, reading));
     }
     if wrap.near.end < wrap.rows {
         drawn = drawn.push(room(wrap.rows - wrap.near.end));
@@ -1051,10 +1054,11 @@ fn wrapped_code<'a>(
     drawn
 }
 
-/// One row of code. Every word is in the theme's own colour; a changed one has a line of
-/// `word_mark` under it, at the foot of the row.
+/// One row of code, in the colours code has on the side `on` of a change, or the theme's own. A
+/// changed word has a line of `word_mark` under it, at the foot of the row.
 fn drawn_words<'a>(
     words: Vec<Word>,
+    on: Option<bool>,
     word_mark: Color,
     measures: Measures,
     tokens: DesignTokens,
@@ -1066,7 +1070,7 @@ fn drawn_words<'a>(
     // everything after the change.
     let mut drawn = row![].height(height).align_y(Alignment::Center);
     for word in words {
-        let ink = tokens.ink(word.ink);
+        let ink = on.map_or_else(|| tokens.ink(word.ink), |old_side| tokens.ink_on(word.ink, old_side));
         let words = text(word.text)
             .font(reading.mono)
             .size(reading.mono_size)
@@ -1094,13 +1098,13 @@ fn side_cell<'a>(
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
-    let (line_wash, mark) = cell_washes(side.cell, old_side, tokens);
+    let (line_wash, mark, on) = cell_washes(side.cell, old_side, tokens);
     let tall = tall(wrap, measures);
     let height = Length::Fixed(tall);
     let changed = side.cell != Cell::Context;
     let code: Element<'a, Message> = match wrap {
-        Some(wrap) => wrapped_code(&side.pieces, runs, mark, wrap, measures, tokens, reading).into(),
-        None => code(&side.pieces, first_col, runs, mark, measures, tokens, reading).into(),
+        Some(wrap) => wrapped_code(&side.pieces, runs, on, mark, wrap, measures, tokens, reading).into(),
+        None => code(&side.pieces, first_col, runs, on, mark, measures, tokens, reading).into(),
     };
     row![
         line_number(side.number, changed, tall, measures, tokens, reading),
@@ -1161,11 +1165,13 @@ fn unified_row<'a>(
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
-    let (mark, line_wash, line_edge) = match kind {
-        DiffLineKind::Added => ("+", tokens.change_band(), tokens.change_edge(false)),
-        DiffLineKind::Removed => ("-", tokens.change_band(), tokens.change_edge(true)),
-        DiffLineKind::Context => (" ", Color::TRANSPARENT, Color::TRANSPARENT),
+    let (mark, on) = match kind {
+        DiffLineKind::Added => ("+", Some(false)),
+        DiffLineKind::Removed => ("-", Some(true)),
+        DiffLineKind::Context => (" ", None),
     };
+    let (line_wash, line_edge) = on.map_or((Color::TRANSPARENT, Color::TRANSPARENT), |old_side| (tokens.change_line(old_side), tokens.change_edge(old_side)));
+    let mark_ink = on.map_or(tokens.diff_text, |old_side| tokens.ink_on(None, old_side));
     let tall = tall(wrap, measures);
     let height = Length::Fixed(tall);
     let changed = kind != DiffLineKind::Context;
@@ -1175,7 +1181,7 @@ fn unified_row<'a>(
     let mark = text(mark)
         .font(reading.mono)
         .size(reading.mono_size)
-        .style(move |_| text::Style { color: Some(tokens.diff_text) });
+        .style(move |_| text::Style { color: Some(mark_ink) });
     let mut line = row![
         line_number(old, changed, tall, measures, tokens, reading),
         line_number(new, changed, tall, measures, tokens, reading),
@@ -1184,8 +1190,8 @@ fn unified_row<'a>(
         line = line.push(button_strip(buttons, measures.buttons, tall, measures, tokens));
     }
     let code: Element<'a, Message> = match wrap {
-        Some(wrap) => wrapped_code(&pieces, runs, Color::TRANSPARENT, wrap, measures, tokens, reading).into(),
-        None => code(&pieces, first_col, runs, Color::TRANSPARENT, measures, tokens, reading).into(),
+        Some(wrap) => wrapped_code(&pieces, runs, on, Color::TRANSPARENT, wrap, measures, tokens, reading).into(),
+        None => code(&pieces, first_col, runs, on, Color::TRANSPARENT, measures, tokens, reading).into(),
     };
     line.push(
         container(row![
@@ -1445,24 +1451,17 @@ mod tests {
     }
 
     #[test]
-    fn what_went_has_a_red_edge_and_what_came_a_green_one_on_a_band_of_neither() {
-        use core_domain::{CodeTheme, LookChoices, ThemeChoice};
-        let themes = [ThemeChoice::Dark, ThemeChoice::Slate, ThemeChoice::Smoke, ThemeChoice::Light, ThemeChoice::WarmLight];
-        for (theme, code_theme) in themes.into_iter().chain(ThemeChoice::DARK_GREYS).flat_map(|theme| CodeTheme::ALL.map(|code| (theme, code))) {
-            let look = LookChoices { theme, ..Default::default() };
-            let tokens = DesignTokens::for_look(&look.clone().with_code_theme(false, code_theme).with_code_theme(true, code_theme), false);
-            let red = |colour: Color| colour.r > colour.g && colour.r > colour.b;
-            let green = |colour: Color| colour.g > colour.r && colour.g > colour.b;
-            let (old_line, old_mark) = cell_washes(Cell::Changed, true, tokens);
-            let (new_line, new_mark) = cell_washes(Cell::Changed, false, tokens);
-            assert!(red(old_mark), "{theme:?} {code_theme:?}: the old side of a changed line");
-            assert!(green(new_mark), "{theme:?} {code_theme:?}: the new side of a changed line");
-            // One band whatever the change, so no code colour meets a red or a green behind it.
-            assert_eq!(old_line, new_line, "{theme:?} {code_theme:?}");
-            assert_eq!(old_line, tokens.change_band(), "{theme:?} {code_theme:?}");
-            assert_eq!(cell_washes(Cell::Removed, false, tokens), (old_line, old_mark), "{theme:?}");
-            assert_eq!(cell_washes(Cell::Added, true, tokens), (new_line, new_mark), "{theme:?}");
-        }
+    fn what_went_is_red_and_what_came_is_green() {
+        let tokens = DesignTokens::deep_focus();
+        let old = cell_washes(Cell::Changed, true, tokens);
+        let new = cell_washes(Cell::Changed, false, tokens);
+        assert_eq!(old, (tokens.change_line(true), tokens.change_edge(true), Some(true)));
+        assert_eq!(new, (tokens.change_line(false), tokens.change_edge(false), Some(false)));
+        assert_ne!(old.0, new.0);
+        // Whichever side it is asked for, a removed line is what went and an added line what came.
+        assert_eq!(cell_washes(Cell::Removed, false, tokens), old);
+        assert_eq!(cell_washes(Cell::Added, true, tokens), new);
+        assert_eq!(cell_washes(Cell::Context, true, tokens).2, None, "an unchanged line has the theme's own colours");
     }
 
 }
