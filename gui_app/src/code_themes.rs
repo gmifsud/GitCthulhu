@@ -5,8 +5,9 @@
 //! sources below, all MIT licensed (Gruvbox MIT/X11). A selection the source gives with an alpha is
 //! mixed onto the ground here. One kind of word here can cover several scopes that a theme colours
 //! apart; it then has the colour of the commonest of them. None has colours for a changed
-//! line, so the washes are mixed here from the theme's ground and one green, blue and red; where a
-//! theme's colour would not read on a wash, the wash is weakened, not the colour.
+//! line, so the washes are mixed here from the theme's ground and one green, blue and red. The Diff
+//! pane and the Diff window draw code on none of them: a changed line there has a band of no
+//! colour ([`DesignTokens::change_band`]) and an edge that says which change it is.
 
 use crate::code_colours::Ink;
 use crate::theme::{hex_color, DesignTokens};
@@ -38,6 +39,9 @@ const SCROLLER: f32 = 0.45;
 const SCROLLER_HOT: f32 = 0.6;
 /// A fold row under the pointer: how far from the gutter towards the text.
 const FOLD_HOVER: f32 = 0.12;
+/// The band behind a changed line: how far from the ground towards the text. In no change's
+/// colour, so a red or a green word reads on it as on an unchanged line.
+const CHANGE_BAND: f32 = 0.09;
 /// A file's title row among several: enough for its rounded shape to show on the code's ground.
 const FILE_ROW: f32 = 0.07;
 const FILE_ROW_HOT: f32 = 0.16;
@@ -157,33 +161,14 @@ pub(crate) fn mix(from: Color, to: Color, part: f32) -> Color {
     Color { r: of(from.r, to.r), g: of(from.g, to.g), b: of(from.b, to.b), a: from.a }
 }
 
-/// The code's colours on a wash: the text, then each ink in the order of [`Ink::ALL`].
-pub(crate) type WashedInks = [Color; 1 + Ink::ALL.len()];
-
-/// What a piece of code is drawn on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum On {
-    /// An unchanged line.
-    Ground,
-    /// A changed line's wash.
-    Line,
-    /// The stronger wash of a changed word.
-    Word,
-}
-
 impl DesignTokens {
     /// Whether the code is on a light ground.
     pub(crate) fn code_is_light(&self) -> bool {
         luminance(self.diff_bg) > LIGHT_GROUND
     }
 
-    /// The colour of a piece of code: `None` is plain text. On a wash a code theme's colour may
-    /// be a shade lighter or darker than the theme has it, so it reads there.
-    pub(crate) fn ink(&self, ink: Option<Ink>, on: On) -> Color {
-        if let (Some([line, word]), true) = (self.code_on_wash, on != On::Ground) {
-            let at = ink.map_or(0, |ink| 1 + Ink::ALL.iter().position(|one| *one == ink).unwrap_or(0));
-            return if on == On::Word { word[at] } else { line[at] };
-        }
+    /// The colour of a piece of code, the same on a changed line as on any other: `None` is plain text.
+    pub(crate) fn ink(&self, ink: Option<Ink>) -> Color {
         match ink {
             None => self.diff_text,
             Some(Ink::Keyword) => self.code_keyword,
@@ -201,6 +186,20 @@ impl DesignTokens {
             Some(Ink::Operator) => self.code_operator,
             Some(Ink::Punctuation) => self.code_punctuation,
         }
+    }
+
+    /// Behind an added, a removed or a changed line in the Diff pane and the Diff window: the ground
+    /// a little towards the text. Which change it is, its edge says ([`Self::change_edge`]).
+    pub(crate) fn change_band(&self) -> Color {
+        mix(self.diff_bg, self.diff_text, CHANGE_BAND)
+    }
+
+    /// The edge of a changed line, and the line under a changed word: red for what went
+    /// (`old_side`), green for what came. A shade of the gutter's mark that is plain on the code's
+    /// ground and on the band: a window theme's own mark may be too near a light ground.
+    pub(crate) fn change_edge(&self, old_side: bool) -> Color {
+        let mark = if old_side { self.removed_mark } else { self.added_mark };
+        shade(mark, &[self.diff_bg, self.change_band()], GLANCE)
     }
 
     /// A note among the code, and what stands out in it (the caret, a side's version): the window's
@@ -269,7 +268,7 @@ impl DesignTokens {
         self.code_constant = hex_color(editor.constant);
         self.code_operator = hex_color(editor.operator);
         self.code_punctuation = hex_color(editor.punctuation);
-        let inks = Ink::ALL.map(|ink| self.ink(Some(ink), On::Ground));
+        let inks = Ink::ALL.map(|ink| self.ink(Some(ink)));
 
         let [added, changed, removed] =
             CHANGE_INKS.map(|(light, dark)| hex_color(if self.code_is_light() { light } else { dark }));
@@ -298,17 +297,6 @@ impl DesignTokens {
         self.added_word_bg = word(added);
         self.modified_word_bg = word(changed);
         self.removed_word_bg = word(removed);
-        let words = [self.added_word_bg, self.modified_word_bg, self.removed_word_bg];
-        // Where the weakest wash is still too strong for a colour, the colour gives way, and only
-        // on that wash.
-        let washed = |grounds: [Color; 3]| {
-            let mut on: WashedInks = [shade(text, &grounds, READABLE); 1 + Ink::ALL.len()];
-            for (at, ink) in inks.iter().enumerate() {
-                on[at + 1] = shade(*ink, &grounds, GLANCE);
-            }
-            on
-        };
-        self.code_on_wash = Some([washed(lines), washed(words)]);
 
         self.diff_gutter = mix(ground, text, GUTTER);
         self.diff_filler = mix(ground, text, FILLER);
@@ -317,7 +305,9 @@ impl DesignTokens {
         self.diff_number = shade(mix(ground, text, NUMBER), &plain, GLANCE);
         self.diff_number_changed =
             shade(mix(ground, text, NUMBER_CHANGED), &[self.diff_gutter, self.added_bg, self.modified_bg], GLANCE);
-        let mark = |ink: Color| shade(ink, &[self.diff_gutter], GLANCE);
+        // On the gutter, and as a changed line's edge and the line under a changed word.
+        let marked = [self.diff_gutter, ground, self.change_band()];
+        let mark = |ink: Color| shade(ink, &marked, GLANCE);
         self.added_mark = mark(added);
         self.modified_mark = mark(changed);
         self.removed_mark = mark(removed);
@@ -326,7 +316,7 @@ impl DesignTokens {
 
 #[cfg(test)]
 mod tests {
-    use super::{colours, On, WashedInks};
+    use super::colours;
     use crate::code_colours::Ink;
     use crate::theme::{hex_color, DesignTokens};
     use crate::themes::contrast;
@@ -342,10 +332,6 @@ mod tests {
     /// `code_theme` on a window it fits.
     fn worn(code_theme: CodeTheme) -> DesignTokens {
         tokens(if code_theme.is_light() == Some(true) { ThemeChoice::Light } else { ThemeChoice::Dark }, code_theme)
-    }
-
-    fn washed(t: &DesignTokens) -> [WashedInks; 2] {
-        t.code_on_wash.expect("a code theme has colours for a changed line and a changed word")
     }
 
     #[test]
@@ -383,7 +369,7 @@ mod tests {
         for theme in &CodeTheme::ALL[1..] {
             let (t, own) = (worn(*theme), colours(*theme).expect("colours"));
             let drawn = [None, Some(Ink::Keyword), Some(Ink::Text), Some(Ink::Comment), Some(Ink::Type), Some(Ink::Variable), Some(Ink::Operator)]
-                .map(|ink| t.ink(ink, On::Ground));
+                .map(|ink| t.ink(ink));
             let theirs = [own.text, own.keyword, own.string, own.comment, own.type_name, own.variable, own.operator].map(hex_color);
             assert_eq!(drawn, theirs, "{theme:?}");
             assert_eq!(t.diff_bg, hex_color(own.ground), "{theme:?}");
@@ -393,55 +379,64 @@ mod tests {
     }
 
     #[test]
-    fn code_reads_on_a_changed_line_in_every_code_theme() {
+    fn code_keeps_its_colours_on_a_changed_line_in_every_theme() {
         let mut faint = Vec::new();
-        for theme in &CodeTheme::ALL[1..] {
-            let t = worn(*theme);
-            let lines = [t.added_bg, t.modified_bg, t.removed_line_bg];
-            let words = [t.added_word_bg, t.modified_word_bg, t.removed_word_bg];
+        let windows = [ThemeChoice::Dark, ThemeChoice::Slate, ThemeChoice::Smoke, ThemeChoice::Light, ThemeChoice::WarmLight];
+        for (window, theme) in windows.into_iter().chain(ThemeChoice::DARK_GREYS).flat_map(|window| CodeTheme::ALL.map(|theme| (window, theme))) {
+            let light = matches!(window, ThemeChoice::Light | ThemeChoice::WarmLight);
+            if theme.is_light().is_some_and(|of| of != light) {
+                continue;
+            }
+            let t = tokens(window, theme);
+            let (ground, band) = (t.diff_bg, t.change_band());
+            // The band is plain to see, and no nearer the text than a tenth of the way.
+            let step = contrast(band, ground);
+            assert!((1.08..1.4).contains(&step), "{window:?} {theme:?}: a band {step:.2} from the ground");
             let mut check = |what: &str, ink: Color, grounds: &[Color], least: f32| {
                 let low = grounds.iter().map(|ground| contrast(ink, *ground)).fold(f32::MAX, f32::min);
                 if low < least {
-                    faint.push(format!("{theme:?} {what} {low:.2}, wanted {least}"));
+                    faint.push(format!("{window:?} {theme:?} {what} {low:.2}, wanted {least}"));
                 }
             };
-            let [on_line, on_word] = washed(&t);
-            check("text", on_line[0], &lines, 4.5);
-            check("text on a word", on_word[0], &words, 4.5);
-            assert_eq!((t.ink(None, On::Line), t.ink(None, On::Word)), (on_line[0], on_word[0]), "{theme:?}");
-            for (at, ink) in Ink::ALL.iter().enumerate() {
-                check(&format!("{ink:?}"), on_line[at + 1], &lines, 3.0);
-                check(&format!("{ink:?} on a word"), on_word[at + 1], &words, 3.0);
-                assert_eq!(t.ink(Some(*ink), On::Line), on_line[at + 1], "{theme:?} {ink:?}");
-                assert_eq!(t.ink(Some(*ink), On::Word), on_word[at + 1], "{theme:?} {ink:?}");
+            // Every colour is the theme's own on the band and reads there nearly as on the ground,
+            // whatever its hue: a red word too. A theme with faint text is faint by its own choice.
+            for ink in std::iter::once(None).chain(Ink::ALL.map(Some)) {
+                let own = t.ink(ink);
+                let on_ground = contrast(own, ground);
+                // The band costs a colour as much contrast as it is from the ground, and no more.
+                check(&format!("{ink:?}"), own, &[band], on_ground / step * 0.99);
+                if on_ground >= 4.0 {
+                    check(&format!("{ink:?} at a glance"), own, &[band], 2.99);
+                }
             }
-            check("fold", t.diff_quiet, &[t.diff_bg, t.diff_gutter], 4.5);
-            check("line number", t.diff_number, &[t.diff_bg, t.diff_gutter], 3.0);
-            check("changed line number", t.diff_number_changed, &[t.diff_gutter, t.added_bg, t.modified_bg], 3.0);
-            for (what, mark) in [("added", t.added_mark), ("changed", t.modified_mark), ("removed", t.removed_mark)] {
-                check(what, mark, &[t.diff_gutter], 3.0);
+            for old_side in [true, false] {
+                check("edge", t.change_edge(old_side), &[ground, band], 3.0);
+            }
+            if theme != CodeTheme::AsWindow {
+                check("fold", t.diff_quiet, &[t.diff_bg, t.diff_gutter], 4.5);
+                check("line number", t.diff_number, &[t.diff_bg, t.diff_gutter], 3.0);
+                check("changed line number", t.diff_number_changed, &[t.diff_gutter], 3.0);
+                for (what, mark) in [("added", t.added_mark), ("changed", t.modified_mark), ("removed", t.removed_mark)] {
+                    check(what, mark, &[t.diff_gutter], 3.0);
+                }
             }
         }
         assert!(faint.is_empty(), "{}", faint.join("\n"));
     }
 
     #[test]
-    fn a_colour_that_reads_on_a_wash_is_the_themes_own_there_too() {
-        // Most colours need no help: the wash gave way, so they are the theme's on a changed line.
-        let (mut same, mut all) = (0, 0);
-        for theme in &CodeTheme::ALL[1..] {
-            let t = worn(*theme);
-            let [on_line, _] = washed(&t);
-            for (at, ink) in Ink::ALL.iter().enumerate() {
-                all += 1;
-                same += usize::from(on_line[at + 1] == t.ink(Some(*ink), On::Ground));
+    fn a_changed_line_has_the_grounds_own_colour_and_an_edge_of_its_change() {
+        for theme in CodeTheme::ALL {
+            let t = if theme == CodeTheme::AsWindow { tokens(ThemeChoice::Dark, theme) } else { worn(theme) };
+            // The band is the ground towards the text: it takes no red or green of its own.
+            let (ground, text, band) = (t.diff_bg, t.diff_text, t.change_band());
+            for (band, ground, text) in [(band.r, ground.r, text.r), (band.g, ground.g, text.g), (band.b, ground.b, text.b)] {
+                assert!((band - (ground + (text - ground) * super::CHANGE_BAND)).abs() < 0.005, "{theme:?}");
             }
+            let (went, came) = (t.change_edge(true), t.change_edge(false));
+            assert!(went.r > went.g && went.r > went.b, "{theme:?}: what went is red");
+            assert!(came.g > came.r && came.g > came.b, "{theme:?}: what came is green");
         }
-        assert!(same * 10 >= all * 8, "{same} of {all} colours are the theme's own on a changed line");
-        // As the window has none of its own for a wash: its colours read everywhere.
-        let plain = tokens(ThemeChoice::Dark, CodeTheme::AsWindow);
-        assert_eq!(plain.code_on_wash, None);
-        assert_eq!(plain.ink(Some(Ink::Keyword), On::Word), plain.code_keyword);
     }
 
     #[test]
@@ -520,6 +515,9 @@ mod tests {
             let sent = tokens(window, CodeTheme::Monokai).window_colours();
             assert_eq!(sent.keys().cloned().collect::<Vec<_>>(), names, "every colour, so none is left from another theme");
             assert_eq!(sent["editor_background"], "#272822");
+            // One band, in no change's colour, for an added, a changed and a removed line.
+            assert_eq!(sent["added_line"], sent["removed_line"]);
+            assert_eq!(sent["changed_line"], sent["removed_line"]);
             assert_eq!(sent["selection"], "#575a5a");
             assert_eq!(sent["keyword"], "#f92672", "the theme's own pink");
             assert_eq!(sent["type_name"], "#a6e22e", "a class is green in Monokai");

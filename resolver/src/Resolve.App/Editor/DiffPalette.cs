@@ -24,12 +24,7 @@ internal static class DiffPalette
         [nameof(DimText)] = Brush("#9DA0A8"),
         [nameof(LineNumber)] = Brush("#4B5059"),
         [nameof(ChangedLineNumber)] = Brush("#A1A3AB"),
-        [nameof(AddedLine)] = Brush("#294436"),
-        [nameof(ChangedLine)] = Brush("#2A3A55"),
-        [nameof(RemovedLine)] = Brush("#4A2B2E"),
-        [nameof(AddedWord)] = Brush("#3E6B4B"),
-        [nameof(ChangedWord)] = Brush("#3D5A8A"),
-        [nameof(RemovedWord)] = Brush("#6E373C"),
+        [nameof(ChangedLine)] = Brush("#2C2D31"),
         [nameof(AddedMark)] = Brush("#5FB865"),
         [nameof(ChangedMark)] = Brush("#5A8DD6"),
         [nameof(RemovedMark)] = Brush("#E06C66"),
@@ -80,13 +75,10 @@ internal static class DiffPalette
     internal static IBrush DimText => Of();
     internal static IBrush LineNumber => Of();
     internal static IBrush ChangedLineNumber => Of();
-    internal static IBrush AddedLine => Of();
+    // The band behind an added, a removed or a changed line: the ground a little towards the text, in no change's
+    // colour, so every syntax colour reads on it as on an unchanged line (a red word on a red wash did not).
     internal static IBrush ChangedLine => Of();
-    internal static IBrush RemovedLine => Of();
-    internal static IBrush AddedWord => Of();
-    internal static IBrush ChangedWord => Of();
-    internal static IBrush RemovedWord => Of();
-    // The change-mark bar's marks: the line washes are too dark to see at two pixels on the editor background.
+    // What says which change it is: the change-mark bar's marks, a changed line's edge and the line under a changed word.
     internal static IBrush AddedMark => Of();
     internal static IBrush ChangedMark => Of();
     internal static IBrush RemovedMark => Of();

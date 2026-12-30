@@ -25,6 +25,9 @@ public sealed partial class DiffView
     private const double RowPadding = 2;
     private const int TabWidth = 4;
     private const double OutlineThickness = 1;
+    // A changed line's edge, inside the text's padding, and the line under a changed word.
+    private const double EdgeWidth = 3;
+    private const double UnderlineThickness = 2;
     private const string Ellipsis = "…";
 
     private const string OwnFonts = "DejaVu Sans Mono, Cascadia Code, Consolas, Menlo, monospace";
@@ -87,6 +90,11 @@ public sealed partial class DiffView
     /// <summary>How many selection bands have been drawn: only visible rows draw theirs.</summary>
     internal int SelectionBandsDrawn { get; private set; }
 
+    /// <summary>How many changed lines' edges, and how many lines under changed words, the draws so far drew.</summary>
+    internal int EdgesDrawn { get; private set; }
+
+    internal int WordUnderlinesDrawn { get; private set; }
+
     /// <summary>The tint of the row's side: its kind's, when the row is a line row with a line on that side; null otherwise.</summary>
     internal RegionTint? TintAt(int row, DiffSide side) =>
         SideOf(row, side) is not null ? TintOf(((DiffRow.Line)Rows.Rows[row]).Kind) : null;
@@ -99,18 +107,19 @@ public sealed partial class DiffView
         SideOf(row, side) is not null && ((DiffRow.Line)Rows.Rows[row]).Kind != RowKind.Equal;
 
     /// <summary>
-    /// The wash behind the row's side: green for an added line and red for a removed one; a changed row's old side is
-    /// red and its new side green. Null where <see cref="TintAt"/> is.
+    /// The band behind the row's side: one for an added, a removed and a changed line, in no change's colour, so the
+    /// code keeps its syntax colours on it. Null where <see cref="TintAt"/> is.
     /// </summary>
-    internal IBrush? WashAt(int row, DiffSide side) => TintAt(row, side) switch
-    {
-        null => null,
-        RegionTint.Changed => side == DiffSide.Old ? DiffPalette.RemovedLine : DiffPalette.AddedLine,
-        { } tint => RegionBackground.WashFor(tint),
-    };
+    internal IBrush? WashAt(int row, DiffSide side) => TintAt(row, side) is null ? null : DiffPalette.ChangedLine;
 
-    /// <summary>The wash behind a changed word: the stronger red on the old side, the stronger green on the new.</summary>
-    internal static IBrush WordWash(DiffSide side) => side == DiffSide.Old ? DiffPalette.RemovedWord : DiffPalette.AddedWord;
+    /// <summary>
+    /// The edge at the left of the row's side, which says what the band does not: red for what went (the old side),
+    /// green for what came (the new). Null where <see cref="TintAt"/> is.
+    /// </summary>
+    internal IBrush? EdgeAt(int row, DiffSide side) => TintAt(row, side) is null ? null : WordMark(side);
+
+    /// <summary>The line under a changed word: red on the old side, green on the new.</summary>
+    internal static IBrush WordMark(DiffSide side) => side == DiffSide.Old ? DiffPalette.RemovedMark : DiffPalette.AddedMark;
 
     internal static RegionTint? TintOf(RowKind kind) => kind switch
     {
@@ -302,7 +311,7 @@ public sealed partial class DiffView
         }
     }
 
-    /// <summary>One side's text column: its tint, its changed words, then its text, its first line where an unwrapped one would sit.</summary>
+    /// <summary>One side's text column: its band and edge, the lines under its changed words, then its text, its first line where an unwrapped one would sit.</summary>
     private void DrawText(DrawingContext context, int row, DiffSide side, RowSide rowSide, double x, double width, double y, double height)
     {
         var lines = side == DiffSide.Old ? _document.OldLines : _document.NewLines;
@@ -314,6 +323,12 @@ public sealed partial class DiffView
         if (WashAt(row, side) is { } wash)
         {
             context.FillRectangle(wash, new Rect(x, y, width, height));
+        }
+
+        if (EdgeAt(row, side) is { } edge)
+        {
+            context.FillRectangle(edge, new Rect(x, y, Math.Min(EdgeWidth, width), height));
+            EdgesDrawn++;
         }
 
         var text = LayoutOf(row, side, rowSide.Line, width);
@@ -331,7 +346,7 @@ public sealed partial class DiffView
                     (start, end) = (columnOf[start], columnOf[end]);
                 }
 
-                DrawBands(context, layout, origin, y, start, end, WordWash(side));
+                WordUnderlinesDrawn += DrawUnderlines(context, layout, origin, y, start, end, WordMark(side));
             }
 
             DrawFindMarks(context, text, origin, x, width, y, side, rowSide.Line);
@@ -367,6 +382,28 @@ public sealed partial class DiffView
         }
 
         return bands;
+    }
+
+    /// <summary>
+    /// A line under the drawn characters <paramref name="start"/> to <paramref name="end"/>: unwrapped, at the row's
+    /// foot; wrapped, at the foot of each line they lie on. How many it drew.
+    /// </summary>
+    private int DrawUnderlines(DrawingContext context, TextLayout layout, Point origin, double y, int start, int end, IBrush brush)
+    {
+        if (end <= start)
+        {
+            return 0;
+        }
+
+        var lines = 0;
+        foreach (var rect in layout.HitTestTextRange(start, end - start))
+        {
+            var foot = _wrap ? origin.Y + rect.Y + rect.Height : y + RowHeight;
+            context.FillRectangle(brush, new Rect(origin.X + rect.X, foot - UnderlineThickness, rect.Width, UnderlineThickness));
+            lines++;
+        }
+
+        return lines;
     }
 
     /// <summary>Where a side's text is drawn in a column at <paramref name="x"/> of a row at <paramref name="y"/> (both in view coordinates): its first line where an unwrapped one would sit.</summary>

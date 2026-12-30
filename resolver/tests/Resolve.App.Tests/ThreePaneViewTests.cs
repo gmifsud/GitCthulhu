@@ -284,9 +284,10 @@ public class ThreePaneViewTests
         Assert.Equal(Color.FromRgb(168, 85, 247), InkOf(RegionTint.Both));
         Assert.Equal(Color.FromRgb(245, 158, 11), InkOf(RegionTint.Manual));
         Assert.Equal(Color.FromRgb(148, 163, 184), InkOf(RegionTint.Applied));
-        Assert.Equal(Color.Parse("#294436"), WashOf(RegionTint.Added));
-        Assert.Equal(Color.Parse("#2A3A55"), WashOf(RegionTint.Changed));
-        Assert.Equal(Color.Parse("#4A2B2E"), WashOf(RegionTint.Removed));
+        // The diff window's one band, in no change's colour.
+        Assert.Equal(Color.Parse("#2C2D31"), WashOf(RegionTint.Added));
+        Assert.Equal(Color.Parse("#2C2D31"), WashOf(RegionTint.Changed));
+        Assert.Equal(Color.Parse("#2C2D31"), WashOf(RegionTint.Removed));
     }
 
     /// <summary>Every drawing a recorded frame holds, nested groups' included.</summary>

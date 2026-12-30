@@ -47,14 +47,12 @@ internal sealed class RegionBackground : IBackgroundRenderer
     internal static IBrush InkFor(RegionTint tint) => DiffTint(tint) ?? Inks[(int)tint];
 
     /// <summary>
-    /// The diff window's own tints, which change with its theme; null for the merge window's. Their bands are outlined
-    /// in their own fill colour: no visible edge, as in JetBrains.
+    /// The diff window's own tint, which changes with its theme and is one for every kind of change (its edge says
+    /// which); null for the merge window's. Its bands are outlined in their own fill colour: no visible edge, as in JetBrains.
     /// </summary>
     private static IBrush? DiffTint(RegionTint tint) => tint switch
     {
-        RegionTint.Added => DiffPalette.AddedLine,
-        RegionTint.Changed => DiffPalette.ChangedLine,
-        RegionTint.Removed => DiffPalette.RemovedLine,
+        RegionTint.Added or RegionTint.Changed or RegionTint.Removed => DiffPalette.ChangedLine,
         _ => null,
     };
 

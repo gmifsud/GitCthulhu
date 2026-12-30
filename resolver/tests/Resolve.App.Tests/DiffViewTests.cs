@@ -966,16 +966,61 @@ public sealed class DiffViewTests : IDisposable
     }
 
     [AvaloniaFact]
-    public void AChangedLineIsRedOnTheOldSideAndGreenOnTheNew()
+    public void AChangedLineHasABandOfNoColourAndAnEdgeOfItsSides()
     {
         var (left, right, hunks) = OneChangedLineInContext();
         var (_, _, view, _) = HostDiff(left, right, hunks);
 
-        Assert.Same(DiffPalette.RemovedLine, view.WashAt(4, DiffSide.Old));
-        Assert.Same(DiffPalette.AddedLine, view.WashAt(4, DiffSide.New));
-        Assert.Same(DiffPalette.RemovedWord, DiffView.WordWash(DiffSide.Old));
-        Assert.Same(DiffPalette.AddedWord, DiffView.WordWash(DiffSide.New));
-        Assert.Null(view.WashAt(3, DiffSide.Old));                       // an unchanged line has no wash
+        // No red or green behind the code: a red or pink word would not read on it.
+        Assert.Same(DiffPalette.ChangedLine, view.WashAt(4, DiffSide.Old));
+        Assert.Same(DiffPalette.ChangedLine, view.WashAt(4, DiffSide.New));
+        Assert.Same(DiffPalette.RemovedMark, view.EdgeAt(4, DiffSide.Old));
+        Assert.Same(DiffPalette.AddedMark, view.EdgeAt(4, DiffSide.New));
+        Assert.Same(DiffPalette.RemovedMark, DiffView.WordMark(DiffSide.Old));
+        Assert.Same(DiffPalette.AddedMark, DiffView.WordMark(DiffSide.New));
+        Assert.Null(view.WashAt(3, DiffSide.Old));                       // an unchanged line has neither
+        Assert.Null(view.EdgeAt(3, DiffSide.Old));
+    }
+
+    [AvaloniaFact]
+    public void AnAddedAndARemovedLineHaveTheSameBandAndTheirOwnEdge()
+    {
+        var (left, right, hunks) = RemovedAndAdded();
+        var (_, _, view, _) = HostDiff(left, right, hunks);
+        var removed = view.Rows.RowOfOldLine(2);
+        var added = view.Rows.RowOfNewLine(6);
+
+        Assert.Same(DiffPalette.ChangedLine, view.WashAt(removed, DiffSide.Old));
+        Assert.Same(DiffPalette.ChangedLine, view.WashAt(added, DiffSide.New));
+        Assert.Same(DiffPalette.RemovedMark, view.EdgeAt(removed, DiffSide.Old));
+        Assert.Same(DiffPalette.AddedMark, view.EdgeAt(added, DiffSide.New));
+        Assert.Null(view.EdgeAt(removed, DiffSide.New));                 // the filler side
+    }
+
+    [AvaloniaFact]
+    public void TheBandIsTheGroundALittleTowardsTheTextInNoChangesColour()
+    {
+        var (ground, text, band) = (DiffPalette.Colour(DiffPalette.EditorBackground), DiffPalette.Colour(DiffPalette.Text), DiffPalette.Colour(DiffPalette.ChangedLine));
+        Assert.NotEqual(ground, band);
+        foreach (var (from, to, at) in new[] { (ground.R, text.R, band.R), (ground.G, text.G, band.G), (ground.B, text.B, band.B) })
+        {
+            // Each channel a tenth of the way or less: the syntax colours read on it as on the ground.
+            Assert.InRange(at - from, 1, Math.Ceiling((to - from) * 0.1));
+        }
+    }
+
+    [AvaloniaFact]
+    public void ChangedWordsAreUnderlinedNotFilled()
+    {
+        var (left, right, hunks) = OneChangedLineInContext();
+        var (window, _, view, _) = HostDiff(left, right, hunks);
+        Render(window, view);
+        var (lines, edges) = (view.WordUnderlinesDrawn, view.EdgesDrawn);
+        Render(window, view);
+
+        // In one frame: a line for each side's word of the one changed line, and an edge for each side.
+        Assert.Equal(view.WordsAt(4, DiffSide.Old).Count + view.WordsAt(4, DiffSide.New).Count, view.WordUnderlinesDrawn - lines);
+        Assert.Equal(2, view.EdgesDrawn - edges);
     }
 
     [AvaloniaFact]
