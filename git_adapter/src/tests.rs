@@ -13,6 +13,7 @@ mod gitflow;
 mod lfs;
 mod glance;
 mod hunks;
+mod incoming;
 mod lines;
 pub(crate) mod links;
 mod every_operation;

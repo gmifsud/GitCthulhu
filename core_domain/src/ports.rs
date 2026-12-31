@@ -78,6 +78,16 @@ pub trait GitRepository {
     fn unpushed_commits(&self) -> Result<Vec<String>, DomainError> {
         Err(DomainError::Unknown("this repository cannot list unpushed commits".to_string()))
     }
+    /// Whether the history ([`Self::log`], [`Self::log_cursor`], [`Self::history_roots`]) also
+    /// starts from the upstream of every local branch, so that it holds what was fetched and is
+    /// in no local branch. Off until told otherwise; adapters without upstreams ignore it.
+    fn include_upstreams_in_history(&self, _include: bool) {}
+    /// Ids of the commits in that history that are on a local branch's upstream and on no local
+    /// branch or `HEAD`: fetched, and not pulled. Newest first, at most 1000. Empty while the
+    /// history leaves the upstreams out.
+    fn incoming_commits(&self) -> Result<Vec<String>, DomainError> {
+        Ok(Vec::new())
+    }
     /// Added and removed lines for each staged, unstaged and untracked file. `untracked` is the
     /// untracked list the caller already read from `status`, so the worktree is not walked again.
     fn line_counts(&self, _untracked: &[String]) -> Result<LineCounts, DomainError> {

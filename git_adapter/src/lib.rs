@@ -84,10 +84,17 @@ pub(crate) fn unknown_with_causes(error: impl std::error::Error) -> DomainError 
     DomainError::Unknown(message)
 }
 
+/// The most fetched commits that are marked in the history, as with unpushed ones.
+const INCOMING_LIMIT: &str = "--max-count=1000";
+
 pub struct GitoxideAdapter {
     repo_path: String,
     /// Stops the command that is talking to a server.
     stopper: Stopper,
+    /// The history also starts from the upstreams of the local branches: see
+    /// `GitRepository::include_upstreams_in_history`. An `AtomicBool` because the port's
+    /// methods take `&self`, and reads run on other threads than the one that sets it.
+    upstreams_in_history: std::sync::atomic::AtomicBool,
 }
 
 impl GitoxideAdapter {
@@ -95,7 +102,12 @@ impl GitoxideAdapter {
         Self {
             repo_path: repo_path.to_string(),
             stopper: Stopper::default(),
+            upstreams_in_history: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    fn upstreams_in_history(&self) -> bool {
+        self.upstreams_in_history.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// `Ok` when `repo_path` can be opened as a Git repository.
@@ -393,6 +405,7 @@ impl LogCursor for WalkCursor {
 /// and ends after an error, a short page, or the cursor going away.
 fn walk_pages(
     path: &str,
+    upstreams: bool,
     already_loaded: Vec<String>,
     asks: &std::sync::mpsc::Receiver<usize>,
     pages: &std::sync::mpsc::SyncSender<Result<Vec<Commit>, DomainError>>,
@@ -408,7 +421,7 @@ fn walk_pages(
             return;
         }
     };
-    let tips = match local_history_tips(&repo) {
+    let tips = match history_tips(&repo, path, upstreams) {
         Ok(tips) => tips,
         Err(error) => {
             let _ = pages.send(Err(error));
@@ -461,6 +474,47 @@ fn walk_pages(
             return;
         }
     }
+}
+
+/// Where the history starts from: the local branches and `HEAD`, and with `upstreams` what
+/// each local branch follows, so that what was fetched and is in no local branch is there too.
+fn history_tips(repo: &gix::Repository, path: &str, upstreams: bool) -> Result<Vec<gix::ObjectId>, DomainError> {
+    let mut tips = local_history_tips(repo)?;
+    if upstreams {
+        tips.extend(upstream_tips(path)?.into_iter().map(|(_, id)| id));
+    }
+    Ok(tips)
+}
+
+/// The full name and the commit of the upstream of every local branch that has one, each
+/// once. An upstream that is gone, or that cannot be worked out, is passed over: this adds
+/// to the history and must not be why it cannot be read.
+///
+/// Opens the repository at `path` itself, with [`whoever_owns_it`]: which remote-tracking
+/// branch a branch follows is worked out from `remote.*`, which `gix` otherwise leaves out
+/// of a folder the user does not own, and every branch would then seem to follow nothing.
+fn upstream_tips(path: &str) -> Result<Vec<(String, gix::ObjectId)>, DomainError> {
+    let repo = &gix::open_opts(path, whoever_owns_it()).map_err(open_error)?;
+    let mut tips: Vec<(String, gix::ObjectId)> = Vec::new();
+    for reference in repo.references().map_err(unknown)?.local_branches().map_err(unknown)? {
+        let reference = reference.map_err(unknown)?;
+        // `Some(Ok(name))` only: no upstream is `None`, a fault in the configuration is `Err`.
+        let Some(Ok(name)) = reference.remote_tracking_ref_name(gix::remote::Direction::Fetch) else {
+            continue;
+        };
+        let name = name.as_bstr().to_string();
+        // A branch that follows another local branch has nothing fetched to show.
+        if !name.starts_with("refs/remotes/") || tips.iter().any(|(known, _)| *known == name) {
+            continue;
+        }
+        let Ok(Some(mut upstream)) = repo.try_find_reference(name.as_str()) else {
+            continue;
+        };
+        if let Ok(commit) = upstream.peel_to_commit() {
+            tips.push((name, commit.id));
+        }
+    }
+    Ok(tips)
 }
 
 /// Tips of every local branch, plus `HEAD` when it points at a commit.
@@ -568,7 +622,7 @@ impl GitRepository for GitoxideAdapter {
 
     fn log(&self, max_count: Option<usize>) -> Result<Vec<Commit>, DomainError> {
         let repo = self.open_repo()?;
-        let tips = local_history_tips(&repo)?;
+        let tips = history_tips(&repo, &self.repo_path, self.upstreams_in_history())?;
         if tips.is_empty() {
             return Ok(vec![]);
         }
@@ -615,7 +669,7 @@ impl GitRepository for GitoxideAdapter {
         let shallow = repo.shallow_commits().map_err(unknown)?;
         let head = repo.head().map_err(unknown)?.id().map(|id| id.to_string());
         Ok(Some(core_domain::HistoryRoots {
-            tips: in_order(local_history_tips(&repo)?),
+            tips: in_order(history_tips(&repo, &self.repo_path, self.upstreams_in_history())?),
             head,
             shallow: shallow.map(|commits| in_order(commits.iter().copied().collect())).unwrap_or_default(),
         }))
@@ -625,11 +679,12 @@ impl GitRepository for GitoxideAdapter {
         // A repository that cannot be opened fails here, on the caller's thread.
         self.open_repo()?;
         let path = self.repo_path.clone();
+        let upstreams = self.upstreams_in_history();
         let (asks, ask_receiver) = std::sync::mpsc::channel::<usize>();
         let (page_sender, pages) = std::sync::mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("history-walk".to_string())
-            .spawn(move || walk_pages(&path, already_loaded, &ask_receiver, &page_sender))
+            .spawn(move || walk_pages(&path, upstreams, already_loaded, &ask_receiver, &page_sender))
             .map_err(unknown)?;
         Ok(Box::new(WalkCursor { asks, pages, ended: false }))
     }
@@ -1583,6 +1638,34 @@ impl GitRepository for GitoxideAdapter {
             &self.repo_path,
             &["rev-list", "--max-count=1000", "HEAD", "--not", "--remotes"],
         )?;
+        Ok(text.lines().map(str::to_string).collect())
+    }
+
+    fn include_upstreams_in_history(&self, include: bool) {
+        self.upstreams_in_history.store(include, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn incoming_commits(&self) -> Result<Vec<String>, DomainError> {
+        // They are marked in the history, so there are none to mark when it leaves them out.
+        if !self.upstreams_in_history() {
+            return Ok(vec![]);
+        }
+        let repo = self.open_repo()?;
+        let upstreams = upstream_tips(&self.repo_path)?;
+        if upstreams.is_empty() {
+            return Ok(vec![]);
+        }
+        // Ids, not names: a ref is never read as an option, and one that moves meanwhile
+        // changes nothing. `--branches HEAD` is every local branch and a detached checkout.
+        let ids: Vec<String> = upstreams.iter().map(|(_, id)| id.to_string()).collect();
+        let mut args = vec!["rev-list", INCOMING_LIMIT];
+        args.extend(ids.iter().map(String::as_str));
+        args.push("--not");
+        args.push("--branches");
+        if repo.head().map_err(unknown)?.id().is_some() {
+            args.push("HEAD");
+        }
+        let text = run_git_stdout(&self.repo_path, &args)?;
         Ok(text.lines().map(str::to_string).collect())
     }
 
