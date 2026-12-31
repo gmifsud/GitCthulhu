@@ -87,10 +87,14 @@ pub(super) fn open_banner<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Re
         row![
             line(failure.summary(), tokens.removed),
             horizontal_space(),
+        ]
+        // A folder that is no repository can become one: this shows it and its name first.
+        .push_maybe(failure.not_a_repository.then(|| action("Initialise…", Message::OpenInit(failure.path.clone()))))
+        .extend([
             action("Retry", Message::RetryOpen),
             action("Copy diagnostics", Message::CopyOpenDiagnostics),
             action("Dismiss", Message::DismissOpenFailure),
-        ]
+        ].map(Element::from))
         .spacing(8)
         .align_y(Alignment::Center)
         .into()

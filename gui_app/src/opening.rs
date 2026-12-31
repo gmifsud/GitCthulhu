@@ -75,6 +75,8 @@ pub(crate) struct OpenFailure {
     pub(crate) duration_ms: u64,
     /// The last operation that finished in this window before the open, if any.
     pub(crate) last_completed: Option<String>,
+    /// The folder is there but is no repository: the banner offers to initialise it.
+    pub(crate) not_a_repository: bool,
 }
 
 impl OpenFailure {
@@ -85,6 +87,7 @@ impl OpenFailure {
             message: redact(&crate::jobs::error_message(error)),
             duration_ms: elapsed.as_millis().min(u128::from(u64::MAX)) as u64,
             last_completed: None,
+            not_a_repository: stage == OpenStage::Opening && matches!(error, DomainError::RepositoryNotFound),
         }
     }
 
@@ -202,6 +205,7 @@ mod tests {
             message: message.to_string(),
             duration_ms: 42,
             last_completed: Some("Fetch".to_string()),
+            not_a_repository: false,
         }
     }
 

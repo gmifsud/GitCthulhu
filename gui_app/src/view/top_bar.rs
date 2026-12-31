@@ -20,6 +20,7 @@ const COMMAND_SPACING: f32 = 6.0;
 
 const OPEN_REPOSITORY: &str = "Open…";
 const CLONE_REPOSITORY: &str = "Clone…";
+const INIT_REPOSITORY: &str = "Initialise…";
 const RECENT_REPOSITORIES: &str = "Recent";
 const SETTINGS: &str = "Settings";
 const NEW_WORKSPACE: &str = "New workspace";
@@ -85,6 +86,14 @@ fn title_row<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Ele
         CLONE_REPOSITORY,
         Message::OpenClone,
         !app.session().state.loading,
+        tokens,
+        reading,
+    ));
+    // Picks a folder, then shows it and its name: nothing is created until that is confirmed.
+    bar = bar.push(quiet_button(
+        INIT_REPOSITORY,
+        Message::ChooseInitFolder,
+        !app.session().state.loading && !app.opening,
         tokens,
         reading,
     ));

@@ -27,6 +27,7 @@ mod bisect;
 mod gitflow;
 mod lfs;
 mod icons;
+mod init_dialog;
 mod dates;
 #[cfg(feature = "design-export")]
 pub mod design_export;

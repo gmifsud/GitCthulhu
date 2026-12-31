@@ -35,7 +35,7 @@ pub(super) fn welcome<'a>(
         )
         .on_press_maybe((!app.opening).then_some(Message::ChooseRepositoryFolder)),
         button(
-            text("Init Repository…")
+            text("Initialise Repository…")
                 .font(reading.font)
                 .size(reading.size),
         )

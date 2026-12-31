@@ -433,6 +433,8 @@ pub(crate) struct GitApp {
     pub(crate) set_prompt_fault: Option<core_domain::SetNameFault>,
     /// The Clone window, while it is open.
     pub(crate) clone_dialog: Option<CloneDialog>,
+    /// The Initialise window: up from the moment a folder is picked until `git init` has run.
+    pub(crate) init_dialog: Option<crate::init_dialog::InitDialog>,
     /// The folder the last clone went into: the next one starts there.
     last_clone_parent: Option<String>,
     open_repository: RepositoryOpener,
@@ -1062,8 +1064,19 @@ pub(crate) enum Message {
         lines: Option<core_domain::LineChoice>,
     },
     HunkFinished(SessionKey, Result<(), DomainError>),
+    /// Pick the folder to initialise. Nothing is created by picking it.
     ChooseInitFolder,
     InitFolderChosen(Option<String>),
+    /// Show the Initialise window for this folder: its name and what git would do there.
+    OpenInit(String),
+    InitFolderChanged(String),
+    InitBrowse,
+    /// The window's Initialise button: only now does `git init` run.
+    StartInit,
+    /// Close the Initialise window; a running init is left to finish.
+    CancelInit,
+    /// The folder shown is a repository already: open it.
+    InitOpenInstead,
     InitRepository(String),
     InitFinished(String, Result<(), DomainError>),
     /// Open the Clone window.
@@ -1970,6 +1983,7 @@ impl GitApp {
             set_prompt: None,
             set_prompt_fault: None,
             clone_dialog: None,
+            init_dialog: None,
             last_clone_parent: None,
             history_query: String::new(),
             palette: None,
@@ -4480,12 +4494,78 @@ impl GitApp {
                     return Task::none();
                 }
                 Task::perform(
-                    choose_repository_folder("Init repository"),
+                    choose_repository_folder(crate::init_dialog::PICK_TITLE),
                     Message::InitFolderChosen,
                 )
             }
             Message::InitFolderChosen(None) => Task::none(),
-            Message::InitFolderChosen(Some(path)) => self.update(Message::InitRepository(path)),
+            Message::InitFolderChosen(Some(path)) => self.update(Message::OpenInit(path)),
+            Message::OpenInit(folder) => {
+                // Nothing is created here: the window shows the folder and its name first.
+                if self.opening || self.clone_dialog.is_some() {
+                    return Task::none();
+                }
+                // The banner that offered this has been answered; one about another folder stays.
+                if self.open_failure.as_ref().is_some_and(|failure| failure.path == folder) {
+                    self.open_failure = None;
+                }
+                self.error = None;
+                match self.init_dialog.as_mut() {
+                    Some(dialog) => dialog.set_folder(folder),
+                    None => {
+                        self.close_prompts();
+                        self.context_menu = None;
+                        self.palette = None;
+                        self.diff_focus = None;
+                        self.init_dialog = Some(crate::init_dialog::InitDialog::new(folder));
+                    }
+                }
+                iced::widget::text_input::focus(iced::widget::text_input::Id::new(crate::init_dialog::INIT_FOLDER_ID))
+            }
+            Message::InitFolderChanged(folder) => {
+                if let Some(dialog) = self.init_dialog.as_mut().filter(|dialog| !dialog.running) {
+                    dialog.set_folder(folder);
+                }
+                Task::none()
+            }
+            Message::InitBrowse => {
+                let Some(dialog) = self.init_dialog.as_ref().filter(|dialog| !dialog.running) else {
+                    return Task::none();
+                };
+                let start = Some(dialog.target().to_string()).filter(|folder| !folder.is_empty());
+                Task::perform(crate::jobs::choose_folder_in(crate::init_dialog::PICK_TITLE, start), Message::InitFolderChosen)
+            }
+            Message::StartInit => {
+                if self.opening {
+                    return Task::none();
+                }
+                let Some(dialog) = self.init_dialog.as_mut() else {
+                    return Task::none();
+                };
+                // Looked at once more: the folder may have changed since it was typed.
+                dialog.refresh();
+                if !dialog.can_start() {
+                    return Task::none();
+                }
+                dialog.running = true;
+                dialog.error = None;
+                let folder = dialog.target().to_string();
+                self.update(Message::InitRepository(folder))
+            }
+            Message::CancelInit => {
+                if self.init_dialog.as_ref().is_some_and(|dialog| !dialog.running) {
+                    self.init_dialog = None;
+                }
+                Task::none()
+            }
+            Message::InitOpenInstead => {
+                let Some(dialog) = self.init_dialog.as_ref().filter(|dialog| dialog.can_open()) else {
+                    return Task::none();
+                };
+                let folder = dialog.target().to_string();
+                self.init_dialog = None;
+                self.update(Message::OpenRepository(folder))
+            }
             Message::InitRepository(path) => {
                 if self.opening {
                     return Task::none();
@@ -4504,11 +4584,20 @@ impl GitApp {
             }
             Message::InitFinished(path, Ok(())) => {
                 self.opening = false;
+                self.init_dialog = None;
                 self.update(Message::OpenRepository(path))
             }
             Message::InitFinished(_, Err(error)) => {
                 self.opening = false;
-                self.error = Some(error_message(&error));
+                match self.init_dialog.as_mut() {
+                    // The window stays, with its folder and git's reason, to try again or change it.
+                    Some(dialog) => {
+                        dialog.running = false;
+                        dialog.refresh();
+                        dialog.error = Some(error_message(&error));
+                    }
+                    None => self.error = Some(error_message(&error)),
+                }
                 Task::none()
             }
             Message::OpenClone => {
@@ -9046,6 +9135,7 @@ impl GitApp {
             || self.worktree_prompt.is_some()
             || self.context_menu.is_some()
             || self.clone_dialog.is_some()
+            || self.init_dialog.is_some()
             || self.compare.is_some()
             || self.shortcuts_open
             || self.lost_stashes.is_some()
@@ -10883,6 +10973,13 @@ impl GitApp {
         // A running clone is stopped with its own button, never by Escape.
         if self.clone_dialog.as_ref().is_some_and(|dialog| dialog.running.is_none()) {
             self.clone_dialog = None;
+            return Some(Task::none());
+        }
+        // The Initialise window closes with nothing created; a running init is left to finish.
+        if let Some(dialog) = &self.init_dialog {
+            if !dialog.running {
+                self.init_dialog = None;
+            }
             return Some(Task::none());
         }
         if self.compare.is_some() {
@@ -14375,6 +14472,149 @@ pub(crate) mod tests {
         ));
         assert!(!app.sessions.is_empty());
         assert_eq!(app.error, None);
+    }
+
+    /// A window with nothing open, and the folders its initialiser was handed.
+    fn init_window() -> (GitApp, Arc<std::sync::Mutex<Vec<String>>>) {
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let heard = Arc::clone(&asked);
+        let initialise: RepositoryInitialiser = Arc::new(move |path| {
+            heard.lock().expect("lock").push(path.to_string());
+            Ok(())
+        });
+        let app = GitApp::welcome_with(
+            unavailable_opener(),
+            unavailable_opener(),
+            initialise,
+            unavailable_cloner(),
+            AppSettings::default(),
+            ignore_settings(),
+        );
+        (app, asked)
+    }
+
+    #[test]
+    fn a_picked_folder_is_shown_with_its_name_before_anything_is_created() {
+        let root = tempfile::tempdir().expect("root");
+        let folder = root.path().join("billing-api");
+        std::fs::create_dir(&folder).expect("folder");
+        let picked = folder.to_string_lossy().into_owned();
+        let (mut app, asked) = init_window();
+
+        let _ = app.update(Message::InitFolderChosen(Some(picked.clone())));
+        let dialog = app.init_dialog.clone().expect("the window is up");
+        assert_eq!((dialog.folder.as_str(), dialog.name()), (picked.as_str(), "billing-api"));
+        assert!(dialog.can_start());
+        assert!(!app.opening, "nothing runs until Initialise is pressed");
+        assert!(asked.lock().expect("lock").is_empty());
+        assert!(!folder.join(".git").exists());
+
+        let _ = app.update(Message::StartInit);
+        assert!(app.opening);
+        assert!(app.init_dialog.as_ref().is_some_and(|dialog| dialog.running));
+        let _ = app.update(Message::Escape);
+        assert!(app.init_dialog.is_some(), "Escape leaves a running init alone");
+
+        let _ = app.update(Message::InitFinished(picked, Ok(())));
+        assert!(app.init_dialog.is_none());
+        assert!(app.opening, "the new repository opens");
+    }
+
+    #[test]
+    fn the_init_window_closes_without_touching_the_folder() {
+        let root = tempfile::tempdir().expect("root");
+        let picked = root.path().to_string_lossy().into_owned();
+        for close in [Message::CancelInit, Message::Escape] {
+            let (mut app, asked) = init_window();
+            let _ = app.update(Message::InitFolderChosen(Some(picked.clone())));
+            let _ = app.update(close);
+            assert!(app.init_dialog.is_none());
+            assert!(!app.opening);
+            assert!(asked.lock().expect("lock").is_empty());
+        }
+        assert!(!root.path().join(".git").exists());
+    }
+
+    #[test]
+    fn another_folder_typed_or_picked_replaces_the_one_shown() {
+        let root = tempfile::tempdir().expect("root");
+        let other = root.path().join("other");
+        std::fs::create_dir(&other).expect("folder");
+        let (mut app, _) = init_window();
+        let _ = app.update(Message::InitFolderChosen(Some(root.path().to_string_lossy().into_owned())));
+
+        let _ = app.update(Message::InitFolderChanged(root.path().join("absent").to_string_lossy().into_owned()));
+        let dialog = app.init_dialog.clone().expect("open");
+        assert_eq!(dialog.check, crate::init_dialog::FolderCheck::Missing);
+        let _ = app.update(Message::StartInit);
+        assert!(!app.opening, "a folder that is not there is never made");
+
+        let _ = app.update(Message::InitFolderChosen(Some(other.to_string_lossy().into_owned())));
+        let dialog = app.init_dialog.clone().expect("still the one window");
+        assert_eq!(dialog.name(), "other");
+        assert!(dialog.can_start());
+    }
+
+    #[test]
+    fn a_failed_init_keeps_the_window_with_the_folder_and_the_reason() {
+        let root = tempfile::tempdir().expect("root");
+        let picked = root.path().to_string_lossy().into_owned();
+        let (mut app, _) = init_window();
+        let _ = app.update(Message::InitFolderChosen(Some(picked.clone())));
+        let _ = app.update(Message::StartInit);
+        let _ = app.update(Message::InitFinished(picked.clone(), Err(DomainError::Unknown("fatal: cannot mkdir .git: Permission denied".into()))));
+
+        let dialog = app.init_dialog.clone().expect("still open");
+        assert_eq!(dialog.folder, picked);
+        assert!(dialog.error.as_deref().is_some_and(|error| error.contains("Permission denied")));
+        assert!(dialog.can_start(), "it can be tried again");
+        assert!(!app.opening);
+        assert_eq!(app.error, None, "the reason is in the window, once");
+    }
+
+    #[test]
+    fn a_folder_that_is_a_repository_already_is_opened_instead() {
+        let root = tempfile::tempdir().expect("root");
+        std::fs::create_dir(root.path().join(".git")).expect("git folder");
+        let (mut app, asked) = init_window();
+        let _ = app.update(Message::InitFolderChosen(Some(root.path().to_string_lossy().into_owned())));
+        let _ = app.update(Message::StartInit);
+        assert!(!app.opening, "there is nothing to initialise");
+
+        let _ = app.update(Message::InitOpenInstead);
+        assert!(app.init_dialog.is_none());
+        assert!(app.opening, "it opens as Open… would");
+        assert!(asked.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn a_folder_that_would_not_open_for_being_no_repository_can_be_initialised_from_the_banner() {
+        let root = tempfile::tempdir().expect("root");
+        let picked = root.path().to_string_lossy().into_owned();
+        let (mut app, asked) = init_window();
+        app.opening = true;
+        let failure = crate::opening::OpenFailure::new(
+            &picked,
+            crate::opening::OpenStage::Opening,
+            &DomainError::RepositoryNotFound,
+            std::time::Duration::from_millis(5),
+        );
+        assert!(failure.not_a_repository);
+        assert!(!open_failure(&picked, "the disk is gone").not_a_repository);
+        let _ = app.update(Message::RepositoryOpened(picked.clone(), Err(failure)));
+
+        let _ = app.update(Message::OpenInit(picked.clone()));
+        assert!(app.open_failure.is_none(), "the banner has been answered");
+        assert_eq!(app.init_dialog.as_ref().map(|dialog| dialog.folder.as_str()), Some(picked.as_str()));
+        assert!(asked.lock().expect("lock").is_empty(), "still nothing created");
+    }
+
+    #[test]
+    fn the_init_window_does_not_open_over_work_in_flight() {
+        let (mut app, _) = init_window();
+        app.opening = true;
+        let _ = app.update(Message::InitFolderChosen(Some(r"D:\fresh".to_string())));
+        assert!(app.init_dialog.is_none());
     }
 
     /// The Clone window over a real folder to clone into.

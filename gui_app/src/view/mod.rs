@@ -27,6 +27,7 @@ mod lfs;
 mod history;
 mod history_scrollbar;
 mod hover_row;
+mod init;
 mod inspect;
 mod keyboard;
 mod opening;
@@ -105,9 +106,10 @@ impl GitApp {
         let reading = compact(reading(&self.settings));
 
         if self.sessions.is_empty() {
-            let layer: Element<'_, Message> = match &self.clone_dialog {
-                Some(dialog) => opaque(clone::clone_dialog(dialog, tokens, reading)),
-                None => Space::new(Length::Shrink, Length::Shrink).into(),
+            let layer: Element<'_, Message> = match (&self.clone_dialog, &self.init_dialog) {
+                (Some(dialog), _) => opaque(clone::clone_dialog(dialog, tokens, reading)),
+                (None, Some(dialog)) => opaque(init::init_dialog(dialog, tokens, reading)),
+                (None, None) => Space::new(Length::Shrink, Length::Shrink).into(),
             };
             return stack![welcome(self, tokens, reading), layer].into();
         }
@@ -201,6 +203,9 @@ impl GitApp {
     fn dialog(&self, tokens: DesignTokens, reading: Reading) -> Option<Element<'_, Message>> {
         if let Some(dialog) = &self.clone_dialog {
             return Some(clone::clone_dialog(dialog, tokens, reading));
+        }
+        if let Some(dialog) = &self.init_dialog {
+            return Some(init::init_dialog(dialog, tokens, reading));
         }
         if let Some(state) = &self.compare {
             return Some(compare::compare_window(self, state, tokens, reading));
