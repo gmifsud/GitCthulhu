@@ -1,6 +1,6 @@
 ---
 summary: "Incoming commits: a mark in the graph and an Incoming window — design (short)"
-status: proposed
+status: approved
 type: note
 language: en
 ---
@@ -10,7 +10,7 @@ Asked by grego, 2026-12-31: "i need to be able to view incoming coming commits w
 in my local branch what are my options". Of the options offered he chose both: a mark in the graph, and a window like
 the Outgoing one.
 
-**Status: proposed, waiting for grego's approval. Nothing is built.**
+**Status: approved by grego, 2026-12-31 ("agree with all suggestions"): ↑ becomes violet, and incoming rows are on at first with the switch. Nothing is built yet.**
 
 ## Intent
 
