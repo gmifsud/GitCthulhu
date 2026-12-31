@@ -81,6 +81,16 @@ const ROWS: &[Row] = &[
     Row("tags", Read, |a, _| done(a.tags())),
     Row("stashes", Read, |a, _| done(a.stashes())),
     Row("unpushed_commits", Read, |a, _| done(a.unpushed_commits())),
+    // A switch in the adapter's memory: it touches no file.
+    Row("include_upstreams_in_history", Read, |a, _| {
+        a.include_upstreams_in_history(true);
+        Ok(())
+    }),
+    // With the switch on, as it is read when there is something to mark.
+    Row("incoming_commits", Read, |a, _| {
+        a.include_upstreams_in_history(true);
+        done(a.incoming_commits())
+    }),
     Row("line_counts", Read, |a, _| done(a.line_counts(&[UNTRACKED.to_string()]))),
     Row("worktrees", Read, |a, _| done(a.worktrees())),
     Row("missing_worktrees", Read, |a, _| done(a.missing_worktrees())),

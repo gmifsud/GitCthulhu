@@ -14,6 +14,13 @@ public sealed record OutgoingBasis(string Kind, string? Name = null)
     public const string NoRemote = "no_remote";
 }
 
+/// <summary>Which way the commits of a list would move: out with a push, or in with a pull.</summary>
+public static class ReviewDirection
+{
+    public const string Outgoing = "outgoing";
+    public const string Incoming = "incoming";
+}
+
 /// <summary>How the graph's lines cross one commit's row, in lanes counted from 0 at the left.</summary>
 /// <param name="Node">The lane the commit's dot is on.</param>
 /// <param name="Up">Lanes whose line comes from the row above and ends at the dot.</param>
@@ -32,7 +39,13 @@ public abstract record ToOutgoing
 {
     private ToOutgoing() { }
 
-    /// <summary>A new list of commits, newest first. <paramref name="Lanes"/> is the widest row's count of lanes.</summary>
+    /// <summary>
+    /// A new list of commits, newest first. <paramref name="Lanes"/> is the widest row's count of lanes. An incoming
+    /// list (<paramref name="Direction"/>) holds what a pull would bring: its basis names the upstream the commits are
+    /// on, or is <see cref="OutgoingBasis.NoRemote"/> when the branch follows none or follows
+    /// <paramref name="GoneUpstream"/>, which is no longer there. <paramref name="Ahead"/> counts the branch's own
+    /// commits that the upstream lacks, and <paramref name="FetchedAt"/> is the last fetch in seconds since the epoch.
+    /// </summary>
     public sealed record Outgoing(
         long List,
         string Repository,
@@ -40,7 +53,14 @@ public abstract record ToOutgoing
         bool Cut,
         int Lanes,
         IReadOnlyList<OutgoingRow> Commits,
-        string? Branch = null) : ToOutgoing;
+        string? Branch = null,
+        string Direction = ReviewDirection.Outgoing,
+        string? GoneUpstream = null,
+        long Ahead = 0,
+        long? FetchedAt = null) : ToOutgoing
+    {
+        public bool IsIncoming => Direction == ReviewDirection.Incoming;
+    }
 
     /// <summary>The files of a selection, each once, sorted by path.</summary>
     public sealed record Files(
@@ -115,7 +135,7 @@ public abstract record ToOutgoing
 /// </summary>
 public static class OutgoingProtocol
 {
-    public const int Version = 1;
+    public const int Version = 2;
 
     private static readonly JsonSerializerOptions Options = new()
     {
@@ -128,7 +148,7 @@ public static class OutgoingProtocol
     /// <summary>
     /// Reads one line from GitCthulhu. Returns null for an unknown or missing <c>type</c> and for a root that is not an
     /// object. Throws <see cref="FormatException"/> for malformed JSON, for a known type with a missing or null required
-    /// field (null elements of its lists included), and for an unknown status, action or basis.
+    /// field (null elements of its lists included), and for an unknown status, action, basis or direction.
     /// </summary>
     public static ToOutgoing? Parse(string line)
     {
@@ -176,6 +196,10 @@ public static class OutgoingProtocol
             { Kind: OutgoingBasis.NoRemote } => true,
             _ => false,
         };
+        if (list.Direction is not (ReviewDirection.Outgoing or ReviewDirection.Incoming))
+        {
+            throw new FormatException("Not a protocol line: an outgoing has an unknown direction.");
+        }
         return known ? list : throw new FormatException("Not a protocol line: an outgoing has an unknown basis.");
     }
 

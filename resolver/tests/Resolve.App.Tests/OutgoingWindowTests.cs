@@ -70,6 +70,30 @@ public sealed class OutgoingWindowTests : IDisposable
             Snake);
     }
 
+    /// <summary>What a pull would bring <c>main</c> of Backend from <c>origin/main</c>, fetched at <paramref name="fetchedAt"/>.</summary>
+    private static string IncomingLine(long list = 1, string[]? ids = null, long ahead = 0, long? fetchedAt = 1_700_000_000, string? upstream = "origin/main", string? gone = null)
+    {
+        object[] commits = [.. (ids ?? [A, B, C]).Select(id => Commit(id))];
+        object basis = upstream is null ? new { Kind = "no_remote" } : new { Kind = "upstream", Name = upstream };
+        return JsonSerializer.Serialize(
+            new
+            {
+                Type = "outgoing",
+                List = list,
+                Repository = "Backend",
+                Branch = "main",
+                Basis = basis,
+                Cut = false,
+                Lanes = 2,
+                Commits = commits,
+                Direction = "incoming",
+                GoneUpstream = gone,
+                Ahead = ahead,
+                FetchedAt = fetchedAt,
+            },
+            Snake);
+    }
+
     private static readonly (string Path, string Status)[] SixFiles =
     [
         ("README.md", "modified"),
@@ -326,6 +350,71 @@ public sealed class OutgoingWindowTests : IDisposable
             Feed(window, input, FilesLine(1, 2, ("only/now.txt", "added")));
             Assert.Equal(["only/now.txt"], window.FileOrder);
             window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void AnIncomingListIsTitledIncomingAndSaysWhenItWasFetched()
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.FromUnixTimeSeconds(1_700_000_000 + (12 * 60)));
+        using var output = new StringWriter();
+        var (window, input) = Open(output, clock);
+        using (input)
+        {
+            Assert.Equal("Outgoing", window.Title);   // until a list says otherwise
+            Feed(window, input, IncomingLine());
+            Assert.Equal("Incoming · Backend · main  ←  origin/main", window.TitleText.Text);
+            Assert.Equal("3 commits · fetched 12 min ago", window.CountText.Text);
+            Assert.Equal("Incoming · Backend · main", window.Title);
+            Assert.False(window.DivergedText.IsVisible);
+            Assert.Equal("Read the incoming commits again (this does not fetch)", ToolTip.GetTip(window.RefreshButton));
+            // The commits are selected and asked for as an outgoing list's are.
+            Assert.Equal([A, B, C], SelectedIds(window));
+            AssertSelected(Assert.Single(Sent(output, "select_commits")), 1, 1, A, B, C);
+
+            // The branch has two commits of its own: said under the title.
+            Feed(window, input, IncomingLine(list: 2, ahead: 2));
+            Assert.True(window.DivergedText.IsEffectivelyVisible);
+            Assert.Equal("main also has 2 commits that origin/main lacks: a pull will merge or rebase", window.DivergedText.Text);
+
+            Feed(window, input, IncomingLine(list: 3, ids: []));
+            Assert.True(window.EmptyText.IsEffectivelyVisible);
+            Assert.Equal("Nothing incoming: main has everything origin/main had at the last fetch (12 minutes ago)", window.EmptyText.Text);
+            Assert.False(window.DivergedText.IsVisible);
+
+            Feed(window, input, IncomingLine(list: 4, ids: [], upstream: null, gone: "origin/main", fetchedAt: null));
+            Assert.Equal("Incoming · Backend · main · origin/main is gone", window.TitleText.Text);
+            Assert.Equal("Nothing incoming: main follows origin/main, which is no longer on the remote", window.EmptyText.Text);
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void AnIncomingWindowKeepsAStateOfItsOwn()
+    {
+        using var temp = new TempState("outgoing-window.json");
+        var incomingPath = OutgoingWindowState.IncomingPath(temp.Path);
+        Assert.Equal("incoming-window.json", Path.GetFileName(incomingPath));
+        File.WriteAllText(temp.Path, "{\"left_width\": 400}");
+        using var output = new StringWriter();
+        var (window, input) = Open(output, statePath: temp.Path);
+        using (input)
+        {
+            Feed(window, input, IncomingLine());
+            window.WrapItem.IsChecked = true;   // a choice that is saved
+            window.Close();
+        }
+        try
+        {
+            Assert.True(File.Exists(incomingPath));
+            Assert.True(OutgoingWindowState.Load(incomingPath).Wrap);
+            // The Outgoing window's own state is as it was.
+            Assert.False(OutgoingWindowState.Load(temp.Path).Wrap);
+            Assert.Equal(400, OutgoingWindowState.Load(temp.Path).LeftWidth, 1);
+        }
+        finally
+        {
+            File.Delete(incomingPath);
         }
     }
 

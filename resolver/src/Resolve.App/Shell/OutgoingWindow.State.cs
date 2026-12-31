@@ -24,6 +24,32 @@ public sealed partial class OutgoingWindow
     }
 
     /// <summary>
+    /// The window turned out to list incoming commits: it keeps a size and place of its own from here on, so that it
+    /// and the Outgoing window can both be open without one opening on top of the other. The first time, it steps
+    /// aside from where the Outgoing window's state put it.
+    /// </summary>
+    private void KeepAsIncoming()
+    {
+        if (_statePath is null)
+        {
+            return;
+        }
+        _statePath = OutgoingWindowState.IncomingPath(_statePath);
+        if (File.Exists(_statePath))
+        {
+            _state = OutgoingWindowState.Load(_statePath);
+            ApplyPlace();
+        }
+        else if (WindowState == WindowState.Normal)
+        {
+            Position = new PixelPoint(Position.X + IncomingStep, Position.Y + IncomingStep);
+        }
+    }
+
+    /// <summary>How far, in pixels each way, a first Incoming window opens from where the Outgoing one does.</summary>
+    private const int IncomingStep = 48;
+
+    /// <summary>
     /// Keeps the window's state, if it has a path. Maximised or minimised, the size and place kept are the last ones
     /// it had as a normal window. While the panes hide (nothing outgoing) their sizes are the ones last kept.
     /// </summary>

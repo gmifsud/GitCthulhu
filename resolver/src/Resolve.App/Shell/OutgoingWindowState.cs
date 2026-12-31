@@ -46,6 +46,11 @@ public sealed record OutgoingWindowState(
         Converters = { new JsonStringEnumConverter(Names) },
     };
 
+    private const string IncomingFileName = "incoming-window.json";
+
+    /// <summary>Where the Incoming window keeps its state: <c>incoming-window.json</c> beside the Outgoing window's <paramref name="outgoingPath"/>.</summary>
+    public static string IncomingPath(string outgoingPath) => Path.Join(Path.GetDirectoryName(outgoingPath), IncomingFileName);
+
     /// <summary><c>outgoing-window.json</c> in the folder of the diff window's state.</summary>
     public static string DefaultPath => Path.Join(Path.GetDirectoryName(DiffWindowState.DefaultPath), FileName);
 

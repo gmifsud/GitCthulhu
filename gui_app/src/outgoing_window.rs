@@ -415,6 +415,8 @@ fn window_hunk(hunk: &core_domain::Hunk) -> WindowHunk {
 }
 
 /// Where the window stands.
+// Two exist, one for each direction, so the large variant costs nothing.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum OutgoingWindowState {
     Off,
     /// Launched, waiting for its `hello`; `target` is what it will show first.

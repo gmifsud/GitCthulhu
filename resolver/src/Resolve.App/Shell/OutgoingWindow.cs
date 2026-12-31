@@ -65,7 +65,7 @@ public sealed partial class OutgoingWindow : Window
     private Key? _heldJumpKey;
     private bool _linkClosed;
     private bool _closed;
-    private readonly string? _statePath;
+    private string? _statePath;
     private OutgoingWindowState _state;
 
     /// <param name="diagnostics">Where bad lines and broken pipes are reported; standard error when null.</param>
@@ -318,11 +318,15 @@ public sealed partial class OutgoingWindow : Window
         var before = SelectedIds().ToHashSet(StringComparer.Ordinal);
         _outgoing = outgoing;
         _marked = [];
+        if (first && outgoing.IsIncoming)
+        {
+            KeepAsIncoming();
+        }
         UpdateTitle();
         var empty = outgoing.Commits.Count == 0;
         _panes.IsVisible = !empty;
         EmptyText.IsVisible = empty;
-        EmptyText.Text = empty ? NothingOutgoing(outgoing) : string.Empty;
+        EmptyText.Text = empty ? ReviewWords.Nothing(outgoing, outgoing.Branch ?? DetachedHead, _clock.GetUtcNow()) : string.Empty;
 
         _selecting = true;
         try
@@ -357,14 +361,6 @@ public sealed partial class OutgoingWindow : Window
             return;
         }
         AskForSelection();
-    }
-
-    private static string NothingOutgoing(ToOutgoing.Outgoing outgoing)
-    {
-        var branch = outgoing.Branch ?? DetachedHead;
-        return outgoing.Basis.Kind == OutgoingBasis.Upstream
-            ? $"Nothing outgoing: {branch} is level with {outgoing.Basis.Name}"
-            : $"Nothing outgoing: {branch} has no commits that are on no remote";
     }
 
     /// <summary>The ids of the selected commits, in the list's order.</summary>

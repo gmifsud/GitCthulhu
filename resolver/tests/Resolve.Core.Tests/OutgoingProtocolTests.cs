@@ -33,6 +33,74 @@ public class OutgoingProtocolTests
     }
 
     [Fact]
+    public void AnOutgoingListSaysNothingOfAPullAndAnIncomingOneSaysItAll()
+    {
+        const string Commits = "\"basis\":{\"kind\":\"upstream\",\"name\":\"origin/main\"},\"cut\":false,\"lanes\":0,\"commits\":[]";
+        var plain = Assert.IsType<ToOutgoing.Outgoing>(OutgoingProtocol.Parse("{\"type\":\"outgoing\",\"list\":1,\"repository\":\"r\"," + Commits + "}"));
+        Assert.Equal((ReviewDirection.Outgoing, false, null, 0L, null), (plain.Direction, plain.IsIncoming, plain.GoneUpstream, plain.Ahead, plain.FetchedAt));
+
+        var incoming = Assert.IsType<ToOutgoing.Outgoing>(OutgoingProtocol.Parse(
+            "{\"type\":\"outgoing\",\"list\":1,\"repository\":\"r\"," + Commits + ",\"direction\":\"incoming\",\"ahead\":2,\"fetched_at\":1700000000}"));
+        Assert.Equal((true, null, 2L, 1700000000L), (incoming.IsIncoming, incoming.GoneUpstream, incoming.Ahead, incoming.FetchedAt));
+
+        var gone = Assert.IsType<ToOutgoing.Outgoing>(OutgoingProtocol.Parse(
+            "{\"type\":\"outgoing\",\"list\":1,\"repository\":\"r\",\"basis\":{\"kind\":\"no_remote\"},\"cut\":false,\"lanes\":0,\"commits\":[]," +
+            "\"direction\":\"incoming\",\"gone_upstream\":\"origin/topic\",\"ahead\":0}"));
+        Assert.Equal("origin/topic", gone.GoneUpstream);
+
+        Assert.Throws<FormatException>(() => OutgoingProtocol.Parse("{\"type\":\"outgoing\",\"list\":1,\"repository\":\"r\"," + Commits + ",\"direction\":\"sideways\"}"));
+    }
+
+    [Fact]
+    public void TheWordsOfAnIncomingListSayWhereItComesFromAndHowOldItIs()
+    {
+        var now = DateTimeOffset.FromUnixTimeSeconds(1_700_000_000 + (12 * 60));
+        OutgoingRow Row(string id) => new(id, "s", "a", 0, false, new OutgoingLanes(0, [], [], []));
+        var upstream = new OutgoingBasis(OutgoingBasis.Upstream, "origin/main");
+        var three = new ToOutgoing.Outgoing(1, "Backend", upstream, false, 1, [Row("a"), Row("b"), Row("c")], "main", ReviewDirection.Incoming, null, 0, 1_700_000_000);
+
+        Assert.Equal("Incoming", ReviewWords.Name(three));
+        Assert.Equal("Incoming · Backend · main  ←  origin/main", ReviewWords.Title(three, "main"));
+        Assert.Equal("3 commits · fetched 12 min ago", ReviewWords.Count(three, now));
+        Assert.Null(ReviewWords.Diverged(three, "main"));
+        Assert.Equal("Read the incoming commits again (this does not fetch)", ReviewWords.RefreshTip(three));
+        Assert.Equal("3 commits · last fetch not known", ReviewWords.Count(three with { FetchedAt = null }, now));
+
+        // The branch has commits of its own: a pull is not a plain move forward.
+        Assert.Equal("main also has 2 commits that origin/main lacks: a pull will merge or rebase", ReviewWords.Diverged(three with { Ahead = 2 }, "main"));
+        Assert.Equal("main also has 1 commit that origin/main lacks: a pull will merge or rebase", ReviewWords.Diverged(three with { Ahead = 1 }, "main"));
+
+        var none = three with { Commits = [] };
+        Assert.Equal("Nothing incoming: main has everything origin/main had at the last fetch (12 minutes ago)", ReviewWords.Nothing(none, "main", now));
+        Assert.Null(ReviewWords.Diverged(none with { Ahead = 2 }, "main"));
+
+        var alone = none with { Basis = new OutgoingBasis(OutgoingBasis.NoRemote), FetchedAt = null };
+        Assert.Equal("Incoming · Backend · topic · follows no remote branch", ReviewWords.Title(alone, "topic"));
+        Assert.Equal("Nothing incoming: topic follows no remote branch, so nothing can come in", ReviewWords.Nothing(alone, "topic", now));
+        Assert.Equal("0 commits", ReviewWords.Count(alone, now));
+
+        var gone = alone with { GoneUpstream = "origin/topic" };
+        Assert.Equal("Incoming · Backend · topic · origin/topic is gone", ReviewWords.Title(gone, "topic"));
+        Assert.Equal("Nothing incoming: topic follows origin/topic, which is no longer on the remote", ReviewWords.Nothing(gone, "topic", now));
+    }
+
+    [Theory]
+    [InlineData(0, false, "just now")]
+    [InlineData(59, false, "just now")]
+    [InlineData(60, false, "1 min ago")]
+    [InlineData(60, true, "1 minute ago")]
+    [InlineData(3599, true, "59 minutes ago")]
+    [InlineData(3600, false, "1 h ago")]
+    [InlineData(7200, true, "2 hours ago")]
+    [InlineData(86400, false, "1 day ago")]
+    [InlineData(259200, true, "3 days ago")]
+    [InlineData(-30, false, "just now")]
+    public void HowLongAgoIsSaidInWholeUnits(long seconds, bool sentence, string expected)
+    {
+        Assert.Equal(expected, ReviewWords.Ago(1_700_000_000, DateTimeOffset.FromUnixTimeSeconds(1_700_000_000 + seconds), sentence));
+    }
+
+    [Fact]
     public void ParsesOutgoingOnNoRemoteWithoutABranch()
     {
         var list = Assert.IsType<ToOutgoing.Outgoing>(OutgoingProtocol.Parse(
@@ -156,7 +224,7 @@ public class OutgoingProtocolTests
     [Fact]
     public void WritesWhatTheRustSideReads()
     {
-        Assert.Equal("{\"type\":\"hello\",\"protocol\":1}", OutgoingProtocol.Hello());
+        Assert.Equal("{\"type\":\"hello\",\"protocol\":2}", OutgoingProtocol.Hello());
         Assert.Equal("{\"type\":\"select_commits\",\"list\":3,\"selection\":5,\"ids\":[\"a1\",\"b2\"]}", OutgoingProtocol.SelectCommits(3, 5, ["a1", "b2"]));
         Assert.Equal("{\"type\":\"select_commits\",\"list\":3,\"selection\":6,\"ids\":[]}", OutgoingProtocol.SelectCommits(3, 6, []));
         Assert.Equal("{\"type\":\"pick_file\",\"list\":3,\"selection\":5,\"path\":\"src/a b.cs\"}", OutgoingProtocol.PickFile(3, 5, "src/a b.cs"));

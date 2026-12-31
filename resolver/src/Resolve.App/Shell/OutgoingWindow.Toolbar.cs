@@ -25,6 +25,9 @@ public sealed partial class OutgoingWindow
     /// <summary>"Outgoing · Backend · feature/x  →  origin/feature/x", or "… · on no remote".</summary>
     internal TextBlock TitleText { get; private set; } = null!;
 
+    /// <summary>Under the title, for an incoming list of a branch that has commits of its own: a pull will merge or rebase.</summary>
+    internal TextBlock DivergedText { get; private set; } = null!;
+
     /// <summary>"4 commits", and "list cut at 1000" when it is.</summary>
     internal TextBlock CountText { get; private set; } = null!;
 
@@ -181,19 +184,26 @@ public sealed partial class OutgoingWindow
             VerticalAlignment = VerticalAlignment.Center,
         };
         AutomationProperties.SetName(RefreshButton, "Refresh");
-        ToolTip.SetTip(RefreshButton, "Read the outgoing commits again");
+        ToolTip.SetTip(RefreshButton, ReviewWords.RefreshTip(null));
         RefreshButton.Click += (_, _) =>
         {
             Refresh();
             KeepKeysWorking();
         };
+        DivergedText = ToolbarText(nameof(DiffPalette.Text));
+        DivergedText.TextWrapping = TextWrapping.Wrap;
+        DivergedText.Margin = new Thickness(0, Gap / 2, 0, 0);
+        DivergedText.IsVisible = false;
         Grid.SetColumn(CountText, 1);
         Grid.SetColumn(RefreshButton, 2);
+        Grid.SetRow(DivergedText, 1);
+        Grid.SetColumnSpan(DivergedText, 3);
         var title = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"),
+            RowDefinitions = new RowDefinitions("Auto,Auto"),
             Margin = new Thickness(0, 0, 0, Gap / 2),
-            Children = { TitleText, CountText, RefreshButton },
+            Children = { TitleText, CountText, RefreshButton, DivergedText },
         };
         StyleToolbarButtons(title.Styles);
         return title;
@@ -210,13 +220,15 @@ public sealed partial class OutgoingWindow
             return;
         }
         var branch = outgoing.Branch ?? DetachedHead;
-        var basis = outgoing.Basis.Kind == OutgoingBasis.Upstream ? $"  →  {outgoing.Basis.Name}" : " · on no remote";
-        TitleText.Text = $"{AppTitle} · {outgoing.Repository} · {branch}{basis}";
+        var name = ReviewWords.Name(outgoing);
+        TitleText.Text = ReviewWords.Title(outgoing, branch);
         ToolTip.SetTip(TitleText, TitleText.Text);
-        var count = outgoing.Commits.Count;
-        var commits = count == 1 ? "1 commit" : $"{count} commits";
-        CountText.Text = outgoing.Cut ? $"{commits} · list cut at {count}" : commits;
-        Title = $"{AppTitle} · {outgoing.Repository} · {branch}";
+        CountText.Text = ReviewWords.Count(outgoing, _clock.GetUtcNow());
+        var diverged = ReviewWords.Diverged(outgoing, branch);
+        DivergedText.Text = diverged ?? string.Empty;
+        DivergedText.IsVisible = diverged is not null;
+        ToolTip.SetTip(RefreshButton, ReviewWords.RefreshTip(outgoing));
+        Title = $"{name} · {outgoing.Repository} · {branch}";
     }
 
     /// <summary>The toolbar's counts, and which buttons can act or why not, for the comparison on show (none under a placeholder).</summary>
