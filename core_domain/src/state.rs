@@ -15,6 +15,9 @@ pub enum ViewEvent {
     StashesUpdated(Vec<Stash>),
     TagsUpdated(Vec<Tag>),
     UnpushedUpdated(Vec<String>),
+    /// Ids of the commits that were fetched and are on no local branch: see
+    /// `GitRepository::incoming_commits`.
+    IncomingUpdated(Vec<String>),
     SettingsUpdated(AppSettings),
     ErrorOccurred(DomainError),
     LineCountsUpdated(LineCounts),
@@ -35,6 +38,8 @@ pub struct AppState {
     pub tags: Vec<Tag>,
     /// Ids of commits on no remote yet (see `GitRepository::unpushed_commits`).
     pub unpushed: std::collections::HashSet<String>,
+    /// Ids of commits fetched and on no local branch (see `GitRepository::incoming_commits`).
+    pub incoming: std::collections::HashSet<String>,
     /// Added and removed lines beside each changed file.
     pub line_counts: LineCounts,
     /// The remotes' names (see `GitRepository::remotes`).
@@ -56,6 +61,7 @@ impl AppState {
             stashes: vec![],
             tags: vec![],
             unpushed: Default::default(),
+            incoming: Default::default(),
             line_counts: LineCounts::default(),
             remotes: vec![],
             last_fetch: None,
@@ -95,6 +101,8 @@ impl AppState {
                 self.unpushed = ids.into_iter().collect();
                 self.loading = false;
             }
+            // Read beside the unpushed ids, which end the loading: this only records.
+            ViewEvent::IncomingUpdated(ids) => self.incoming = ids.into_iter().collect(),
             ViewEvent::SettingsUpdated(settings) => {
                 self.settings = settings;
             }
@@ -126,6 +134,9 @@ impl AppState {
             ViewEvent::TagsUpdated(tags) => self.tags != *tags,
             ViewEvent::UnpushedUpdated(ids) => {
                 self.unpushed != ids.iter().cloned().collect::<std::collections::HashSet<_>>()
+            }
+            ViewEvent::IncomingUpdated(ids) => {
+                self.incoming != ids.iter().cloned().collect::<std::collections::HashSet<_>>()
             }
             ViewEvent::StatusUpdated(status) => {
                 self.current_status.as_ref().and_then(|status| status.head_commit_id.as_ref()) != status.head_commit_id.as_ref()
@@ -256,6 +267,7 @@ mod tests {
             ViewEvent::BranchesUpdated(vec![branch("main", "a", true, 0), branch("topic", "a", false, 1)]),
             ViewEvent::TagsUpdated(vec![tag("v1")]),
             ViewEvent::UnpushedUpdated(vec!["a".into()]),
+            ViewEvent::IncomingUpdated(vec!["a".into()]),
             ViewEvent::StatusUpdated(status("a", &[])),
         ];
         for event in known.clone() {
@@ -282,6 +294,7 @@ mod tests {
             ViewEvent::BranchesUpdated(vec![branch("main", "a", false, 0), branch("topic", "a", true, 1)]),
             ViewEvent::TagsUpdated(vec![tag("v2")]),
             ViewEvent::UnpushedUpdated(vec![]),
+            ViewEvent::IncomingUpdated(vec![]),
             ViewEvent::StatusUpdated(status("b", &[])),
         ] {
             assert!(state.changes_history(&new), "{new:?}");

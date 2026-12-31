@@ -314,6 +314,8 @@ impl WorktreeSession {
         let mut state = AppState::new();
         // The folds of the changes list are the same in every tab, and kept between runs.
         let collapsed_sections = settings.change_folds.places().collect();
+        // Before the first read: whether the history holds what was fetched and not pulled.
+        adapter.include_upstreams_in_history(settings.history_incoming);
         state.apply_event(ViewEvent::SettingsUpdated(settings));
         Self {
             id: SessionId::next(),

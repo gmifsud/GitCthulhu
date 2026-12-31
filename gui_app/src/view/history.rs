@@ -12,6 +12,7 @@ use crate::palette::commit_matches;
 use crate::reachability::{filter_dag_nodes, session_head_tip};
 use crate::ref_pills::{pill_tooltip, primary_node_kind, refs_at, tip_worktree, RefPill, RefPillKind};
 use crate::selection::{short_hash, Selection};
+use crate::tracking::Flow;
 use crate::session::{same_path, WorktreeSession};
 use crate::wip::WipRow;
 use crate::theme::DesignTokens;
@@ -169,7 +170,7 @@ pub(super) fn history_table<'a>(
             "",
             plain_cell("", columns.when, tokens, reading),
             "",
-            false,
+            None,
             false,
             Length::Fixed(ROW_HEIGHT),
             columns,
@@ -225,7 +226,10 @@ pub(super) fn history_table<'a>(
         // Every selected row has the wash; among several, the one clicked last has the edge too.
         let selected = primary || marked.contains(row.commit_id.as_str());
         let edged = primary && !marked.is_empty();
-        let mark = node_mark_for(&row.pills);
+        let mark = if row.incoming { NodeMark::Incoming } else { node_mark_for(&row.pills) };
+        let flow = row_flow(row.unpushed, row.incoming);
+        // What is in no local branch yet is written fainter than what is.
+        let subject_ink = if row.incoming { tokens.text_muted } else { tokens.text_primary };
         // Pills without a worktree of their own match the line their commit sits on.
         let line = row.inks.dot.unwrap_or_else(|| lane_colour(&tokens.lanes, row.graph.lane));
         let leader = (!row.pills.is_empty()).then_some(Color { a: LEADER_ALPHA, ..tokens.text_muted });
@@ -255,11 +259,11 @@ pub(super) fn history_table<'a>(
                 .width(Length::Fixed(graph_w))
                 .height(Length::Fixed(row.height))
                 .into(),
-            description_cell(&row.subject, columns.description, tokens, reading),
+            description_cell(&row.subject, columns.description, subject_ink, reading),
             &row.author,
             when_cell(row.timestamp, now, columns.when, tokens, reading),
             short_hash(&row.commit_id),
-            row.unpushed,
+            flow,
             row.parents > 1,
             Length::Fixed(row.height),
             columns,
@@ -414,10 +418,12 @@ fn card_face<'a>(row: &crate::history_index::IndexRow, lane: Color, now: i64, to
         .into()
     };
     let hash = short_hash(&row.commit_id).to_string();
-    let hash_fact: Element<'a, Message> = match card_hash_mark(row.unpushed, tokens, reading) {
+    // Read here: the closure that colours the text must not hold on to `row`.
+    let subject_ink = if row.incoming { tokens.text_muted } else { tokens.text_primary };
+    let hash_fact: Element<'a, Message> = match card_hash_mark(row_flow(row.unpushed, row.incoming), tokens, reading) {
         CardHashMark::Commit => fact(Icon::Commit, hash, tokens.text_muted),
-        CardHashMark::Unpushed(arrow) => row![
-            unpushed_arrow_text(arrow, reading),
+        CardHashMark::Waiting(arrow) => row![
+            flow_arrow_text(arrow, reading),
             text(hash).font(reading.font).size(small).wrapping(Wrapping::None).style(move |_| text::Style { color: Some(tokens.text_primary) }),
         ]
         .spacing(4)
@@ -439,7 +445,7 @@ fn card_face<'a>(row: &crate::history_index::IndexRow, lane: Color, now: i64, to
             .font(reading.font)
             .size(reading.size)
             .wrapping(Wrapping::None)
-            .style(move |_| text::Style { color: Some(tokens.text_primary) }),
+            .style(move |_| text::Style { color: Some(subject_ink) }),
         container(facts).clip(true),
     ]
     .spacing(3)
@@ -451,15 +457,23 @@ fn card_face<'a>(row: &crate::history_index::IndexRow, lane: Color, now: i64, to
 enum CardHashMark {
     /// The commit icon every pushed commit has.
     Commit,
-    /// The commit is on no remote yet: the arrow the table's Hash column has.
-    Unpushed(UnpushedArrow),
+    /// The commit is on no remote yet, or fetched and in no local branch: the arrow the
+    /// table's Hash column has.
+    Waiting(FlowArrow),
 }
 
-fn card_hash_mark(unpushed: bool, tokens: DesignTokens, reading: Reading) -> CardHashMark {
-    if unpushed {
-        CardHashMark::Unpushed(unpushed_arrow(tokens, reading))
+fn card_hash_mark(flow: Option<Flow>, tokens: DesignTokens, reading: Reading) -> CardHashMark {
+    // `map_or`: the commit icon for `None`, else the arrow of that way.
+    flow.map_or(CardHashMark::Commit, |flow| CardHashMark::Waiting(flow_arrow(flow, tokens, reading)))
+}
+
+/// Which way a row's commit waits to go, if it does. It cannot be both: an unpushed commit is
+/// reached from `HEAD`, and an incoming one from no local branch.
+fn row_flow(unpushed: bool, incoming: bool) -> Option<Flow> {
+    if incoming {
+        Some(Flow::Incoming)
     } else {
-        CardHashMark::Commit
+        unpushed.then_some(Flow::Outgoing)
     }
 }
 
@@ -623,6 +637,7 @@ fn build_index(
             timestamp: commit.timestamp,
             parents: commit.parent_ids.len(),
             unpushed: session.state.unpushed.contains(&commit.id),
+            incoming: session.state.incoming.contains(&commit.id),
             graph,
             inks: RowInks::default(),
             pills,
@@ -720,39 +735,45 @@ pub(super) fn plain_cell<'a>(value: &str, width: f32, tokens: DesignTokens, read
     .into()
 }
 
-/// How the up arrow of a commit that is on no remote yet is drawn, in the table and on a card.
+/// How the arrow of a commit that waits to go is drawn, in the table and on a card: up for
+/// one that is on no remote yet, down for one that was fetched and is in no local branch.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct UnpushedArrow {
+pub(super) struct FlowArrow {
+    pub glyph: &'static str,
     pub size: f32,
     pub ink: Color,
 }
 
-/// As tall as the text beside it, so it is not taken for one more icon, and in the violet
-/// that outgoing has wherever it is counted.
-pub(super) fn unpushed_arrow(tokens: DesignTokens, reading: Reading) -> UnpushedArrow {
-    UnpushedArrow { size: reading.size, ink: tokens.outgoing }
+/// As tall as the text beside it, so it is not taken for one more icon, and in the colour
+/// that way has wherever it is counted: violet out, blue in.
+pub(super) fn flow_arrow(flow: Flow, tokens: DesignTokens, reading: Reading) -> FlowArrow {
+    match flow {
+        Flow::Outgoing => FlowArrow { glyph: "\u{2191}", size: reading.size, ink: tokens.outgoing },
+        Flow::Incoming => FlowArrow { glyph: "\u{2193}", size: reading.size, ink: tokens.incoming },
+    }
 }
 
-fn unpushed_arrow_text<'a>(arrow: UnpushedArrow, reading: Reading) -> iced::widget::Text<'a> {
-    text("\u{2191}")
+fn flow_arrow_text<'a>(arrow: FlowArrow, reading: Reading) -> iced::widget::Text<'a> {
+    text(arrow.glyph)
         .font(reading.font)
         .size(arrow.size)
         .wrapping(Wrapping::None)
         .style(move |_| text::Style { color: Some(arrow.ink) })
 }
 
-/// The short hash, with an up arrow before it when the commit is on no remote yet. The cell
-/// is `width` wide either way: the arrow takes room from the hash's own.
-pub(super) fn hash_cell<'a>(hash: &str, unpushed: bool, width: f32, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    if !unpushed {
+/// The short hash, with an arrow before it when the commit waits to go: up when it is on no
+/// remote yet, down when it was fetched and is in no local branch. The cell is `width` wide
+/// either way: the arrow takes room from the hash's own.
+pub(super) fn hash_cell<'a>(hash: &str, flow: Option<Flow>, width: f32, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let Some(flow) = flow else {
         return plain_cell(hash, width, tokens, reading);
-    }
-    let arrow = unpushed_arrow(tokens, reading);
+    };
+    let arrow = flow_arrow(flow, tokens, reading);
     let arrow_width = arrow.size;
     let room = width - CELL_PAD * 2.0 - arrow_width;
     container(
         row![
-            container(unpushed_arrow_text(arrow, reading)).width(Length::Fixed(arrow_width)),
+            container(flow_arrow_text(arrow, reading)).width(Length::Fixed(arrow_width)),
             text(crate::text_measure::ellipsize(hash, reading.font, reading.size, room))
                 .font(reading.font)
                 .size(reading.size)
@@ -806,7 +827,7 @@ fn history_row<'a>(
     author: &str,
     when: Element<'a, Message>,
     hash: &str,
-    unpushed: bool,
+    flow: Option<Flow>,
     _muted: bool,
     height: Length,
     columns: Columns,
@@ -824,7 +845,7 @@ fn history_row<'a>(
         divider(tokens),
         author_cell(author, columns.author, tokens, reading),
         divider(tokens),
-        hash_cell(hash, unpushed, columns.hash, tokens, reading),
+        hash_cell(hash, flow, columns.hash, tokens, reading),
     ]
     .height(height)
     .align_y(Alignment::Center)
@@ -913,13 +934,13 @@ fn graph_cell_empty(graph_w: f32) -> Element<'static, Message> {
 }
 
 /// The subject, on one line, ended with "…" when it does not fit; whole in the Inspector.
-pub(super) fn description_cell<'a>(subject: &str, width: f32, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+pub(super) fn description_cell<'a>(subject: &str, width: f32, ink: Color, reading: Reading) -> Element<'a, Message> {
     container(
         text(crate::text_measure::ellipsize(subject, reading.font, reading.size, width - CELL_PAD * 2.0))
             .font(reading.font)
             .size(reading.size)
             .wrapping(Wrapping::None)
-            .style(move |_| text::Style { color: Some(tokens.text_primary) }),
+            .style(move |_| text::Style { color: Some(ink) }),
     )
     .width(Length::Fixed(width))
     .height(Length::Fill)
@@ -1390,10 +1411,19 @@ mod measured_rows_tests {
     #[test]
     fn a_card_marks_a_commit_on_no_remote_with_the_arrow_the_table_has() {
         let tokens = DesignTokens::deep_focus();
-        let table = unpushed_arrow(tokens, reading());
-        assert_eq!((table.size, table.ink), (13.0, tokens.outgoing), "as tall as the text, in outgoing's violet");
-        assert_eq!(card_hash_mark(true, tokens, reading()), CardHashMark::Unpushed(table), "the card has the table's arrow");
-        assert_eq!(card_hash_mark(false, tokens, reading()), CardHashMark::Commit, "a pushed commit keeps its icon");
+        let table = flow_arrow(Flow::Outgoing, tokens, reading());
+        assert_eq!((table.glyph, table.size, table.ink), ("\u{2191}", 13.0, tokens.outgoing), "as tall as the text, in outgoing's violet");
+        assert_eq!(card_hash_mark(row_flow(true, false), tokens, reading()), CardHashMark::Waiting(table), "the card has the table's arrow");
+        assert_eq!(card_hash_mark(row_flow(false, false), tokens, reading()), CardHashMark::Commit, "a pushed commit keeps its icon");
+    }
+
+    #[test]
+    fn a_fetched_commit_in_no_local_branch_has_a_blue_down_arrow_in_the_table_and_on_a_card() {
+        let tokens = DesignTokens::deep_focus();
+        let arrow = flow_arrow(Flow::Incoming, tokens, reading());
+        assert_eq!((arrow.glyph, arrow.size, arrow.ink), ("\u{2193}", 13.0, tokens.incoming));
+        assert_eq!(row_flow(false, true), Some(Flow::Incoming));
+        assert_eq!(card_hash_mark(row_flow(false, true), tokens, reading()), CardHashMark::Waiting(arrow));
     }
 
     #[test]
@@ -1458,6 +1488,7 @@ mod measured_rows_tests {
             vec![
                 ViewEvent::LogUpdated(commits),
                 ViewEvent::UnpushedUpdated(vec!["abc1234".into()]),
+                ViewEvent::IncomingUpdated(vec!["def5678".into()]),
             ],
         ));
         let session = app.session();
@@ -1465,8 +1496,8 @@ mod measured_rows_tests {
 
         let index = build_index(&app, session, index_key, reading());
 
-        let marked: Vec<(&str, bool)> = index.rows.iter().map(|row| (row.commit_id.as_str(), row.unpushed)).collect();
-        assert_eq!(marked, vec![("abc1234", true), ("def5678", false)]);
+        let marked: Vec<(&str, bool, bool)> = index.rows.iter().map(|row| (row.commit_id.as_str(), row.unpushed, row.incoming)).collect();
+        assert_eq!(marked, vec![("abc1234", true, false), ("def5678", false, true)]);
     }
 
     #[test]

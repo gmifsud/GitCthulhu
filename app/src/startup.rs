@@ -85,6 +85,7 @@ pub fn merge_window_settings(stored: &mut AppSettings, incoming: AppSettings) {
     stored.show_untracked = incoming.show_untracked;
     stored.change_checkboxes = incoming.change_checkboxes;
     stored.history_cards = incoming.history_cards;
+    stored.history_incoming = incoming.history_incoming;
     stored.sync_dock = incoming.sync_dock;
     stored.change_folds = incoming.change_folds;
     stored.history_columns = incoming.history_columns;
@@ -196,6 +197,7 @@ mod tests {
             show_untracked: true,
             change_checkboxes: true,
             history_cards: false,
+            history_incoming: true,
             sync_dock: core_domain::DockPlace::Bar,
             custom_actions: Vec::new(),
             change_folds: core_domain::ChangeFolds::default(),
@@ -231,6 +233,7 @@ mod tests {
         incoming.show_untracked = false;
         incoming.change_checkboxes = false;
         incoming.history_cards = true;
+        incoming.history_incoming = false;
         incoming.sync_dock = core_domain::DockPlace::Hidden;
         incoming.change_folds.staged = true;
         incoming.history_columns.date = Some(90);
@@ -272,6 +275,7 @@ mod tests {
         assert!(!stored.show_untracked, "hiding Unversioned Files is kept");
         assert!(!stored.change_checkboxes, "hiding the boxes is kept");
         assert!(stored.history_cards, "and the Cards view");
+        assert!(!stored.history_incoming, "and incoming commits left out of the history");
         assert_eq!(stored.sync_dock, core_domain::DockPlace::Hidden, "and where the sync buttons are");
         assert!(stored.change_folds.staged, "and the folded sections of the changes list");
         assert_eq!(stored.git.pull_mode, core_domain::PullMode::Rebase, "Settings → Git is kept");

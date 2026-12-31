@@ -989,6 +989,9 @@ pub struct AppSettings {
     /// The history is drawn as cards, a commit's facts as chips under its summary (true), or as
     /// the table (false, and the first choice: more commits fit).
     pub history_cards: bool,
+    /// The history also shows what was fetched and is in no local branch yet, marked as
+    /// incoming (true, and the first choice), or local branches alone.
+    pub history_incoming: bool,
     /// Where Fetch, Pull, Push and Stash are: in the header, on the floating dock, or hidden.
     pub sync_dock: DockPlace,
     /// The folded sections of the changes list, the same in every tab.
@@ -1278,6 +1281,7 @@ impl Default for AppSettings {
             show_untracked: true,
             change_checkboxes: true,
             history_cards: false,
+            history_incoming: true,
             sync_dock: DockPlace::Bar,
             change_folds: ChangeFolds::default(),
             window_placement: None,

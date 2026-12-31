@@ -926,6 +926,8 @@ pub(crate) enum Message {
     ChangeCheckboxesChanged(bool),
     /// The history as cards (true) or as the table.
     HistoryCardsChanged(bool),
+    /// The history shows what was fetched and is in no local branch (true), or leaves it out.
+    HistoryIncomingChanged(bool),
     /// The dock was taken by its grip; then where its card is, and where the pointer goes.
     DockDragStarted,
     DockMeasured(iced::Rectangle),
@@ -5735,6 +5737,19 @@ impl GitApp {
                     session.history_generation = session.history_generation.wrapping_add(1);
                 }
                 self.persist_settings(self.settings.clone())
+            }
+            Message::HistoryIncomingChanged(show) => {
+                self.settings.history_incoming = show;
+                // Every tab's history starts from other commits now. The one in front is read
+                // again at once, the others when they are next shown.
+                let front = self.active_session().map(WorktreeSession::key);
+                for session in &mut self.sessions {
+                    session.adapter.include_upstreams_in_history(show);
+                    session.state.history_roots = None;
+                    session.load_on_show = Some(session.key()) != front;
+                }
+                let refresh = front.map_or_else(Task::none, |key| self.begin_refresh_for(&key, false));
+                Task::batch([self.persist_settings(self.settings.clone()), refresh])
             }
             Message::ChangeCheckboxesChanged(show) => {
                 self.settings.change_checkboxes = show;
@@ -12608,6 +12623,24 @@ pub(crate) mod tests {
         let _ = app.update(Message::DockMeasured(iced::Rectangle::with_size(iced::Size::new(500.0, 48.0))));
         let _ = app.update(Message::PointerReleased);
         assert_eq!(app.dock.place, None);
+    }
+
+    #[test]
+    fn a_tab_is_told_whether_its_history_holds_incoming_commits_and_the_switch_reads_it_again() {
+        let repo = Arc::new(FakeGitRepository::ok());
+        let mut app = GitApp::with_repo(repo.clone());
+        let told = || *repo.upstreams_in_history.lock().expect("unpoisoned");
+        assert!(app.settings.history_incoming, "on at first");
+        assert_eq!(told(), Some(true), "before the tab's first read");
+        app.session_mut().state.history_roots = Some(core_domain::HistoryRoots::default());
+        app.session_mut().state.loading = false;
+
+        let _ = app.update(Message::HistoryIncomingChanged(false));
+
+        assert!(!app.settings.history_incoming);
+        assert_eq!(told(), Some(false));
+        assert_eq!(app.session().state.history_roots, None, "the history is read again whether or not a branch moved");
+        assert!(app.session().state.loading, "and at once in the tab in front");
     }
 
     #[test]

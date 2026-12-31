@@ -180,6 +180,8 @@ pub(crate) enum NodeMark {
     Remote,
     /// Local branch checked out in a worktree.
     Worktree,
+    /// Fetched and on no local branch: a filled dot, where every other commit is a ring.
+    Incoming,
 }
 
 /// Canvas program that paints one row's slice of the graph.
@@ -238,7 +240,7 @@ fn ink_or_lane(inks: &[Option<Color>], lanes: &LaneColours, index: usize, lane: 
 /// How far a line stops short of a node's centre, so it meets the ring's edge, never its inside.
 fn node_radius(mark: NodeMark) -> f32 {
     match mark {
-        NodeMark::Plain => NODE_RADIUS,
+        NodeMark::Plain | NodeMark::Incoming => NODE_RADIUS,
         NodeMark::Local | NodeMark::Remote => TIP_RADIUS,
         NodeMark::Worktree => RING_RADIUS,
     }
@@ -323,6 +325,10 @@ fn paint_row(
     let ring = |radius: f32| canvas::Path::circle(dot, radius);
     match mark {
         NodeMark::Plain | NodeMark::Remote | NodeMark::Local => frame.stroke(&ring(NODE_RADIUS), line(colour)),
+        NodeMark::Incoming => {
+            frame.stroke(&ring(NODE_RADIUS), line(colour));
+            frame.fill(&ring(NODE_RADIUS), colour);
+        }
         NodeMark::Worktree => {
             frame.stroke(&ring(RING_RADIUS), line(colour));
             frame.fill(&ring(1.5), colour);

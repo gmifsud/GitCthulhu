@@ -239,7 +239,7 @@ fn commit_row<'a>(
             let what = (width * MOVE_SHARE).min(MOVE_WIDTH);
             let mark = entry.on_no_branch.then(|| ON_NO_BRANCH.to_string());
             let about = row![
-                description_cell(&entry.in_words(), what, tokens, reading),
+                description_cell(&entry.in_words(), what, tokens.text_primary, reading),
                 description(subject, mark, tokens.vcs_conflicted, width - what, tokens, reading),
             ];
             (about.align_y(Alignment::Center).into(), entry.moved_at, None)
@@ -249,7 +249,7 @@ fn commit_row<'a>(
         about,
         plain_cell(&reading.dates().log_datetime(when), columns.when, tokens, reading),
         author_cell(&commit.author, columns.author, tokens, reading),
-        hash_cell(short_hash(&commit.id), unpushed, columns.hash, tokens, reading),
+        hash_cell(short_hash(&commit.id), unpushed.then_some(crate::tracking::Flow::Outgoing), columns.hash, tokens, reading),
         ROW_HEIGHT,
         tokens,
     );
@@ -279,13 +279,13 @@ fn description<'a>(
     reading: Reading,
 ) -> Element<'a, Message> {
     let Some(note) = note else {
-        return description_cell(subject, width, tokens, reading);
+        return description_cell(subject, width, tokens.text_primary, reading);
     };
     let needed = crate::text_measure::room_for(&note, reading.font, reading.size) + CELL_PAD * 2.0;
     let room = needed.min(width * RENAME_SHARE);
     let shown = crate::text_measure::ellipsize(&note, reading.font, reading.size, room - CELL_PAD * 2.0);
     row![
-        description_cell(subject, width - room, tokens, reading),
+        description_cell(subject, width - room, tokens.text_primary, reading),
         container(
             text(shown)
                 .font(reading.font)

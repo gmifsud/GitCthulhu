@@ -66,6 +66,9 @@ struct AppSettingsDto {
     /// Absent in settings written before the history had a Cards view.
     #[serde(default)]
     pub history_cards: bool,
+    /// Absent in settings written before the history showed incoming commits.
+    #[serde(default = "default_show_untracked")]
+    pub history_incoming: bool,
     /// Absent in settings written before the dock.
     #[serde(default)]
     pub sync_dock: core_domain::DockPlace,
@@ -196,6 +199,7 @@ impl Default for AppSettingsDto {
             show_untracked: default_show_untracked(),
             change_checkboxes: true,
             history_cards: false,
+            history_incoming: true,
             sync_dock: core_domain::DockPlace::Bar,
             change_folds: core_domain::ChangeFolds::default(),
             window_placement: None,
@@ -246,6 +250,7 @@ impl From<AppSettingsDto> for AppSettings {
             show_untracked: dto.show_untracked,
             change_checkboxes: dto.change_checkboxes,
             history_cards: dto.history_cards,
+            history_incoming: dto.history_incoming,
             sync_dock: dto.sync_dock,
             change_folds: dto.change_folds,
             window_placement: dto.window_placement,
@@ -300,6 +305,7 @@ impl From<&AppSettings> for AppSettingsDto {
             show_untracked: domain.show_untracked,
             change_checkboxes: domain.change_checkboxes,
             history_cards: domain.history_cards,
+            history_incoming: domain.history_incoming,
             sync_dock: domain.sync_dock,
             change_folds: domain.change_folds,
             window_placement: domain.window_placement,
@@ -976,6 +982,8 @@ mod tests {
             settings.change_checkboxes = false;
             assert!(!settings.history_cards, "an old file opens on the table");
             settings.history_cards = true;
+            assert!(settings.history_incoming, "an old file shows incoming commits");
+            settings.history_incoming = false;
             assert_eq!(settings.sync_dock, core_domain::DockPlace::Bar, "an old file keeps the buttons in the header");
             settings.sync_dock = core_domain::DockPlace::Floating;
             settings.change_folds.untracked = true;

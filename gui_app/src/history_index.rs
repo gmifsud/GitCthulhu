@@ -62,6 +62,9 @@ pub(crate) struct IndexRow {
     pub(crate) parents: usize,
     /// On no remote yet: drawn with an up arrow before the short hash.
     pub(crate) unpushed: bool,
+    /// Fetched and on no local branch: drawn with a down arrow before the short hash, a filled
+    /// dot and a muted summary.
+    pub(crate) incoming: bool,
     pub(crate) graph: GraphRow,
     /// Worktree colours on this row's dot and lines.
     pub(crate) inks: RowInks,
@@ -239,6 +242,7 @@ mod tests {
             timestamp: 0,
             parents: 1,
             unpushed: false,
+            incoming: false,
             graph: GraphRow { lane: 0, incoming: vec![], passing: vec![], outgoing: vec![] },
             inks: RowInks::default(),
             pills: vec![],

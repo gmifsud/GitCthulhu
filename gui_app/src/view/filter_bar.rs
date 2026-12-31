@@ -21,6 +21,9 @@ const BAR_PADDING: [f32; 2] = [4.0, 8.0];
 const PICK_WIDTH: f32 = 130.0;
 const FOCUS_TIP_KEY: &str = "graph-focus";
 const CARDS_TIP_KEY: &str = "history-cards";
+const INCOMING_TIP_KEY: &str = "history-incoming";
+const INCOMING_SHOWN_TIP: &str = "Hide incoming commits (fetched, in no local branch yet)";
+const INCOMING_HIDDEN_TIP: &str = "Show incoming commits (fetched, in no local branch yet)";
 
 pub(super) fn filter_bar<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let session = app.session();
@@ -31,6 +34,7 @@ pub(super) fn filter_bar<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Rea
         .clone()
         .map_or(LogChoice::All, LogChoice::Named);
     let cards = app.settings.history_cards;
+    let incoming = app.settings.history_incoming;
     let bar = row![
         search_field(&app.history_query, tokens, reading),
         picker("Branch", branch_choices(&session.state.branches), branch, Message::BranchChoicePicked, tokens, reading),
@@ -44,6 +48,17 @@ pub(super) fn filter_bar<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Rea
             Message::ToggleFocusCurrentBranch,
             true,
             focus,
+            tokens,
+            reading,
+        ),
+        icon_button(
+            Icon::Cloud,
+            if incoming { INCOMING_SHOWN_TIP } else { INCOMING_HIDDEN_TIP },
+            INCOMING_TIP_KEY,
+            app.tip_ready(INCOMING_TIP_KEY),
+            Message::HistoryIncomingChanged(!incoming),
+            true,
+            incoming,
             tokens,
             reading,
         ),
