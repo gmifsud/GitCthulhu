@@ -727,9 +727,10 @@ pub(super) struct UnpushedArrow {
     pub ink: Color,
 }
 
-/// As tall as the text beside it and in the accent, so it is not taken for one more icon.
+/// As tall as the text beside it, so it is not taken for one more icon, and in the violet
+/// that outgoing has wherever it is counted.
 pub(super) fn unpushed_arrow(tokens: DesignTokens, reading: Reading) -> UnpushedArrow {
-    UnpushedArrow { size: reading.size, ink: tokens.accent_primary }
+    UnpushedArrow { size: reading.size, ink: tokens.outgoing }
 }
 
 fn unpushed_arrow_text<'a>(arrow: UnpushedArrow, reading: Reading) -> iced::widget::Text<'a> {
@@ -1385,12 +1386,12 @@ mod measured_rows_tests {
     }
 
     /// A card had a small arrow in place of its commit icon, in the hash's own violet: too like
-    /// the icon it stood for to be seen. The table's arrow is as tall as the text and in the accent.
+    /// the icon it stood for to be seen. The table's arrow is as tall as the text.
     #[test]
     fn a_card_marks_a_commit_on_no_remote_with_the_arrow_the_table_has() {
         let tokens = DesignTokens::deep_focus();
         let table = unpushed_arrow(tokens, reading());
-        assert_eq!((table.size, table.ink), (13.0, tokens.accent_primary), "as tall as the text, in the accent");
+        assert_eq!((table.size, table.ink), (13.0, tokens.outgoing), "as tall as the text, in outgoing's violet");
         assert_eq!(card_hash_mark(true, tokens, reading()), CardHashMark::Unpushed(table), "the card has the table's arrow");
         assert_eq!(card_hash_mark(false, tokens, reading()), CardHashMark::Commit, "a pushed commit keeps its icon");
     }
