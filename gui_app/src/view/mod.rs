@@ -275,6 +275,7 @@ impl GitApp {
             return Some(worktree_prompt(
                 prompt,
                 set.map(|set| set.name.as_str()),
+                &self.settings.sidebar,
                 self.error.as_deref(),
                 self.worktree_busy,
                 tokens,

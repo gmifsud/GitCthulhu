@@ -11630,7 +11630,7 @@ impl GitApp {
             return (Vec::new(), Vec::new());
         };
         if palette.purpose == PalettePurpose::WorktreeRepository {
-            let items = crate::new_worktree::repository_items(&self.settings.recent_repositories, &prompt.repository);
+            let items = crate::new_worktree::repository_items(&self.settings.recent_repositories, &prompt.repository, &self.settings.sidebar);
             let ranked = crate::palette::rank_all(&items, &palette.query);
             return (items, ranked);
         }
@@ -11667,7 +11667,7 @@ impl GitApp {
         match palette.purpose {
             PalettePurpose::AddToSet(set) => {
                 let have = self.settings.sidebar.set(set);
-                let items = crate::palette::add_items(set, &palette.places, have);
+                let items = crate::palette::add_items(set, &palette.places, have, &self.settings.sidebar);
                 let ranked = crate::palette::rank_with_last(&items, &palette.query);
                 return (items, ranked);
             }

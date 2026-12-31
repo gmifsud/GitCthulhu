@@ -311,13 +311,13 @@ pub(crate) fn start_items(choices: &WorktreeChoices) -> Vec<PaletteItem> {
         .collect()
 }
 
-/// The repositories a worktree can be made for.
-pub(crate) fn repository_items(listed: &[String], chosen: &str) -> Vec<PaletteItem> {
+/// The repositories a worktree can be made for, each by his name for it, else its folder's.
+pub(crate) fn repository_items(listed: &[String], chosen: &str, names: &core_domain::SidebarSettings) -> Vec<PaletteItem> {
     listed
         .iter()
         .map(|path| PaletteItem {
             kind: PaletteKind::Repository,
-            label: folder_name(path).to_string(),
+            label: names.name_of(path).to_string(),
             detail: if core_domain::same_repository_path(path, chosen) { "chosen".to_string() } else { crate::session::shown_path(path) },
             target: PaletteTarget::WorktreeRepository(path.clone()),
         })
@@ -342,6 +342,16 @@ mod tests {
 
     fn shown(path: &str) -> String {
         crate::session::shown_path(path)
+    }
+
+    #[test]
+    fn a_repository_is_offered_by_his_name_for_it() {
+        let mut names = core_domain::SidebarSettings::default();
+        names.name_repository(BACKEND, "isl-api");
+        let listed = [FRONTEND.to_string(), BACKEND.to_string()];
+        let items = repository_items(&listed, FRONTEND, &names);
+        let seen: Vec<(&str, &str)> = items.iter().map(|item| (item.label.as_str(), item.detail.as_str())).collect();
+        assert_eq!(seen, [("Frontend", "chosen"), ("isl-api", shown(BACKEND).as_str())], "its folder is beside the name");
     }
 
     fn branch(name: &str, is_remote: bool) -> Branch {

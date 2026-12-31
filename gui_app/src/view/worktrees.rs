@@ -21,13 +21,14 @@ use super::chrome::{accent_button, command_button, field_style, tick_box, Readin
 pub(super) fn worktree_prompt<'a>(
     prompt: &'a WorktreePrompt,
     set: Option<&'a str>,
+    names: &'a core_domain::SidebarSettings,
     error: Option<&'a str>,
     busy: bool,
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
     let mut card = match prompt {
-        WorktreePrompt::Create(prompt) => create_card(prompt, set, busy, tokens, reading),
+        WorktreePrompt::Create(prompt) => create_card(prompt, set, names, busy, tokens, reading),
         WorktreePrompt::Remove(prompt) => remove_card(prompt, busy, tokens, reading),
     };
     if let Some(error) = error {
@@ -158,6 +159,7 @@ fn fixes(fault: &WorktreeFault, prompt: &CreatePrompt) -> Vec<(String, Message)>
 fn create_card<'a>(
     prompt: &'a CreatePrompt,
     set: Option<&'a str>,
+    names: &'a core_domain::SidebarSettings,
     busy: bool,
     tokens: DesignTokens,
     reading: Reading,
@@ -205,10 +207,10 @@ fn create_card<'a>(
             fault_lines(
                 format!(
                     "This folder is for {} worktrees, but you chose {}.",
-                    folder_name(other),
-                    folder_name(&prompt.repository)
+                    names.name_of(other),
+                    names.name_of(&prompt.repository)
                 ),
-                vec![(format!("Make it for {}", folder_name(other)), Message::WorktreeRepositoryPicked(other.clone()))],
+                vec![(format!("Make it for {}", names.name_of(other)), Message::WorktreeRepositoryPicked(other.clone()))],
                 busy,
                 tokens,
                 reading,
@@ -232,7 +234,7 @@ fn create_card<'a>(
         field(
             FIELD_LABELS[0],
             picked_box(
-                folder_name(&prompt.repository).to_string(),
+                names.name_of(&prompt.repository).to_string(),
                 true,
                 pick(PalettePurpose::WorktreeRepository, true),
                 tokens,

@@ -8,7 +8,7 @@ use crate::appearance::{Catalogue, FontRole};
 use crate::compare::{self, CompareSide};
 use crate::sidebar::Place;
 use core_domain::{
-    folder_name, Branch, Commit, FileDisposition, OrgChoice, RepoKind, RepoStatus, Stash, Tag, WorkingSet,
+    Branch, Commit, FileDisposition, OrgChoice, RepoKind, RepoStatus, Stash, Tag, WorkingSet,
     WorkingSetItem, Worktree, MAX_ORG_NAME,
 };
 
@@ -557,16 +557,20 @@ pub(crate) const OTHER_FOLDER: &str = "Open another folder\u{2026}";
 pub(crate) const NEW_WORKSPACE: &str = "New workspace\u{2026}";
 
 /// What the Add window lists for workspace `set`: the places not already in it, then "Open another
-/// folder\u{2026}". `have` is the workspace's own rows.
-pub(crate) fn add_items(set: u32, places: &[Place], have: Option<&WorkingSet>) -> Vec<PaletteItem> {
+/// folder\u{2026}". `have` is the workspace's own rows. A repository is called by his name for it in
+/// `names`, else by its folder's; a worktree by its folder's.
+pub(crate) fn add_items(set: u32, places: &[Place], have: Option<&WorkingSet>, names: &core_domain::SidebarSettings) -> Vec<PaletteItem> {
     let mut items: Vec<PaletteItem> = places
         .iter()
         .filter(|place| have.is_none_or(|have| have.item(place.item.folder()).is_none()))
         .map(|place| {
-            let repository = folder_name(&place.item.repository);
+            // Under his name a repository's own row says its whole folder; any other row says whose it is.
+            let own_named = place.item.worktree.is_none() && names.chosen_name(&place.item.repository).is_some();
+            let folder = crate::session::shown_path(&place.item.repository);
+            let repository = if own_named { folder.as_str() } else { names.name_of(&place.item.repository) };
             PaletteItem {
                 kind: if place.item.worktree.is_some() { PaletteKind::Worktree } else { PaletteKind::Repository },
-                label: folder_name(place.item.folder()).to_string(),
+                label: names.name_of(place.item.folder()).to_string(),
                 detail: if place.branch.is_empty() {
                     repository.to_string()
                 } else {
@@ -825,6 +829,22 @@ pub(crate) fn commit_matches(commit: &Commit, ref_names: &[&str], query: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_add_list_calls_a_repository_by_his_name_for_it() {
+        use core_domain::WorkingSetItem;
+        let mut names = core_domain::SidebarSettings::default();
+        names.name_repository("/r/rea", "amp-rea");
+        let places = [
+            Place { item: WorkingSetItem::new("/r/rea", "/r/rea"), branch: "main".into() },
+            Place { item: WorkingSetItem::new("/r/rea", "/r/wt/spike"), branch: String::new() },
+            Place { item: WorkingSetItem::new("/r/other", "/r/other"), branch: String::new() },
+        ];
+        let items = add_items(1, &places, None, &names);
+        let seen: Vec<(&str, &str)> = items.iter().take(3).map(|item| (item.label.as_str(), item.detail.as_str())).collect();
+        let folder = format!("{} \u{b7} main", crate::session::shown_path("/r/rea"));
+        assert_eq!(seen, [("amp-rea", folder.as_str()), ("spike", "amp-rea"), ("other", "other")], "the folder is beside his name");
+    }
 
     fn branch(name: &str, remote: bool, head: bool) -> Branch {
         Branch {
