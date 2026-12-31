@@ -494,8 +494,20 @@ fn history_tips(repo: &gix::Repository, path: &str, upstreams: bool) -> Result<V
 /// branch a branch follows is worked out from `remote.*`, which `gix` otherwise leaves out
 /// of a folder the user does not own, and every branch would then seem to follow nothing.
 fn upstream_tips(path: &str) -> Result<Vec<(String, gix::ObjectId)>, DomainError> {
-    let repo = &gix::open_opts(path, whoever_owns_it()).map_err(open_error)?;
     let mut tips: Vec<(String, gix::ObjectId)> = Vec::new();
+    for (_, name, id) in branch_upstreams(path)? {
+        if tips.iter().all(|(known, _)| *known != name) {
+            tips.push((name, id));
+        }
+    }
+    Ok(tips)
+}
+
+/// `(local branch's short name, its upstream's full name, that upstream's tip)` for every
+/// local branch whose upstream is a remote branch that still exists.
+fn branch_upstreams(path: &str) -> Result<Vec<(String, String, gix::ObjectId)>, DomainError> {
+    let repo = &gix::open_opts(path, whoever_owns_it()).map_err(open_error)?;
+    let mut tips: Vec<(String, String, gix::ObjectId)> = Vec::new();
     for reference in repo.references().map_err(unknown)?.local_branches().map_err(unknown)? {
         let reference = reference.map_err(unknown)?;
         // `Some(Ok(name))` only: no upstream is `None`, a fault in the configuration is `Err`.
@@ -504,14 +516,14 @@ fn upstream_tips(path: &str) -> Result<Vec<(String, gix::ObjectId)>, DomainError
         };
         let name = name.as_bstr().to_string();
         // A branch that follows another local branch has nothing fetched to show.
-        if !name.starts_with("refs/remotes/") || tips.iter().any(|(known, _)| *known == name) {
+        if !name.starts_with("refs/remotes/") {
             continue;
         }
         let Ok(Some(mut upstream)) = repo.try_find_reference(name.as_str()) else {
             continue;
         };
         if let Ok(commit) = upstream.peel_to_commit() {
-            tips.push((name, commit.id));
+            tips.push((reference.name().shorten().to_string(), name, commit.id));
         }
     }
     Ok(tips)
@@ -1645,15 +1657,22 @@ impl GitRepository for GitoxideAdapter {
         self.upstreams_in_history.store(include, std::sync::atomic::Ordering::Relaxed);
     }
 
-    fn incoming_commits(&self) -> Result<Vec<String>, DomainError> {
+    fn incoming_commits(&self) -> Result<core_domain::FetchedAhead, DomainError> {
         // They are marked in the history, so there are none to mark when it leaves them out.
         if !self.upstreams_in_history() {
-            return Ok(vec![]);
+            return Ok(Default::default());
         }
         let repo = self.open_repo()?;
-        let upstreams = upstream_tips(&self.repo_path)?;
-        if upstreams.is_empty() {
-            return Ok(vec![]);
+        let followed = branch_upstreams(&self.repo_path)?;
+        if followed.is_empty() {
+            return Ok(Default::default());
+        }
+        let upstream_tips = followed.iter().map(|(branch, _, id)| (branch.clone(), id.to_string())).collect();
+        let mut upstreams: Vec<(&String, &gix::ObjectId)> = Vec::new();
+        for (_, name, id) in &followed {
+            if upstreams.iter().all(|(known, _)| *known != name) {
+                upstreams.push((name, id));
+            }
         }
         // Ids, not names: a ref is never read as an option, and one that moves meanwhile
         // changes nothing. `--branches HEAD` is every local branch and a detached checkout.
@@ -1666,7 +1685,7 @@ impl GitRepository for GitoxideAdapter {
             args.push("HEAD");
         }
         let text = run_git_stdout(&self.repo_path, &args)?;
-        Ok(text.lines().map(str::to_string).collect())
+        Ok(core_domain::FetchedAhead { commits: text.lines().map(str::to_string).collect(), upstream_tips })
     }
 
     fn line_counts(&self, untracked: &[String]) -> Result<LineCounts, DomainError> {

@@ -27,11 +27,13 @@ fn the_history_holds_what_was_fetched_only_when_asked_to() {
     adapter.fetch(false, None).expect("fetch");
 
     assert_eq!(subjects(&adapter), vec!["first"], "as it was: local branches alone");
-    assert_eq!(adapter.incoming_commits().expect("read"), Vec::<String>::new(), "and nothing to mark in it");
+    assert_eq!(adapter.incoming_commits().expect("read").commits, Vec::<String>::new(), "and nothing to mark in it");
 
     adapter.include_upstreams_in_history(true);
     assert_eq!(subjects(&adapter), vec!["second", "first"]);
-    assert_eq!(adapter.incoming_commits().expect("read"), vec![second.to_string()]);
+    assert_eq!(adapter.incoming_commits().expect("read").commits, vec![second.to_string()]);
+    // And where main's upstream is, for a graph filtered to main.
+    assert_eq!(adapter.incoming_commits().expect("read").upstream_tips, vec![("main".to_string(), second.to_string())]);
 
     adapter.include_upstreams_in_history(false);
     assert_eq!(subjects(&adapter), vec!["first"]);
@@ -48,7 +50,7 @@ fn a_branch_that_has_also_moved_on_shows_both_sides_and_marks_the_fetched_one() 
     let mut seen = subjects(&adapter);
     seen.sort();
     assert_eq!(seen, vec!["first", "mine", "theirs"]);
-    assert_eq!(adapter.incoming_commits().expect("read"), vec![theirs.to_string()]);
+    assert_eq!(adapter.incoming_commits().expect("read").commits, vec![theirs.to_string()]);
 }
 
 #[test]
@@ -60,7 +62,7 @@ fn a_remote_branch_that_no_local_branch_follows_stays_out() {
     adapter.fetch(false, None).expect("fetch");
 
     assert_eq!(subjects(&adapter), vec!["first"]);
-    assert_eq!(adapter.incoming_commits().expect("read"), Vec::<String>::new());
+    assert_eq!(adapter.incoming_commits().expect("read").commits, Vec::<String>::new());
 }
 
 #[test]
@@ -73,7 +75,7 @@ fn a_fetched_commit_that_another_local_branch_has_is_not_marked() {
     git_in(clone.path(), &["branch", "--no-track", "ahead", &format!("origin/{branch}")]);
 
     assert_eq!(subjects(&adapter), vec!["second", "first"]);
-    assert_eq!(adapter.incoming_commits().expect("read"), Vec::<String>::new(), "it is in a local branch");
+    assert_eq!(adapter.incoming_commits().expect("read").commits, Vec::<String>::new(), "it is in a local branch");
 }
 
 #[test]
@@ -84,7 +86,7 @@ fn an_upstream_that_is_gone_is_passed_over() {
     git_in(clone.path(), &["update-ref", "-d", &format!("refs/remotes/origin/{branch}")]);
 
     assert_eq!(subjects(&adapter), vec!["first"]);
-    assert_eq!(adapter.incoming_commits().expect("read"), Vec::<String>::new());
+    assert_eq!(adapter.incoming_commits().expect("read").commits, Vec::<String>::new());
 }
 
 #[test]

@@ -39,7 +39,7 @@ pub struct FakeGitRepository {
     pub stash_pop_calls: std::sync::atomic::AtomicUsize,
     pub tags_result: Result<Vec<Tag>, DomainError>,
     pub unpushed_result: Result<Vec<String>, DomainError>,
-    pub incoming_result: Result<Vec<String>, DomainError>,
+    pub incoming_result: Result<core_domain::FetchedAhead, DomainError>,
     /// What `include_upstreams_in_history` was last told; `None` when never.
     pub upstreams_in_history: Mutex<Option<bool>>,
     pub line_counts_result: Result<LineCounts, DomainError>,
@@ -176,7 +176,7 @@ impl FakeGitRepository {
             stash_pop_calls: Default::default(),
             tags_result: Ok(vec![]),
             unpushed_result: Ok(vec![]),
-            incoming_result: Ok(vec![]),
+            incoming_result: Ok(core_domain::FetchedAhead::default()),
             upstreams_in_history: Mutex::default(),
             line_counts_result: Ok(LineCounts::default()),
             worktrees_result: Ok(vec![]),
@@ -331,7 +331,7 @@ impl GitRepository for FakeGitRepository {
         *self.upstreams_in_history.lock().expect("unpoisoned") = Some(include);
     }
 
-    fn incoming_commits(&self) -> Result<Vec<String>, DomainError> {
+    fn incoming_commits(&self) -> Result<core_domain::FetchedAhead, DomainError> {
         self.incoming_result.clone()
     }
 

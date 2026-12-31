@@ -32,17 +32,14 @@ pub(crate) fn reachable_commit_ids(tip: &str, commits: &[Commit]) -> HashSet<Str
     seen
 }
 
-/// Keep DAG nodes whose commit is reachable from `tip`, preserving order.
-pub(crate) fn filter_dag_nodes<'a>(
-    tip: &str,
-    commits: &[Commit],
-    nodes: &'a [DagNode],
-) -> Vec<&'a DagNode> {
-    let keep = reachable_commit_ids(tip, commits);
-    nodes
-        .iter()
-        .filter(|node| keep.contains(&node.commit_id))
-        .collect()
+/// Keep DAG nodes whose commit is reachable from any of `tips`, preserving order: a branch
+/// and its upstream together. A tip that is not loaded adds nothing.
+pub(crate) fn filter_dag_nodes_of<'a>(tips: &[&str], commits: &[Commit], nodes: &'a [DagNode]) -> Vec<&'a DagNode> {
+    let mut keep = HashSet::new();
+    for tip in tips {
+        keep.extend(reachable_commit_ids(tip, commits));
+    }
+    nodes.iter().filter(|node| keep.contains(&node.commit_id)).collect()
 }
 
 /// Tip of the current checkout: local head branch tip, else `head_commit_id` from status.
@@ -69,6 +66,17 @@ mod tests {
             message: id.into(),
             timestamp: 0,
         }
+    }
+
+    #[test]
+    fn a_branch_with_its_upstream_keeps_what_either_reaches() {
+        // base - mine (the branch) and base - theirs - newer (its upstream), with a stranger.
+        let commits = vec![commit("newer", &["theirs"]), commit("theirs", &["base"]), commit("mine", &["base"]), commit("other", &[]), commit("base", &[])];
+        let nodes: Vec<DagNode> = commits.iter().map(|commit| DagNode { commit_id: commit.id.clone(), lane: 0, connections: vec![] }).collect();
+        let kept = |tips: &[&str]| -> Vec<String> { filter_dag_nodes_of(tips, &commits, &nodes).into_iter().map(|node| node.commit_id.clone()).collect() };
+        assert_eq!(kept(&["mine", "newer"]), ["newer", "theirs", "mine", "base"], "in the list's own order, the stranger left out");
+        assert_eq!(kept(&["mine"]), ["mine", "base"], "one tip is the filter as it was");
+        assert_eq!(kept(&["mine", "gone"]), ["mine", "base"], "a tip that is not loaded adds nothing");
     }
 
     #[test]

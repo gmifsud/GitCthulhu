@@ -34,6 +34,16 @@ pub struct DagNode {
     pub connections: Vec<(String, usize)>,
 }
 
+/// What was fetched and is in no local branch yet.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FetchedAhead {
+    /// Ids of the commits, newest first, at most 1000.
+    pub commits: Vec<String>,
+    /// `(local branch's short name, id of its upstream's tip)` for every local branch whose
+    /// upstream is a remote branch that still exists.
+    pub upstream_tips: Vec<(String, String)>,
+}
+
 /// A tag that peels to a commit. Tags that point at a tree or a blob are left out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tag {

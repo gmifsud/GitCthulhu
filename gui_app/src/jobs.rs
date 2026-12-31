@@ -1995,7 +1995,7 @@ mod tests {
     fn load_repository_reports_status_log_and_branches_in_order() {
         let events = load_repository(&populated_repo());
         assert_eq!(events.len(), 10);
-        assert!(matches!(&events[8], ViewEvent::IncomingUpdated(ids) if ids.is_empty()));
+        assert!(matches!(&events[8], ViewEvent::IncomingUpdated(fetched) if fetched.commits.is_empty()));
         assert!(matches!(&events[9], ViewEvent::FetchedAt(None)));
         assert!(matches!(&events[0], ViewEvent::StatusUpdated(_)));
         assert!(
@@ -2042,7 +2042,7 @@ mod tests {
         let events = load_repository(&repo);
         assert_eq!(events.len(), 10);
         // The incoming marks and the last fetch are hints: never errors of their own.
-        assert!(matches!(&events[8], ViewEvent::IncomingUpdated(ids) if ids.is_empty()));
+        assert!(matches!(&events[8], ViewEvent::IncomingUpdated(fetched) if fetched.commits.is_empty()));
         assert!(matches!(&events[9], ViewEvent::FetchedAt(None)));
         assert!(events[..8].iter().all(|event| matches!(
             event,

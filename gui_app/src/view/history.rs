@@ -9,7 +9,7 @@ use crate::commit_graph::{graph_rows, graph_width, lane_colour, row_inks, GraphC
 use crate::worktree_ink::WorktreeInks;
 use crate::context_menu::ContextTarget;
 use crate::palette::commit_matches;
-use crate::reachability::{filter_dag_nodes, session_head_tip};
+use crate::reachability::{filter_dag_nodes_of, session_head_tip};
 use crate::ref_pills::{pill_tooltip, primary_node_kind, refs_at, tip_worktree, RefPill, RefPillKind};
 use crate::selection::{short_hash, Selection};
 use crate::tracking::Flow;
@@ -239,7 +239,7 @@ pub(super) fn history_table<'a>(
                 .height(Length::Fixed(row.height));
             let id = row.commit_id.clone();
             let right_target = ContextTarget::Commit { id: row.commit_id.clone(), subject: subject_of(&row.subject).to_string(), parents: row.parents };
-            let card = button(card_face(row, line, now, tokens, reading))
+            let card = button(card_face(row, line, now, card_text_room(space, graph_w), tokens, reading))
                 .width(Length::Fill)
                 .height(Length::Fixed(row.height - CARD_GAP))
                 .padding(CARD_PADDING)
@@ -396,12 +396,21 @@ fn list_extent(cards: bool, columns: f32, space: f32) -> (bool, f32) {
 /// Between one card and the next, and inside a card's border.
 const CARD_GAP: f32 = 6.0;
 const CARD_PADDING: [f32; 2] = [4.0, 10.0];
+/// The width of the line around a card.
+const CARD_BORDER: f32 = 1.0;
 const CARD_CHIP_GAP: f32 = 10.0;
 /// The most of a card's line one ref takes.
 const CARD_PILL_ROOM: f32 = 220.0;
 
 /// A commit as a card: its summary, and under it its hash, author, date and refs as chips.
-fn card_face<'a>(row: &crate::history_index::IndexRow, lane: Color, now: i64, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+fn card_face<'a>(
+    row: &crate::history_index::IndexRow,
+    lane: Color,
+    now: i64,
+    room: f32,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
     let dates = reading.dates();
     let when = match reading.dates.graph {
         GraphDates::DateAndTime => dates.log_datetime(row.timestamp),
@@ -441,15 +450,33 @@ fn card_face<'a>(row: &crate::history_index::IndexRow, lane: Color, now: i64, to
         facts = facts.push(ref_pill(pill, lane, CARD_PILL_ROOM, tokens, reading));
     }
     column![
-        text(row.subject.clone())
-            .font(reading.font)
-            .size(reading.size)
-            .wrapping(Wrapping::None)
-            .style(move |_| text::Style { color: Some(subject_ink) }),
+        // Cut to the card's room, and clipped too: a width that is off by a pixel is never
+        // drawn outside the card.
+        container(
+            text(card_summary(&row.subject, room, reading))
+                .font(reading.font)
+                .size(reading.size)
+                .wrapping(Wrapping::None)
+                .style(move |_| text::Style { color: Some(subject_ink) }),
+        )
+        .width(Length::Fill)
+        .clip(true),
         container(facts).clip(true),
     ]
     .spacing(3)
     .into()
+}
+
+/// The width a card's text has: the pane's `space`, less the graph beside the card, the gap
+/// between them, and the card's own padding and border. Never below 0.
+fn card_text_room(space: f32, graph: f32) -> f32 {
+    (space - graph - COL_GAP - CARD_PADDING[1] * 2.0 - CARD_BORDER * 2.0).max(0.0)
+}
+
+/// A card's summary on one line, ended with "…" when it is longer than `room`. The whole of it
+/// is in the commit's details when the card is selected.
+fn card_summary(subject: &str, room: f32, reading: Reading) -> String {
+    crate::text_measure::ellipsize(subject, reading.font, reading.size, room)
 }
 
 /// What stands before a card's hash.
@@ -552,11 +579,21 @@ fn build_index(
             (name.clone(), tip)
         })
     };
+    // What was fetched for the branch is part of what it shows: its upstream's tip, when the
+    // history holds upstreams at all (the map is empty when it does not). A remote branch
+    // filtered by its own name has none.
+    let followed: Option<&str> = if focus {
+        session.state.branches.iter().find(|branch| branch.is_head && !branch.is_remote).map(|branch| branch.name.as_str())
+    } else {
+        session.branch_filter.as_deref().filter(|name| session.local_branch(name).is_some())
+    };
+    let upstream_tip = followed.and_then(|name| session.state.upstream_tips.get(name)).map(String::as_str);
     let filtered_owned: Vec<DagNode> = filter
         .as_ref()
         .and_then(|(_, tip)| tip.as_deref())
         .map(|tip| {
-            filter_dag_nodes(tip, &session.state.commits, &session.state.dag_nodes)
+            let tips: Vec<&str> = std::iter::once(tip).chain(upstream_tip).collect();
+            filter_dag_nodes_of(&tips, &session.state.commits, &session.state.dag_nodes)
                 .into_iter()
                 .cloned()
                 .collect()
@@ -1406,6 +1443,24 @@ mod measured_rows_tests {
         }
     }
 
+    /// A long summary ran out of its card's right edge and was cut by the pane (grego,
+    /// 2026-12-31): the card's text has the room the card has, and ends with "…" as the
+    /// table's does.
+    #[test]
+    fn a_cards_summary_is_cut_to_the_room_inside_the_card() {
+        let reading = reading();
+        // A pane 700 px wide between its paddings, with a graph 40 px wide beside the cards.
+        let room = card_text_room(700.0, 40.0);
+        assert_eq!(room, 700.0 - 40.0 - COL_GAP - CARD_PADDING[1] * 2.0 - CARD_BORDER * 2.0);
+        let long = "Merge branch 'migration/a-long-branch-name-for-the-test' of https://example.com/organisation/a%20project/_git/repository into migration";
+        let shown = card_summary(long, room, reading);
+        assert!(shown.ends_with('…') && long.starts_with(shown.trim_end_matches('…')), "{shown}");
+        assert!(crate::text_measure::width(&shown, reading.font, reading.size) <= room, "it fits the card");
+        assert_eq!(card_summary("Update csproj", room, reading), "Update csproj", "a short one is as it is");
+        // A pane too narrow for any text leaves no negative room.
+        assert_eq!(card_text_room(30.0, 40.0), 0.0);
+    }
+
     /// A card had a small arrow in place of its commit icon, in the hash's own violet: too like
     /// the icon it stood for to be seen. The table's arrow is as tall as the text.
     #[test]
@@ -1488,7 +1543,7 @@ mod measured_rows_tests {
             vec![
                 ViewEvent::LogUpdated(commits),
                 ViewEvent::UnpushedUpdated(vec!["abc1234".into()]),
-                ViewEvent::IncomingUpdated(vec!["def5678".into()]),
+                ViewEvent::IncomingUpdated(core_domain::FetchedAhead { commits: vec!["def5678".into()], upstream_tips: vec![] }),
             ],
         ));
         let session = app.session();
@@ -1498,6 +1553,61 @@ mod measured_rows_tests {
 
         let marked: Vec<(&str, bool, bool)> = index.rows.iter().map(|row| (row.commit_id.as_str(), row.unpushed, row.incoming)).collect();
         assert_eq!(marked, vec![("abc1234", true, false), ("def5678", false, true)]);
+    }
+
+    /// Filtered to a branch that was ↓86, the graph showed none of the 86 (2026-12-31): the
+    /// filter kept what the branch's own tip reaches, and what was fetched is not that yet.
+    #[test]
+    fn a_branch_filter_keeps_what_was_fetched_for_that_branch() {
+        use core_domain::{Branch, FetchedAhead, ViewEvent};
+        let mut app = GitApp::with_repo(std::sync::Arc::new(test_support::FakeGitRepository::ok()));
+        let key = app.active_key();
+        let commit = |id: &str, parent: Option<&str>| Commit {
+            id: id.into(),
+            parent_ids: parent.map(str::to_string).into_iter().collect(),
+            author: "a".into(),
+            message: "m".into(),
+            timestamp: 0,
+        };
+        let branch = |name: &str, tip: &str, is_remote: bool, is_head: bool| Branch { name: name.into(), is_remote, is_head, tip: tip.into(), ahead: 0, behind: 0 };
+        // topic is at `mine`; origin/topic has `theirs` on top of the shared `base`. main is
+        // elsewhere, with a fetched commit of its own that the filter must leave out.
+        let commits = vec![commit("theirs", Some("base")), commit("mine", Some("base")), commit("mainnew", Some("mainold")), commit("mainold", None), commit("base", None)];
+        let _ = app.update(Message::RepositoryLoaded(
+            key,
+            vec![
+                ViewEvent::LogUpdated(commits),
+                ViewEvent::BranchesUpdated(vec![
+                    branch("main", "mainold", false, true),
+                    branch("topic", "mine", false, false),
+                    branch("origin/topic", "theirs", true, false),
+                    branch("origin/main", "mainnew", true, false),
+                ]),
+                ViewEvent::IncomingUpdated(FetchedAhead {
+                    commits: vec!["theirs".into(), "mainnew".into()],
+                    upstream_tips: vec![("topic".into(), "theirs".into()), ("main".into(), "mainnew".into())],
+                }),
+            ],
+        ));
+        let shown = |app: &GitApp| -> Vec<(String, bool)> {
+            let session = app.session();
+            let index = build_index(app, session, index_key(app, session, reading()), reading());
+            index.rows.iter().map(|row| (row.commit_id.clone(), row.incoming)).collect()
+        };
+        let row = |id: &str, incoming: bool| (id.to_string(), incoming);
+
+        app.session_mut().branch_filter = Some("topic".into());
+        assert_eq!(shown(&app), vec![row("theirs", true), row("mine", false), row("base", false)]);
+
+        // Focus on the checked-out branch does the same for it.
+        app.session_mut().branch_filter = None;
+        app.session_mut().focus_current_branch = true;
+        assert_eq!(shown(&app), vec![row("mainnew", true), row("mainold", false)]);
+
+        // A remote branch filtered by its own name is what it reaches, as before.
+        app.session_mut().focus_current_branch = false;
+        app.session_mut().branch_filter = Some("origin/topic".into());
+        assert_eq!(shown(&app), vec![row("theirs", true), row("base", false)]);
     }
 
     #[test]
