@@ -413,9 +413,19 @@ fn card_face<'a>(row: &crate::history_index::IndexRow, lane: Color, now: i64, to
         .align_y(Alignment::Center)
         .into()
     };
-    let hash_ink = if row.unpushed { tokens.outgoing } else { tokens.text_muted };
+    let hash = short_hash(&row.commit_id).to_string();
+    let hash_fact: Element<'a, Message> = match card_hash_mark(row.unpushed, tokens, reading) {
+        CardHashMark::Commit => fact(Icon::Commit, hash, tokens.text_muted),
+        CardHashMark::Unpushed(arrow) => row![
+            unpushed_arrow_text(arrow, reading),
+            text(hash).font(reading.font).size(small).wrapping(Wrapping::None).style(move |_| text::Style { color: Some(tokens.text_primary) }),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center)
+        .into(),
+    };
     let mut facts = row![
-        fact(if row.unpushed { Icon::ArrowSmallUp } else { Icon::Commit }, short_hash(&row.commit_id).to_string(), hash_ink),
+        hash_fact,
         fact(Icon::Account, row.author.clone(), tokens.text_secondary),
         fact(Icon::Target, when, tokens.text_muted),
     ]
@@ -434,6 +444,23 @@ fn card_face<'a>(row: &crate::history_index::IndexRow, lane: Color, now: i64, to
     ]
     .spacing(3)
     .into()
+}
+
+/// What stands before a card's hash.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum CardHashMark {
+    /// The commit icon every pushed commit has.
+    Commit,
+    /// The commit is on no remote yet: the arrow the table's Hash column has.
+    Unpushed(UnpushedArrow),
+}
+
+fn card_hash_mark(unpushed: bool, tokens: DesignTokens, reading: Reading) -> CardHashMark {
+    if unpushed {
+        CardHashMark::Unpushed(unpushed_arrow(tokens, reading))
+    } else {
+        CardHashMark::Commit
+    }
 }
 
 /// A card's fill and border: the accent round the one that is looked at and under the pointer.
@@ -693,24 +720,38 @@ pub(super) fn plain_cell<'a>(value: &str, width: f32, tokens: DesignTokens, read
     .into()
 }
 
+/// How the up arrow of a commit that is on no remote yet is drawn, in the table and on a card.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct UnpushedArrow {
+    pub size: f32,
+    pub ink: Color,
+}
+
+/// As tall as the text beside it and in the accent, so it is not taken for one more icon.
+pub(super) fn unpushed_arrow(tokens: DesignTokens, reading: Reading) -> UnpushedArrow {
+    UnpushedArrow { size: reading.size, ink: tokens.accent_primary }
+}
+
+fn unpushed_arrow_text<'a>(arrow: UnpushedArrow, reading: Reading) -> iced::widget::Text<'a> {
+    text("\u{2191}")
+        .font(reading.font)
+        .size(arrow.size)
+        .wrapping(Wrapping::None)
+        .style(move |_| text::Style { color: Some(arrow.ink) })
+}
+
 /// The short hash, with an up arrow before it when the commit is on no remote yet. The cell
 /// is `width` wide either way: the arrow takes room from the hash's own.
 pub(super) fn hash_cell<'a>(hash: &str, unpushed: bool, width: f32, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     if !unpushed {
         return plain_cell(hash, width, tokens, reading);
     }
-    let arrow_width = reading.size;
+    let arrow = unpushed_arrow(tokens, reading);
+    let arrow_width = arrow.size;
     let room = width - CELL_PAD * 2.0 - arrow_width;
     container(
         row![
-            container(
-                text("\u{2191}")
-                    .font(reading.font)
-                    .size(reading.size)
-                    .wrapping(Wrapping::None)
-                    .style(move |_| text::Style { color: Some(tokens.accent_primary) }),
-            )
-            .width(Length::Fixed(arrow_width)),
+            container(unpushed_arrow_text(arrow, reading)).width(Length::Fixed(arrow_width)),
             text(crate::text_measure::ellipsize(hash, reading.font, reading.size, room))
                 .font(reading.font)
                 .size(reading.size)
@@ -1341,6 +1382,17 @@ mod measured_rows_tests {
                 drop(history_table(&app, &selection, width, app.tokens, reading()));
             }
         }
+    }
+
+    /// A card had a small arrow in place of its commit icon, in the hash's own violet: too like
+    /// the icon it stood for to be seen. The table's arrow is as tall as the text and in the accent.
+    #[test]
+    fn a_card_marks_a_commit_on_no_remote_with_the_arrow_the_table_has() {
+        let tokens = DesignTokens::deep_focus();
+        let table = unpushed_arrow(tokens, reading());
+        assert_eq!((table.size, table.ink), (13.0, tokens.accent_primary), "as tall as the text, in the accent");
+        assert_eq!(card_hash_mark(true, tokens, reading()), CardHashMark::Unpushed(table), "the card has the table's arrow");
+        assert_eq!(card_hash_mark(false, tokens, reading()), CardHashMark::Commit, "a pushed commit keeps its icon");
     }
 
     #[test]
