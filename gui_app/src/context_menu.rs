@@ -195,6 +195,8 @@ pub(crate) enum ContextActionKind {
     /// (`None`: the tab in front); `branch` is a local branch that need not be checked out
     /// (`None`: what is checked out there). It only reads, so it is offered while git is busy.
     ReviewOutgoing { worktree: Option<String>, branch: Option<String> },
+    /// Open the Incoming window the same way: what a pull would bring, as of the last fetch.
+    ReviewIncoming { worktree: Option<String>, branch: Option<String> },
     /// A worktree of `repository`, to go in workspace `set` when the row is of one.
     NewWorktree { repository: String, set: Option<u32> },
     /// Create a missing worktree again, clear its record, or unlock one.
@@ -543,6 +545,11 @@ pub(crate) fn context_actions(
                     true,
                     ContextActionKind::ReviewOutgoing { worktree: None, branch: Some(name.clone()) },
                 ),
+                action(
+                    crate::outgoing_window::REVIEW_INCOMING_LABEL,
+                    true,
+                    ContextActionKind::ReviewIncoming { worktree: None, branch: Some(name.clone()) },
+                ),
                 action("Reflog", idle, ContextActionKind::Reflog { branch: name.clone() }),
                 action("Rename…", idle, ContextActionKind::RenameBranch { name: name.clone() }),
                 action("Delete…", idle && !current, ContextActionKind::DeleteBranch { name: name.clone() }),
@@ -681,6 +688,11 @@ pub(crate) fn context_actions(
                     crate::outgoing_window::REVIEW_LABEL,
                     true,
                     ContextActionKind::ReviewOutgoing { worktree: Some(path.clone()), branch: None },
+                ),
+                action(
+                    crate::outgoing_window::REVIEW_INCOMING_LABEL,
+                    true,
+                    ContextActionKind::ReviewIncoming { worktree: Some(path.clone()), branch: None },
                 ),
                 new_worktree,
                 open_folder,
@@ -1250,6 +1262,12 @@ mod tests {
         // What is checked out in that worktree, read there. It only reads, so it does not wait for git.
         assert_eq!(review.kind, ContextActionKind::ReviewOutgoing { worktree: Some("/r/wt".into()), branch: None });
         assert!(review.enabled);
+        // What a pull would bring it, right under it and as free of git's being busy.
+        let incoming = find(&actions, "Review incoming commits");
+        assert_eq!(incoming.kind, ContextActionKind::ReviewIncoming { worktree: Some("/r/wt".into()), branch: None });
+        assert!(incoming.enabled);
+        let place = |label: &str| actions.iter().position(|action| action.label == label).expect("listed");
+        assert_eq!(place("Review incoming commits"), place("Review outgoing commits") + 1);
         assert!(!find(&actions, "Open in tab").enabled, "what changes things waits");
 
         // A pin of a repository that is not open has nothing to read from.
@@ -1275,6 +1293,9 @@ mod tests {
         // By name, in the tab in front: the branch need not be checked out, and is not.
         assert_eq!(review.kind, ContextActionKind::ReviewOutgoing { worktree: None, branch: Some("feature".into()) });
         assert!(review.enabled);
+        let incoming = find(&actions, "Review incoming commits");
+        assert_eq!(incoming.kind, ContextActionKind::ReviewIncoming { worktree: None, branch: Some("feature".into()) });
+        assert!(incoming.enabled);
         assert!(!find(&actions, "Checkout 'feature'").enabled);
         // A remote branch has nothing outgoing.
         let remote = while_busy(&ContextTarget::RemoteBranch { name: "origin/feature".into(), tip: "tip1".into() });
@@ -1286,34 +1307,34 @@ mod tests {
         let actions = with_lists(&worktree_target(WorktreeMarks::default()), manual());
         let names = labels(&actions);
         assert_eq!(
-            names[..7],
-            ["Open in tab", "Review outgoing commits", "New worktree…", "Open folder", "Copy path", "Copy branch 'feature'", "Remove worktree…"]
+            names[..8],
+            ["Open in tab", "Review outgoing commits", "Review incoming commits", "New worktree…", "Open folder", "Copy path", "Copy branch 'feature'", "Remove worktree…"]
         );
-        assert_eq!(names[7..], ["Pin", "Hide", "Move up", "Move down", "Move to top", "Add to workspace…"]);
-        assert_eq!(actions[7].kind, ContextActionKind::PinWorktree { repository: "/r".into(), path: "/r/wt".into() });
-        assert_eq!(actions[8].kind, ContextActionKind::HideWorktree { path: "/r/wt".into() });
+        assert_eq!(names[8..], ["Pin", "Hide", "Move up", "Move down", "Move to top", "Add to workspace…"]);
+        assert_eq!(actions[8].kind, ContextActionKind::PinWorktree { repository: "/r".into(), path: "/r/wt".into() });
+        assert_eq!(actions[9].kind, ContextActionKind::HideWorktree { path: "/r/wt".into() });
         assert_eq!(
-            actions[9].kind,
+            actions[10].kind,
             ContextActionKind::MoveInList { list: ListId::Worktrees, item: "/r/wt".into(), to: ListMove::Up }
         );
         assert_eq!(
-            actions[11].kind,
+            actions[12].kind,
             ContextActionKind::MoveInList { list: ListId::Worktrees, item: "/r/wt".into(), to: ListMove::Top }
         );
-        assert!(actions[7..].iter().all(|action| action.enabled));
+        assert!(actions[8..].iter().all(|action| action.enabled));
 
         // Pinned reads "Unpin", hidden reads "Show".
         let pinned = with_lists(&worktree_target(WorktreeMarks { pinned: true, ..WorktreeMarks::default() }), manual());
-        assert_eq!(labels(&pinned)[7], "Unpin");
-        assert_eq!(pinned[7].kind, ContextActionKind::UnpinWorktree { path: "/r/wt".into() });
+        assert_eq!(labels(&pinned)[8], "Unpin");
+        assert_eq!(pinned[8].kind, ContextActionKind::UnpinWorktree { path: "/r/wt".into() });
         let hidden = with_lists(&worktree_target(WorktreeMarks { hidden: true, ..WorktreeMarks::default() }), manual());
-        assert_eq!(labels(&hidden)[8], "Show");
-        assert_eq!(hidden[8].kind, ContextActionKind::ShowWorktree { path: "/r/wt".into() });
+        assert_eq!(labels(&hidden)[9], "Show");
+        assert_eq!(hidden[9].kind, ContextActionKind::ShowWorktree { path: "/r/wt".into() });
 
         // Sorted A–Z there is no order to change; the pinned list is always the user's own.
         let by_name = with_lists(&worktree_target(WorktreeMarks::default()), sorted());
         assert!(the_moves(&by_name).iter().all(|action| !action.enabled));
-        assert!(by_name[6].enabled && by_name[7].enabled, "pin and hide still work");
+        assert!(by_name[7].enabled && by_name[8].enabled, "pin and hide still work");
         let in_pinned = with_lists(&worktree_target(WorktreeMarks { pinned: true, in_pinned_list: true, ..WorktreeMarks::default() }), sorted());
         let moves = the_moves(&in_pinned);
         assert_eq!(moves.len(), 3);
@@ -1869,7 +1890,7 @@ mod tests {
         // Copying changes nothing, and nor does the Outgoing window, which only reads.
         assert!(actions
             .iter()
-            .all(|a| !a.enabled || matches!(a.kind, ContextActionKind::CopyText { .. } | ContextActionKind::ReviewOutgoing { .. })));
+            .all(|a| !a.enabled || matches!(a.kind, ContextActionKind::CopyText { .. } | ContextActionKind::ReviewOutgoing { .. } | ContextActionKind::ReviewIncoming { .. })));
     }
 
     #[test]

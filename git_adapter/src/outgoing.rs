@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use core_domain::{CommitSpan, DiffTexts, DomainError, FileStatus, Outgoing, OutgoingBasis, OutgoingCommit, OutgoingDiff, OutgoingFile, OutgoingOpener, OutgoingReads, OutgoingSide, OUTGOING_LIMIT, SPAN_LIMIT};
+use core_domain::{CommitSpan, DiffTexts, DomainError, FileStatus, Incoming, IncomingBasis, Outgoing, OutgoingBasis, OutgoingCommit, OutgoingDiff, OutgoingFile, OutgoingOpener, OutgoingReads, OutgoingSide, OUTGOING_LIMIT, SPAN_LIMIT};
 
 use crate::command::{git_output, run_git_patch, run_git_stdout};
 use crate::diff::parse_patches;
@@ -44,6 +44,10 @@ impl OutgoingOpener for Opener {
 impl OutgoingReads for GitoxideAdapter {
     fn outgoing(&self, branch: Option<&str>) -> Result<Outgoing, DomainError> {
         self.outgoing_up_to(branch, OUTGOING_LIMIT)
+    }
+
+    fn incoming(&self, branch: Option<&str>) -> Result<Incoming, DomainError> {
+        self.incoming_up_to(branch, OUTGOING_LIMIT)
     }
 
     fn outgoing_diff(&self, left: Option<&OutgoingSide>, right: Option<&OutgoingSide>) -> Result<OutgoingDiff, DomainError> {
@@ -136,18 +140,68 @@ impl GitoxideAdapter {
         Ok(Outgoing { branch: short, basis, cut, commits })
     }
 
+    /// [`OutgoingReads::incoming`] with the most commits to list, which tests make small.
+    ///
+    /// [`GitoxideAdapter::outgoing_up_to`] with its two ends swapped: what the upstream has
+    /// and the branch lacks. Nothing is fetched, so this is as of the last fetch.
+    pub(crate) fn incoming_up_to(&self, branch: Option<&str>, limit: usize) -> Result<Incoming, DomainError> {
+        let repo = self.open_repo()?;
+        let reference = match branch {
+            Some(name) => {
+                require_compare_revision(name)?;
+                require_diff_commit_id(name)?;
+                Some(format!("{LOCAL_BRANCHES}{name}"))
+            }
+            None => repo.head_name().map_err(crate::unknown)?.map(|name| name.as_bstr().to_string()),
+        };
+        let short = reference.as_deref().map(|name| name.strip_prefix(LOCAL_BRANCHES).unwrap_or(name).to_string());
+        // A hint, as it is in the status bar: a failure reads as "not known".
+        let fetched_at = core_domain::GitRepository::last_fetch(self).ok().flatten();
+        let nothing = |basis| Incoming { branch: short.clone(), basis, cut: false, commits: Vec::new(), ahead: 0, fetched_at };
+        // `HEAD` on no branch follows nothing.
+        let Some(reference) = reference else {
+            return Ok(nothing(IncomingBasis::NoUpstream));
+        };
+        let born = git_output(&self.repo_path, &["rev-parse", "--verify", "--quiet", &format!("{reference}^{{commit}}")])?.status.success();
+        if !born {
+            return match branch {
+                Some(name) => Err(crate::unknown(format!("there is no branch called {name}"))),
+                None => Ok(nothing(IncomingBasis::NoUpstream)),
+            };
+        }
+        let (full, name) = match self.upstream_named(&reference)? {
+            None => return Ok(nothing(IncomingBasis::NoUpstream)),
+            Some((_, name, true)) => return Ok(nothing(IncomingBasis::Gone { name })),
+            Some((full, name, false)) => (full, name),
+        };
+        let count = format!("--max-count={}", limit.saturating_add(1));
+        let listing = run_git_patch(&self.repo_path, &[LOG_WITH_FILES.as_slice(), &[&count, &full, "--not", &reference, "--"]].concat())?;
+        let mut commits = parse_log(&listing)?;
+        let cut = commits.len() > limit;
+        commits.truncate(limit);
+        // What the branch has and its upstream lacks: above 0, the two have diverged.
+        let ahead = run_git_stdout(&self.repo_path, &["rev-list", "--count", &reference, "--not", &full, "--"])?.trim().parse().unwrap_or_default();
+        Ok(Incoming { branch: short, basis: IncomingBasis::Upstream { name }, cut, commits, ahead, fetched_at })
+    }
+
     /// The full and short names of the upstream of the branch `reference` (a full name), if
     /// it has one and that branch is still there.
     fn upstream_of(&self, reference: &str) -> Result<Option<(String, String)>, DomainError> {
+        Ok(self.upstream_named(reference)?.and_then(|(full, short, gone)| (!gone).then_some((full, short))))
+    }
+
+    /// The full and short names of the upstream the branch `reference` (a full name) is set
+    /// to follow, and whether that remote branch is gone. `None`: it follows nothing.
+    fn upstream_named(&self, reference: &str) -> Result<Option<(String, String, bool)>, DomainError> {
         let text = run_git_stdout(&self.repo_path, &["for-each-ref", UPSTREAM_FORMAT, "--", reference])?;
         // `for-each-ref` also lists what is under a name (`refs/heads/a/b` for `refs/heads/a`),
         // but git lets no branch be both a name and a folder, so there is one line or none.
         let mut fields = text.lines().next().unwrap_or_default().split('\0').map(str::trim);
         let (full, short, track) = (fields.next().unwrap_or_default(), fields.next().unwrap_or_default(), fields.next().unwrap_or_default());
-        if full.is_empty() || short.is_empty() || track.eq_ignore_ascii_case(UPSTREAM_GONE) {
+        if full.is_empty() || short.is_empty() {
             return Ok(None);
         }
-        Ok(Some((full.to_string(), short.to_string())))
+        Ok(Some((full.to_string(), short.to_string(), track.eq_ignore_ascii_case(UPSTREAM_GONE))))
     }
 
     /// One side as [`GitoxideAdapter::side`] reads it; no side asked for is an absent one.

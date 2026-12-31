@@ -245,30 +245,47 @@ pub(super) fn sync_group<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Rea
         iced::widget::mouse_area(fetch)
             .on_right_press(Message::OpenContextMenu { target: crate::context_menu::ContextTarget::Fetch }),
         sync_button(crate::icons::Icon::Pull, pull, tokens, reading),
-        sync_button(crate::icons::Icon::Push, push, tokens, reading),
     ]
     .spacing(COMMAND_SPACING)
     .align_y(Alignment::Center);
+    // The count of commits behind, as a button of its own: it opens the Incoming window.
+    let group = match crate::tracking::review_incoming_label(status) {
+        Some(count) => group.push(review_button(app, core_domain::ReviewDirection::Incoming, count, tokens, reading)),
+        None => group,
+    };
+    let group = group.push(sync_button(crate::icons::Icon::Push, push, tokens, reading));
     // The count of commits ahead, as a button of its own: it opens the Outgoing window.
     let group = match crate::tracking::review_outgoing_label(status) {
-        Some(count) => group.push(review_outgoing_button(app, count, tokens, reading)),
+        Some(count) => group.push(review_button(app, core_domain::ReviewDirection::Outgoing, count, tokens, reading)),
         None => group,
     };
     group.push(sync_button(crate::icons::Icon::Stash, stash, tokens, reading)).into()
 }
 
 const REVIEW_TIP_KEY: &str = "review-outgoing";
+const REVIEW_INCOMING_TIP_KEY: &str = "review-incoming";
 
-/// "↑3" beside Push: what would be pushed, in a window of its own. It only reads, so it can be
-/// pressed while git is busy.
-fn review_outgoing_button<'a>(app: &GitApp, count: String, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
-    use crate::outgoing_window::{OutgoingMessage, REVIEW_LABEL};
+/// "↑3" beside Push, or "↓3" beside Pull: what would be pushed, or what a pull would bring, in
+/// a window of its own. It only reads, so it can be pressed while git is busy.
+fn review_button<'a>(
+    app: &GitApp,
+    direction: core_domain::ReviewDirection,
+    count: String,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
+    use crate::outgoing_window::{OutgoingMessage, REVIEW_INCOMING_LABEL, REVIEW_LABEL};
+    let review = OutgoingMessage::Review { worktree: None, branch: None };
+    let (message, label, key) = match direction {
+        core_domain::ReviewDirection::Outgoing => (Message::Outgoing(review), REVIEW_LABEL, REVIEW_TIP_KEY),
+        core_domain::ReviewDirection::Incoming => (Message::Incoming(review), REVIEW_INCOMING_LABEL, REVIEW_INCOMING_TIP_KEY),
+    };
     let control = iced::widget::button(super::chrome::counted(&count, None, true, reading.font, reading.size, tokens))
         // As tall as Push, and narrower.
         .padding([SYNC_PADDING[0], 6.0])
-        .on_press(Message::Outgoing(OutgoingMessage::Review { worktree: None, branch: None }))
+        .on_press(message)
         .style(move |_theme, status| super::chrome::bordered_button(tokens, status, true, false));
-    super::chrome::with_tip(control, REVIEW_LABEL.to_string(), REVIEW_TIP_KEY.to_string(), app.tip_ready(REVIEW_TIP_KEY), tokens, reading)
+    super::chrome::with_tip(control, label.to_string(), key.to_string(), app.tip_ready(key), tokens, reading)
 }
 
 /// Whether the active tab has a local branch checked out; false on a detached HEAD.

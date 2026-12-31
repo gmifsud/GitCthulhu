@@ -208,12 +208,9 @@ pub(crate) fn sync_buttons(
     let (pull, upstream_reason) = match status {
         None => ("Pull ↓…".to_string(), Some(LOADING_REASON)),
         Some(RepoStatus { tracking: None, .. }) => ("Pull".to_string(), Some(NO_UPSTREAM_REASON)),
-        // A count only when there is something to move: "Pull ↓0" read as noise. The branch
-        // line says "Up to date with …" when both are zero.
-        Some(RepoStatus { tracking: Some(tracking), .. }) => (
-            if tracking.behind > 0 { format!("Pull ↓{}", tracking.behind) } else { "Pull".to_string() },
-            None,
-        ),
+        // The count of commits behind is a button of its own beside this one,
+        // [`review_incoming_label`], as the count ahead is beside Push.
+        Some(RepoStatus { tracking: Some(_), .. }) => ("Pull".to_string(), None),
     };
     let plan = push_kind(status, remotes);
     // No remote yet: the button opens the Publish dialog, which adds one.
@@ -275,6 +272,15 @@ pub(crate) fn review_outgoing_label(status: Option<&RepoStatus>) -> Option<Strin
         Some(_) => None,
         None => status.head_commit_id.is_some().then(|| "↑".to_string()),
     }
+}
+
+/// The small button beside Pull that opens the Incoming window: "↓3" when the branch is that
+/// many commits behind its upstream, as of the last fetch. `None`, and no button, when nothing
+/// is known to be coming: the status is not read yet, the branch follows no remote branch, or
+/// it has everything its upstream had.
+pub(crate) fn review_incoming_label(status: Option<&RepoStatus>) -> Option<String> {
+    let behind = status?.tracking.as_ref()?.behind;
+    (behind > 0).then(|| format!("↓{behind}"))
 }
 
 /// "Stash (3 files)", or plain "Stash" with a reason when there is nothing to stash.
@@ -405,7 +411,8 @@ mod tests {
         assert_eq!(review_outgoing_label(Some(&born(Some(tracked(2, 0))))).as_deref(), Some("↑2"), "the count is its own button");
         assert!(pull.enabled && push.enabled);
         let [_, pull, _] = sync_buttons(Some(&born(Some(tracked(0, 5)))), &origin(), None, true);
-        assert_eq!(pull.label, "Pull ↓5");
+        assert_eq!(pull.label, "Pull");
+        assert_eq!(review_incoming_label(Some(&born(Some(tracked(0, 5))))).as_deref(), Some("↓5"), "the count is its own button");
 
         let [_, pull, push] = sync_buttons(Some(&born(Some(tracked(0, 0)))), &origin(), None, true);
         assert_eq!((pull.label.as_str(), push.label.as_str()), ("Pull", "Push"));
@@ -413,6 +420,16 @@ mod tests {
         let [fetch, pull, push] = sync_buttons(None, &origin(), None, true);
         assert_eq!((pull.label.as_str(), push.label.as_str()), ("Pull ↓…", "Push ↑…"));
         assert!(!fetch.enabled && !pull.enabled && !push.enabled);
+    }
+
+    #[test]
+    fn the_incoming_count_is_a_button_when_the_branch_is_behind_its_upstream() {
+        let label = |status: Option<&RepoStatus>| review_incoming_label(status);
+        assert_eq!(label(Some(&born(Some(tracked(0, 3))))).as_deref(), Some("↓3"));
+        assert_eq!(label(Some(&born(Some(tracked(2, 1))))).as_deref(), Some("↓1"), "diverged, and still behind");
+        assert_eq!(label(Some(&born(Some(tracked(4, 0))))), None, "nothing behind");
+        assert_eq!(label(Some(&born(None))), None, "no upstream: nothing can come in");
+        assert_eq!(label(None), None, "not read yet");
     }
 
     #[test]

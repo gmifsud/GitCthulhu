@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use core_domain::{CommitSpan, DiffTexts, DomainError, Outgoing, OutgoingBasis, OutgoingDiff, OutgoingOpener, OutgoingReads, OutgoingSide};
+use core_domain::{CommitSpan, DiffTexts, DomainError, Incoming, IncomingBasis, Outgoing, OutgoingBasis, OutgoingDiff, OutgoingOpener, OutgoingReads, OutgoingSide};
 
 /// The left and right side one `outgoing_diff` was asked for.
 pub type AskedSides = (Option<OutgoingSide>, Option<OutgoingSide>);
@@ -18,6 +18,10 @@ pub type AskedSides = (Option<OutgoingSide>, Option<OutgoingSide>);
 pub struct FakeOutgoingReads {
     pub outgoing_result: Arc<Mutex<Result<Outgoing, DomainError>>>,
     pub outgoing_diff_result: Arc<Mutex<Result<OutgoingDiff, DomainError>>>,
+    /// What `incoming` answers: a `main` that follows nothing until a test says otherwise.
+    pub incoming_result: Arc<Mutex<Result<Incoming, DomainError>>>,
+    /// The branch of every `incoming`, oldest first.
+    pub incoming_asks: Arc<Mutex<Vec<Option<String>>>>,
     /// The branch of every `outgoing`, oldest first.
     pub outgoing_asks: Arc<Mutex<Vec<Option<String>>>>,
     /// The two sides of every `outgoing_diff`, oldest first.
@@ -40,6 +44,15 @@ impl FakeOutgoingReads {
         Self {
             outgoing_result: Arc::new(Mutex::new(Ok(outgoing))),
             outgoing_diff_result: Arc::new(Mutex::new(Ok(diff))),
+            incoming_result: Arc::new(Mutex::new(Ok(Incoming {
+                branch: Some("main".to_string()),
+                basis: IncomingBasis::NoUpstream,
+                cut: false,
+                commits: Vec::new(),
+                ahead: 0,
+                fetched_at: None,
+            }))),
+            incoming_asks: Arc::default(),
             outgoing_asks: Arc::default(),
             outgoing_diff_asks: Arc::default(),
             commit_span_result: Arc::new(Mutex::new(Ok(CommitSpan { commits: Vec::new(), complete: true }))),
@@ -52,6 +65,11 @@ impl OutgoingReads for FakeOutgoingReads {
     fn outgoing(&self, branch: Option<&str>) -> Result<Outgoing, DomainError> {
         self.outgoing_asks.lock().unwrap().push(branch.map(str::to_string));
         self.outgoing_result.lock().unwrap().clone()
+    }
+
+    fn incoming(&self, branch: Option<&str>) -> Result<Incoming, DomainError> {
+        self.incoming_asks.lock().unwrap().push(branch.map(str::to_string));
+        self.incoming_result.lock().unwrap().clone()
     }
 
     fn outgoing_diff(&self, left: Option<&OutgoingSide>, right: Option<&OutgoingSide>) -> Result<OutgoingDiff, DomainError> {

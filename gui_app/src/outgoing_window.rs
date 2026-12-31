@@ -11,9 +11,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use core_domain::{
-    outgoing_comparison, outgoing_files, outgoing_rows, DiffTexts, DomainError, FileStatus, FromOutgoing, Outgoing,
-    OutgoingComparison, OutgoingDiff, OutgoingOpener, OutgoingReads, OutgoingSide, OutgoingWindowLauncher,
-    OutgoingWindowLink, ToOutgoing, WindowHunk, REVISION_NONE,
+    outgoing_comparison, outgoing_files, outgoing_rows, DiffTexts, DomainError, FileStatus, FromOutgoing, Incoming,
+    IncomingBasis, Outgoing, OutgoingBasis, OutgoingComparison, OutgoingDiff, OutgoingOpener, OutgoingReads,
+    OutgoingSide, OutgoingWindowLauncher, OutgoingWindowLink, ReviewDirection, ToOutgoing, WindowHunk, REVISION_NONE,
 };
 use iced::Task;
 
@@ -27,13 +27,31 @@ use crate::jobs::{error_message, in_background};
 /// What every way in is called: the button beside Push, the palette and the menus.
 pub(crate) const REVIEW_LABEL: &str = "Review outgoing commits";
 
+/// The same for the Incoming window: the button beside Pull, the palette and the menus.
+pub(crate) const REVIEW_INCOMING_LABEL: &str = "Review incoming commits";
+
+/// Why there is nothing incoming to review: only a branch that follows a remote one has any.
+pub(crate) const NO_UPSTREAM_TO_REVIEW: &str = "This branch follows no remote branch, so nothing can come in";
+
 /// In place of the code when the file picked is not one the selection changes: the window
 /// asked about a file of an older tree.
 pub(crate) const NOT_IN_SELECTION: &str = "No selected commit changes this file.";
 
 /// What the status line says when the window went away on its own.
-pub(crate) fn stopped(reason: &str) -> String {
-    format!("The Outgoing window stopped: {reason}")
+pub(crate) fn stopped(direction: ReviewDirection, reason: &str) -> String {
+    match direction {
+        ReviewDirection::Outgoing => format!("The Outgoing window stopped: {reason}"),
+        ReviewDirection::Incoming => format!("The Incoming window stopped: {reason}"),
+    }
+}
+
+/// The message that carries `message` to the window of `direction`: the two windows are told
+/// apart by the message's own kind, so an answer never lands in the other one.
+fn wrap(direction: ReviewDirection, message: OutgoingMessage) -> Message {
+    match direction {
+        ReviewDirection::Outgoing => Message::Outgoing(message),
+        ReviewDirection::Incoming => Message::Incoming(message),
+    }
 }
 
 /// Where a finished launch leaves the window's ends, as the Diff window's does.
@@ -66,6 +84,34 @@ pub(crate) struct Target {
     pub repository: String,
     /// The branch asked for; `None` is whatever is checked out in `worktree`.
     pub branch: Option<String>,
+    /// What to list: what the branch would push, or what a pull would bring it.
+    pub direction: ReviewDirection,
+}
+
+/// What an Incoming list says besides its commits. All empty for an Outgoing one.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct IncomingFacts {
+    /// The upstream the branch follows, when that remote branch is gone.
+    pub gone_upstream: Option<String>,
+    /// How many commits the branch has that its upstream lacks.
+    pub ahead: u32,
+    /// When the repository was last fetched, in seconds since the epoch.
+    pub fetched_at: Option<i64>,
+}
+
+/// An Incoming list as the window's plumbing holds every list: the commits and the upstream
+/// they are on, with what only an Incoming list says beside them. The rules that work out
+/// the files and the two sides of a comparison then serve both directions unchanged.
+fn as_listed(incoming: Incoming) -> (Outgoing, IncomingFacts) {
+    let Incoming { branch, basis, cut, commits, ahead, fetched_at } = incoming;
+    let (basis, gone_upstream) = match basis {
+        IncomingBasis::Upstream { name } => (OutgoingBasis::Upstream { name }, None),
+        IncomingBasis::NoUpstream => (OutgoingBasis::NoRemote, None),
+        IncomingBasis::Gone { name } => (OutgoingBasis::NoRemote, Some(name)),
+    };
+    // `try_from` and not `as`: a count too large for the protocol's number is its largest.
+    let ahead = u32::try_from(ahead).unwrap_or(u32::MAX);
+    (Outgoing { branch, basis, cut, commits }, IncomingFacts { gone_upstream, ahead, fetched_at })
 }
 
 /// The reads the window keeps for its worktree. Wrapped so a message can carry it: a message
@@ -84,6 +130,7 @@ impl std::fmt::Debug for Reads {
 pub(crate) struct ListRead {
     pub reads: Reads,
     pub outgoing: Outgoing,
+    pub facts: IncomingFacts,
 }
 
 /// One comparison to read in the background: which list, selection and file it is for, so its
@@ -128,6 +175,8 @@ pub(crate) struct On {
     pub list: u64,
     /// The list on show, so that the same one is not sent twice.
     pub outgoing: Option<Outgoing>,
+    /// What the list on show says besides, when it is an Incoming one.
+    pub facts: IncomingFacts,
     /// The window's number for its selection, and the commits in it.
     pub selection: u64,
     pub selected: Vec<String>,
@@ -137,7 +186,7 @@ pub(crate) struct On {
 
 impl On {
     fn new(outbox: Arc<Outbox<ToOutgoing>>, target: Target) -> Self {
-        Self { outbox, target, reads: None, asked: 0, list: 0, outgoing: None, selection: 0, selected: Vec::new(), picked: None }
+        Self { outbox, target, reads: None, asked: 0, list: 0, outgoing: None, facts: IncomingFacts::default(), selection: 0, selected: Vec::new(), picked: None }
     }
 
     /// Point the window at another worktree or branch. What it shows stays until the new list
@@ -156,7 +205,7 @@ impl On {
         if asked != self.asked {
             return;
         }
-        let ListRead { reads, outgoing } = match result {
+        let ListRead { reads, outgoing, facts } = match result {
             Ok(read) => read,
             Err(error) => {
                 self.outbox.push(ToOutgoing::Status { text: error_message(&error) });
@@ -164,7 +213,9 @@ impl On {
             }
         };
         self.reads = Some(reads);
-        if self.outgoing.as_ref() == Some(&outgoing) {
+        // The time of the last fetch is part of what is on show: a fetch that brought nothing
+        // still moves it.
+        if self.outgoing.as_ref() == Some(&outgoing) && self.facts == facts {
             return;
         }
         self.list += 1;
@@ -180,8 +231,13 @@ impl On {
             cut: outgoing.cut,
             lanes,
             commits,
+            direction: self.target.direction,
+            gone_upstream: facts.gone_upstream.clone(),
+            ahead: facts.ahead,
+            fetched_at: facts.fetched_at,
         });
         self.outgoing = Some(outgoing);
+        self.facts = facts;
     }
 
     /// The window's selection changed: its files are worked out from the list, with no read.
@@ -433,8 +489,11 @@ pub(crate) fn read_list(opener: &dyn OutgoingOpener, reads: Option<Reads>, targe
         // can share with the window.
         None => Reads(Arc::from(opener.open(Path::new(&target.worktree))?)),
     };
-    let outgoing = reads.0.outgoing(target.branch.as_deref())?;
-    Ok(ListRead { reads, outgoing })
+    let (outgoing, facts) = match target.direction {
+        ReviewDirection::Outgoing => (reads.0.outgoing(target.branch.as_deref())?, IncomingFacts::default()),
+        ReviewDirection::Incoming => as_listed(reads.0.incoming(target.branch.as_deref())?),
+    };
+    Ok(ListRead { reads, outgoing, facts })
 }
 
 /// Reads the comparison `ask` names and looks for its file in the worktree. Blocking.
@@ -480,40 +539,57 @@ impl GitApp {
     /// Hand over what starts the window and what opens a worktree's reads, and ask once
     /// whether the window is built.
     pub(crate) fn set_outgoing_window(&mut self, launcher: crate::OutgoingWindowKeeper, opener: crate::OutgoingOpenerKeeper) {
-        self.outgoing.found = launcher.found();
-        self.outgoing.launcher = launcher;
-        self.outgoing.opener = opener;
+        // Asked once, and true of both: the Incoming window is the same program.
+        let found = launcher.found();
+        for window in [&mut self.outgoing, &mut self.incoming] {
+            window.found = found;
+            window.launcher = Arc::clone(&launcher);
+            window.opener = Arc::clone(&opener);
+        }
+    }
+
+    /// The window that lists `direction`. There is one of each, so both can be open together.
+    fn review_window(&mut self, direction: ReviewDirection) -> &mut OutgoingWindow {
+        match direction {
+            ReviewDirection::Outgoing => &mut self.outgoing,
+            ReviewDirection::Incoming => &mut self.incoming,
+        }
     }
 
     pub(crate) fn on_outgoing(&mut self, message: OutgoingMessage) -> Task<Message> {
+        self.on_review(ReviewDirection::Outgoing, message)
+    }
+
+    /// A message of the Outgoing or the Incoming window: the same steps on that window.
+    pub(crate) fn on_review(&mut self, direction: ReviewDirection, message: OutgoingMessage) -> Task<Message> {
         match message {
-            OutgoingMessage::Review { worktree, branch } => self.review_outgoing(worktree, branch),
-            OutgoingMessage::Started(result) => self.outgoing_started(result),
-            OutgoingMessage::Event(event) => self.outgoing_event(event),
+            OutgoingMessage::Review { worktree, branch } => self.review_outgoing(direction, worktree, branch),
+            OutgoingMessage::Started(result) => self.outgoing_started(direction, result),
+            OutgoingMessage::Event(event) => self.outgoing_event(direction, event),
             OutgoingMessage::ListRead { asked, result } => {
-                if let Some(on) = self.outgoing.on() {
+                if let Some(on) = self.review_window(direction).on() {
                     on.list_read(asked, result);
                 }
                 Task::none()
             }
             OutgoingMessage::CodeRead(answer) => {
-                let Some(ask) = self.outgoing.on().and_then(|on| on.code_read(answer)) else {
+                let Some(ask) = self.review_window(direction).on().and_then(|on| on.code_read(answer)) else {
                     return Task::none();
                 };
                 // The window draws the code at once, coloured as it can; these follow.
                 let lost = ColourAnswer { list: ask.list, selection: ask.selection, path: ask.path.clone(), colours: None };
                 let read = crate::jobs::in_background(move || read_colours(ask), move || lost);
-                Task::perform(read, |answer| Message::Outgoing(OutgoingMessage::ColoursRead(answer)))
+                Task::perform(read, move |answer| wrap(direction, OutgoingMessage::ColoursRead(answer)))
             }
             OutgoingMessage::ColoursRead(answer) => {
-                if let Some(on) = self.outgoing.on() {
+                if let Some(on) = self.review_window(direction).on() {
                     on.colours_read(answer);
                 }
                 Task::none()
             }
             OutgoingMessage::EditorOpened(result) => {
                 if let Err(reason) = result {
-                    if let Some(on) = self.outgoing.on() {
+                    if let Some(on) = self.review_window(direction).on() {
                         on.outbox.push(ToOutgoing::Status { text: reason.clone() });
                     }
                     self.error = Some(reason);
@@ -525,27 +601,28 @@ impl GitApp {
 
     /// Open the window for a worktree and a branch, or point the open one at them: the process
     /// is reused. A second ask while it starts changes what it will show first.
-    fn review_outgoing(&mut self, worktree: Option<String>, branch: Option<String>) -> Task<Message> {
+    fn review_outgoing(&mut self, direction: ReviewDirection, worktree: Option<String>, branch: Option<String>) -> Task<Message> {
         let Some(worktree) = worktree.or_else(|| self.active_session().map(|session| session.path.clone())) else {
             return Task::none();
         };
         let repository = crate::session::basename(self.repository_root_path().unwrap_or(&worktree)).to_string();
-        let target = Target { worktree, repository, branch };
-        match &mut self.outgoing.state {
-            OutgoingWindowState::Off if !self.outgoing.found => {
+        let target = Target { worktree, repository, branch, direction };
+        let window = self.review_window(direction);
+        match &mut window.state {
+            OutgoingWindowState::Off if !window.found => {
                 self.error = Some(NOT_BUILT.to_string());
                 Task::none()
             }
             OutgoingWindowState::Off => {
-                self.outgoing.state = OutgoingWindowState::Starting { target };
-                let launcher = Arc::clone(&self.outgoing.launcher);
-                let handoff = Arc::clone(&self.outgoing.handoff);
+                window.state = OutgoingWindowState::Starting { target };
+                let launcher = Arc::clone(&window.launcher);
+                let handoff = Arc::clone(&window.handoff);
                 // The launch waits for `hello`, so it runs on a thread of its own.
                 let launch = deferred(
                     move || land(launcher.launch(), || launcher.found(), &handoff),
-                    || Err(DomainError::Unknown(stopped("it did not start"))),
+                    move || Err(DomainError::Unknown(stopped(direction, "it did not start"))),
                 );
-                Task::perform(launch, |result| Message::Outgoing(OutgoingMessage::Started(result)))
+                Task::perform(launch, move |result| wrap(direction, OutgoingMessage::Started(result)))
             }
             OutgoingWindowState::Starting { target: waiting } => {
                 *waiting = target;
@@ -553,24 +630,24 @@ impl GitApp {
             }
             OutgoingWindowState::On(on) => {
                 on.retarget(target);
-                self.read_outgoing_list()
+                self.read_review_list(direction)
             }
         }
     }
 
-    fn outgoing_started(&mut self, result: Result<(), DomainError>) -> Task<Message> {
+    fn outgoing_started(&mut self, direction: ReviewDirection, result: Result<(), DomainError>) -> Task<Message> {
         let (launched, found) = {
-            let mut landing = self.outgoing.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut landing = self.review_window(direction).handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             (landing.launched.take(), landing.found.take())
         };
         if let Some(found) = found {
-            self.outgoing.found = found;
+            self.review_window(direction).found = found;
         }
-        let target = match std::mem::replace(&mut self.outgoing.state, OutgoingWindowState::Off) {
+        let target = match std::mem::replace(&mut self.review_window(direction).state, OutgoingWindowState::Off) {
             OutgoingWindowState::Starting { target } => target,
             other => {
                 // Nobody is waiting for this window any more.
-                self.outgoing.state = other;
+                self.review_window(direction).state = other;
                 if let Some(launched) = launched {
                     release(launched);
                 }
@@ -582,13 +659,13 @@ impl GitApp {
                 // The closures own the window's ends, so both are dropped on their threads.
                 let outbox = spawn_writer_with(move |message: &ToOutgoing| sender.send(message));
                 let stream = receiver_stream_with(move || receiver.receive(), Arc::clone(&outbox));
-                self.outgoing.state = OutgoingWindowState::On(On::new(outbox, target));
+                self.review_window(direction).state = OutgoingWindowState::On(On::new(outbox, target));
                 self.tell_window_settings(false, true);
-                let events = Task::run(stream, |event| Message::Outgoing(OutgoingMessage::Event(event)));
-                Task::batch([events, self.read_outgoing_list()])
+                let events = Task::run(stream, move |event| wrap(direction, OutgoingMessage::Event(event)));
+                Task::batch([events, self.read_review_list(direction)])
             }
             (Ok(()), None) => {
-                self.error = Some(stopped(IT_CLOSED));
+                self.error = Some(stopped(direction, IT_CLOSED));
                 Task::none()
             }
             (Err(error), launched) => {
@@ -604,8 +681,13 @@ impl GitApp {
     /// Read the window's list again, in the background: after it starts or is pointed elsewhere,
     /// on its Refresh, and after every git action GitCthulhu finishes. Nothing while it is not on.
     pub(crate) fn read_outgoing_list(&mut self) -> Task<Message> {
-        let opener = Arc::clone(&self.outgoing.opener);
-        let Some(on) = self.outgoing.on() else {
+        Task::batch([self.read_review_list(ReviewDirection::Outgoing), self.read_review_list(ReviewDirection::Incoming)])
+    }
+
+    /// Read the list of the window of `direction` again, if it is on.
+    fn read_review_list(&mut self, direction: ReviewDirection) -> Task<Message> {
+        let opener = Arc::clone(&self.review_window(direction).opener);
+        let Some(on) = self.review_window(direction).on() else {
             return Task::none();
         };
         on.asked += 1;
@@ -613,15 +695,15 @@ impl GitApp {
         let (reads, target) = (on.reads.clone(), on.target.clone());
         let read = deferred(
             move || read_list(opener.as_ref(), reads, &target),
-            || Err(DomainError::Unknown("reading the outgoing commits was interrupted".to_string())),
+            || Err(DomainError::Unknown("reading the commits was interrupted".to_string())),
         );
-        Task::perform(read, move |result| Message::Outgoing(OutgoingMessage::ListRead { asked, result }))
+        Task::perform(read, move |result| wrap(direction, OutgoingMessage::ListRead { asked, result }))
     }
 
     /// What the window said: a selection, a file picked or to open, a refresh, a new text size,
     /// or its going away.
-    fn outgoing_event(&mut self, event: Option<Result<FromOutgoing, DomainError>>) -> Task<Message> {
-        let Some(on) = self.outgoing.on() else {
+    fn outgoing_event(&mut self, direction: ReviewDirection, event: Option<Result<FromOutgoing, DomainError>>) -> Task<Message> {
+        let Some(on) = self.review_window(direction).on() else {
             return Task::none();
         };
         match event {
@@ -640,7 +722,7 @@ impl GitApp {
                         result: Err(DomainError::Unknown("reading the comparison was interrupted".to_string())),
                     };
                     let read = deferred(move || read_code(ask), move || lost);
-                    Task::perform(read, |answer| Message::Outgoing(OutgoingMessage::CodeRead(answer)))
+                    Task::perform(read, move |answer| wrap(direction, OutgoingMessage::CodeRead(answer)))
                 }
                 None => Task::none(),
             },
@@ -653,23 +735,23 @@ impl GitApp {
                     path,
                     line,
                 );
-                Task::perform(opening, |result| Message::Outgoing(OutgoingMessage::EditorOpened(result)))
+                Task::perform(opening, move |result| wrap(direction, OutgoingMessage::EditorOpened(result)))
             }
-            Some(Ok(FromOutgoing::Refresh)) => self.read_outgoing_list(),
+            Some(Ok(FromOutgoing::Refresh)) => self.read_review_list(direction),
             // Only a window of before each file had its own zoom says this: zooming changes no setting.
             Some(Ok(FromOutgoing::SetFontSize { .. })) => Task::none(),
             Some(Ok(FromOutgoing::SetWrap { wrap })) => self.window_chose_wrap(wrap, false),
-            Some(Ok(FromOutgoing::Closed)) => self.outgoing_off(None),
+            Some(Ok(FromOutgoing::Closed)) => self.outgoing_off(direction, None),
             // `hello` was read by the launch; another is nothing to act on.
             Some(Ok(FromOutgoing::Hello { .. })) => Task::none(),
-            Some(Err(error)) => self.outgoing_off(Some(stopped(&error_message(&error)))),
-            None => self.outgoing_off(Some(stopped(IT_CLOSED))),
+            Some(Err(error)) => self.outgoing_off(direction, Some(stopped(direction, &error_message(&error)))),
+            None => self.outgoing_off(direction, Some(stopped(direction, IT_CLOSED))),
         }
     }
 
     /// Let the window go. `error` is put on the status line as it is.
-    fn outgoing_off(&mut self, error: Option<String>) -> Task<Message> {
-        if let OutgoingWindowState::On(on) = std::mem::replace(&mut self.outgoing.state, OutgoingWindowState::Off) {
+    fn outgoing_off(&mut self, direction: ReviewDirection, error: Option<String>) -> Task<Message> {
+        if let OutgoingWindowState::On(on) = std::mem::replace(&mut self.review_window(direction).state, OutgoingWindowState::Off) {
             // The writer sends it, then drops the sender on its own thread and exits.
             on.outbox.push(ToOutgoing::Close);
         }
@@ -835,10 +917,11 @@ mod tests {
 
         let worktree = fixture.app.session().path.clone();
         let sent = sent(&fixture);
-        let [ToOutgoing::Outgoing { list, repository, branch, basis, cut, lanes, commits }] = sent.as_slice() else {
+        let [ToOutgoing::Outgoing { list, repository, branch, basis, cut, lanes, commits, direction, gone_upstream, ahead, fetched_at }] = sent.as_slice() else {
             panic!("one list, not {sent:?}");
         };
         assert_eq!((*list, branch.as_deref(), *cut), (1, Some("main"), false));
+        assert_eq!((*direction, gone_upstream, *ahead, *fetched_at), (ReviewDirection::Outgoing, &None, 0, None), "an Outgoing list says nothing of a pull");
         assert_eq!(repository, crate::session::basename(&worktree));
         assert_eq!(*basis, OutgoingBasis::Upstream { name: "origin/main".into() });
         assert_eq!(commits.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), [NEWEST, MIDDLE, OLDEST]);
@@ -847,6 +930,123 @@ mod tests {
         assert_eq!(*fixture.opener.opened.lock().expect("unpoisoned"), vec![std::path::PathBuf::from(&worktree)]);
         assert_eq!(*fixture.opener.reads.outgoing_asks.lock().expect("unpoisoned"), vec![None]);
         assert!(fixture.window.sent.lock().expect("unpoisoned").iter().any(|message| matches!(message, ToOutgoing::Settings(_))));
+    }
+
+    /// What a pull would bring `main`: the fixture's three commits, with two of its own that
+    /// `origin/main` lacks, as of a fetch at 1,700,000,000.
+    fn three_behind() -> Incoming {
+        let Outgoing { branch, cut, commits, .. } = three_ahead();
+        Incoming { branch, basis: IncomingBasis::Upstream { name: "origin/main".into() }, cut, commits, ahead: 2, fetched_at: Some(1_700_000_000) }
+    }
+
+    fn incoming_on(app: &GitApp) -> &On {
+        match &app.incoming.state {
+            OutgoingWindowState::On(on) => on,
+            _ => panic!("the Incoming window is not on"),
+        }
+    }
+
+    /// Opens the Incoming window for the tab in front and lets its first list land.
+    fn open_incoming(fixture: &mut Fixture) {
+        let _ = fixture.app.update(Message::Incoming(review(None, None)));
+        let launcher = Arc::clone(&fixture.app.incoming.launcher);
+        let launched = land(launcher.launch(), || launcher.found(), &fixture.app.incoming.handoff);
+        let _ = fixture.app.update(Message::Incoming(OutgoingMessage::Started(launched)));
+        finish_incoming_list(fixture);
+    }
+
+    /// Runs the read of the Incoming list that was asked for last, here, and reports it.
+    fn finish_incoming_list(fixture: &mut Fixture) {
+        let (asked, reads, target) = {
+            let on = incoming_on(&fixture.app);
+            (on.asked, on.reads.clone(), on.target.clone())
+        };
+        let result = read_list(fixture.opener.as_ref(), reads, &target);
+        let _ = fixture.app.update(Message::Incoming(OutgoingMessage::ListRead { asked, result }));
+    }
+
+    /// Every list the Incoming window has been sent so far, waited for as `sent` waits.
+    fn incoming_lists(fixture: &Fixture) -> Vec<ToOutgoing> {
+        let marker = ToOutgoing::Status { text: "marker of the incoming window".to_string() };
+        incoming_on(&fixture.app).outbox.push(marker.clone());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let sent = fixture.window.sent.lock().expect("unpoisoned").clone();
+            if sent.contains(&marker) {
+                let incoming = |message: &ToOutgoing| matches!(message, ToOutgoing::Outgoing { direction: ReviewDirection::Incoming, .. });
+                return sent.into_iter().filter(incoming).collect();
+            }
+            assert!(std::time::Instant::now() < deadline, "the writer never caught up: {sent:?}");
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn the_incoming_window_lists_what_a_pull_would_bring_and_says_what_only_it_knows() {
+        let mut fixture = fixture();
+        *fixture.opener.reads.incoming_result.lock().expect("unpoisoned") = Ok(three_behind());
+        open_incoming(&mut fixture);
+
+        let lists = incoming_lists(&fixture);
+        let [ToOutgoing::Outgoing { list, branch, basis, commits, direction, gone_upstream, ahead, fetched_at, .. }] = lists.as_slice() else {
+            panic!("one list, not {lists:?}");
+        };
+        assert_eq!((*list, branch.as_deref(), *direction), (1, Some("main"), ReviewDirection::Incoming));
+        assert_eq!(*basis, OutgoingBasis::Upstream { name: "origin/main".into() });
+        assert_eq!(commits.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), [NEWEST, MIDDLE, OLDEST]);
+        assert_eq!((gone_upstream, *ahead, *fetched_at), (&None, 2, Some(1_700_000_000)));
+        // The incoming read was asked, of what is checked out, and the outgoing one was not.
+        assert_eq!(*fixture.opener.reads.incoming_asks.lock().expect("unpoisoned"), vec![None]);
+        assert!(fixture.opener.reads.outgoing_asks.lock().expect("unpoisoned").is_empty());
+        // The Outgoing window is a window of its own, and was not opened by this.
+        assert!(matches!(fixture.app.outgoing.state, OutgoingWindowState::Off));
+    }
+
+    #[test]
+    fn an_upstream_that_is_gone_is_named_to_the_incoming_window() {
+        let mut fixture = fixture();
+        let gone = Incoming { basis: IncomingBasis::Gone { name: "origin/main".into() }, commits: Vec::new(), ahead: 0, ..three_behind() };
+        *fixture.opener.reads.incoming_result.lock().expect("unpoisoned") = Ok(gone);
+        open_incoming(&mut fixture);
+
+        let lists = incoming_lists(&fixture);
+        let [ToOutgoing::Outgoing { basis, commits, gone_upstream, .. }] = lists.as_slice() else {
+            panic!("one list, not {lists:?}");
+        };
+        assert_eq!((basis, commits.len(), gone_upstream.as_deref()), (&OutgoingBasis::NoRemote, 0, Some("origin/main")));
+    }
+
+    #[test]
+    fn both_windows_are_open_together_and_each_reads_its_own_list_again() {
+        let mut fixture = opened();
+        *fixture.opener.reads.incoming_result.lock().expect("unpoisoned") = Ok(three_behind());
+        open_incoming(&mut fixture);
+        assert!(matches!(fixture.app.outgoing.state, OutgoingWindowState::On(_)), "opening one leaves the other");
+        assert_eq!(*fixture.window.launches.lock().expect("unpoisoned"), 2, "a process each");
+
+        // A fetch brought nothing new: only its time moved, and the Incoming window is told.
+        let later = Incoming { fetched_at: Some(1_700_000_600), ..three_behind() };
+        *fixture.opener.reads.incoming_result.lock().expect("unpoisoned") = Ok(later);
+        let _ = fixture.app.read_outgoing_list();
+        assert_eq!((on(&fixture.app).asked, incoming_on(&fixture.app).asked), (2, 2), "both lists are read again");
+        finish_list(&mut fixture);
+        finish_incoming_list(&mut fixture);
+
+        let lists = incoming_lists(&fixture);
+        // The first list may have been replaced in the queue before it was written.
+        assert!(matches!(lists.last(), Some(ToOutgoing::Outgoing { list: 2, fetched_at: Some(1_700_000_600), .. })), "{lists:?}");
+        let outgoing = sent(&fixture);
+        let out_lists: Vec<&ToOutgoing> = outgoing.iter().filter(|m| matches!(m, ToOutgoing::Outgoing { direction: ReviewDirection::Outgoing, .. })).collect();
+        assert!(matches!(out_lists.as_slice(), [ToOutgoing::Outgoing { list: 1, .. }]), "the Outgoing list did not change, so it is not sent again: {out_lists:?}");
+    }
+
+    #[test]
+    fn closing_the_incoming_window_leaves_the_outgoing_one_on() {
+        let mut fixture = opened();
+        open_incoming(&mut fixture);
+        let _ = fixture.app.update(Message::Incoming(OutgoingMessage::Event(Some(Ok(FromOutgoing::Closed)))));
+        assert!(matches!(fixture.app.incoming.state, OutgoingWindowState::Off));
+        assert!(matches!(fixture.app.outgoing.state, OutgoingWindowState::On(_)));
     }
 
     #[test]
@@ -1027,7 +1227,7 @@ mod tests {
         let mut newer = three_ahead();
         newer.commits.remove(0);
         let reads = on(&fixture.app).reads.clone().expect("kept");
-        say(&mut fixture.app, OutgoingMessage::ListRead { asked: stale, result: Ok(ListRead { reads, outgoing: newer }) });
+        say(&mut fixture.app, OutgoingMessage::ListRead { asked: stale, result: Ok(ListRead { reads, outgoing: newer, facts: IncomingFacts::default() }) });
         assert_eq!(lists(&sent(&fixture)), [1]);
     }
 
@@ -1204,7 +1404,7 @@ mod tests {
     #[test]
     fn a_newer_list_or_selection_replaces_what_waits_to_be_written() {
         let outbox: Outbox<ToOutgoing> = Outbox::new();
-        let list = |list| ToOutgoing::Outgoing { list, repository: "r".into(), branch: None, basis: OutgoingBasis::NoRemote, cut: false, lanes: 0, commits: Vec::new() };
+        let list = |list| ToOutgoing::Outgoing { list, repository: "r".into(), branch: None, basis: OutgoingBasis::NoRemote, cut: false, lanes: 0, commits: Vec::new(), direction: ReviewDirection::Outgoing, gone_upstream: None, ahead: 0, fetched_at: None };
         let files = |selection| ToOutgoing::Files { list: 2, selection, files: Vec::new() };
         let placeholder = |path: &str| ToOutgoing::Placeholder { list: 2, selection: 2, path: path.into(), text: String::new() };
         let status = ToOutgoing::Status { text: "kept".into() };

@@ -25,6 +25,9 @@ pub(crate) enum ActionId {
     Push,
     /// Open the Outgoing window on what the checked-out branch would push. It only reads.
     ReviewOutgoing,
+    /// Open the Incoming window on what a pull would bring the checked-out branch, as of the
+    /// last fetch. It only reads.
+    ReviewIncoming,
     /// Push a branch that has no upstream and track it.
     Publish,
     /// Ask, then force push with a lease. Never bound to a key that skips the dialog.
@@ -62,6 +65,7 @@ impl ActionId {
             Self::Pull => "pull",
             Self::Push => "push",
             Self::ReviewOutgoing => "review_outgoing",
+            Self::ReviewIncoming => "review_incoming",
             Self::Publish => "publish",
             Self::ForcePush => "force_push",
             Self::Refresh => "refresh",
@@ -381,6 +385,7 @@ pub(crate) const ACTIONS: &[ActionSpec] = &[
     spec(ActionId::Pull, "Pull", "Git", None),
     spec(ActionId::Push, "Push", "Git", None),
     spec(ActionId::ReviewOutgoing, crate::outgoing_window::REVIEW_LABEL, "Git", None),
+    spec(ActionId::ReviewIncoming, crate::outgoing_window::REVIEW_INCOMING_LABEL, "Git", None),
     spec(ActionId::Publish, "Publish branch", "Git", None),
     spec(ActionId::ForcePush, "Force push", "Git", None),
     spec(
@@ -697,6 +702,7 @@ pub(crate) fn availability(id: ActionId, cx: &ActionContext) -> Result<(), &'sta
     }
     match id {
         ActionId::Pull if !cx.has_upstream => Err(NO_UPSTREAM_REASON),
+        ActionId::ReviewIncoming if !cx.has_upstream => Err(crate::outgoing_window::NO_UPSTREAM_TO_REVIEW),
         ActionId::Push => push_availability(PushKind::Push, cx.push),
         ActionId::Publish => push_availability(PushKind::Publish, cx.push),
         ActionId::ForcePush => push_availability(PushKind::ForcePush, cx.push),
@@ -759,6 +765,17 @@ mod tests {
         assert_eq!(availability(ActionId::FindLostStashes, &loading), Err(LOADING_REASON));
         let spec = ACTIONS.iter().find(|spec| spec.id == ActionId::FindLostStashes).expect("listed");
         assert!(spec.chord.is_none(), "no default key");
+    }
+
+    #[test]
+    fn reviewing_incoming_commits_needs_an_upstream_and_does_not_wait_for_git() {
+        let followed = ActionContext { has_session: true, has_upstream: true, ..ActionContext::default() };
+        assert_eq!(availability(ActionId::ReviewIncoming, &followed), Ok(()));
+        // It only reads, so a running git action does not grey it.
+        assert_eq!(availability(ActionId::ReviewIncoming, &ActionContext { busy: true, ..followed }), Ok(()));
+        let alone = ActionContext { has_upstream: false, ..followed };
+        assert_eq!(availability(ActionId::ReviewIncoming, &alone), Err(crate::outgoing_window::NO_UPSTREAM_TO_REVIEW));
+        assert!(!touches_git(ActionId::ReviewIncoming));
     }
 
     #[test]

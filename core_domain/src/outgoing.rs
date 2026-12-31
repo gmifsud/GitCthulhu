@@ -12,7 +12,17 @@ use serde::{Deserialize, Serialize};
 use crate::{DiffTexts, DomainError, FileStatus, Hunk, WindowFile, WindowHunk};
 
 /// The protocol version both sides say in `hello`.
-pub const OUTGOING_WINDOW_PROTOCOL: u32 = 1;
+pub const OUTGOING_WINDOW_PROTOCOL: u32 = 2;
+
+/// Which way the commits of a list would move: out with a push, or in with a pull. One window
+/// shows either; version 1 of the protocol knew `Outgoing` alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewDirection {
+    #[default]
+    Outgoing,
+    Incoming,
+}
 
 /// The most commits a list holds. One more is asked for, to know the list was cut.
 pub const OUTGOING_LIMIT: usize = 1000;
@@ -64,6 +74,38 @@ pub struct Outgoing {
     /// More than [`OUTGOING_LIMIT`] commits are outgoing; the oldest are left out.
     pub cut: bool,
     pub commits: Vec<OutgoingCommit>,
+}
+
+/// Why an [`Incoming`] list holds what it holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum IncomingBasis {
+    /// The branch has an upstream that still exists: the commits the branch lacks
+    /// (`branch..upstream`), as of the last fetch. `name` is its short name.
+    Upstream { name: String },
+    /// The branch follows no remote branch (or `HEAD` is on no branch): nothing can come in.
+    NoUpstream,
+    /// The branch follows `name`, and that remote branch is no longer there.
+    Gone { name: String },
+}
+
+/// What a pull would bring into a branch, as of the last fetch. `commits` are newest first,
+/// every child before its parents, at most [`OUTGOING_LIMIT`]: the same commits, read the same
+/// way, as an [`Outgoing`] list with its two ends swapped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Incoming {
+    /// The branch's short name; `None` on a detached `HEAD`.
+    pub branch: Option<String>,
+    pub basis: IncomingBasis,
+    /// More than [`OUTGOING_LIMIT`] commits are incoming; the oldest are left out.
+    pub cut: bool,
+    pub commits: Vec<OutgoingCommit>,
+    /// How many commits the branch has that its upstream lacks: above 0, the two have
+    /// diverged and a pull will merge or rebase.
+    pub ahead: usize,
+    /// When the repository was last fetched, in seconds since the epoch, if that is known: the
+    /// list is as of then.
+    pub fetched_at: Option<i64>,
 }
 
 /// The most commits a [`CommitSpan`] reads with their files.
@@ -118,6 +160,13 @@ pub struct OutgoingDiff {
 pub trait OutgoingReads: Send + Sync {
     /// The outgoing commits of `branch` (a local branch's short name), or of `HEAD` for `None`.
     fn outgoing(&self, branch: Option<&str>) -> Result<Outgoing, DomainError>;
+
+    /// The incoming commits of `branch` (a local branch's short name), or of `HEAD` for `None`.
+    ///
+    /// The default is a branch without an upstream, for reads that know no remote.
+    fn incoming(&self, _branch: Option<&str>) -> Result<Incoming, DomainError> {
+        Ok(Incoming { branch: None, basis: IncomingBasis::NoUpstream, cut: false, commits: Vec::new(), ahead: 0, fetched_at: None })
+    }
 
     /// The texts of the two sides and their hunks. Both `None` is an error.
     fn outgoing_diff(&self, left: Option<&OutgoingSide>, right: Option<&OutgoingSide>) -> Result<OutgoingDiff, DomainError>;
@@ -182,6 +231,19 @@ pub enum ToOutgoing {
         /// The widest row's count of lanes.
         lanes: u32,
         commits: Vec<OutgoingRow>,
+        /// `Incoming`: the commits are what a pull would bring, and `basis` names the upstream
+        /// they are on (`NoRemote`: the branch follows none).
+        #[serde(default)]
+        direction: ReviewDirection,
+        /// Incoming only: the upstream the branch follows, when that remote branch is gone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gone_upstream: Option<String>,
+        /// Incoming only: how many commits the branch has that its upstream lacks.
+        #[serde(default)]
+        ahead: u32,
+        /// Incoming only: when the repository was last fetched, in seconds since the epoch.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fetched_at: Option<i64>,
     },
     /// The files of the selection, each once, sorted by path.
     Files { list: u64, selection: u64, files: Vec<WindowFile> },

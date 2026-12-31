@@ -371,6 +371,8 @@ pub(crate) struct GitApp {
     /// The Outgoing window, with what starts and feeds it. Nothing to start until the
     /// composition root sets it.
     pub(crate) outgoing: crate::outgoing_window::OutgoingWindow,
+    /// The Incoming window: the same window and plumbing, listing what a pull would bring.
+    pub(crate) incoming: crate::outgoing_window::OutgoingWindow,
     /// Starts the user's editor for Jump to Source. None until the composition root sets one.
     pub(crate) editor: crate::EditorKeeper,
     /// Makes a repository on a host, for the Publish dialog. None until the composition root sets one.
@@ -1037,6 +1039,8 @@ pub(crate) enum Message {
     EditorOpened(Result<(), String>),
     /// The Outgoing window: opening it, what it says, and what was read for it.
     Outgoing(crate::outgoing_window::OutgoingMessage),
+    /// The same messages, for the Incoming window: what a pull would bring.
+    Incoming(crate::outgoing_window::OutgoingMessage),
     /// Jump to the next (true) or previous difference.
     StepDiffChange(bool),
     AskDiscard,
@@ -1934,6 +1938,7 @@ impl GitApp {
             diff_window_found: false,
             diff_window: crate::diff_window::DiffWindowState::Off,
             outgoing: Default::default(),
+            incoming: Default::default(),
             editor: Arc::new(crate::diff_window::NoEditor),
             hosts: Arc::new(crate::publishing::NoHosts),
             glancer: Arc::new(crate::sidebar::NoGlancer),
@@ -3183,7 +3188,8 @@ impl GitApp {
             self.diff_window.send_settings(settings.clone());
         }
         if outgoing {
-            self.outgoing.send_settings(settings);
+            self.outgoing.send_settings(settings.clone());
+            self.incoming.send_settings(settings);
         }
     }
 
@@ -3798,6 +3804,7 @@ impl GitApp {
             Message::DiffTextsLoaded { session, generation, result } => self.diff_texts_loaded(&session, generation, result),
             Message::EditorOpened(result) => self.editor_opened(result),
             Message::Outgoing(message) => self.on_outgoing(message),
+            Message::Incoming(message) => self.on_review(core_domain::ReviewDirection::Incoming, message),
             Message::ClearError => {
                 self.error = None;
                 self.error_expanded = false;
@@ -8764,6 +8771,7 @@ impl GitApp {
         let diff_window_handoff = Arc::clone(&self.diff_window_handoff);
         // So is the Outgoing window, which stays on the worktree it was opened for.
         let outgoing = std::mem::take(&mut self.outgoing);
+        let incoming = std::mem::take(&mut self.incoming);
         let editor = Arc::clone(&self.editor);
         let hosts = Arc::clone(&self.hosts);
         let glancer = Arc::clone(&self.glancer);
@@ -8846,6 +8854,7 @@ impl GitApp {
         self.diff_window = diff_window;
         self.diff_window_handoff = diff_window_handoff;
         self.outgoing = outgoing;
+        self.incoming = incoming;
         self.editor = editor;
         self.hosts = hosts;
         self.glancer = glancer;
@@ -10476,6 +10485,10 @@ impl GitApp {
             Kind::ReviewOutgoing { worktree, branch } => {
                 self.on_outgoing(crate::outgoing_window::OutgoingMessage::Review { worktree, branch })
             }
+            Kind::ReviewIncoming { worktree, branch } => self.on_review(
+                core_domain::ReviewDirection::Incoming,
+                crate::outgoing_window::OutgoingMessage::Review { worktree, branch },
+            ),
             Kind::NewWorktree { repository, set } => self.ask_create_worktree(Some(repository), set, None),
             Kind::Upkeep { repository, path, upkeep } => self.run_upkeep(repository, path, upkeep),
             Kind::RemoveWorktree { path } => self.update(Message::AskRemoveWorktree { path }),
@@ -11394,6 +11407,9 @@ impl GitApp {
             ActionId::Push => Message::Push,
             ActionId::ReviewOutgoing => {
                 Message::Outgoing(crate::outgoing_window::OutgoingMessage::Review { worktree: None, branch: None })
+            }
+            ActionId::ReviewIncoming => {
+                Message::Incoming(crate::outgoing_window::OutgoingMessage::Review { worktree: None, branch: None })
             }
             ActionId::Publish => Message::Publish(
                 self.active_session()
