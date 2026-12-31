@@ -228,6 +228,8 @@ pub(crate) enum SettingId {
     WrapCode,
     AddedLines,
     RemovedLines,
+    IncomingCommits,
+    OutgoingCommits,
     PullMode,
     MergeNoFf,
     FetchPrune,
@@ -449,6 +451,25 @@ pub(crate) const SETTINGS: &[Setting] = &[
         Some("Diffs"),
         "Removed lines",
         "As Added lines, for a removed line and the theme's red, such as F85149.",
+    ),
+    setting(
+        SettingId::IncomingCommits,
+        SettingsSection::Appearance,
+        Some("Incoming and outgoing"),
+        "Incoming commits",
+        "The colour of what was fetched and is not in your branch yet: the down arrows and their \
+         counts, the graph's marks, and the colour behind such a commit's row or card in the \
+         graph, with how strong that is (0 is none). Your own colour is six digits, such as \
+         1E90FF; left empty it is the theme's blue. A colour too faint to read is drawn a little \
+         lighter or darker.",
+    ),
+    setting(
+        SettingId::OutgoingCommits,
+        SettingsSection::Appearance,
+        Some("Incoming and outgoing"),
+        "Outgoing commits",
+        "As Incoming commits, for what is on no remote yet, the up arrows and the theme's \
+         violet, such as A371F7.",
     ),
     setting(
         SettingId::PullMode,
@@ -768,6 +789,8 @@ mod tests {
         assert_eq!(ids("diffs: wrap"), [SettingId::WrapCode]);
         assert_eq!(ids("removed lines"), [SettingId::RemovedLines]);
         assert_eq!(ids("diffs: added"), [SettingId::AddedLines, SettingId::RemovedLines], "the second is told by the first");
+        assert_eq!(ids("theme's violet"), [SettingId::OutgoingCommits]);
+        assert_eq!(ids("incoming and outgoing:"), [SettingId::IncomingCommits, SettingId::OutgoingCommits]);
     }
 
     #[test]

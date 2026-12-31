@@ -16,7 +16,7 @@ use core_domain::CodeTheme;
 use iced::Color;
 
 /// Least contrast for what is read at a glance: line numbers, marks, code on a changed line.
-const GLANCE: f32 = 3.0;
+pub(crate) const GLANCE: f32 = 3.0;
 /// A ground brighter than this is a light one.
 const LIGHT_GROUND: f32 = 0.18;
 /// How much of the change's colour a changed line has at most and at least, and at most a

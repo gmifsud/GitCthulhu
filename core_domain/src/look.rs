@@ -247,6 +247,16 @@ pub struct LookChoices {
     /// How much of that colour is over the code's ground, in hundredths: 0 is none, 100 all of it.
     pub added_line_strength: u8,
     pub removed_line_strength: u8,
+    /// The colour of what waits to come in (↓) and of what waits to go out (↑), as typed (so
+    /// each may be half a colour); empty is the theme's blue or violet. It is the colour of the
+    /// arrows, the counts and the graph's marks. Read them through [`Self::incoming_rgb`] and
+    /// [`Self::outgoing_rgb`].
+    pub incoming: String,
+    pub outgoing: String,
+    /// How much of that colour is behind such a commit's row or card in the graph, in
+    /// hundredths: 0 is none.
+    pub incoming_strength: u8,
+    pub outgoing_strength: u8,
 }
 
 // Written out, not derived: a derived default would have the scroll bars off.
@@ -264,6 +274,10 @@ impl Default for LookChoices {
             removed_line: String::new(),
             added_line_strength: Self::LINE_STRENGTH,
             removed_line_strength: Self::LINE_STRENGTH,
+            incoming: String::new(),
+            outgoing: String::new(),
+            incoming_strength: Self::FLOW_STRENGTH,
+            outgoing_strength: Self::FLOW_STRENGTH,
         }
     }
 }
@@ -285,6 +299,10 @@ struct LookFile {
     removed_line: String,
     added_line_strength: u8,
     removed_line_strength: u8,
+    incoming: String,
+    outgoing: String,
+    incoming_strength: u8,
+    outgoing_strength: u8,
 }
 
 impl Default for LookFile {
@@ -303,6 +321,10 @@ impl Default for LookFile {
             removed_line: look.removed_line,
             added_line_strength: look.added_line_strength,
             removed_line_strength: look.removed_line_strength,
+            incoming: look.incoming,
+            outgoing: look.outgoing,
+            incoming_strength: look.incoming_strength,
+            outgoing_strength: look.outgoing_strength,
         }
     }
 }
@@ -324,6 +346,10 @@ impl From<LookFile> for LookChoices {
             // A file changed by hand may hold more than all of a colour.
             added_line_strength: file.added_line_strength.min(100),
             removed_line_strength: file.removed_line_strength.min(100),
+            incoming: file.incoming,
+            outgoing: file.outgoing,
+            incoming_strength: file.incoming_strength.min(100),
+            outgoing_strength: file.outgoing_strength.min(100),
         }
     }
 }
@@ -373,6 +399,23 @@ impl LookChoices {
     pub const LINE_STRENGTH: u8 = 50;
     /// The strengths Settings offers.
     pub const LINE_STRENGTHS: [u8; 11] = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
+
+    /// How strong the colour behind an incoming or outgoing commit is until another strength is
+    /// chosen, in hundredths: enough to be seen, and little enough to read on.
+    pub const FLOW_STRENGTH: u8 = 12;
+    /// The strengths Settings offers for it.
+    pub const FLOW_STRENGTHS: [u8; 6] = [0, 4, 8, 12, 16, 20];
+
+    /// The colour typed for what waits to come in; `None` while it is empty or half typed: the
+    /// theme's blue.
+    pub fn incoming_rgb(&self) -> Option<u32> {
+        typed_rgb(&self.incoming)
+    }
+
+    /// As [`Self::incoming_rgb`], for what waits to go out and the theme's violet.
+    pub fn outgoing_rgb(&self) -> Option<u32> {
+        typed_rgb(&self.outgoing)
+    }
 
     /// The typed colour as `0xRRGGBB`: six hexadecimal digits, with or without a `#`.
     pub fn own_accent_rgb(&self) -> Option<u32> {
@@ -431,6 +474,21 @@ mod tests {
         assert_eq!(again, look, "what was typed is kept as typed");
         let by_hand: LookChoices = serde_json::from_str(r#"{"added_line_strength":250}"#).expect("reads");
         assert_eq!(by_hand.added_line_strength, 100);
+    }
+
+    #[test]
+    fn the_colours_of_incoming_and_outgoing_are_kept_and_a_file_without_them_has_the_defaults() {
+        let older: LookChoices = serde_json::from_str(r#"{"theme":"dark"}"#).expect("reads");
+        assert_eq!((older.incoming_rgb(), older.outgoing_rgb()), (None, None), "the theme's blue and violet");
+        assert_eq!((older.incoming_strength, older.outgoing_strength), (12, 12));
+        assert!(LookChoices::FLOW_STRENGTHS.contains(&LookChoices::FLOW_STRENGTH));
+        let look = LookChoices { incoming: "#1E90FF".into(), outgoing: "a0".into(), outgoing_strength: 0, ..Default::default() };
+        assert_eq!(look.incoming_rgb(), Some(0x1E_90FF));
+        assert_eq!(look.outgoing_rgb(), None, "half typed: the theme's violet until it is whole");
+        let again: LookChoices = serde_json::from_str(&serde_json::to_string(&look).expect("writes")).expect("reads");
+        assert_eq!(again, look, "what was typed is kept as typed");
+        let by_hand: LookChoices = serde_json::from_str(r#"{"incoming_strength":250}"#).expect("reads");
+        assert_eq!(by_hand.incoming_strength, 100);
     }
 
     #[test]

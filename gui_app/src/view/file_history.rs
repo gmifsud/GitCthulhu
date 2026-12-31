@@ -260,7 +260,7 @@ fn commit_row<'a>(
             .width(Length::Fill)
             .padding(0)
             .on_press(Message::FileHistory(FileHistoryMessage::Pick(at)))
-            .style(move |_theme, status| commit_style(tokens, status, selected)),
+            .style(move |_theme, status| commit_style(tokens, status, selected, None)),
     )
     .on_right_press(Message::OpenContextMenu { target });
     match tip {

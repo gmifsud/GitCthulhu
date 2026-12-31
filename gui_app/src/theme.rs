@@ -149,6 +149,10 @@ pub(crate) struct DesignTokens {
     pub incoming: Color,
     /// Commits here not yet on the upstream (↑).
     pub outgoing: Color,
+    /// How much of each is behind such a commit's row or card in the graph, from 0 to 1.
+    /// [`Self::flows`] sets them from what Settings holds.
+    pub incoming_wash: f32,
+    pub outgoing_wash: f32,
     /// The worktrees' colours, and those of the graph's lanes.
     pub worktrees: [Color; WORKTREE_COLOURS.len()],
     pub lanes: [Color; LANE_COLOURS.len()],
@@ -163,6 +167,7 @@ impl DesignTokens {
     pub(crate) fn deep_focus() -> Self {
         let mut tokens = Self::deep_focus_untinted();
         tokens.tint(&core_domain::LookChoices::default());
+        tokens.flows(&core_domain::LookChoices::default());
         tokens
     }
 
@@ -230,6 +235,8 @@ impl DesignTokens {
             // red: those are added and removed lines.
             incoming: hex_color(0x6CB6FF),
             outgoing: hex_color(0xC4A0FF),
+            incoming_wash: 0.0,
+            outgoing_wash: 0.0,
             worktrees: WORKTREE_COLOURS.map(hex_color),
             lanes: LANE_COLOURS.map(hex_color),
             radius: Radii {

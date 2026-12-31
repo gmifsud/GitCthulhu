@@ -134,7 +134,38 @@ impl DesignTokens {
         tokens.lanes = LANE_COLOURS.map(|hex| readable(hex_color(hex), ground));
         tokens.wear(look.code_theme(tokens.is_light()));
         tokens.tint(look);
+        tokens.flows(look);
         tokens
+    }
+
+    /// The colours of what waits to come in and to go out, from `look`: the colour typed for
+    /// each, shaded until it reads on the panels, or the theme's blue or violet; and how much
+    /// of it is behind such a commit in the graph.
+    pub(crate) fn flows(&mut self, look: &LookChoices) {
+        let ground = self.bg_raised;
+        if let Some(typed) = look.incoming_rgb() {
+            self.incoming = readable(hex_color(typed), ground);
+        }
+        if let Some(typed) = look.outgoing_rgb() {
+            self.outgoing = readable(hex_color(typed), ground);
+        }
+        self.incoming_wash = f32::from(look.incoming_strength.min(100)) / 100.0;
+        self.outgoing_wash = f32::from(look.outgoing_strength.min(100)) / 100.0;
+    }
+
+    /// `ground` with the colour of `flow` over it, as much as Settings says: what is behind an
+    /// incoming or outgoing commit. A ground that is clear is taken as `under`, the panel the
+    /// row lies on, so the result is one whole colour that text can be checked against.
+    pub(crate) fn washed(&self, ground: Color, under: Color, flow: Option<crate::tracking::Flow>) -> Color {
+        let (ink, part) = match flow {
+            Some(crate::tracking::Flow::Incoming) => (self.incoming, self.incoming_wash),
+            Some(crate::tracking::Flow::Outgoing) => (self.outgoing, self.outgoing_wash),
+            None => return ground,
+        };
+        if part <= 0.0 {
+            return ground;
+        }
+        crate::code_themes::mix(if ground.a == 0.0 { under } else { ground }, ink, part)
     }
 
     pub(crate) fn is_light(&self) -> bool {
@@ -696,6 +727,37 @@ mod tests {
             }
         }
         assert!(faint.is_empty(), "{}", faint.join("\n"));
+    }
+
+    /// The arrows alone were hard to see (grego, 2026-12-31): the row or card of such a commit
+    /// has a little of the colour behind it, and both the colour and how much are chosen.
+    #[test]
+    fn incoming_and_outgoing_take_the_colour_typed_and_wash_a_row_as_much_as_chosen() {
+        use crate::tracking::Flow;
+        for theme in THEMES {
+            let plain = DesignTokens::for_look(&LookChoices { theme, ..Default::default() }, false);
+            assert_eq!(plain.incoming, tokens(theme).incoming, "{theme:?}: nothing typed is the theme's blue");
+            let ground = plain.bg_sidebar;
+            let washed = plain.washed(Color::TRANSPARENT, ground, Some(Flow::Incoming));
+            assert_eq!(washed, crate::code_themes::mix(ground, plain.incoming, 0.12), "{theme:?}: 12 in a hundred until chosen");
+            assert_eq!(plain.washed(ground, ground, None), ground, "{theme:?}: a commit that waits for nothing is as it was");
+            // What is written on such a row still reads, at the most Settings offers.
+            let most = *LookChoices::FLOW_STRENGTHS.last().expect("some");
+            let strong = DesignTokens::for_look(&LookChoices { theme, incoming_strength: most, outgoing_strength: most, ..Default::default() }, false);
+            for flow in [Flow::Incoming, Flow::Outgoing] {
+                for ground in [strong.bg_sidebar, strong.bg_raised, strong.bg_app] {
+                    let behind = strong.washed(ground, ground, Some(flow));
+                    for ink in [strong.text_primary, strong.text_muted, strong.incoming, strong.outgoing] {
+                        assert!(contrast(ink, behind) >= crate::code_themes::GLANCE, "{theme:?} {flow:?}: {:.2}", contrast(ink, behind));
+                    }
+                }
+            }
+            let own = DesignTokens::for_look(&LookChoices { theme, incoming: "FF8800".into(), outgoing: "00".into(), incoming_strength: 0, ..Default::default() }, false);
+            assert!(own.incoming.r > own.incoming.b, "{theme:?}: the orange typed");
+            assert!(contrast(own.incoming, own.bg_raised) >= READABLE, "{theme:?}: shaded until it reads");
+            assert_eq!(own.outgoing, plain.outgoing, "{theme:?}: half a colour is the theme's violet");
+            assert_eq!(own.washed(ground, ground, Some(Flow::Incoming)), ground, "{theme:?}: none of it at 0");
+        }
     }
 
     #[test]

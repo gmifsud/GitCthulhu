@@ -944,6 +944,10 @@ mod tests {
                     removed_line: String::new(),
                     added_line_strength: 30,
                     removed_line_strength: 70,
+                    incoming: "1E90FF".to_string(),
+                    outgoing: String::new(),
+                    incoming_strength: 20,
+                    outgoing_strength: 0,
                 };
             store.save_settings(&settings).expect("save");
             assert_eq!(store.load_settings().expect("reload"), settings);

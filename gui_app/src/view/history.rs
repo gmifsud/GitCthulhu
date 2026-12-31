@@ -180,7 +180,7 @@ pub(super) fn history_table<'a>(
         .width(Length::Fill)
         .padding(0)
         .on_press(Message::WorktreeClicked(wip.path.clone()))
-        .style(move |_theme, status| commit_style(tokens, status, selected));
+        .style(move |_theme, status| commit_style(tokens, status, selected, None));
         // The worktree's menu: open it, copy its path or branch.
         let line: Element<'a, Message> = match app.worktree_catalogue.iter().find(|entry| same_path(&entry.path, &wip.path)) {
             Some(entry) => mouse_area(line)
@@ -244,7 +244,7 @@ pub(super) fn history_table<'a>(
                 .height(Length::Fixed(row.height - CARD_GAP))
                 .padding(CARD_PADDING)
                 .on_press(Message::CommitPressed(id))
-                .style(move |_theme, status| card_style(tokens, status, selected, primary));
+                .style(move |_theme, status| card_style(tokens, status, selected, primary, flow));
             commit_rows = commit_rows.push(
                 row![graph, mouse_area(card).on_right_press(Message::OpenContextMenu { target: right_target })]
                     .spacing(COL_GAP)
@@ -279,7 +279,7 @@ pub(super) fn history_table<'a>(
                     .padding(0)
                     .on_press(Message::CommitPressed(id))
                     .style(move |_theme, status| {
-                        let mut style = commit_style(tokens, status, selected);
+                        let mut style = commit_style(tokens, status, selected, flow);
                         if edged {
                             style.border = Border { color: tokens.accent_primary, width: 1.0, radius: 0.0.into() };
                         }
@@ -507,10 +507,12 @@ fn row_flow(unpushed: bool, incoming: bool) -> Option<Flow> {
 /// A card's fill and border: the accent round the one that is looked at and under the pointer.
 /// `selected`: the card is one of the selected commits, and has their ground. `primary`: it is
 /// the one clicked last, and has the edge.
-fn card_style(tokens: DesignTokens, status: Status, selected: bool, primary: bool) -> iced::widget::button::Style {
+fn card_style(tokens: DesignTokens, status: Status, selected: bool, primary: bool, flow: Option<Flow>) -> iced::widget::button::Style {
     let hot = matches!(status, Status::Hovered | Status::Pressed);
+    let ground = if selected { tokens.bg_raised } else { tokens.bg_sidebar };
     iced::widget::button::Style {
-        background: Some(Background::Color(if selected { tokens.bg_raised } else { tokens.bg_sidebar })),
+        // A commit that waits to come in or to go out has a little of that colour behind it.
+        background: Some(Background::Color(tokens.washed(ground, ground, flow))),
         text_color: tokens.text_secondary,
         border: Border {
             color: if primary || hot { tokens.accent_primary } else { tokens.border },
@@ -1102,7 +1104,7 @@ fn filter_summary<'a>(
         )
             .padding([0, 6])
             .on_press(Message::ClearBranchFilter)
-            .style(move |_theme, status| commit_style(tokens, status, false)),
+            .style(move |_theme, status| commit_style(tokens, status, false, None)),
     ]
     .spacing(8)
     .align_y(Alignment::Center)
@@ -1365,18 +1367,18 @@ fn node_mark_for(pills: &[RefPill]) -> NodeMark {
     }
 }
 
+/// A row of the table. `flow`: the commit waits to come in or to go out, and has a little of
+/// that colour behind it, under the pointer and selected too.
 pub(super) fn commit_style(
     tokens: DesignTokens,
     status: Status,
     selected: bool,
+    flow: Option<Flow>,
 ) -> iced::widget::button::Style {
     let hot = matches!(status, Status::Hovered | Status::Pressed);
+    let ground = if selected || hot { tokens.border } else { Color::TRANSPARENT };
     iced::widget::button::Style {
-        background: Some(Background::Color(if selected || hot {
-            tokens.border
-        } else {
-            Color::TRANSPARENT
-        })),
+        background: Some(Background::Color(tokens.washed(ground, tokens.bg_sidebar, flow))),
         text_color: tokens.text_primary,
         border: Border::default(),
         shadow: Shadow::default(),
@@ -1441,6 +1443,28 @@ mod measured_rows_tests {
                 drop(history_table(&app, &selection, width, app.tokens, reading()));
             }
         }
+    }
+
+    #[test]
+    fn a_row_or_card_that_waits_has_its_colour_behind_it_and_the_others_are_as_they_were() {
+        let tokens = DesignTokens::deep_focus();
+        let fill = |style: iced::widget::button::Style| match style.background {
+            Some(Background::Color(colour)) => colour,
+            other => panic!("{other:?}"),
+        };
+        let mix = crate::code_themes::mix;
+        // The table: clear when nothing waits; else the colour over the panel, and over the
+        // selection's grey when selected.
+        assert_eq!(fill(commit_style(tokens, Status::Active, false, None)), Color::TRANSPARENT);
+        assert_eq!(fill(commit_style(tokens, Status::Active, true, None)), tokens.border);
+        assert_eq!(fill(commit_style(tokens, Status::Active, false, Some(Flow::Incoming))), mix(tokens.bg_sidebar, tokens.incoming, 0.12));
+        assert_eq!(fill(commit_style(tokens, Status::Active, true, Some(Flow::Outgoing))), mix(tokens.border, tokens.outgoing, 0.12));
+        // A card likewise, and its border still says which is selected.
+        assert_eq!(fill(card_style(tokens, Status::Active, false, false, None)), tokens.bg_sidebar);
+        assert_eq!(fill(card_style(tokens, Status::Active, false, false, Some(Flow::Outgoing))), mix(tokens.bg_sidebar, tokens.outgoing, 0.12));
+        let selected = card_style(tokens, Status::Active, true, true, Some(Flow::Incoming));
+        assert_eq!(fill(selected), mix(tokens.bg_raised, tokens.incoming, 0.12));
+        assert_eq!(selected.border.color, tokens.accent_primary);
     }
 
     /// A long summary ran out of its card's right edge and was cut by the pane (grego,

@@ -676,6 +676,31 @@ fn control<'a>(app: &'a GitApp, id: SettingId, tokens: DesignTokens, reading: Re
                 .style(move |_| container::Style { background: Some(line.into()), ..Default::default() });
             Control::Below(row![own, pick.gated(strengths), swatch].spacing(tokens.space.cluster_gap).align_y(Alignment::Center).into())
         }
+        SettingId::IncomingCommits | SettingId::OutgoingCommits => {
+            let out = id == SettingId::OutgoingCommits;
+            let (typed, strength) =
+                if out { (&settings.look.outgoing, look.outgoing_strength) } else { (&settings.look.incoming, look.incoming_strength) };
+            let typed_look = look.clone();
+            let own = field(if out { "The theme's violet, or six digits" } else { "The theme's blue, or six digits" }, typed, tokens, reading)
+                .on_input(move |colour| {
+                    let look = typed_look.clone();
+                    Message::LookChosen(if out { LookChoices { outgoing: colour, ..look } } else { LookChoices { incoming: colour, ..look } })
+                });
+            let strengths = pick
+                .unplaced(counts(LookChoices::FLOW_STRENGTHS.map(u16::from), u16::from(strength), PER_CENT), Some(Count(u16::from(strength), PER_CENT)), move |choice: Count| {
+                    let (look, strength) = (look.clone(), choice.0 as u8);
+                    Message::LookChosen(if out { LookChoices { outgoing_strength: strength, ..look } } else { LookChoices { incoming_strength: strength, ..look } })
+                })
+                .width(Length::Fixed(ACCENT_WIDTH));
+            // A commit's row as it will be: the arrow in the colour, on the colour behind it.
+            let flow = if out { crate::tracking::Flow::Outgoing } else { crate::tracking::Flow::Incoming };
+            let (ink, behind) = (if out { tokens.outgoing } else { tokens.incoming }, tokens.washed(tokens.bg_sidebar, tokens.bg_sidebar, Some(flow)));
+            let swatch = container(text(if out { "\u{2191}" } else { "\u{2193}" }).font(reading.font).size(reading.size).style(move |_| text::Style { color: Some(ink) }))
+                .center_x(Length::Fixed(LINE_SWATCH * 2.0))
+                .center_y(Length::Fixed(LINE_SWATCH))
+                .style(move |_| container::Style { background: Some(behind.into()), ..Default::default() });
+            Control::Below(row![own, pick.gated(strengths), swatch].spacing(tokens.space.cluster_gap).align_y(Alignment::Center).into())
+        }
         SettingId::WrapCode => {
             let wraps = look.wrap_code;
             Control::Tick(wraps, Box::new(Message::LookChosen(LookChoices { wrap_code: !wraps, ..look.clone() })))
