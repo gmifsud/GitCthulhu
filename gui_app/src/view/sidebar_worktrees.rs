@@ -132,7 +132,7 @@ pub(super) fn worktrees_section<'a>(app: &'a GitApp, tokens: DesignTokens, readi
         content = group(
             app,
             content,
-            format!("Open in {}", folder_name(&root)),
+            format!("Open in {}", app.settings.sidebar.name_of(&root)),
             &open,
             folds.open_folded,
             SidebarFold::Open,
@@ -327,7 +327,7 @@ fn worktree_row<'a>(
     let branch_text = if entry.missing { "missing" } else { entry.branch.as_str() };
     // Pins are of any repository, so a pinned row names its own before the branch, unless it is the
     // repository's own folder and its name says so already.
-    let repository = folder_name(&entry.repository);
+    let repository = app.settings.sidebar.name_of(&entry.repository);
     let branch_line = if which == Group::Pinned && repository != entry.name {
         // Cut once, then drawn as wide as it is: the branch has all the rest.
         let named = crate::text_measure::ellipsize(repository, reading.font, small, room * REPOSITORY_SHARE);

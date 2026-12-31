@@ -478,7 +478,7 @@ fn inset<'a>(content: impl Into<Element<'a, Message>>, tokens: DesignTokens) -> 
 /// Which repository the section is about, where its settings are kept, and why git would not.
 fn repository_note<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Option<Element<'a, Message>> {
     let shown = app.repository_settings.as_ref()?;
-    let name = text(core_domain::folder_name(&shown.root))
+    let name = text(app.settings.sidebar.name_of(&shown.root))
         .font(strong(reading.font))
         .size(reading.size)
         .style(move |_| text::Style { color: Some(tokens.accent_primary) });

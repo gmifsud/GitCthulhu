@@ -215,11 +215,14 @@ pub(crate) struct TabFacts {
     pub hidden: bool,
 }
 
-/// The Forget question for the repository folder `name`: its title and what goes with it. Only
+/// The Forget question for the repository called `name`: its title and what goes with it. Only
 /// the parts that exist are named, singular for one.
 pub(crate) fn forget_question(name: &str, arranged: core_domain::Arranged) -> (String, String) {
     let plural = |count: usize, one: &str, many: &str| format!("{count} {}", if count == 1 { one } else { many });
     let mut parts = Vec::new();
+    if arranged.named {
+        parts.push("name".to_string());
+    }
     if arranged.ordered {
         parts.push("worktree order".to_string());
     }
@@ -238,7 +241,7 @@ pub(crate) fn forget_question(name: &str, arranged: core_domain::Arranged) -> (S
         [init @ .., last] => format!("{} and {last}", init.join(", ")),
     };
     // One singular thing "goes"; anything else "go". The count of the one part says which it is.
-    let counts = [usize::from(arranged.ordered), arranged.hidden, arranged.pinned, arranged.rows];
+    let counts = [usize::from(arranged.named), usize::from(arranged.ordered), arranged.hidden, arranged.pinned, arranged.rows];
     let lone_singular = parts.len() == 1 && counts.contains(&1);
     let verb = if lone_singular { "goes" } else { "go" };
     (format!("Forget {name}?"), format!("Its {named} {verb} with it. Nothing on disk changes."))
@@ -558,6 +561,7 @@ pub(crate) fn fingerprint(source: &ModelSource) -> u64 {
         kinds,
         folded_kinds,
         orgs,
+        names,
         folded_orgs,
         // Which parts are folded: the views read it, `build` does not.
         folds: _,
@@ -584,6 +588,11 @@ pub(crate) fn fingerprint(source: &ModelSource) -> u64 {
     for OrgChoice { repository, org } in orgs {
         hash.text(repository);
         hash.optional(org.as_deref());
+    }
+    hash.number(names.len());
+    for core_domain::RepositoryName { repository, name } in names {
+        hash.text(repository);
+        hash.text(name);
     }
     hash.number(folded_orgs.len());
     for OrgFold { kind, org } in folded_orgs {
@@ -718,7 +727,7 @@ pub(crate) fn fingerprint(source: &ModelSource) -> u64 {
 
 pub(crate) fn build(source: &ModelSource) -> SidebarModel {
     let inks = WorktreeInks::for_catalogue(source.catalogue, source.worktree_colours);
-    let own_badge = source.repository.map(|repository| badge_letters(folder_name(repository))).unwrap_or_default();
+    let own_badge = source.repository.map(|repository| badge_letters(source.settings.name_of(repository))).unwrap_or_default();
     let tabs: Vec<TabFacts> = source
         .sessions
         .iter()
@@ -852,7 +861,7 @@ pub(crate) fn build(source: &ModelSource) -> SidebarModel {
         chips: chip_rows(source),
         title: window_title(source, picked),
         strip,
-        repository_name: source.repository.map(|repository| folder_name(repository).to_string()).unwrap_or_default(),
+        repository_name: source.repository.map(|repository| source.settings.name_of(repository).to_string()).unwrap_or_default(),
     }
 }
 
@@ -882,7 +891,7 @@ fn group_label(kind: RepoKind, org: Option<&str>) -> String {
 }
 
 /// A repository group's label: the name he gave the repository's own row in the picked workspace,
-/// else its folder's name. A worktree row's name is that tab's own and never names the group.
+/// else his name for the repository, else its folder's name. A worktree row's name is that tab's own and never names the group.
 fn group_name(source: &ModelSource, repository: &str) -> String {
     source
         .settings
@@ -893,7 +902,7 @@ fn group_name(source: &ModelSource, repository: &str) -> String {
             })
         })
         .and_then(|item| item.name.clone())
-        .unwrap_or_else(|| folder_name(repository).to_string())
+        .unwrap_or_else(|| source.settings.name_of(repository).to_string())
 }
 
 /// The strip: the pinned row, then the groups. Under All the groups hold the open repository's
@@ -930,7 +939,8 @@ fn strip_of(source: &ModelSource, tabs: &[TabFacts], inks: &WorktreeInks) -> Str
             None if missing => Some(MISSING.to_string()),
             None => facts.branch,
         };
-        let folder_label = folder_name(folder).to_string();
+        // His name for a repository's own folder; a worktree's folder has only its own.
+        let folder_label = settings.name_of(folder).to_string();
         let mut tip: Vec<String> = name.map(str::to_string).into_iter().collect();
         tip.push(folder_label.clone());
         tip.push(crate::session::shown_path(folder));
@@ -938,7 +948,7 @@ fn strip_of(source: &ModelSource, tabs: &[TabFacts], inks: &WorktreeInks) -> Str
         StripTab {
             folder: folder.to_string(),
             repository: repository.to_string(),
-            badge: badge_letters(folder_name(repository)),
+            badge: badge_letters(settings.name_of(repository)),
             label: branch.unwrap_or(folder_label),
             tip: tip.join("\n"),
             colour: (session.is_some() || is_open(repository)).then(|| inks.colour(folder)),
@@ -959,7 +969,7 @@ fn strip_of(source: &ModelSource, tabs: &[TabFacts], inks: &WorktreeInks) -> Str
         .iter()
         .map(|pin| {
             let tab = tab_of(&pin.repository, &pin.path, None, ListId::Pinned);
-            StripTab { repository_prefix: Some(folder_name(&pin.repository).to_string()), closable: tab.session.is_some(), ..tab }
+            StripTab { repository_prefix: Some(settings.name_of(&pin.repository).to_string()), closable: tab.session.is_some(), ..tab }
         })
         .collect();
 
@@ -1059,7 +1069,7 @@ fn window_title(source: &ModelSource, picked: Option<&WorkingSet>) -> String {
         (None, true) => None,
         (None, false) => Some(folder_name(front)),
     };
-    let repository = source.repository.map_or_else(|| folder_name(front), folder_name);
+    let repository = source.settings.name_of(source.repository.unwrap_or(front));
     let tab = match place {
         Some(place) => format!("{repository} \u{203a} {place}"),
         None => repository.to_string(),
@@ -1240,7 +1250,7 @@ fn foreign_pin(source: &ModelSource, pin: &core_domain::PinnedWorktree) -> Workt
         branch: String::new(),
         colour: None,
         repository: pin.repository.clone(),
-        badge: badge_letters(folder_name(&pin.repository)),
+        badge: badge_letters(source.settings.name_of(&pin.repository)),
         is_default: false,
         locked: None,
         has_tab: false,
@@ -1267,12 +1277,18 @@ fn repository_rows(source: &ModelSource) -> (Vec<RepositoryRow>, Vec<KindGroup>)
         .repositories
         .iter()
         .map(|path| {
-            let name = folder_name(path).to_string();
+            let name = source.settings.name_of(path).to_string();
             let current = source.repository.is_some_and(|open| same_repository_path(open, path));
             let facts = folder_facts(source, path, path);
+            let has_branch = facts.branch.is_some();
             let top_names = glance_in(source.glances, path).map_or(&[][..], |glance| glance.top_names.as_slice());
             let mut row = row_of(path, path, name, facts, current);
             row.kind = source.settings.kind_of(path, top_names);
+            row.badge = badge_letters(&row.name);
+            // A row under his name with no branch to show says its whole folder, not only the one above it.
+            if !has_branch && source.settings.chosen_name(path).is_some() {
+                row.second_line = crate::session::shown_path(path);
+            }
             row
         })
         .collect();
@@ -1371,8 +1387,11 @@ fn set_rows(source: &ModelSource, set: &WorkingSet) -> (Vec<RepositoryRow>, Vec<
             let facts = folder_facts(source, &item.repository, folder);
             let current = outlined.is_some_and(|outlined| same_repository_path(outlined, folder));
             let top_names = glance_in(source.glances, &item.repository).map_or(&[][..], |glance| glance.top_names.as_slice());
-            let mut row = row_of(&item.repository, folder, item.shown_name().to_string(), facts, current);
+            // His name for the row here, else his name for the repository (on its own row), else the folder's.
+            let name = item.name.clone().unwrap_or_else(|| source.settings.name_of(folder).to_string());
+            let mut row = row_of(&item.repository, folder, name, facts, current);
             row.kind = source.settings.kind_of(&item.repository, top_names);
+            row.badge = badge_letters(source.settings.name_of(&item.repository));
             row
         })
         .collect();
@@ -2853,8 +2872,13 @@ mod tests {
     #[test]
     fn the_forget_question_says_what_goes() {
         let ask = |ordered, hidden, pinned, rows| {
-            forget_question("ISL-Backend", core_domain::Arranged { ordered, hidden, pinned, rows })
+            forget_question("ISL-Backend", core_domain::Arranged { ordered, hidden, pinned, rows, named: false })
         };
+        let named = |ordered, pinned| {
+            forget_question("ISL-Backend", core_domain::Arranged { ordered, hidden: 0, pinned, rows: 0, named: true }).1
+        };
+        assert_eq!(named(false, 0), "Its name goes with it. Nothing on disk changes.");
+        assert_eq!(named(true, 2), "Its name, worktree order and 2 pins go with it. Nothing on disk changes.");
         assert_eq!(
             ask(true, 2, 1, 0),
             (
@@ -4100,6 +4124,84 @@ mod tests {
     }
 
     #[test]
+    fn renaming_a_repository_names_it_everywhere_and_leaves_its_folder() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let saved = counting_saves(&mut app);
+        let folder = core_domain::folder_name(FIRST).to_string();
+        let ask = Message::ContextMenuAction(crate::context_menu::ContextActionKind::RenameRepository { repository: FIRST.to_string() });
+
+        let _ = app.update(ask.clone());
+        assert_eq!(
+            app.set_prompt,
+            Some(SetPrompt::RenameRepository { repository: FIRST.to_string(), name: folder.clone() }),
+            "it starts with the name shown"
+        );
+        type_name(&mut app, "amp-rea");
+        submit_prompt(&mut app);
+        assert!(app.set_prompt.is_none());
+        assert_eq!(saves(&saved, 1), 1);
+
+        let row = app.sidebar.repositories.iter().find(|row| row.path == FIRST).expect("its row");
+        assert_eq!((row.name.as_str(), row.badge.as_str()), ("amp-rea", "AR"));
+        assert!(row.tip.contains(&crate::session::shown_path(FIRST)), "the folder is still in the tip: {}", row.tip);
+        assert_eq!(app.sidebar.repository_name, "amp-rea");
+        assert!(app.sidebar.title.contains("amp-rea"), "{}", app.sidebar.title);
+        assert_eq!(app.settings.recent_repositories[0], FIRST, "the folder is the one it was");
+        let other = app.sidebar.repositories.iter().find(|row| row.path == ELSEWHERE).expect("the other row");
+        assert_eq!(other.name, "elsewhere", "no other repository is renamed");
+
+        // Blank goes back to the folder's name.
+        let _ = app.update(ask);
+        assert!(matches!(&app.set_prompt, Some(SetPrompt::RenameRepository { name, .. }) if name == "amp-rea"));
+        type_name(&mut app, "   ");
+        submit_prompt(&mut app);
+        let row = app.sidebar.repositories.iter().find(|row| row.path == FIRST).expect("its row");
+        assert_eq!(row.name, folder);
+        assert!(app.settings.sidebar.names.is_empty());
+    }
+
+    #[test]
+    fn a_renamed_row_with_no_branch_shows_its_whole_folder() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let _ = app.update(Message::AskRenameRepository(ELSEWHERE.to_string()));
+        type_name(&mut app, "Other place");
+        submit_prompt(&mut app);
+        let row = app.sidebar.repositories.iter().find(|row| row.path == ELSEWHERE).expect("its row");
+        assert_eq!((row.name.as_str(), row.second_line.as_str()), ("Other place", crate::session::shown_path(ELSEWHERE).as_str()));
+    }
+
+    #[test]
+    fn a_repository_that_is_not_listed_is_not_renamed() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        let _ = app.update(Message::AskRenameRepository(r"D:\nowhere".to_string()));
+        assert!(app.set_prompt.is_none());
+    }
+
+    #[test]
+    fn a_workspace_row_of_the_repository_takes_his_name_for_it() {
+        let mut app = first_open_with_a_pin_of_elsewhere();
+        app.settings.sidebar.name_repository(FIRST, "amp-rea");
+        let id = pick_a_set(&mut app, vec![whole(FIRST), WorkingSetItem::new(FIRST, SECOND)]);
+        assert_eq!(shown_rows(&app)[0].0, "amp-rea");
+        assert_eq!(shown_rows(&app)[1].0, "second", "a worktree's row keeps its folder's name");
+
+        let _ = app.update(Message::AskRenameSetRow { set: id, folder: FIRST.to_string() });
+        assert!(matches!(&app.set_prompt, Some(SetPrompt::RenameRow { name, .. }) if name == "amp-rea"));
+        submit_prompt(&mut app);
+        assert_eq!(app.settings.sidebar.set(id).expect("set").items[0].name, None, "saved as it was, the row has no name of its own");
+    }
+
+    #[test]
+    fn the_forget_question_says_his_name_goes() {
+        let mut app = repositories_app();
+        app.settings.sidebar.name_repository(r"D:\a", "Alpha");
+        let _ = app.update(Message::ForgetRepository(r"D:\a".to_string()));
+        let (title, body) = app.forget_prompt().expect("it is asked");
+        assert_eq!(title, "Forget Alpha?");
+        assert_eq!(body, "Its name goes with it. Nothing on disk changes.");
+    }
+
+    #[test]
     fn escape_closes_the_prompt_and_the_list_keys_wait() {
         let mut app = first_open_with_a_pin_of_elsewhere();
         let id = make_set(&mut app, "CIM Wolt", vec![whole(FIRST)]);
@@ -4109,6 +4211,7 @@ mod tests {
             Message::AskEditSet(id),
             Message::AskDeleteSet(id),
             Message::AskRenameSetRow { set: id, folder: FIRST.to_string() },
+            Message::AskRenameRepository(FIRST.to_string()),
         ] {
             let _ = app.update(ask);
             assert!(app.set_prompt.is_some());

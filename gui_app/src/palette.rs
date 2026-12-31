@@ -268,6 +268,8 @@ pub(crate) struct PaletteSource<'a> {
     /// The workspaces, in order: with `commands`, one "Switch to workspace" command for each and one
     /// for All.
     pub sets: &'a [WorkingSet],
+    /// The names he gave repositories: a repository is listed by his name for it.
+    pub names: &'a [core_domain::RepositoryName],
     /// Unversioned Files are listed only while the changes list shows them.
     pub show_untracked: bool,
 }
@@ -388,7 +390,12 @@ pub(crate) fn palette_items(source: &PaletteSource<'_>) -> Vec<PaletteItem> {
         }
         items.push(PaletteItem {
             kind: PaletteKind::Repository,
-            label: repository_name(path).to_string(),
+            label: source
+                .names
+                .iter()
+                .find(|named| core_domain::same_repository_path(&named.repository, path))
+                .map_or_else(|| repository_name(path), |named| named.name.as_str())
+                .to_string(),
             detail: crate::session::shown_path(path),
             target: PaletteTarget::Repository { path: path.clone() },
         });
@@ -876,6 +883,7 @@ mod tests {
             current_path: r"D:\Repos\ISL\ISL-Backend",
             show_untracked: true,
             sets: &[],
+            names: &[],
         })
     }
 
@@ -1046,6 +1054,7 @@ mod tests {
                 current_path: "",
                 show_untracked: true,
                 sets,
+                names: &[],
             })
         };
         let switching = |items: &[PaletteItem]| -> Vec<(String, PaletteTarget)> {

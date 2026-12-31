@@ -506,7 +506,7 @@ pub(super) fn heading<'a>(value: String, tokens: DesignTokens, reading: Reading)
         .into()
 }
 
-pub(super) fn note<'a>(value: &'static str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+pub(super) fn note<'a>(value: impl text::IntoFragment<'a>, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     text(value)
         .font(reading.font)
         .size(reading.size)

@@ -93,7 +93,13 @@ pub(super) fn set_prompt_dialog<'a>(
         }
         SetPrompt::RenameRow { set, name, .. } => {
             let set = app.settings.sidebar.set(*set)?;
-            rename_dialog(&set.name, name, tokens, reading)
+            let note = "Left empty, the row goes back to its folder's name. Nothing on disk is renamed.".to_string();
+            rename_dialog(format!("Rename in {}", set.name), note, name, tokens, reading)
+        }
+        SetPrompt::RenameRepository { repository, name } => {
+            let folder = crate::session::shown_path(repository);
+            let note = format!("Only GitCthulhu shows this name. The folder stays {folder}, and nothing on disk is renamed. Left empty, it goes back to the folder's name.");
+            rename_dialog(format!("Rename {}", core_domain::folder_name(repository)), note, name, tokens, reading)
         }
         SetPrompt::Delete { id } => {
             let set = app.settings.sidebar.set(*id)?;
@@ -180,11 +186,11 @@ fn edit_dialog<'a>(
     modal(card, tokens)
 }
 
-fn rename_dialog<'a>(set: &str, name: &str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+fn rename_dialog<'a>(title: String, about: String, name: &str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     let card = column![
-        heading(format!("Rename in {set}"), tokens, reading),
+        heading(title, tokens, reading),
         form_row("Name", name_field(name, tokens, reading), tokens, reading),
-        note("Left empty, the row goes back to its folder's name. Nothing on disk is renamed.", tokens, reading),
+        note(about, tokens, reading),
         row![
             accent_button("Save", Message::SetPromptSubmitted, true, tokens, reading),
             command_button("Cancel", Message::SetPromptCancelled, true, tokens, reading),

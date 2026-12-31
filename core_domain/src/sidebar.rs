@@ -77,6 +77,8 @@ pub struct SidebarSettings {
     /// The organisation the user chose for a Backend or Frontend repository, one per repository.
     /// Absent is Automatic; a choice with no name is a deliberate "None".
     pub orgs: Vec<OrgChoice>,
+    /// The names the user gave repositories, one per repository. Absent is the folder's name.
+    pub names: Vec<RepositoryName>,
     /// The folded groups of a kind split by organisation. A name this version does not know for a
     /// kind is dropped as it loads.
     #[serde(deserialize_with = "crate::kind::load_known_org_folds")]
@@ -92,6 +94,16 @@ pub struct Arranged {
     pub pinned: usize,
     /// Rows of the repository over all workspaces.
     pub rows: usize,
+    /// It has a name of his own.
+    pub named: bool,
+}
+
+/// His own name for one repository, shown in place of its folder's name. Only the app knows it:
+/// the folder is never renamed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepositoryName {
+    pub repository: String,
+    pub name: String,
 }
 
 /// Last folder name of a path.
@@ -153,6 +165,34 @@ fn without_repeats(paths: &mut Vec<String>) {
 }
 
 impl SidebarSettings {
+    /// His own name for `repository`, if he gave it one.
+    pub fn chosen_name(&self, repository: &str) -> Option<&str> {
+        self.names
+            .iter()
+            .find(|named| same_repository_path(&named.repository, repository))
+            .map(|named| named.name.as_str())
+    }
+
+    /// What `repository` is called wherever it is named: his name for it, else its folder's.
+    pub fn name_of<'a>(&'a self, repository: &'a str) -> &'a str {
+        self.chosen_name(repository).unwrap_or_else(|| folder_name(repository))
+    }
+
+    /// Give `repository` a name of his own, trimmed and cut to `MAX_SET_NAME` characters. Blank,
+    /// or the folder's own name, goes back to the folder's. False when nothing changed.
+    pub fn name_repository(&mut self, repository: &str, name: &str) -> bool {
+        let name = crate::working_set::cut(name.trim());
+        let wanted = (!name.is_empty() && name != folder_name(repository)).then_some(name);
+        if self.chosen_name(repository) == wanted.as_deref() {
+            return false;
+        }
+        self.names.retain(|named| !same_repository_path(&named.repository, repository));
+        if let Some(name) = wanted {
+            self.names.push(RepositoryName { repository: repository.to_string(), name });
+        }
+        true
+    }
+
     /// `listed` in the saved order, unknown folders after it in the order given. With
     /// `ListSort::Name`, by folder name ignoring case, then by path.
     pub fn arranged(&self, repository: &str, listed: &[Worktree]) -> Vec<Worktree> {
@@ -350,6 +390,7 @@ impl SidebarSettings {
                 .flat_map(|set| &set.items)
                 .filter(|item| same_repository_path(&item.repository, repository))
                 .count(),
+            named: self.chosen_name(repository).is_some(),
         };
         for arrangement in self
             .arrangements
@@ -359,13 +400,15 @@ impl SidebarSettings {
             summary.ordered |= !arrangement.order.is_empty();
             summary.hidden += arrangement.hidden.len();
         }
-        (summary.ordered || summary.hidden > 0 || summary.pinned > 0 || summary.rows > 0).then_some(summary)
+        (summary.ordered || summary.hidden > 0 || summary.pinned > 0 || summary.rows > 0 || summary.named).then_some(summary)
     }
 
     /// Drop the repository's arrangement and every pin that belongs to it. True when anything
     /// went.
     pub fn forget(&mut self, repository: &str) -> bool {
         let rows = |sets: &[WorkingSet]| sets.iter().map(|set| set.items.len()).sum::<usize>();
+        let named = self.names.len();
+        self.names.retain(|named| !same_repository_path(&named.repository, repository));
         let before = self.arrangements.len() + self.pinned.len() + rows(&self.sets) + self.kinds.len() + self.orgs.len();
         self.kinds
             .retain(|choice| !same_repository_path(&choice.repository, repository));
@@ -382,7 +425,8 @@ impl SidebarSettings {
                 set.last = None;
             }
         }
-        before != self.arrangements.len() + self.pinned.len() + rows(&self.sets) + self.kinds.len() + self.orgs.len()
+        named != self.names.len()
+            || before != self.arrangements.len() + self.pinned.len() + rows(&self.sets) + self.kinds.len() + self.orgs.len()
     }
 
     /// One arrangement per repository, each folder once, never both pinned and hidden
@@ -394,6 +438,16 @@ impl SidebarSettings {
 
         self.tidy_kinds(listed);
         self.tidy_orgs(listed);
+        // A blank name is no name; the first name of a repository stays.
+        let mut named: Vec<String> = Vec::new();
+        self.names.retain(|name| {
+            let key = repository_key(&name.repository);
+            let keep = listed(&name.repository) && !name.name.trim().is_empty() && !named.contains(&key);
+            if keep {
+                named.push(key);
+            }
+            keep
+        });
         self.pinned.retain(|pin| listed(&pin.repository));
         let mut seen: Vec<String> = Vec::new();
         self.pinned.retain(|pin| {
@@ -682,13 +736,84 @@ mod tests {
 
         assert_eq!(
             sidebar.arranged_summary("/r/a"),
-            Some(Arranged { ordered: true, hidden: 2, pinned: 1, rows: 0 })
+            Some(Arranged { ordered: true, hidden: 2, pinned: 1, rows: 0, named: false })
         );
         assert!(sidebar.forget("/r/a"));
         assert_eq!(sidebar.arranged_summary("/r/a"), None);
         assert!(sidebar.is_pinned("/b/one"), "the other repository's pin stays");
         assert!(!sidebar.forget("/r/a"));
         assert_eq!(SidebarSettings::default().arranged_summary("/r/nothing"), None);
+    }
+
+    #[test]
+    fn a_repository_has_his_name_or_its_folders() {
+        let mut sidebar = SidebarSettings::default();
+        assert_eq!(sidebar.name_of(r"D:\Repos\amp\rea"), "rea");
+        assert_eq!(sidebar.chosen_name(r"D:\Repos\amp\rea"), None);
+
+        assert!(sidebar.name_repository(r"D:\Repos\amp\rea", "  amp-rea "));
+        assert_eq!(sidebar.name_of(r"D:\Repos\amp\rea"), "amp-rea");
+        assert_eq!(sidebar.name_of(r"d:\repos\amp\rea\"), "amp-rea", "the folder, whatever its spelling");
+        assert_eq!(sidebar.name_of(r"D:\Repos\other\rea"), "rea", "another folder of the same name keeps its own");
+        assert!(!sidebar.name_repository(r"D:\Repos\amp\rea", "amp-rea"), "nothing changed");
+
+        assert!(sidebar.name_repository(r"D:\Repos\amp\rea\", "REA"));
+        assert_eq!(sidebar.names.len(), 1, "one name per repository");
+        assert_eq!(sidebar.name_of(r"D:\Repos\amp\rea"), "REA");
+    }
+
+    #[test]
+    fn a_blank_name_or_the_folders_own_goes_back_to_the_folder() {
+        let mut sidebar = SidebarSettings::default();
+        assert!(!sidebar.name_repository("/r/rea", "   "), "there was none to drop");
+        assert!(!sidebar.name_repository("/r/rea", "rea"), "the folder's own name is not kept");
+        assert!(sidebar.names.is_empty());
+
+        assert!(sidebar.name_repository("/r/rea", "amp-rea"));
+        assert!(sidebar.name_repository("/r/rea", ""));
+        assert!(sidebar.names.is_empty());
+        assert_eq!(sidebar.name_of("/r/rea"), "rea");
+
+        assert!(sidebar.name_repository("/r/rea", "amp-rea"));
+        assert!(sidebar.name_repository("/r/rea", "rea"));
+        assert!(sidebar.names.is_empty());
+    }
+
+    #[test]
+    fn a_name_is_cut_like_a_workspaces() {
+        let mut sidebar = SidebarSettings::default();
+        assert!(sidebar.name_repository("/r/rea", &"n".repeat(crate::MAX_SET_NAME + 5)));
+        assert_eq!(sidebar.name_of("/r/rea").chars().count(), crate::MAX_SET_NAME);
+    }
+
+    #[test]
+    fn forgetting_a_repository_says_its_name_goes_and_drops_it() {
+        let mut sidebar = SidebarSettings::default();
+        sidebar.name_repository("/r/a", "Alpha");
+        sidebar.name_repository("/r/b", "Beta");
+        assert_eq!(
+            sidebar.arranged_summary("/r/a"),
+            Some(Arranged { ordered: false, hidden: 0, pinned: 0, rows: 0, named: true })
+        );
+        assert!(sidebar.forget("/r/a"));
+        assert_eq!(sidebar.name_of("/r/a"), "a");
+        assert_eq!(sidebar.name_of("/r/b"), "Beta", "the other repository keeps its name");
+        assert!(!sidebar.forget("/r/a"));
+    }
+
+    #[test]
+    fn tidying_keeps_one_name_per_listed_repository() {
+        let mut sidebar = SidebarSettings {
+            names: vec![
+                RepositoryName { repository: "/r/a".into(), name: "Alpha".into() },
+                RepositoryName { repository: "/r/a/".into(), name: "Again".into() },
+                RepositoryName { repository: "/r/gone".into(), name: "Gone".into() },
+                RepositoryName { repository: "/r/b".into(), name: "  ".into() },
+            ],
+            ..SidebarSettings::default()
+        };
+        assert!(sidebar.tidy(&strings(&["/r/a", "/r/b"])));
+        assert_eq!(sidebar.names, vec![RepositoryName { repository: "/r/a".into(), name: "Alpha".into() }]);
     }
 
     #[test]
@@ -711,7 +836,7 @@ mod tests {
 
         assert_eq!(
             sidebar.arranged_summary("/r/a"),
-            Some(Arranged { ordered: false, hidden: 0, pinned: 0, rows: 3 }),
+            Some(Arranged { ordered: false, hidden: 0, pinned: 0, rows: 3, named: false }),
             "a repository with only rows gives a summary"
         );
         assert!(sidebar.forget("/r/a"));

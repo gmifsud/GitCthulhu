@@ -68,7 +68,7 @@ fn title_row<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> Ele
         .width(Length::Fill);
     if app.sidebar.chips.is_empty() {
         // No workspace made: the repository and its folder, and a way to make one.
-        bar = bar.push(repository_name(path, tokens, reading)).push(repository_folder(path, tokens, reading));
+        bar = bar.push(repository_name(app.settings.sidebar.chosen_name(path), path, tokens, reading)).push(repository_folder(path, tokens, reading));
         bar = bar.push(quiet_button(NEW_WORKSPACE, Message::AskNewSet { filing: None }, !app.opening, tokens, reading));
     } else {
         // The chips take the place of the name and folder: the window's title and the tab say which
@@ -356,10 +356,10 @@ fn separator<'a>(tokens: DesignTokens) -> Element<'a, Message> {
         .into()
 }
 
-/// The folder's own name, which is what people call the repository.
-fn repository_name<'a>(path: &str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+/// His name for the repository, else the folder's own name, which is what people call it.
+fn repository_name<'a>(chosen: Option<&str>, path: &str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
     super::chrome::full_text(
-        crate::session::basename(path).to_string(),
+        chosen.unwrap_or_else(|| crate::session::basename(path)).to_string(),
         crate::appearance::weighted(reading.font, iced::font::Weight::Semibold),
         reading.size,
         tokens.text_primary,

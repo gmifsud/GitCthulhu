@@ -810,6 +810,8 @@ pub(crate) enum Message {
     AskDeleteSet(u32),
     /// Ask for his own name for a row of a workspace.
     AskRenameSetRow { set: u32, folder: String },
+    /// Ask for his own name for this repository folder, shown in place of the folder's. Nothing on disk is renamed.
+    AskRenameRepository(String),
     /// Open the Add window on every listed repository and worktree, for this workspace.
     AskAddToSet(u32),
     /// Open the window that lists the workspaces to file this row under.
@@ -1738,6 +1740,8 @@ pub(crate) enum SetPrompt {
     },
     /// His own name for a row, in this workspace only.
     RenameRow { set: u32, folder: String, name: String },
+    /// His own name for a repository, wherever it is named. The folder keeps its name.
+    RenameRepository { repository: String, name: String },
     /// The question before a workspace that has rows is deleted.
     Delete { id: u32 },
 }
@@ -2035,13 +2039,13 @@ impl GitApp {
         })
     }
 
-    /// The folder name of the parked repository that holds `key`'s tab, for the error line.
+    /// The name of the parked repository that holds `key`'s tab, for the error line.
     fn parked_repository_name(&self, key: &SessionKey) -> String {
         let Some(entry) = self.parked.iter().find(|entry| entry.sessions.iter().any(|session| session.id == key.id)) else {
             return String::new();
         };
         let own = entry.sessions.iter().find(|session| core_domain::repository_key(&session.path) == entry.key);
-        core_domain::folder_name(own.map_or(entry.key.as_str(), |session| session.path.as_str())).to_string()
+        self.settings.sidebar.name_of(own.map_or(entry.key.as_str(), |session| session.path.as_str())).to_string()
     }
 
     /// A git action ended on a tab whose repository is parked. The tab stops waiting, drops what
@@ -5340,15 +5344,27 @@ impl GitApp {
                     .sidebar
                     .set(set)
                     .and_then(|set| set.item(&folder))
-                    .map(|item| item.shown_name().to_string());
+                    .map(|item| item.name.clone().unwrap_or_else(|| self.settings.sidebar.name_of(item.folder()).to_string()));
                 match shown {
                     Some(name) => self.open_set_prompt(SetPrompt::RenameRow { set, folder, name }),
                     None => Task::none(),
                 }
             }
+            Message::AskRenameRepository(repository) => {
+                // A repository that is not listed has no row to name: its name would only be tidied away.
+                if !self.settings.recent_repositories.iter().any(|known| core_domain::same_repository_path(known, &repository)) {
+                    return Task::none();
+                }
+                let name = self.settings.sidebar.name_of(&repository).to_string();
+                // The name there is selected, so typing replaces it.
+                self.open_set_prompt(SetPrompt::RenameRepository { repository, name })
+                    .chain(iced::widget::text_input::select_all(iced::widget::text_input::Id::new(SET_NAME_ID)))
+            }
             Message::SetPromptName(typed) => {
                 let typed: String = typed.chars().take(core_domain::MAX_SET_NAME).collect();
-                if let Some(SetPrompt::Edit { name, .. } | SetPrompt::RenameRow { name, .. }) = self.set_prompt.as_mut() {
+                if let Some(SetPrompt::Edit { name, .. } | SetPrompt::RenameRow { name, .. } | SetPrompt::RenameRepository { name, .. }) =
+                    self.set_prompt.as_mut()
+                {
                     *name = typed;
                 }
                 self.set_prompt_fault = None;
@@ -7173,6 +7189,7 @@ impl GitApp {
                 }
             }
             SetPrompt::RenameRow { set, folder, name } => sidebar.name_in_set(set, &folder, &name),
+            SetPrompt::RenameRepository { repository, name } => sidebar.name_repository(&repository, &name),
             SetPrompt::Delete { id } => sidebar.delete_set(id),
         };
         self.set_prompt = None;
@@ -7284,7 +7301,7 @@ impl GitApp {
     pub(crate) fn forget_prompt(&self) -> Option<(String, String)> {
         let path = self.confirm_forget.as_deref()?;
         let arranged = self.settings.sidebar.arranged_summary(path)?;
-        Some(crate::sidebar::forget_question(core_domain::folder_name(path), arranged))
+        Some(crate::sidebar::forget_question(self.settings.sidebar.name_of(path), arranged))
     }
 
     /// Run a pin, unpin, hide or show chosen from a menu. The rules change settings only; the
@@ -10601,6 +10618,7 @@ impl GitApp {
             Kind::SetRepositorySort(sort) => self.update(Message::RepositorySortChosen(sort)),
             Kind::ToggleGroupByKind => self.update(Message::GroupByKindToggled),
             Kind::RenameInSet { set, folder } => self.update(Message::AskRenameSetRow { set, folder }),
+            Kind::RenameRepository { repository } => self.update(Message::AskRenameRepository(repository)),
             Kind::RemoveFromSet { set, folder } => self.update(Message::RemoveFromSet { set, folder }),
             Kind::StashApply(stash) => {
                 select(self, Selection::stash(&stash));
@@ -11743,6 +11761,7 @@ impl GitApp {
             keys: &self.key_map(),
             show_untracked: self.settings.show_untracked,
             sets: &self.settings.sidebar.sets,
+            names: &self.settings.sidebar.names,
         });
         let ranked = crate::palette::rank(&items, &palette.query);
         (items, ranked)

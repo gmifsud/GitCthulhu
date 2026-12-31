@@ -90,7 +90,7 @@ fn recent_list<'a>(app: &'a GitApp, tokens: DesignTokens, reading: Reading) -> E
     .spacing(2);
     for path in &app.settings.recent_repositories {
         let line = row![
-            text(repository_name(path).to_string())
+            text(app.settings.sidebar.chosen_name(path).unwrap_or_else(|| repository_name(path)).to_string())
                 .font(reading.font)
                 .size(reading.size)
                 .wrapping(Wrapping::None)

@@ -224,7 +224,7 @@ impl WorkingSet {
     }
 }
 
-fn cut(name: &str) -> String {
+pub(crate) fn cut(name: &str) -> String {
     name.chars().take(MAX_SET_NAME).collect::<String>().trim_end().to_string()
 }
 
@@ -396,8 +396,12 @@ impl SidebarSettings {
         ids.into_iter().filter(|id| self.remove_from_set(*id, folder)).count() > 0
     }
 
-    /// His name for a row in this set. Blank, or the folder's own name, goes back to the folder's.
+    /// His name for a row in this set. Blank, the folder's own name, or his name for the
+    /// repository on its own row, goes back to what the row is called without one.
     pub fn name_in_set(&mut self, id: u32, folder: &str, name: &str) -> bool {
+        // What the row is called with no name of its own here: his name for the repository on its
+        // own row, else the folder's.
+        let plain = self.name_of(folder).to_string();
         let Some(set) = self.set_mut(id) else {
             return false;
         };
@@ -406,7 +410,7 @@ impl SidebarSettings {
         };
         let item = &mut set.items[index];
         let name = cut(name.trim());
-        let wanted = (!name.is_empty() && name != folder_name(item.folder())).then_some(name);
+        let wanted = (!name.is_empty() && name != folder_name(item.folder()) && name != plain).then_some(name);
         let changed = item.name != wanted;
         item.name = wanted;
         changed

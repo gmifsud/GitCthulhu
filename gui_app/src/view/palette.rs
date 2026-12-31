@@ -59,7 +59,7 @@ pub(super) fn palette_overlay<'a>(
     let kind_placeholder = palette
         .kind_of
         .as_deref()
-        .and_then(|repository| crate::palette::asking_for(palette.purpose, core_domain::folder_name(repository)));
+        .and_then(|repository| crate::palette::asking_for(palette.purpose, app.settings.sidebar.name_of(repository)));
     let field = text_input(kind_placeholder.as_deref().unwrap_or_else(|| palette.purpose.placeholder()), &palette.query)
         .id(PALETTE_INPUT_ID)
         .on_input(Message::PaletteQueryChanged)

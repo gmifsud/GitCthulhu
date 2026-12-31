@@ -604,6 +604,7 @@ mod tests {
                     order: vec![r"D:\Repos\wt\x".into(), r"D:\Repos\a".into()],
                     hidden: vec![r"D:\Repos\wt\old".into()],
                 }],
+                names: vec![core_domain::RepositoryName { repository: r"D:\Repos\amp\rea".into(), name: "amp-rea".into() }],
                 folds: SidebarFolds { pinned_folded: true, hidden_open: true, ..SidebarFolds::default() },
                 ..SidebarSettings::default()
             };

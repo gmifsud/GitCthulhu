@@ -232,6 +232,8 @@ pub(crate) enum ContextActionKind {
     ToggleGroupByKind,
     /// Ask for his own name for a row of a workspace.
     RenameInSet { set: u32, folder: String },
+    /// Ask for his own name for this repository folder; the folder is not renamed.
+    RenameRepository { repository: String },
     /// Take a row out of a workspace and nothing else.
     RemoveFromSet { set: u32, folder: String },
     /// Show the history of a file: from the commit `from`, or from the current branch.
@@ -740,6 +742,7 @@ pub(crate) fn context_actions(
             ));
             actions.push(action("Kind\u{2026}", true, ContextActionKind::AskKind { repository: path.clone() }));
             actions.extend(organisation_action(path, lists));
+            actions.push(action("Rename\u{2026}", true, ContextActionKind::RenameRepository { repository: path.clone() }));
             actions.extend(page_action(page));
             actions.push(action("Forget", !current, ContextActionKind::ForgetRepository { path: path.clone() }));
             actions
@@ -1355,22 +1358,31 @@ mod tests {
     fn a_repositorys_menu_moves_and_forgets() {
         let other = ContextTarget::Repository { path: "/r/other".into(), current: false };
         let actions = with_lists(&other, manual());
-        assert_eq!(labels(&actions), ["Move up", "Move down", "Move to top", "New worktree…", "Add to workspace…", "Kind…", "Forget"]);
+        assert_eq!(labels(&actions), ["Move up", "Move down", "Move to top", "New worktree…", "Add to workspace…", "Kind…", "Rename…", "Forget"]);
         assert!(actions.iter().all(|action| action.enabled));
         assert_eq!(
             actions[2].kind,
             ContextActionKind::MoveInList { list: ListId::Repositories, item: "/r/other".into(), to: ListMove::Top }
         );
-        assert_eq!(actions[6].kind, ContextActionKind::ForgetRepository { path: "/r/other".into() });
+        assert_eq!(actions[7].kind, ContextActionKind::ForgetRepository { path: "/r/other".into() });
 
         let current = ContextTarget::Repository { path: "/r/open".into(), current: true };
         let actions = with_lists(&current, manual());
-        assert!(!actions[6].enabled, "the open repository is never forgotten");
-        assert!(actions[..6].iter().all(|action| action.enabled));
+        assert!(!actions[7].enabled, "the open repository is never forgotten");
+        assert!(actions[..7].iter().all(|action| action.enabled));
 
         let by_name = with_lists(&other, ListFacts { repositories_manual: false, worktrees_manual: true, ..ListFacts::default() });
         assert!(by_name[..3].iter().all(|action| !action.enabled), "sorted A–Z: no order to change");
         assert!(by_name[3..].iter().all(|action| action.enabled));
+    }
+
+    #[test]
+    fn a_repository_menu_offers_a_name_of_his_own() {
+        let target = ContextTarget::Repository { path: "/r/other".into(), current: true };
+        let actions = with_lists(&target, sorted());
+        let rename = find(&actions, "Rename\u{2026}");
+        assert!(rename.enabled, "even for the open repository, and sorted");
+        assert_eq!(rename.kind, ContextActionKind::RenameRepository { repository: "/r/other".into() });
     }
 
     #[test]
