@@ -1,6 +1,6 @@
 # Commit panel: files on top, details foldable, folders selectable
 
-Date: 2027-01-01. Status: waiting for grego's approval. Nothing is built.
+Date: 2027-01-01. Status: approved by grego 2027-01-01 ("Go with A yes"), with the two additions under "Added on approval".
 
 ## What was asked
 
@@ -50,12 +50,23 @@ for every repository.
 
 **Folder rows.** The chevron at the start of the row is a small button of its own: it alone folds and unfolds.
 A press on the rest of the row selects the folder: the row is highlighted as a picked file is, and the Diff pane
-shows only the files under that folder, in the tree's order. Previous and next file step inside the folder.
+shows only the files under that folder, in the order the pane lists files. Previous and next file step inside the folder.
 A second press on the row, Escape, or a press on blank space deselects, and the Diff pane shows every file
 again, as it does for a file today. A drag over a folder's name still selects its text and is no click.
 
 **The fold control stays a chevron.** Every other tree in the window (branches, working tree changes) uses the
 chevron, so +/- here would be the odd one out. It gets a hover state so it reads as a button.
+
+## Added on approval
+
+grego, 2027-01-01:
+
+- "if you double click the folder open the diff window with the contents of those folders in the file list". A double
+  click on a folder row selects the folder (it is not deselected by the second press) and opens the Diff window when
+  it is not open. The window lists only the folder's files.
+- "Why cant we open a menu on right clicking the folder to stage the folder as well." A right-click menu on a folder,
+  built after the panel as its own commit.
+- He accepts that a folder cannot be selected while several commits are selected.
 
 ## Approaches considered
 
@@ -72,7 +83,7 @@ chevron, so +/- here would be the odd one out. It gets a hover state so it reads
   is left out: that view reads one file's net diff at a time, and a folder needs a design for reading many.
   Until then a press on a folder's name does nothing there.
 - The working tree panel (Staged, Changes) is not touched. Its folders already have tick boxes.
-- No right-click menu on a folder.
+- The folder menu is a second commit, not part of the panel change.
 
 ## Information kept
 
