@@ -224,8 +224,8 @@ fn changed_files_tree<'a>(app: &'a GitApp, selection: &Selection, tokens: Design
                     .spacing(6)
                     .into(),
                     selected,
-                    Some(Message::DiffFolderClicked(folder)),
-                    None,
+                    Some(Message::DiffFolderClicked(folder.clone())),
+                    Some(ContextTarget::CommitFolder { path: folder }),
                     tokens,
                     reading,
                 )

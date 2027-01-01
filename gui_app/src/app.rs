@@ -2356,6 +2356,20 @@ impl GitApp {
         Task::none()
     }
 
+    /// Narrow the diff to `folder` of the selected commit's files, if it is not already, and open
+    /// the Diff window when it is not open: a double click on the folder, or its menu.
+    fn open_diff_folder(&mut self, folder: String) -> Task<Message> {
+        let Some(session) = self.active_session_mut().filter(|session| session.marked_commits().is_none()) else {
+            return Task::none();
+        };
+        let selected = session.diff_folder().is_some_and(|shown| shown.path == folder);
+        if !selected && !session.select_diff_folder(&folder) {
+            return Task::none();
+        }
+        let window = if self.diff_window.is_off() { self.toggle_diff_window() } else { Task::none() };
+        Task::batch([window, self.follow_selection(), self.read_shown_file(crate::diff_select::Surface::Pane)])
+    }
+
     fn toggle_diff_window(&mut self) -> Task<Message> {
         use crate::diff_window::DiffWindowState;
         match self.diff_window {
@@ -3802,24 +3816,19 @@ impl GitApp {
                     .last_diff_folder_click
                     .replace((folder.clone(), now))
                     .is_some_and(|(last, at)| last == folder && now.duration_since(at) <= DOUBLE_CLICK);
+                if double {
+                    // Whichever way the first press left it, it ends selected.
+                    return self.open_diff_folder(folder);
+                }
                 let Some(session) = self.active_session_mut().filter(|session| session.marked_commits().is_none()) else {
                     return Task::none();
                 };
-                let selected = session.diff_folder().is_some_and(|shown| shown.path == folder);
-                match (selected, double) {
-                    (true, false) => {
-                        session.clear_diff_folder();
-                    }
-                    // The second press of a double click: the first one selected it.
-                    (true, true) => {}
-                    (false, _) => {
-                        if !session.select_diff_folder(&folder) {
-                            return Task::none();
-                        }
-                    }
+                if session.diff_folder().is_some_and(|shown| shown.path == folder) {
+                    session.clear_diff_folder();
+                } else if !session.select_diff_folder(&folder) {
+                    return Task::none();
                 }
-                let window = if double && self.diff_window.is_off() { self.toggle_diff_window() } else { Task::none() };
-                Task::batch([window, self.follow_selection(), self.read_shown_file(crate::diff_select::Surface::Pane)])
+                Task::batch([self.follow_selection(), self.read_shown_file(crate::diff_select::Surface::Pane)])
             }
             Message::ToggleCommitDetails => {
                 self.settings.details_folded = !self.settings.details_folded;
@@ -10639,6 +10648,7 @@ impl GitApp {
             Kind::UndoCommit { id } => self.ask_undo_commit(id),
             Kind::Tidy { ask, id } => self.on_tidy(crate::tidy::TidyMessage::Ask { ask, id }),
             Kind::CopyText { text } => iced::clipboard::write(text),
+            Kind::OpenDiffFolder { path } => self.open_diff_folder(path),
             Kind::OpenWorktreeTab { path } => self.update(Message::OpenWorktree(path)),
             Kind::ReviewOutgoing { worktree, branch } => {
                 self.on_outgoing(crate::outgoing_window::OutgoingMessage::Review { worktree, branch })
@@ -21516,6 +21526,19 @@ mod diff_window_tests {
     fn select_without_window(app: &mut GitApp) {
         let _ = app.update(Message::Select(Selection::Commit { id: "abcdef0123456789".into() }));
         land_patches(app, vec![patch("main.js", &["@@ -1 +1 @@"]), patch("src/a.ts", &["@@ -1 +1 @@"]), patch("src/b.ts", &["@@ -3 +3 @@"])]);
+    }
+
+    #[test]
+    fn a_folders_menu_opens_the_window_on_it() {
+        let window = Arc::new(FakeDiffWindow::new(true));
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        app.set_diff_window_launcher(Arc::clone(&window) as crate::DiffWindowKeeper);
+        select_without_window(&mut app);
+        let _ = app.open_diff_folder("src".into());
+        assert_eq!(folder(&app).as_deref(), Some("src"));
+        assert!(matches!(app.diff_window, DiffWindowState::Starting));
+        let _ = app.open_diff_folder("docs".into());
+        assert_eq!(folder(&app).as_deref(), Some("src"), "a folder with no file changes nothing");
     }
 
     #[test]

@@ -15,6 +15,8 @@ use crate::tidy::{TidyAsk, TidyReach};
 pub(crate) enum ContextTarget {
     /// A file of a commit, a tag or a stash.
     CommitFile { commit: String, path: String },
+    /// A folder of a commit's, a tag's or a stash's files. `path` has no slash at either end.
+    CommitFolder { path: String },
     /// Lines of a blamed file: the commit that wrote them.
     Blamed(core_domain::BlameCommit),
     /// A commit row in the graph, with its subject line for copying.
@@ -190,6 +192,9 @@ pub(crate) enum ContextActionKind {
     /// Change commits that are already made, starting from this one.
     Tidy { ask: TidyAsk, id: String },
     CopyText { text: String },
+    /// Narrow the diff to a folder of the selected commit's files and open the Diff window on
+    /// it, as a double click on the folder does.
+    OpenDiffFolder { path: String },
     OpenWorktreeTab { path: String },
     /// Open the Outgoing window on what a branch would push. `worktree` is where to read
     /// (`None`: the tab in front); `branch` is a local branch that need not be checked out
@@ -821,6 +826,10 @@ pub(crate) fn context_actions(
             file_history(path, Some(commit), true),
             action("Copy path", true, ContextActionKind::CopyText { text: path.clone() }),
         ],
+        ContextTarget::CommitFolder { path } => vec![
+            action(OPEN_FOLDER_DIFF_LABEL, true, ContextActionKind::OpenDiffFolder { path: path.clone() }),
+            action("Copy path", true, ContextActionKind::CopyText { text: path.clone() }),
+        ],
         ContextTarget::Blamed(commit) => vec![
             action("Blame before this commit", commit.before.is_some(), ContextActionKind::BlameBefore(commit.before.clone())),
             action("Copy hash", true, ContextActionKind::CopyText { text: commit.id.clone() }),
@@ -917,6 +926,9 @@ fn selection_actions(files: &[crate::changes::MarkedFile], loading: bool) -> Vec
 }
 
 pub(crate) const FILE_HISTORY_LABEL: &str = "History of this file";
+
+/// What a commit's folder offers first: what a double click on it does.
+pub(crate) const OPEN_FOLDER_DIFF_LABEL: &str = "Open in the Diff window";
 
 fn file_history(path: &str, from: Option<&String>, enabled: bool) -> ContextAction {
     action(FILE_HISTORY_LABEL, enabled, ContextActionKind::FileHistory { path: path.to_string(), from: from.cloned() })
@@ -1959,6 +1971,19 @@ mod tests {
         assert_eq!(offered(ContextTarget::Conflict { path: "a.rs".into(), rebase: None }), Some((true, kind(None))));
         let commit = ContextTarget::CommitFile { commit: "abc1234".into(), path: "a.rs".into() };
         assert_eq!(offered(commit), Some((true, kind(Some("abc1234")))));
+    }
+
+    #[test]
+    fn a_folder_of_a_commit_offers_its_diff_window_and_its_path() {
+        let actions = context_actions(&ContextTarget::CommitFolder { path: "src/view".into() }, &[], &[], None, false, false, false);
+        let offered: Vec<(&str, bool, &ContextActionKind)> = actions.iter().map(|action| (action.label.as_str(), action.enabled, &action.kind)).collect();
+        assert_eq!(
+            offered,
+            [
+                (OPEN_FOLDER_DIFF_LABEL, true, &ContextActionKind::OpenDiffFolder { path: "src/view".into() }),
+                ("Copy path", true, &ContextActionKind::CopyText { text: "src/view".into() }),
+            ]
+        );
     }
 
     #[test]
