@@ -3201,6 +3201,7 @@ impl GitApp {
             colours: self.tokens.window_colours(),
             static_scroll_bars: self.settings.look.static_scroll_bars,
             wrap: self.settings.look.wrap_code,
+            word_line: self.settings.look.word_line,
         };
         if diff {
             self.diff_window.send_settings(settings.clone());
@@ -21067,6 +21068,22 @@ mod diff_window_tests {
         let _ = app.update(Message::LookChosen(LookChoices::default()));
         let staying = told(|_| {});
         assert_eq!(sent_once(&window, &staying).last(), Some(&staying), "on again, as it is from the start");
+    }
+
+    #[test]
+    fn the_diff_window_is_told_the_line_under_changed_text() {
+        use core_domain::{LookChoices, WordLine, WordLineStyle};
+        let window = Arc::new(FakeDiffWindow::new(true));
+        let mut app = app_with(&window);
+        let _ = app.update(Message::ToggleDiffWindow);
+        finish_launch(&mut app);
+        let chosen = WordLine { width: 1, style: WordLineStyle::Dashed, strength: 40 };
+        let fainter = told(|settings| settings.word_line = chosen);
+
+        let _ = app.update(Message::LookChosen(LookChoices { word_line: chosen, ..Default::default() }));
+        assert_eq!(sent_once(&window, &fainter).last(), Some(&fainter));
+        assert_eq!(app.session().state.settings.look.word_line, chosen, "kept with the settings");
+        assert_eq!(app.tokens.word_line(), chosen, "and the Diff pane draws the same");
     }
 
     #[test]

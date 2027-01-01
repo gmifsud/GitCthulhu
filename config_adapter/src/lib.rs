@@ -949,6 +949,7 @@ mod tests {
                     outgoing: String::new(),
                     incoming_strength: 20,
                     outgoing_strength: 0,
+                    word_line: core_domain::WordLine { width: 1, style: core_domain::WordLineStyle::Dashed, strength: 60 },
                 };
             store.save_settings(&settings).expect("save");
             assert_eq!(store.load_settings().expect("reload"), settings);

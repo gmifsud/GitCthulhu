@@ -221,6 +221,67 @@ impl CodeTheme {
     }
 }
 
+/// How the line under changed text of a diff is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WordLineStyle {
+    #[default]
+    Solid,
+    Dashed,
+    Dotted,
+}
+
+impl WordLineStyle {
+    pub const ALL: [Self; 3] = [Self::Solid, Self::Dashed, Self::Dotted];
+
+    /// How long each mark of a line `width` thick is and how far it is to the next, in the
+    /// line's own units; `None` for a line without gaps. The Diff window draws the same.
+    pub fn marks(self, width: f32) -> Option<(f32, f32)> {
+        match self {
+            Self::Solid => None,
+            Self::Dashed => Some((width * 3.0, width * 2.0)),
+            Self::Dotted => Some((width, width * 2.0)),
+        }
+    }
+}
+
+/// The line under changed text of a diff: in the Diff pane, in Compare, and in the Diff and
+/// Outgoing windows. Its colour is not a choice: it is the change's own, red or green.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WordLine {
+    /// How thick it is, in pixels.
+    pub width: u8,
+    pub style: WordLineStyle,
+    /// How much of the change's colour it has, in hundredths: 0 is no line, 100 all of it.
+    pub strength: u8,
+}
+
+impl Default for WordLine {
+    fn default() -> Self {
+        Self { width: Self::WIDTH, style: WordLineStyle::Solid, strength: Self::STRENGTH }
+    }
+}
+
+impl WordLine {
+    /// As it was before it could be chosen.
+    pub const WIDTH: u8 = 2;
+    pub const STRENGTH: u8 = 100;
+    /// The widths Settings offers. Its strengths are [`LookChoices::LINE_STRENGTHS`].
+    pub const WIDTHS: [u8; 3] = [1, 2, 3];
+
+    /// This line with a width and a strength that can be drawn: a file changed by hand, or a
+    /// message from another version, may hold any number.
+    #[must_use]
+    pub fn within(self) -> Self {
+        Self { width: self.width.clamp(Self::WIDTHS[0], Self::WIDTHS[Self::WIDTHS.len() - 1]), strength: self.strength.min(100), ..self }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// A choice missing from the settings file has its default.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "LookFile")]
@@ -257,6 +318,8 @@ pub struct LookChoices {
     /// hundredths: 0 is none.
     pub incoming_strength: u8,
     pub outgoing_strength: u8,
+    /// The line under changed text of a diff.
+    pub word_line: WordLine,
 }
 
 // Written out, not derived: a derived default would have the scroll bars off.
@@ -278,6 +341,7 @@ impl Default for LookChoices {
             outgoing: String::new(),
             incoming_strength: Self::FLOW_STRENGTH,
             outgoing_strength: Self::FLOW_STRENGTH,
+            word_line: WordLine::default(),
         }
     }
 }
@@ -303,6 +367,7 @@ struct LookFile {
     outgoing: String,
     incoming_strength: u8,
     outgoing_strength: u8,
+    word_line: WordLine,
 }
 
 impl Default for LookFile {
@@ -325,6 +390,7 @@ impl Default for LookFile {
             outgoing: look.outgoing,
             incoming_strength: look.incoming_strength,
             outgoing_strength: look.outgoing_strength,
+            word_line: look.word_line,
         }
     }
 }
@@ -350,6 +416,7 @@ impl From<LookFile> for LookChoices {
             outgoing: file.outgoing,
             incoming_strength: file.incoming_strength.min(100),
             outgoing_strength: file.outgoing_strength.min(100),
+            word_line: file.word_line.within(),
         }
     }
 }
@@ -489,6 +556,32 @@ mod tests {
         assert_eq!(again, look, "what was typed is kept as typed");
         let by_hand: LookChoices = serde_json::from_str(r#"{"incoming_strength":250}"#).expect("reads");
         assert_eq!(by_hand.incoming_strength, 100);
+    }
+
+    #[test]
+    fn the_line_under_changed_text_is_kept_and_a_file_without_it_has_the_line_of_before() {
+        let older: LookChoices = serde_json::from_str(r#"{"theme":"dark"}"#).expect("reads");
+        assert_eq!(older.word_line, WordLine { width: 2, style: WordLineStyle::Solid, strength: 100 });
+        assert!(older.word_line.is_default());
+        assert!(WordLine::WIDTHS.contains(&WordLine::WIDTH) && LookChoices::LINE_STRENGTHS.contains(&WordLine::STRENGTH));
+        let look = LookChoices { word_line: WordLine { width: 1, style: WordLineStyle::Dotted, strength: 40 }, ..Default::default() };
+        let written = serde_json::to_string(&look).expect("writes");
+        assert!(written.contains(r#""word_line":{"width":1,"style":"dotted","strength":40}"#), "{written}");
+        assert_eq!(serde_json::from_str::<LookChoices>(&written).expect("reads"), look);
+        // One choice alone in the file leaves the others as they were.
+        let one: LookChoices = serde_json::from_str(r#"{"word_line":{"style":"dashed"}}"#).expect("reads");
+        assert_eq!(one.word_line, WordLine { style: WordLineStyle::Dashed, ..Default::default() });
+        let by_hand: LookChoices = serde_json::from_str(r#"{"word_line":{"width":0,"strength":250}}"#).expect("reads");
+        assert_eq!((by_hand.word_line.width, by_hand.word_line.strength), (1, 100));
+        assert_eq!(WordLine { width: 9, ..Default::default() }.within().width, 3);
+    }
+
+    #[test]
+    fn a_dashed_and_a_dotted_line_have_gaps_that_grow_with_the_line() {
+        assert_eq!(WordLineStyle::Solid.marks(2.0), None);
+        assert_eq!(WordLineStyle::Dashed.marks(2.0), Some((6.0, 4.0)));
+        assert_eq!(WordLineStyle::Dotted.marks(2.0), Some((2.0, 4.0)));
+        assert_eq!(WordLineStyle::Dotted.marks(1.0), Some((1.0, 2.0)));
     }
 
     #[test]

@@ -25,9 +25,8 @@ public sealed partial class DiffView
     private const double RowPadding = 2;
     private const int TabWidth = 4;
     private const double OutlineThickness = 1;
-    // A changed line's edge, inside the text's padding, and the line under a changed word.
+    // A changed line's edge, inside the text's padding. The line under a changed word is as Settings has it: WordLine.
     private const double EdgeWidth = 3;
-    private const double UnderlineThickness = 2;
     private const string Ellipsis = "…";
 
     private const string OwnFonts = "DejaVu Sans Mono, Cascadia Code, Consolas, Menlo, monospace";
@@ -94,6 +93,9 @@ public sealed partial class DiffView
     internal int EdgesDrawn { get; private set; }
 
     internal int WordUnderlinesDrawn { get; private set; }
+
+    /// <summary>How many marks those lines were drawn as: one for a whole line, one for each dash or dot in view of another.</summary>
+    internal int WordMarksDrawn { get; private set; }
 
     /// <summary>The tint of the row's side: its kind's, when the row is a line row with a line on that side; null otherwise.</summary>
     internal RegionTint? TintAt(int row, DiffSide side) =>
@@ -391,23 +393,67 @@ public sealed partial class DiffView
         return bands;
     }
 
+    private static readonly Dictionary<(Color Colour, double Opacity), IBrush> FaintBrushes = [];
+
+    /// <summary><paramref name="brush"/>'s colour at <paramref name="opacity"/>: the colour itself stays the change's.</summary>
+    private static IBrush Faint(IBrush brush, double opacity)
+    {
+        if (opacity >= 1)
+        {
+            return brush;
+        }
+
+        var key = (DiffPalette.Colour(brush), opacity);
+        if (!FaintBrushes.TryGetValue(key, out var faint))
+        {
+            faint = new ImmutableSolidColorBrush(key.Item1, opacity);
+            FaintBrushes[key] = faint;
+        }
+
+        return faint;
+    }
+
     /// <summary>
     /// A line under the drawn characters <paramref name="start"/> to <paramref name="end"/>: unwrapped, at the row's
-    /// foot; wrapped, at the foot of each line they lie on. How many it drew.
+    /// foot; wrapped, at the foot of each line they lie on. As thick, dashed and strong as <see cref="WordLine"/> says,
+    /// and none at no strength. Dashes and dots keep step with the left of the text, so words side by side share one
+    /// rhythm, and only those in view are drawn. How many lines it drew.
     /// </summary>
     private int DrawUnderlines(DrawingContext context, TextLayout layout, Point origin, double y, int start, int end, IBrush brush)
     {
-        if (end <= start)
+        if (end <= start || _wordLine.Opacity <= 0)
         {
             return 0;
         }
+
+        var thickness = _wordLine.Thickness;
+        var marks = _wordLine.Marks;
+        brush = Faint(brush, _wordLine.Opacity);
 
         var lines = 0;
         foreach (var rect in layout.HitTestTextRange(start, end - start))
         {
             var foot = _wrap ? origin.Y + rect.Y + rect.Height : y + RowHeight;
-            context.FillRectangle(brush, new Rect(origin.X + rect.X, foot - UnderlineThickness, rect.Width, UnderlineThickness));
             lines++;
+            if (marks is not var (on, off))
+            {
+                context.FillRectangle(brush, new Rect(origin.X + rect.X, foot - thickness, rect.Width, thickness));
+                WordMarksDrawn++;
+                continue;
+            }
+
+            // In the text's own measure, from its left: the part of the line that is in view.
+            var period = on + off;
+            var (from, to) = (Math.Max(rect.X, -origin.X), Math.Min(rect.X + rect.Width, Bounds.Width - origin.X));
+            for (var step = Math.Floor(from / period); step * period < to; step++)
+            {
+                var (left, right) = (Math.Max(step * period, from), Math.Min((step * period) + on, to));
+                if (right > left)
+                {
+                    context.FillRectangle(brush, new Rect(origin.X + left, foot - thickness, right - left, thickness));
+                    WordMarksDrawn++;
+                }
+            }
         }
 
         return lines;

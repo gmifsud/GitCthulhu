@@ -49,6 +49,8 @@ pub(crate) struct ChangeColours {
     inks: [[Color; 1 + Ink::ALL.len()]; 2],
     /// Whether a colour or a strength is another than Settings starts with.
     pub(crate) chosen: bool,
+    /// How the line under a changed word is drawn; its colour is the side's edge.
+    word_line: core_domain::WordLine,
 }
 
 impl ChangeColours {
@@ -58,6 +60,7 @@ impl ChangeColours {
         edges: [Color::TRANSPARENT; 2],
         inks: [[Color::TRANSPARENT; 1 + Ink::ALL.len()]; 2],
         chosen: false,
+        word_line: core_domain::WordLine { width: core_domain::WordLine::WIDTH, style: core_domain::WordLineStyle::Solid, strength: core_domain::WordLine::STRENGTH },
     };
 }
 
@@ -225,6 +228,12 @@ impl DesignTokens {
         self.change.edges[usize::from(!old_side)]
     }
 
+    /// How the line under a changed word is drawn, as Settings has it. Its colour is
+    /// [`Self::change_edge`]'s, which is not a choice.
+    pub(crate) fn word_line(&self) -> core_domain::WordLine {
+        self.change.word_line
+    }
+
     /// Mixes the colours of a changed line from `look`: the colour typed for it, or the theme's red
     /// or green, over the code's ground at the strength chosen. Call it once the code has its theme.
     pub(crate) fn tint(&mut self, look: &core_domain::LookChoices) {
@@ -243,6 +252,7 @@ impl DesignTokens {
                 self.change.inks[at][ink + 1] = shade(*own, &[line], GLANCE);
             }
         }
+        self.change.word_line = look.word_line.within();
         let plain = core_domain::LookChoices::default();
         self.change.chosen = (&look.added_line, &look.removed_line, look.added_line_strength, look.removed_line_strength)
             != (&plain.added_line, &plain.removed_line, plain.added_line_strength, plain.removed_line_strength);
@@ -499,6 +509,18 @@ mod tests {
         assert_eq!(sent["added_line"], crate::themes::css_hex(t.added_bg));
         assert!(DesignTokens::deep_focus().window_colours().is_empty());
         println!("dark defaults: {} {}", crate::themes::css_hex(DesignTokens::deep_focus().change_line(false)), crate::themes::css_hex(DesignTokens::deep_focus().change_line(true)));
+    }
+
+    #[test]
+    fn the_line_under_a_changed_word_is_as_settings_has_it_and_keeps_the_changes_colour() {
+        use core_domain::{WordLine, WordLineStyle};
+        let plain = DesignTokens::deep_focus();
+        assert_eq!(plain.word_line(), WordLine::default(), "two pixels, whole, all of the colour: as before it was a choice");
+        let chosen = WordLine { width: 1, style: WordLineStyle::Dotted, strength: 40 };
+        let t = DesignTokens::for_look(&LookChoices { word_line: chosen, ..Default::default() }, false);
+        assert_eq!(t.word_line(), chosen);
+        assert_eq!((t.change_edge(true), t.change_edge(false)), (plain.change_edge(true), plain.change_edge(false)), "the colour is not a choice");
+        assert_eq!(t.window_colours(), plain.window_colours(), "and no colour sent to a window changes");
     }
 
     #[test]

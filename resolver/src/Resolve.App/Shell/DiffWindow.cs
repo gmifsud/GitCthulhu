@@ -295,6 +295,7 @@ public sealed partial class DiffWindow : Window
                 _code.FontSize = settings.FontSize;
                 _code.TextFont = settings.FontFamily;
                 _code.StaticScrollBars = settings.StaticScrollBars;
+                _code.WordLine = settings.WordLine ?? WordLine.Plain;
                 SetColours(settings.Colours);
                 UiText.Lay(this, SettingsButton.Resources, settings.UiSize, settings.UiFont);
                 FollowWrap(settings.Wrap);

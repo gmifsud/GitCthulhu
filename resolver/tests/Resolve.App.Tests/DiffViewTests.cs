@@ -1039,6 +1039,44 @@ public sealed class DiffViewTests : IDisposable
     }
 
     [AvaloniaFact]
+    public void TheLineUnderAChangedWordIsAsSettingsHasIt()
+    {
+        var (left, right, hunks) = OneChangedLineInContext();
+        var (window, _, view, _) = HostDiff(left, right, hunks);
+        var words = view.WordsAt(4, DiffSide.Old).Count + view.WordsAt(4, DiffSide.New).Count;
+
+        // What one frame draws: how many lines, and how many marks they are made of.
+        (int Lines, int Marks) Frame()
+        {
+            Render(window, view);
+            var (lines, marks) = (view.WordUnderlinesDrawn, view.WordMarksDrawn);
+            Render(window, view);
+            return (view.WordUnderlinesDrawn - lines, view.WordMarksDrawn - marks);
+        }
+
+        // Nothing chosen: a whole line for each word, as before it was a choice.
+        Assert.Equal(WordLine.Plain, view.WordLine);
+        Assert.Equal((words, words), Frame());
+
+        // Thinner and fainter is still one mark a word; dotted is several.
+        view.WordLine = new WordLine(1, null, 40);
+        Assert.Equal((words, words), Frame());
+        view.WordLine = new WordLine(1, "dotted", 40);
+        var dotted = Frame();
+        Assert.Equal(words, dotted.Lines);
+        Assert.True(dotted.Marks > words, $"{dotted.Marks} dots for {words} words");
+        view.WordLine = new WordLine(1, "dashed", 40);
+        var dashed = Frame();
+        Assert.InRange(dashed.Marks, words, dotted.Marks);
+
+        // No strength: no line at all; the line's edge stays.
+        view.WordLine = new WordLine(2, null, 0);
+        var edges = view.EdgesDrawn;
+        Assert.Equal((0, 0), Frame());
+        Assert.True(view.EdgesDrawn > edges);
+    }
+
+    [AvaloniaFact]
     public void ChangedWordsAreTinted()
     {
         var (left, right, hunks) = OneChangedLineInContext();

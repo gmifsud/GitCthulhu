@@ -124,7 +124,8 @@ public abstract record ToOutgoing
         bool StaticScrollBars = true,
         int? UiSize = null,
         bool? Wrap = null,
-        string? UiFont = null) : ToOutgoing;
+        string? UiFont = null,
+        WordLine? WordLine = null) : ToOutgoing;
 
     public sealed record Close : ToOutgoing;
 }

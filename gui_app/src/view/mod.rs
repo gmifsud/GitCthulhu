@@ -35,6 +35,7 @@ mod lost_stashes;
 mod operation;
 mod palette;
 mod patch;
+mod word_line;
 mod publishing;
 mod ref_prompt;
 mod refs;

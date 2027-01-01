@@ -59,6 +59,8 @@ internal sealed partial class CodePane : Grid
     /// <summary>What GitCthulhu sent of them, if it fits; a reload keeps it for the sides that did not change.</summary>
     private SentColours? _sent;
     private bool _staticScrollBars = true;
+    /// <summary>The line under changed text, kept here so a view made later takes it.</summary>
+    private WordLine _wordLine = WordLine.Plain;
     private ScrollViewer? _scroller;
     /// <summary>True while the bars are being set from the scroller: they do not scroll it back.</summary>
     private bool _placingBars;
@@ -129,6 +131,20 @@ internal sealed partial class CodePane : Grid
 
     /// <summary>The pane's own bar under the rows, made with the view: on show while the bars are static and a line is wider than its column.</summary>
     internal ScrollBar? HorizontalBar { get; private set; }
+
+    /// <summary>The line under changed text, as Settings has it.</summary>
+    internal WordLine WordLine
+    {
+        get => _wordLine;
+        set
+        {
+            _wordLine = value;
+            if (View is not null)
+            {
+                View.WordLine = value;
+            }
+        }
+    }
 
     /// <summary>
     /// Whether the scroll bars stay on show (the pane's own, beside the rows) or come and go with the pointer (the
@@ -402,7 +418,7 @@ internal sealed partial class CodePane : Grid
     /// <summary>The view in a scroller under the headers, and the change marks right of it.</summary>
     private DiffView CreateView()
     {
-        var view = new DiffView { FontSize = ShownFontSize, TextFont = _textFont, Split = _split, Wrap = _wrap };
+        var view = new DiffView { FontSize = ShownFontSize, TextFont = _textFont, Split = _split, Wrap = _wrap, WordLine = _wordLine };
         view.HunkRequested += (hunk, action) => HunkRequested?.Invoke(hunk, action);
         view.FontSizeRequested += delta => FontSizeRequested?.Invoke(delta);
         view.FoldActivated += OnFoldActivated;

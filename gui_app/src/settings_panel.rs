@@ -228,6 +228,7 @@ pub(crate) enum SettingId {
     WrapCode,
     AddedLines,
     RemovedLines,
+    ChangedText,
     IncomingCommits,
     OutgoingCommits,
     PullMode,
@@ -451,6 +452,16 @@ pub(crate) const SETTINGS: &[Setting] = &[
         Some("Diffs"),
         "Removed lines",
         "As Added lines, for a removed line and the theme's red, such as F85149.",
+    ),
+    setting(
+        SettingId::ChangedText,
+        SettingsSection::Appearance,
+        Some("Diffs"),
+        "Line under changed text",
+        "The underline of what changed within a line: how thick it is, whether it is solid, \
+         dashed or dotted, and how strong it is (Off is no underline). In the Diff pane, in \
+         Compare, and in the Diff and Outgoing windows. Its colour is the change's own, red for \
+         what went and green for what came, and is not chosen here.",
     ),
     setting(
         SettingId::IncomingCommits,
@@ -789,6 +800,8 @@ mod tests {
         assert_eq!(ids("diffs: wrap"), [SettingId::WrapCode]);
         assert_eq!(ids("removed lines"), [SettingId::RemovedLines]);
         assert_eq!(ids("diffs: added"), [SettingId::AddedLines, SettingId::RemovedLines], "the second is told by the first");
+        assert_eq!(ids("underline"), [SettingId::ChangedText]);
+        assert_eq!(ids("dotted"), [SettingId::ChangedText]);
         assert_eq!(ids("theme's violet"), [SettingId::OutgoingCommits]);
         assert_eq!(ids("incoming and outgoing:"), [SettingId::IncomingCommits, SettingId::OutgoingCommits]);
     }

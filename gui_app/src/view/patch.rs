@@ -32,9 +32,9 @@ const DIVIDER_WIDTH: f32 = 6.0;
 const TEXT_PAD_X: f32 = 6.0;
 /// Between a gutter and the text beside it.
 const TEXT_GAP: f32 = 4.0;
-/// The edge of a changed line, in the gap before its text, and the line under a changed word.
+/// The edge of a changed line, in the gap before its text. The line under a changed word is as
+/// Settings has it: [`DesignTokens::word_line`].
 const EDGE_WIDTH: f32 = 3.0;
-const UNDERLINE: f32 = 2.0;
 /// Either side of a line number.
 const NUMBER_PAD: f32 = 6.0;
 /// Fewest digits a gutter has room for, so it does not change width from one short file to the next.
@@ -1055,7 +1055,8 @@ fn wrapped_code<'a>(
 }
 
 /// One row of code, in the colours code has on the side `on` of a change, or the theme's own. A
-/// changed word has a line of `word_mark` under it, at the foot of the row.
+/// changed word has a line of `word_mark` under it, at the foot of the row, as wide, dashed and
+/// strong as Settings has it.
 fn drawn_words<'a>(
     words: Vec<Word>,
     on: Option<bool>,
@@ -1076,12 +1077,11 @@ fn drawn_words<'a>(
             .size(reading.mono_size)
             .wrapping(text::Wrapping::None)
             .style(move |_| text::Style { color: Some(ink) });
-        drawn = drawn.push(if word.changed {
+        let line = if word.changed { super::word_line::word_line(word_mark, tokens.word_line()) } else { None };
+        drawn = drawn.push(match line {
             // A stack is as big as its first layer, the word: the line is laid over its foot.
-            let line = container(Space::new(Length::Fill, Length::Fixed(UNDERLINE))).style(wash(word_mark));
-            stack![container(words).center_y(height), container(line).height(Length::Fill).align_y(Alignment::End)].into()
-        } else {
-            Element::from(words)
+            Some(line) => stack![container(words).center_y(height), container(line).height(Length::Fill).align_y(Alignment::End)].into(),
+            None => Element::from(words),
         });
     }
     drawn

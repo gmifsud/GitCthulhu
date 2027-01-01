@@ -1702,6 +1702,26 @@ public sealed class DiffWindowTests : IDisposable
     }
 
     [AvaloniaFact]
+    public void TheSettingsChooseTheLineUnderChangedText()
+    {
+        static string Line(object? wordLine) => JsonSerializer.Serialize(new { Type = "settings", FontSize = 12, WordLine = wordLine }, Snake);
+        using var output = new StringWriter();
+        var (window, input) = Showing(output, null, Line(new { Width = 1, Style = "dashed", Strength = 40 }), WideShow());
+        using (input)
+        {
+            Assert.Equal(new WordLine(1, "dashed", 40), window.View!.WordLine);   // told before the view was made
+
+            input.Feed(Line(new { Width = 3, Style = "dotted", Strength = 70 }));
+            Pump(() => window.View.WordLine == new WordLine(3, "dotted", 70));
+
+            // A line that does not say it is from a GitCthulhu where nothing is chosen: the line of before.
+            input.Feed(JsonSerializer.Serialize(new { Type = "settings", FontSize = 12 }, Snake));
+            Pump(() => window.View.WordLine == WordLine.Plain);
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
     public void TheSettingTurnsTheStayingBarsOff()
     {
         static string Bars(bool stay) => JsonSerializer.Serialize(new { Type = "settings", FontSize = 12, StaticScrollBars = stay }, Snake);

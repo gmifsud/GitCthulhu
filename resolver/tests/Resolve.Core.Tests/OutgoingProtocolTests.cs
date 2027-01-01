@@ -193,6 +193,9 @@ public class OutgoingProtocolTests
         var bare = Assert.IsType<ToOutgoing.Settings>(OutgoingProtocol.Parse("{\"type\":\"settings\",\"font_size\":14}"));
         Assert.Equal((14, null, null), (bare.FontSize, bare.FontFamily, bare.Colours));
         Assert.True(bare.StaticScrollBars);                              // an older GitCthulhu sends no such field
+        Assert.Null(bare.WordLine);                                      // nor the line under changed text
+        Assert.Equal(new WordLine(3, "dashed", 60), Assert.IsType<ToOutgoing.Settings>(OutgoingProtocol.Parse(
+            "{\"type\":\"settings\",\"font_size\":14,\"word_line\":{\"width\":3,\"style\":\"dashed\",\"strength\":60}}")).WordLine);
         Assert.False(Assert.IsType<ToOutgoing.Settings>(OutgoingProtocol.Parse(
             "{\"type\":\"settings\",\"font_size\":14,\"static_scroll_bars\":false}")).StaticScrollBars);
         var full = Assert.IsType<ToOutgoing.Settings>(OutgoingProtocol.Parse(

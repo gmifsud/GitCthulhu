@@ -190,6 +190,29 @@ public class DiffWindowProtocolTests
     }
 
     [Fact]
+    public void TheLineUnderChangedTextIsTheOneOfBeforeUnlessTheSettingsSayOtherwise()
+    {
+        // An older GitCthulhu, and one where nothing was chosen, sends no such field.
+        Assert.Null(Assert.IsType<ToWindow.Settings>(Protocol.Parse("{\"type\":\"settings\",\"font_size\":14}")).WordLine);
+        Assert.Equal((2, 1.0, null), (WordLine.Plain.Thickness, WordLine.Plain.Opacity, WordLine.Plain.Marks));
+
+        // The exact line GitCthulhu writes.
+        var chosen = Assert.IsType<ToWindow.Settings>(Protocol.Parse(
+            "{\"type\":\"settings\",\"font_size\":13,\"ui_size\":14,\"wrap\":false,\"word_line\":{\"width\":1,\"style\":\"dotted\",\"strength\":40}}")).WordLine;
+        Assert.Equal(new WordLine(1, "dotted", 40), chosen);
+        Assert.Equal((1, 0.4, (1.0, 2.0)), (chosen!.Thickness, chosen.Opacity, chosen.Marks));
+        Assert.Equal((6.0, 4.0), new WordLine(2, "dashed").Marks);
+        Assert.Null(new WordLine(2, "solid").Marks);
+
+        // A part not said is as before; a number out of range is drawn within it, and a style not known is a whole line.
+        var part = Assert.IsType<ToWindow.Settings>(Protocol.Parse("{\"type\":\"settings\",\"font_size\":13,\"word_line\":{\"style\":\"dashed\"}}")).WordLine;
+        Assert.Equal(new WordLine(2, "dashed", 100), part);
+        var odd = new WordLine(9, "wavy", 250);
+        Assert.Equal((3, 1.0, null), (odd.Thickness, odd.Opacity, odd.Marks));
+        Assert.Equal((1, 0.0), (new WordLine(0, null, -5).Thickness, new WordLine(0, null, -5).Opacity));
+    }
+
+    [Fact]
     public void TheScrollBarsStayUnlessTheSettingsSayOtherwise()
     {
         // An older GitCthulhu sends no such field: the bars stay.

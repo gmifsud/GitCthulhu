@@ -51,6 +51,7 @@ public sealed partial class DiffView : Control, ILogicalScrollable
     private Typeface _typeface = TypefaceFor(null);
     private double _split = 0.5;
     private bool _wrap;
+    private WordLine _wordLine = WordLine.Plain;
     // The row tops while wrapping, null otherwise; and the rows measured taller than one line, which a new width resets.
     private HeightIndex? _heights;
     private readonly HashSet<int> _tallRows = [];
@@ -174,6 +175,22 @@ public sealed partial class DiffView : Control, ILogicalScrollable
             ResetHeights();
             UpdateExtent();
             SetOffset(new Vector(_offset.X, TopOf(top)));
+        }
+    }
+
+    /// <summary>The line under changed text: how thick, whether whole, dashed or dotted, and how strong. Its colour is the change's.</summary>
+    public WordLine WordLine
+    {
+        get => _wordLine;
+        set
+        {
+            if (value == _wordLine)
+            {
+                return;
+            }
+
+            _wordLine = value;
+            InvalidateVisual();
         }
     }
 

@@ -118,6 +118,10 @@ pub struct WindowSettings {
     /// the choice to the window.
     #[serde(default)]
     pub wrap: bool,
+    /// The line under changed text. Left out of the line while it is the one of before it could
+    /// be chosen, which is what a window takes a line without it to mean.
+    #[serde(default, skip_serializing_if = "crate::WordLine::is_default")]
+    pub word_line: crate::WordLine,
 }
 
 // Written out, not derived: a derived default would have no sizes and the scroll bars off.
@@ -131,6 +135,7 @@ impl Default for WindowSettings {
             colours: BTreeMap::new(),
             static_scroll_bars: true,
             wrap: false,
+            word_line: crate::WordLine::default(),
         }
     }
 }
@@ -382,6 +387,14 @@ mod tests {
             line(WindowSettings { ui_font: "Segoe UI".into(), ..plain.clone() }),
             r#"{"type":"settings","font_size":13,"ui_size":14,"ui_font":"Segoe UI","wrap":false}"#
         );
+        // The line under changed text is said only once it is another than the one of before.
+        let dotted = crate::WordLine { width: 1, style: crate::WordLineStyle::Dotted, strength: 40 };
+        assert_eq!(
+            line(WindowSettings { word_line: dotted, ..plain.clone() }),
+            r#"{"type":"settings","font_size":13,"ui_size":14,"wrap":false,"word_line":{"width":1,"style":"dotted","strength":40}}"#
+        );
+        let read: ToWindow = serde_json::from_str(&line(WindowSettings { word_line: dotted, ..plain.clone() })).expect("read back");
+        assert_eq!(read, ToWindow::Settings(WindowSettings { word_line: dotted, ..plain.clone() }));
         let read: ToWindow = serde_json::from_str(&line(plain.clone())).expect("read back");
         assert_eq!(read, ToWindow::Settings(plain));
     }

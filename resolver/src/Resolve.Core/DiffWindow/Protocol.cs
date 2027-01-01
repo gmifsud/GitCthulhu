@@ -37,6 +37,32 @@ public sealed record LineChoice(IReadOnlyList<int> Old, IReadOnlyList<int> New);
 /// three numbers each: the run's first character in the line, how many it covers, and which of <paramref name="Inks"/>
 /// it is. The inks are the wire names of the syntax colours in a settings' <c>colours</c> (<c>keyword</c>).
 /// </summary>
+/// <summary>
+/// The line under changed text, as chosen under GitCthulhu's Settings: how thick, whether whole, dashed or dotted, and
+/// how much of the change's colour it has. Its colour is not a choice. A part not said is as it was before the line
+/// could be chosen: two pixels, whole, all of the colour. The Rust side is <c>WordLine</c> in <c>core_domain/src/look.rs</c>.
+/// </summary>
+/// <param name="Width">In pixels; drawn within 1 to 3 (<see cref="Thickness"/>).</param>
+/// <param name="Style"><c>dashed</c> or <c>dotted</c>; anything else, <c>solid</c> and null too, is a whole line.</param>
+/// <param name="Strength">In hundredths; 0 is no line.</param>
+public sealed record WordLine(int Width = 2, string? Style = null, int Strength = 100)
+{
+    public static WordLine Plain { get; } = new();
+
+    public int Thickness => Math.Clamp(Width, 1, 3);
+
+    /// <summary>From 0, no line, to 1.</summary>
+    public double Opacity => Math.Clamp(Strength, 0, 100) / 100.0;
+
+    /// <summary>How long each mark is and how far it is to the next, as GitCthulhu's own Diff pane has them; null for a whole line.</summary>
+    public (double On, double Off)? Marks => Style switch
+    {
+        "dashed" => (Thickness * 3, Thickness * 2),
+        "dotted" => (Thickness, Thickness * 2),
+        _ => null,
+    };
+}
+
 public sealed record CodeColours(
     IReadOnlyList<string> Inks,
     IReadOnlyList<IReadOnlyList<int>> Left,
@@ -107,6 +133,7 @@ public abstract record ToWindow
     /// <param name="UiSize">The size of everything that is not code; null or 0 (a GitCthulhu of before it) for the window's own.</param>
     /// <param name="Wrap">Whether long lines of code wrap; null (a GitCthulhu of before it) leaves the choice to the window.</param>
     /// <param name="UiFont">An installed font for everything that is not code; null or empty for the window's own.</param>
+    /// <param name="WordLine">The line under changed text; null (not said) for the one of before it could be chosen.</param>
     public sealed record Settings(
         int FontSize,
         string? FontFamily = null,
@@ -114,7 +141,8 @@ public abstract record ToWindow
         bool StaticScrollBars = true,
         int? UiSize = null,
         bool? Wrap = null,
-        string? UiFont = null) : ToWindow;
+        string? UiFont = null,
+        WordLine? WordLine = null) : ToWindow;
 
     public sealed record Close : ToWindow;
 }

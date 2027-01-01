@@ -1,8 +1,8 @@
 use std::borrow::Borrow;
 
-use core_domain::{AccentChoice, AppSettings, ClockChoice, CodeTheme, DateChoices, DiffChoices, GitBehaviour, GraphDates, LineEnds, LookChoices, PullMode, RepositoryChoices, RepositoryKey, ThemeChoice, WorktreeTabRetention, ZoneChoice};
+use core_domain::{AccentChoice, AppSettings, ClockChoice, CodeTheme, DateChoices, DiffChoices, GitBehaviour, GraphDates, LineEnds, LookChoices, PullMode, RepositoryChoices, RepositoryKey, ThemeChoice, WordLine, WordLineStyle, WorktreeTabRetention, ZoneChoice};
 use iced::widget::{
-    button, checkbox, column, container, mouse_area, opaque, pick_list, row, scrollable, slider, text,
+    button, checkbox, column, container, mouse_area, opaque, pick_list, row, scrollable, slider, stack, text,
     text_input, Column, PickList, Space,
 };
 use iced::{font, mouse, Alignment, Background, Border, Color, Element, Font, Length, Padding, Shadow, Theme};
@@ -50,6 +50,9 @@ const NOT_SET: &str = "not set";
 const COLUMNS: &str = "columns";
 const CHARACTERS: &str = "characters";
 const PER_CENT: &str = "%";
+const PIXELS: &str = "px";
+/// Each of the three drop-downs of the line under changed text.
+const WORD_LINE_PICK: f32 = 104.0;
 const LINE_SWATCH: f32 = 28.0;
 const FOLLOW_UI_SIZE: &str = "Follow the UI size";
 
@@ -179,6 +182,9 @@ fn counts(offered: impl IntoIterator<Item = u16>, current: u16, unit: &'static s
 fn chosen<T: Copy + PartialEq>(choices: &[Named<T>], value: T) -> Option<Named<T>> {
     choices.iter().copied().find(|choice| choice.0 == value)
 }
+
+const WORD_LINE_STYLES: [Named<WordLineStyle>; 3] =
+    [Named(WordLineStyle::Solid, "Solid"), Named(WordLineStyle::Dashed, "Dashed"), Named(WordLineStyle::Dotted, "Dotted")];
 
 const THEMES: [Named<ThemeChoice>; 10] = [
     Named(ThemeChoice::Dark, "Dark"),
@@ -675,6 +681,44 @@ fn control<'a>(app: &'a GitApp, id: SettingId, tokens: DesignTokens, reading: Re
                 .center_y(Length::Fixed(LINE_SWATCH))
                 .style(move |_| container::Style { background: Some(line.into()), ..Default::default() });
             Control::Below(row![own, pick.gated(strengths), swatch].spacing(tokens.space.cluster_gap).align_y(Alignment::Center).into())
+        }
+        SettingId::ChangedText => {
+            let line = look.word_line;
+            let with = move |look: &LookChoices, word_line: WordLine| Message::LookChosen(LookChoices { word_line, ..look.clone() });
+            let (for_width, for_style, for_strength) = (look.clone(), look.clone(), look.clone());
+            let widths = pick
+                .unplaced(counts(WordLine::WIDTHS.map(u16::from), u16::from(line.width), PIXELS), Some(Count(u16::from(line.width), PIXELS)), move |choice: Count| {
+                    with(&for_width, WordLine { width: choice.0 as u8, ..line })
+                })
+                .width(Length::Fixed(WORD_LINE_PICK));
+            let styles = pick
+                .unplaced(WORD_LINE_STYLES, chosen(&WORD_LINE_STYLES, line.style), move |choice: Named<WordLineStyle>| with(&for_style, WordLine { style: choice.0, ..line }))
+                .width(Length::Fixed(WORD_LINE_PICK));
+            let strengths = pick
+                .unplaced(counts(LookChoices::LINE_STRENGTHS.map(u16::from), u16::from(line.strength), PER_CENT), Some(Count(u16::from(line.strength), PER_CENT)), move |choice: Count| {
+                    with(&for_strength, WordLine { strength: choice.0 as u8, ..line })
+                })
+                .width(Length::Fixed(WORD_LINE_PICK));
+            // A changed word as it will be, on what went and on what came: drawn as the Diff pane draws it.
+            let sample = |old_side: bool| {
+                let ink = tokens.ink_on(None, old_side);
+                let word = text(if old_side { "went" } else { "came" }).font(reading.mono).size(reading.mono_size).style(move |_| text::Style { color: Some(ink) });
+                let word: Element<'a, Message> = match super::word_line::word_line(tokens.change_edge(old_side), tokens.word_line()) {
+                    Some(under) => stack![container(word).center_y(Length::Fixed(LINE_SWATCH)), container(under).height(Length::Fill).align_y(Alignment::End)].into(),
+                    None => container(word).center_y(Length::Fixed(LINE_SWATCH)).into(),
+                };
+                let behind = tokens.change_line(old_side);
+                container(word)
+                    .padding([0.0, tokens.space.cluster_gap])
+                    .height(Length::Fixed(LINE_SWATCH))
+                    .style(move |_| container::Style { background: Some(behind.into()), ..Default::default() })
+            };
+            Control::Below(
+                row![pick.gated(widths), pick.gated(styles), pick.gated(strengths), sample(true), sample(false)]
+                    .spacing(tokens.space.cluster_gap)
+                    .align_y(Alignment::Center)
+                    .into(),
+            )
         }
         SettingId::IncomingCommits | SettingId::OutgoingCommits => {
             let out = id == SettingId::OutgoingCommits;
