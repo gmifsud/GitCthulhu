@@ -192,6 +192,9 @@ pub(crate) struct WorktreeSession {
     pub(crate) patch_generation: u64,
     /// When set, the Diff pane shows only this path (from a commit/tag file click).
     pub(crate) focused_diff_path: Option<String>,
+    /// When set, the Diff pane (and the Diff window's list) shows only the files under this
+    /// folder of a commit, tag or stash. Read it through [`WorktreeSession::diff_folder`].
+    pub(crate) focused_diff_folder: Option<DiffFolder>,
     /// How many diff lines the diff pane draws before offering "Show more".
     pub(crate) diff_lines_limit: usize,
     /// After a successful create, check out this local branch name in this session.
@@ -335,6 +338,7 @@ impl WorktreeSession {
             patch_pending: false,
             patch_generation: 0,
             focused_diff_path: None,
+            focused_diff_folder: None,
             diff_lines_limit: DIFF_LINES_PER_PAGE,
             pending_checkout: None,
             pending_publish: None,
@@ -682,7 +686,7 @@ impl WorktreeSession {
     /// The diff file one step after (or before) the focused one, in patch order. With no file
     /// focused, forward is the first and back the last. `None` at either end.
     pub(crate) fn diff_step(&self, forward: bool) -> Option<String> {
-        let paths: Vec<&str> = self.patches.iter().map(|patch| patch.path.as_str()).collect();
+        let paths: Vec<&str> = self.diff_files().iter().map(|patch| patch.path.as_str()).collect();
         let at = self
             .focused_diff_path
             .as_deref()
@@ -694,6 +698,83 @@ impl WorktreeSession {
             (Some(index), false) => index.checked_sub(1),
         };
         next.and_then(|index| paths.get(index)).map(|path| (*path).to_string())
+    }
+
+    /// The folder the diff is narrowed to, while its range still holds exactly its files: the
+    /// patches may have been read again, or be on their way, since it was selected.
+    pub(crate) fn diff_folder(&self) -> Option<&DiffFolder> {
+        let folder = self.focused_diff_folder.as_ref()?;
+        let range = &folder.range;
+        let inside = |at: usize| self.patches.get(at).is_some_and(|patch| folder.holds(&patch.path));
+        let whole = !range.is_empty()
+            && inside(range.start)
+            && inside(range.end - 1)
+            && !range.start.checked_sub(1).is_some_and(inside)
+            && !inside(range.end);
+        whole.then_some(folder)
+    }
+
+    /// The selected commit's files as the diff lists them: all of them, or those of the folder
+    /// it is narrowed to.
+    pub(crate) fn diff_files(&self) -> &[core_domain::Patch] {
+        match self.diff_folder() {
+            Some(folder) => &self.patches[folder.range.clone()],
+            None => &self.patches,
+        }
+    }
+
+    /// Where `folder`'s files are in the patches, as one range. Patches come in path order, so
+    /// they are side by side; if these are not, they are put in path order first. `None` when
+    /// no file is under it.
+    fn folder_range(&mut self, folder: &str) -> Option<std::ops::Range<usize>> {
+        let holds = |patch: &core_domain::Patch| DiffFolder::path_holds(folder, &patch.path);
+        let count = self.patches.iter().filter(|patch| holds(patch)).count();
+        let start = self.patches.iter().position(holds)?;
+        if !self.patches[start..].iter().take(count).all(holds) {
+            self.patches.sort_by(|a, b| a.path.cmp(&b.path));
+            let start = self.patches.iter().position(holds)?;
+            return Some(start..start + count);
+        }
+        Some(start..start + count)
+    }
+
+    /// Another diff is on show: what was kept of the last one counts in lines that are gone.
+    fn another_diff(&mut self) {
+        self.diff_change = None;
+        self.blame = None;
+        self.span_serial = self.span_serial.wrapping_add(1);
+        self.diff_lines_limit = DIFF_LINES_PER_PAGE;
+        self.diff_folds = Default::default();
+        self.diff_colours = Default::default();
+        self.diff_selection = None;
+        self.diff_columns.first = 0;
+    }
+
+    /// Narrow the diff to the files under `folder`. False, and nothing changed, when it has none.
+    pub(crate) fn select_diff_folder(&mut self, folder: &str) -> bool {
+        let Some(range) = self.folder_range(folder) else {
+            return false;
+        };
+        self.focused_diff_folder = Some(DiffFolder { path: folder.to_string(), range });
+        self.focused_diff_path = None;
+        self.another_diff();
+        true
+    }
+
+    /// Show every file again. False when no folder was selected.
+    pub(crate) fn clear_diff_folder(&mut self) -> bool {
+        if self.focused_diff_folder.take().is_none() {
+            return false;
+        }
+        self.another_diff();
+        true
+    }
+
+    /// The patches were read again: find the selected folder's files in them, or let it go.
+    pub(crate) fn keep_diff_folder(&mut self) {
+        if let Some(folder) = self.focused_diff_folder.take() {
+            self.focused_diff_folder = self.folder_range(&folder.path).map(|range| DiffFolder { range, ..folder });
+        }
     }
 
     pub(crate) fn toggle_ref_folder(&mut self, key: &str) {
@@ -832,11 +913,33 @@ pub(crate) fn apply_retention(session: &mut WorktreeSession, mode: WorktreeTabRe
 /// Forget the selection and the diff drawn for it. Without clearing the patches the Diff pane
 /// would keep showing the old selection's diff when the tab comes back; bumping the generation
 /// drops a patch load still in flight.
+/// A folder of the selected commit that the diff is narrowed to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DiffFolder {
+    /// From the repository's root, with no slash at either end: `src/view`.
+    pub(crate) path: String,
+    /// Where its files are in the session's patches.
+    pub(crate) range: std::ops::Range<usize>,
+}
+
+impl DiffFolder {
+    /// Whether `path` is a file somewhere under this folder.
+    pub(crate) fn holds(&self, path: &str) -> bool {
+        Self::path_holds(&self.path, path)
+    }
+
+    /// `src` holds `src/a.rs` and `src/view/b.rs`, and neither `src2/a.rs` nor `src`.
+    fn path_holds(folder: &str, path: &str) -> bool {
+        path.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'))
+    }
+}
+
 fn clear_selection(session: &mut WorktreeSession) {
     session.selection = None;
     session.commit_marks = Default::default();
     session.commit_span = None;
     session.focused_diff_path = None;
+    session.focused_diff_folder = None;
     session.patches.clear();
     session.patch_error = None;
     session.patch_pending = false;
@@ -931,6 +1034,85 @@ mod tests {
         assert_eq!(session.diff_step(false).as_deref(), Some("a"));
         session.focused_diff_path = Some("c".into());
         assert_eq!(session.diff_step(true), None);
+    }
+
+    fn with_files(paths: &[&str]) -> WorktreeSession {
+        let mut session = WorktreeSession::test_stub();
+        session.patches = paths
+            .iter()
+            .map(|path| core_domain::Patch { path: (*path).into(), hunks: vec![], binary: false, kind: core_domain::ChangeKind::Modified, old_path: None })
+            .collect();
+        session
+    }
+
+    fn shown(session: &WorktreeSession) -> Vec<&str> {
+        session.diff_files().iter().map(|patch| patch.path.as_str()).collect()
+    }
+
+    #[test]
+    fn a_selected_folder_narrows_the_diff_to_its_files_and_stepping_stays_in_it() {
+        let mut session = with_files(&["main.js", "src/a.ts", "src/view/b.ts", "src2/c.ts", "zed.md"]);
+        session.focused_diff_path = Some("zed.md".into());
+        assert!(session.select_diff_folder("src"));
+        assert_eq!(shown(&session), ["src/a.ts", "src/view/b.ts"], "src2 only starts with its name");
+        assert_eq!(session.focused_diff_path, None, "the folder replaces the one file");
+        assert_eq!(session.diff_step(true).as_deref(), Some("src/a.ts"));
+        session.focused_diff_path = Some("src/view/b.ts".into());
+        assert_eq!(session.diff_step(true), None, "the folder's last file is the end");
+        assert_eq!(session.diff_step(false).as_deref(), Some("src/a.ts"));
+        assert!(session.clear_diff_folder());
+        assert_eq!(shown(&session).len(), 5);
+        assert!(!session.clear_diff_folder());
+    }
+
+    #[test]
+    fn a_folder_with_no_file_is_not_selected() {
+        let mut session = with_files(&["main.js", "src/a.ts"]);
+        assert!(!session.select_diff_folder("docs"));
+        assert!(!session.select_diff_folder("main.js"), "a file is no folder");
+        assert_eq!(session.focused_diff_folder, None);
+        assert_eq!(shown(&session), ["main.js", "src/a.ts"]);
+    }
+
+    #[test]
+    fn files_out_of_path_order_are_put_in_order_so_a_folder_is_one_range() {
+        let mut session = with_files(&["src/a.ts", "main.js", "src/b.ts"]);
+        assert!(session.select_diff_folder("src"));
+        assert_eq!(shown(&session), ["src/a.ts", "src/b.ts"]);
+        assert_eq!(session.patches.len(), 3, "none is lost");
+    }
+
+    #[test]
+    fn a_folder_selected_before_the_patches_changed_never_shows_other_files() {
+        let mut session = with_files(&["main.js", "src/a.ts", "src/b.ts"]);
+        assert!(session.select_diff_folder("src"));
+        // Being read again: nothing to narrow.
+        let kept = std::mem::take(&mut session.patches);
+        assert!(session.diff_folder().is_none());
+        assert!(shown(&session).is_empty());
+        // Read again, with a file more before it: the range is found again.
+        session.patches = with_files(&["a.md", "main.js", "src/a.ts", "src/b.ts"]).patches;
+        assert!(session.diff_folder().is_none(), "the old range holds main.js");
+        assert_eq!(shown(&session).len(), 4);
+        session.keep_diff_folder();
+        assert_eq!(shown(&session), ["src/a.ts", "src/b.ts"]);
+        // Another commit's files, with none under it: the folder is let go.
+        session.patches = with_files(&["docs/x.md"]).patches;
+        session.keep_diff_folder();
+        assert_eq!(session.focused_diff_folder, None);
+        drop(kept);
+    }
+
+    #[test]
+    fn narrowing_starts_another_diff() {
+        let mut session = with_files(&["main.js", "src/a.ts"]);
+        session.diff_change = Some(3);
+        session.diff_lines_limit = 9;
+        let before = session.pane_generation();
+        assert!(session.select_diff_folder("src"));
+        assert_eq!(session.diff_change, None);
+        assert_eq!(session.diff_lines_limit, DIFF_LINES_PER_PAGE);
+        assert_ne!(session.pane_generation(), before, "a read for the diff before is dropped");
     }
 
     fn dirty_session() -> WorktreeSession {

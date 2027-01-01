@@ -294,6 +294,9 @@ pub(crate) struct GitApp {
     last_column_press: Option<(HistoryColumn, std::time::Instant)>,
     /// The last changed file clicked, so a double-click does not select it and clear it again.
     last_file_click: Option<(MarkedFile, std::time::Instant)>,
+    /// The last folder of a commit's files clicked, so a double-click does not select it and
+    /// clear it again, and opens the Diff window on it.
+    last_diff_folder_click: Option<(String, std::time::Instant)>,
     /// A row held by the pointer, in any of the lists that reorder by a drag. Transient: a
     /// repository switch ends it.
     pub(crate) list_drag: Option<crate::sidebar::ListDrag>,
@@ -620,6 +623,12 @@ pub(crate) enum Message {
     FocusDiffPath(String),
     /// Clear [`GitApp::focused_diff_path`] and show every file again.
     ClearDiffFocus,
+    /// A folder row of a commit's files was pressed: narrow the diff to its files, or show every
+    /// file again if it was the one selected. The second press of a double click keeps it
+    /// selected and opens the Diff window on it.
+    DiffFolderClicked(String),
+    /// Fold a commit's details in the Inspector to their header, or open them.
+    ToggleCommitDetails,
     /// Dismiss the status-bar error.
     ClearError,
     /// Expand or collapse the status-bar error detail.
@@ -1919,6 +1928,7 @@ impl GitApp {
             column_drag: None,
             last_column_press: None,
             last_file_click: None,
+            last_diff_folder_click: None,
             list_drag: None,
             worktrees_room_held: None,
             shell_input: String::new(),
@@ -2936,6 +2946,8 @@ impl GitApp {
             if session.marked_commits().is_none() {
                 session.focused_diff_path = None;
             }
+            // A folder belongs to the selection it was picked in.
+            session.focused_diff_folder = None;
             session.blame = None;
         }
         self.start_patch()
@@ -3774,16 +3786,52 @@ impl GitApp {
                     return Task::batch([shown, self.follow_selection()]);
                 }
                 if let Some(session) = self.active_session_mut() {
+                    // A file outside the selected folder: the folder is no longer what is shown.
+                    if session.diff_folder().is_some_and(|folder| !folder.holds(&path)) {
+                        session.clear_diff_folder();
+                    }
                     session.focused_diff_path = Some(path);
                     session.diff_change = None;
                     session.blame = None;
                 }
                 Task::batch([self.follow_selection(), self.read_shown_file(crate::diff_select::Surface::Pane)])
             }
+            Message::DiffFolderClicked(folder) => {
+                let now = std::time::Instant::now();
+                let double = self
+                    .last_diff_folder_click
+                    .replace((folder.clone(), now))
+                    .is_some_and(|(last, at)| last == folder && now.duration_since(at) <= DOUBLE_CLICK);
+                let Some(session) = self.active_session_mut().filter(|session| session.marked_commits().is_none()) else {
+                    return Task::none();
+                };
+                let selected = session.diff_folder().is_some_and(|shown| shown.path == folder);
+                match (selected, double) {
+                    (true, false) => {
+                        session.clear_diff_folder();
+                    }
+                    // The second press of a double click: the first one selected it.
+                    (true, true) => {}
+                    (false, _) => {
+                        if !session.select_diff_folder(&folder) {
+                            return Task::none();
+                        }
+                    }
+                }
+                let window = if double && self.diff_window.is_off() { self.toggle_diff_window() } else { Task::none() };
+                Task::batch([window, self.follow_selection(), self.read_shown_file(crate::diff_select::Surface::Pane)])
+            }
+            Message::ToggleCommitDetails => {
+                self.settings.details_folded = !self.settings.details_folded;
+                self.persist_settings(self.settings.clone())
+            }
             Message::ClearDiffFocus => {
                 if let Some(session) = self.active_session_mut() {
                     session.blame = None;
-                    session.focused_diff_path = None;
+                    // One file of a selected folder: back to the folder. Else every file.
+                    if session.focused_diff_path.take().is_none() {
+                        session.clear_diff_folder();
+                    }
                     session.diff_change = None;
                 }
                 self.clear_span_file();
@@ -6029,6 +6077,7 @@ impl GitApp {
                     match result {
                         Ok(patches) => {
                             session.patches = patches;
+                            session.keep_diff_folder();
                             session.patch_error = None;
                         }
                         Err(error) => {
@@ -6048,6 +6097,7 @@ impl GitApp {
                     Ok(patches) => {
                         session.diff_folds.keep_for(&patches);
                         session.patches = patches;
+                        session.keep_diff_folder();
                         // Another diff: the old selection points at lines that are gone.
                         session.diff_selection = None;
                         session.diff_columns.first = 0;
@@ -11102,7 +11152,7 @@ impl GitApp {
         }
         if self
             .active_session()
-            .is_some_and(|session| session.focused_diff_path.is_some())
+            .is_some_and(|session| session.focused_diff_path.is_some() || session.diff_folder().is_some())
         {
             return Some(self.update(Message::ClearDiffFocus));
         }
@@ -21394,6 +21444,119 @@ mod diff_window_tests {
         finish_texts(&mut app);
         let Some(ToWindow::Show { path, .. }) = shown(&app).1 else { panic!("a show") };
         assert_eq!(path, "a.txt");
+    }
+
+    /// A commit of three files, two of them under `src`, with the Diff window on.
+    fn on_a_commit_with_a_folder() -> (GitApp, Arc<FakeDiffWindow>) {
+        let mut repo = FakeGitRepository::ok();
+        repo.diff_texts_result = Ok(text("old\n", "new\n"));
+        let (mut app, window) = on_with(repo);
+        select(
+            &mut app,
+            Selection::Commit { id: "abcdef0123456789".into() },
+            vec![patch("main.js", &["@@ -1 +1 @@"]), patch("src/a.ts", &["@@ -1 +1 @@"]), patch("src/b.ts", &["@@ -3 +3 @@"])],
+        );
+        (app, window)
+    }
+
+    fn listed_paths(app: &GitApp) -> (String, Vec<String>) {
+        let Some(ToWindow::Show { path, files, .. }) = shown(app).1 else { panic!("a show") };
+        (path, files.into_iter().map(|file| file.path).collect())
+    }
+
+    fn folder(app: &GitApp) -> Option<String> {
+        app.session().diff_folder().map(|folder| folder.path.clone())
+    }
+
+    /// The click before is made to be long ago, so the next one is no double click.
+    fn later(app: &mut GitApp) {
+        app.last_diff_folder_click = None;
+    }
+
+    #[test]
+    fn a_folder_press_narrows_the_pane_and_the_window_and_a_second_shows_every_file() {
+        let (mut app, _window) = on_a_commit_with_a_folder();
+        assert_eq!(listed_paths(&app), ("main.js".to_string(), vec!["main.js".to_string(), "src/a.ts".into(), "src/b.ts".into()]));
+
+        let _ = app.update(Message::DiffFolderClicked("src".into()));
+        finish_texts(&mut app);
+        assert_eq!(folder(&app).as_deref(), Some("src"));
+        assert_eq!(app.session().pane_patches().len(), 2, "the pane draws the folder's files");
+        assert_eq!(listed_paths(&app), ("src/a.ts".to_string(), vec!["src/a.ts".to_string(), "src/b.ts".into()]), "and the window lists them");
+
+        later(&mut app);
+        let _ = app.update(Message::DiffFolderClicked("src".into()));
+        finish_texts(&mut app);
+        assert_eq!(folder(&app), None);
+        assert_eq!(app.session().pane_patches().len(), 3);
+        assert_eq!(listed_paths(&app).1.len(), 3);
+    }
+
+    #[test]
+    fn a_double_click_on_a_folder_leaves_it_selected_and_opens_the_window() {
+        let window = Arc::new(FakeDiffWindow::new(true));
+        let mut app = GitApp::with_repo(Arc::new(FakeGitRepository::ok()));
+        app.set_diff_window_launcher(Arc::clone(&window) as crate::DiffWindowKeeper);
+        select_without_window(&mut app);
+        let _ = app.update(Message::DiffFolderClicked("src".into()));
+        assert!(matches!(app.diff_window, DiffWindowState::Off), "one press opens nothing");
+        let _ = app.update(Message::DiffFolderClicked("src".into()));
+        assert_eq!(folder(&app).as_deref(), Some("src"), "the second press does not clear it");
+        assert!(matches!(app.diff_window, DiffWindowState::Starting), "and the window is started");
+
+        // Already selected, and double clicked again: it ends selected, with the window left on.
+        finish_launch(&mut app);
+        later(&mut app);
+        let _ = app.update(Message::DiffFolderClicked("src".into()));
+        let _ = app.update(Message::DiffFolderClicked("src".into()));
+        assert_eq!(folder(&app).as_deref(), Some("src"));
+        assert!(matches!(app.diff_window, DiffWindowState::On { .. }), "a double click never closes it");
+    }
+
+    fn select_without_window(app: &mut GitApp) {
+        let _ = app.update(Message::Select(Selection::Commit { id: "abcdef0123456789".into() }));
+        land_patches(app, vec![patch("main.js", &["@@ -1 +1 @@"]), patch("src/a.ts", &["@@ -1 +1 @@"]), patch("src/b.ts", &["@@ -3 +3 @@"])]);
+    }
+
+    #[test]
+    fn escape_and_all_files_step_out_of_a_file_then_out_of_the_folder() {
+        let (mut app, _window) = on_a_commit_with_a_folder();
+        let _ = app.update(Message::DiffFolderClicked("src".into()));
+        let _ = app.update(Message::FocusDiffPath("src/b.ts".into()));
+        assert_eq!(folder(&app).as_deref(), Some("src"), "a file of the folder keeps it");
+        let _ = app.update(Message::Escape);
+        assert_eq!((folder(&app).as_deref(), app.session().focused_diff_path.as_deref()), (Some("src"), None));
+        let _ = app.update(Message::Escape);
+        assert_eq!(folder(&app), None, "Escape shows every file again");
+        assert_eq!(app.session().pane_patches().len(), 3);
+    }
+
+    #[test]
+    fn a_file_outside_the_folder_or_another_commit_lets_the_folder_go() {
+        let (mut app, _window) = on_a_commit_with_a_folder();
+        let _ = app.update(Message::DiffFolderClicked("src".into()));
+        let _ = app.update(Message::FocusDiffPath("main.js".into()));
+        assert_eq!(folder(&app), None);
+        assert_eq!(app.session().focused_diff_path.as_deref(), Some("main.js"));
+
+        later(&mut app);
+        let _ = app.update(Message::DiffFolderClicked("src".into()));
+        assert_eq!(folder(&app).as_deref(), Some("src"));
+        // The same commit read again keeps it.
+        land_patches(&mut app, vec![patch("main.js", &["@@ -1 +1 @@"]), patch("src/a.ts", &["@@ -1 +1 @@"]), patch("src/b.ts", &["@@ -3 +3 @@"])]);
+        assert_eq!(folder(&app).as_deref(), Some("src"));
+        select(&mut app, Selection::Commit { id: "1111111111111111".into() }, vec![patch("src/z.ts", &["@@ -1 +1 @@"])]);
+        assert_eq!(folder(&app), None, "another commit starts with every file");
+    }
+
+    #[test]
+    fn folding_the_details_is_saved() {
+        let (mut app, _window) = on_a_commit_with_a_folder();
+        assert!(!app.settings.details_folded);
+        let _ = app.update(Message::ToggleCommitDetails);
+        assert!(app.settings.details_folded);
+        let _ = app.update(Message::ToggleCommitDetails);
+        assert!(!app.settings.details_folded);
     }
 
     #[test]

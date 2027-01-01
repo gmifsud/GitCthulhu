@@ -85,6 +85,9 @@ struct AppSettingsDto {
     /// Absent in settings written before the Inspector could be folded.
     #[serde(default = "default_inspector_open")]
     pub inspector_open: bool,
+    /// Absent in settings written before a commit's details could be folded: they are open.
+    #[serde(default)]
+    pub details_folded: bool,
     #[serde(default)]
     pub history_columns: HistoryColumnWidths,
     /// Absent in settings written before Settings → Git existed: every choice is then what
@@ -205,6 +208,7 @@ impl Default for AppSettingsDto {
             window_placement: None,
             window_layout: WindowLayout::default(),
             inspector_open: default_inspector_open(),
+            details_folded: false,
             history_columns: HistoryColumnWidths::default(),
             git: GitBehaviour::default(),
             dates: DateChoices::default(),
@@ -256,6 +260,7 @@ impl From<AppSettingsDto> for AppSettings {
             window_placement: dto.window_placement,
             window_layout: dto.window_layout,
             inspector_open: dto.inspector_open,
+            details_folded: dto.details_folded,
             history_columns: dto.history_columns,
             git: dto.git,
             dates: dto.dates,
@@ -311,6 +316,7 @@ impl From<&AppSettings> for AppSettingsDto {
             window_placement: domain.window_placement,
             window_layout: domain.window_layout.clone(),
             inspector_open: domain.inspector_open,
+            details_folded: domain.details_folded,
             history_columns: domain.history_columns,
             git: domain.git,
             dates: domain.dates,
@@ -994,6 +1000,8 @@ mod tests {
             settings.sync_dock = core_domain::DockPlace::Floating;
             settings.change_folds.untracked = true;
             settings.inspector_open = false;
+            assert!(!settings.details_folded, "an old file opens with the details open");
+            settings.details_folded = true;
             store.save_settings(&settings).expect("save");
             assert_eq!(store.load_settings().expect("reload"), settings);
         });

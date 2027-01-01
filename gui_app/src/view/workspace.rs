@@ -190,7 +190,12 @@ fn diff<'a>(
     // What the pane draws: with several commits selected, the one file picked in the tree.
     let patches = session.pane_patches();
     let several_commits = session.marked_commits().is_some();
-    let title = if patches.is_empty() { DIFF_TITLE.to_string() } else { format!("{DIFF_TITLE} · {}", patches.len()) };
+    // A selected folder is named: the files on show are then not all the commit's.
+    let title = match (patches.len(), session.diff_folder().filter(|_| !several_commits)) {
+        (0, _) => DIFF_TITLE.to_string(),
+        (files, Some(folder)) => format!("{DIFF_TITLE} · {}/ · {files}", folder.path),
+        (files, None) => format!("{DIFF_TITLE} · {files}"),
+    };
     if let Some(view) = &session.blame {
         let head = row![
             pane_title(blame_title(view), tokens, reading),

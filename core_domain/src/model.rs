@@ -1012,6 +1012,8 @@ pub struct AppSettings {
     pub window_layout: WindowLayout,
     /// The Inspector is open (true) or folded to a rail at the window's edge.
     pub inspector_open: bool,
+    /// A commit's details in the Inspector are folded to their one-line header (true), or open.
+    pub details_folded: bool,
     /// Widths of the history columns the user dragged.
     pub history_columns: HistoryColumnWidths,
     /// Pull mode, merge, fetch and push choices under Settings → Git.
@@ -1297,6 +1299,7 @@ impl Default for AppSettings {
             window_placement: None,
             window_layout: WindowLayout::default(),
             inspector_open: true,
+            details_folded: false,
             history_columns: HistoryColumnWidths::default(),
             git: GitBehaviour::default(),
             dates: DateChoices::default(),

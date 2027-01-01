@@ -220,7 +220,7 @@ impl WorktreeSession {
     /// one net diff of the file picked in the tree.
     pub(crate) fn pane_patches(&self) -> &[Patch] {
         if self.marked_commits().is_none() {
-            return &self.patches;
+            return self.diff_files();
         }
         let patch = self.commit_span.as_ref().and_then(|span| span.shown.as_ref()).and_then(|file| file.patch.as_ref());
         patch.map_or(&[], std::slice::from_ref)

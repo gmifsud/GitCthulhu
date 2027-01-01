@@ -444,16 +444,53 @@ pub(super) fn tree_row<'a>(
     tokens: DesignTokens,
     reading: Reading,
 ) -> Element<'a, Message> {
-    let mut line = row![].spacing(PART_GAP).align_y(Alignment::Center);
-    line = line.push(container(chevron.unwrap_or_else(|| Space::with_width(0).into())).center_x(Length::Fixed(CHEVRON_SLOT)));
+    tree_row_with(depth, chevron, None, mark, content, selected, Some(on_press), context, tokens, reading)
+}
+
+/// How much wider than its slot a chevron that is a button of its own is, on each side: the
+/// slot is only as wide as the glyph, which is little to aim at.
+const FOLD_REACH: f32 = 4.0;
+
+/// [`tree_row`] whose chevron can be a button of its own (`fold`, what a press on it sends), so
+/// the rest of the row is free to mean something else, or nothing (`on_press` of `None`). The
+/// chevron's button reaches into the row's padding and the gap after it, so the row's parts are
+/// where they are in a plain row.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn tree_row_with<'a>(
+    depth: usize,
+    chevron: Option<Element<'a, Message>>,
+    fold: Option<Message>,
+    mark: Option<Element<'a, Message>>,
+    content: Element<'a, Message>,
+    selected: bool,
+    on_press: Option<Message>,
+    context: Option<ContextTarget>,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
+    let left = row_left(depth, reading);
+    // Never further left than the row itself.
+    let reach = if fold.is_some() { FOLD_REACH.min(left) } else { 0.0 };
+    let chevron = chevron.unwrap_or_else(|| Space::with_width(0).into());
+    let slot: Element<'a, Message> = match fold {
+        Some(fold) => button(container(chevron).center_x(Length::Fill))
+            .padding([2.0, 0.0])
+            .width(Length::Fixed(CHEVRON_SLOT + reach + PART_GAP))
+            .on_press(fold)
+            .style(move |_theme, status| fold_style(tokens, status))
+            .into(),
+        None => row![container(chevron).center_x(Length::Fixed(CHEVRON_SLOT)), Space::with_width(Length::Fixed(PART_GAP))].into(),
+    };
+    let mut parts = row![].spacing(PART_GAP).align_y(Alignment::Center);
     if let Some(mark) = mark {
-        line = line.push(mark);
+        parts = parts.push(mark);
     }
-    line = line.push(container(content).width(Length::Fill).clip(true));
+    parts = parts.push(container(content).width(Length::Fill).clip(true));
+    let line = row![slot, parts].align_y(Alignment::Center);
     let body = button(line)
-        .padding(Padding { top: 2.0, right: ROW_PAD_X, bottom: 2.0, left: row_left(depth, reading) })
+        .padding(Padding { top: 2.0, right: ROW_PAD_X, bottom: 2.0, left: left - reach })
         .width(Length::Fill)
-        .on_press(on_press)
+        .on_press_maybe(on_press)
         .style(move |_theme, status| row_style(tokens, status, selected));
     let body: Element<'a, Message> = match context {
         Some(target) => mouse_area(body).on_right_press(Message::OpenContextMenu { target }).into(),
@@ -465,7 +502,20 @@ pub(super) fn tree_row<'a>(
     hover_row(body).guides(guides(depth, reading), tokens.chip_border).into()
 }
 
+/// A chevron that is a button of its own: clear at rest, and a step lighter than its row's own
+/// hover while the pointer is on it, so it reads as a thing to press.
+fn fold_style(tokens: DesignTokens, status: Status) -> iced::widget::button::Style {
+    let hot = matches!(status, Status::Hovered | Status::Pressed);
+    iced::widget::button::Style {
+        background: hot.then_some(Background::Color(tokens.border)),
+        text_color: tokens.text_secondary,
+        border: Border { radius: tokens.radius.row.into(), ..Border::default() },
+        shadow: Shadow::default(),
+    }
+}
+
 fn row_style(tokens: DesignTokens, status: Status, selected: bool) -> iced::widget::button::Style {
+    // A row that answers no press is drawn as one that does: it is not switched off.
     let hot = matches!(status, Status::Hovered | Status::Pressed);
     iced::widget::button::Style {
         background: Some(Background::Color(if selected {

@@ -261,7 +261,8 @@ pub(crate) fn diff_source(session: &WorktreeSession) -> Option<DiffSource> {
                 .focused_diff_path
                 .as_deref()
                 .and_then(|focused| session.patches.iter().find(|patch| patch.path == focused));
-            let patch = focused.or_else(|| session.patches.first())?;
+            // Nothing focused: the first of the files listed, which a selected folder narrows.
+            let patch = focused.or_else(|| session.diff_files().first())?;
             Some(DiffSource::Commit { id, path: patch.path.clone() })
         }
     }
@@ -457,8 +458,9 @@ pub(crate) fn show_for(
         DiffSource::File { path, place } => (path.clone(), Some(*place)),
         DiffSource::Commit { path, .. } => (path.clone(), None),
     };
+    // The list is what the Diff pane would list: a selected folder's files, else all of them.
     let mut files: Vec<WindowFile> =
-        session.patches.iter().map(|patch| window_file(session, place, &patch.path, Some(patch))).collect();
+        session.diff_files().iter().map(|patch| window_file(session, place, &patch.path, Some(patch))).collect();
     if files.is_empty() {
         files.push(window_file(session, place, &path, None));
     }

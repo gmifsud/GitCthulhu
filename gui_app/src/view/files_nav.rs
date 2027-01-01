@@ -1,7 +1,8 @@
 //! Right inspector, after the JetBrains Git log.
 //!
-//! A commit, tag or stash shows its changed files as a folder tree on top and its details
-//! below. Anything else (the current branch, a working-tree file) shows the working tree.
+//! A commit, tag or stash shows its changed files as a folder tree on top, scrolling by itself,
+//! and its details pinned below, which fold to one line. Anything else (the current branch, a
+//! working-tree file) shows the working tree.
 
 use crate::app::{GitApp, Message};
 use crate::changes::change_sections;
@@ -19,12 +20,16 @@ use super::changes::wip_working_tree_block;
 use super::chrome::{glyph, hairline, pane_title, select_full_text, select_label, select_text, Reading};
 use super::selectable::steady;
 use crate::icons::Icon;
-use super::explorer::{label_text, tree_row};
+use super::explorer::{label_text, tree_row, tree_row_with};
 use super::patch::{patch_kind, patch_stats};
 
 /// Collapse-state scope of the changed-files tree, shared with the branch tree's store.
 const FILES_SCOPE: &str = "files";
-/// Changed files take three parts of the height, details two.
+/// The prefix of a folder's collapse key, before its path.
+const FILES_KEY: &str = "files/";
+/// The most of the panel's height the open details take; the files have the rest.
+const DETAILS_SHARE: f32 = 0.4;
+const DETAILS: &str = "Details";
 const SUMMARY: &str = "Summary";
 const DESCRIPTION: &str = "Description";
 const OVERVIEW: &str = "Overview";
@@ -53,24 +58,34 @@ pub(crate) fn files_navigator<'a>(
     reading: Reading,
 ) -> Element<'a, Message> {
     if let Some(marked) = app.session().marked_commits() {
-        // Several commits: what they are together, then the files any of them changed.
-        return scrollable(
-            column![several_details(app, marked.len(), tokens, reading), hairline(tokens), several_files_tree(app, marked.len(), tokens, reading)]
-                .width(Length::Fill),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
+        // Several commits: the files any of them changed, then what they are together.
+        let commits = marked.len();
+        let folded = app.settings.details_folded;
+        return iced::widget::responsive(move |size| {
+            files_over_details(
+                several_files_tree(app, commits, tokens, reading),
+                format!("{commits} commits"),
+                (!folded).then(|| several_details(app, commits, tokens, reading)),
+                size.height,
+                tokens,
+                reading,
+            )
+        })
         .into();
     }
     if shows_object(selection) {
-        // One scroll for the whole panel: what it is first, its files under it, and nothing
-        // cut off in a short panel.
-        return scrollable(
-            column![details(app, selection, tokens, reading), hairline(tokens), changed_files_tree(app, selection, tokens, reading)]
-                .width(Length::Fill),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
+        let folded = app.settings.details_folded;
+        let selection = selection.clone();
+        return iced::widget::responsive(move |size| {
+            files_over_details(
+                changed_files_tree(app, &selection, tokens, reading),
+                details_line(app, &selection),
+                (!folded).then(|| details(app, &selection, tokens, reading)),
+                size.height,
+                tokens,
+                reading,
+            )
+        })
         .into();
     }
     let status = app.session().state.current_status.as_ref();
@@ -79,6 +94,71 @@ pub(crate) fn files_navigator<'a>(
     }
     // The block scrolls its own file list; the toolbar and commit box stay put.
     wip_working_tree_block(app, selection, tokens, reading)
+}
+
+/// The files in a scroll of their own on top, and under them the details behind a header that
+/// folds them: `details` is `None` while they are folded, and the files then have the room. Open,
+/// the details scroll by themselves in at most [`DETAILS_SHARE`] of the panel's `height`, so many
+/// files never push them out of sight and long details never hide the files.
+fn files_over_details<'a>(
+    files: Element<'a, Message>,
+    line: String,
+    details: Option<Element<'a, Message>>,
+    height: f32,
+    tokens: DesignTokens,
+    reading: Reading,
+) -> Element<'a, Message> {
+    let open = details.is_some();
+    let mut panel = column![
+        scrollable(container(files).width(Length::Fill)).width(Length::Fill).height(Length::Fill),
+        hairline(tokens),
+        details_header(open, line, tokens, reading),
+    ]
+    .width(Length::Fill)
+    .height(Length::Fill);
+    if let Some(details) = details {
+        panel = panel.push(
+            container(scrollable(container(details).width(Length::Fill)).width(Length::Fill))
+                .width(Length::Fill)
+                .max_height((height * DETAILS_SHARE).floor()),
+        );
+    }
+    panel.into()
+}
+
+/// What the folded details still say of a commit: its short id and its summary. A tag's or a
+/// stash's name comes first.
+fn details_line(app: &GitApp, selection: &Selection) -> String {
+    let session = app.session();
+    let of_commit = |id: &str| match session.commit(id) {
+        Some(commit) => format!("{}  {}", short_hash(id), crate::commit_panel::split_message(&commit.message).0),
+        None => short_hash(id).to_string(),
+    };
+    match selection {
+        Selection::Commit { id } => of_commit(id),
+        Selection::Tag { name, commit_id } => format!("{name}  {}", of_commit(commit_id)),
+        Selection::Stash { index, message, .. } => format!("stash@{{{index}}}  {message}"),
+        _ => String::new(),
+    }
+}
+
+/// The band over the details: a press folds them to this band or opens them. `line` says what
+/// they are of, on one line, cut where the panel ends; it is in the details whole.
+fn details_header<'a>(open: bool, line: String, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
+    let toggle = iced::widget::button(
+        row![
+            glyph(Icon::fold(open), reading.size, tokens.text_muted, &reading),
+            label_text(DETAILS, tokens.text_primary, reading),
+            container(label_text(&line, tokens.text_muted, reading)).width(Length::Fill).clip(true),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+    )
+    .padding([3, 8])
+    .width(Length::Fill)
+    .on_press(Message::ToggleCommitDetails)
+    .style(move |_theme, status| super::chrome::section_header_style(tokens, status));
+    container(toggle).width(Length::Fill).style(move |_theme| super::chrome::section_header_band_style(tokens)).into()
 }
 
 fn muted_note<'a>(note: &str, tokens: DesignTokens, reading: Reading) -> Element<'a, Message> {
@@ -123,26 +203,33 @@ fn changed_files_tree<'a>(app: &'a GitApp, selection: &Selection, tokens: Design
 
     let mut tree = column![container(heading).padding([4, 8])].spacing(0).padding([2, 4]);
     let paths = session.patches.iter().map(|patch| patch.path.as_str());
+    let selected_folder = session.diff_folder().map(|folder| folder.path.as_str());
     for data in path_rows(FILES_SCOPE, paths, |key| session.ref_folder_open(key)) {
-        // A drag over a name selects in it; only a press that stays put folds or shows the file.
+        // A drag over a name selects in it; only a press that stays put selects the folder or
+        // shows the file. The chevron alone folds.
         tree = tree.push(steady(match data {
-            RefRow::Folder { key, label, depth, open, leaves } => tree_row(
-                depth,
-                Some(glyph(Icon::fold(open), reading.size, tokens.text_muted, &reading)),
-                Some(glyph(if open { Icon::FolderOpened } else { Icon::Folder }, reading.size, tokens.text_muted, &reading)),
-                row![
-                    // Whole names, wrapping when the column is narrow.
-                    container(linked_name(label.clone(), tokens.text_secondary, tokens, reading)).width(Length::Fill),
-                    label_text(&leaves.to_string(), tokens.text_muted, reading),
-                ]
-                .spacing(6)
-                .into(),
-                false,
-                Message::ToggleRefFolder(key),
-                None,
-                tokens,
-                reading,
-            ),
+            RefRow::Folder { key, label, depth, open, leaves } => {
+                let folder = key.strip_prefix(FILES_KEY).unwrap_or(&key).to_string();
+                let selected = selected_folder == Some(folder.as_str());
+                tree_row_with(
+                    depth,
+                    Some(glyph(Icon::fold(open), reading.size, tokens.text_muted, &reading)),
+                    Some(Message::ToggleRefFolder(key)),
+                    Some(glyph(if open { Icon::FolderOpened } else { Icon::Folder }, reading.size, tokens.text_muted, &reading)),
+                    row![
+                        // Whole names, wrapping when the column is narrow.
+                        container(linked_name(label.clone(), tokens.text_secondary, tokens, reading)).width(Length::Fill),
+                        label_text(&leaves.to_string(), tokens.text_muted, reading),
+                    ]
+                    .spacing(6)
+                    .into(),
+                    selected,
+                    Some(Message::DiffFolderClicked(folder)),
+                    None,
+                    tokens,
+                    reading,
+                )
+            }
             RefRow::Leaf { name, label, depth } => {
                 let patch = session.patches.iter().find(|patch| patch.path == name);
                 let (added, removed) = patch.map(patch_stats).unwrap_or((0, 0));
@@ -198,9 +285,12 @@ fn several_files_tree<'a>(app: &'a GitApp, commits: usize, tokens: DesignTokens,
     let paths = read.files.iter().map(|file| file.path.as_str());
     for data in path_rows(FILES_SCOPE, paths, |key| session.ref_folder_open(key)) {
         tree = tree.push(steady(match data {
-            RefRow::Folder { key, label, depth, open, leaves } => tree_row(
+            // The chevron alone folds, as for one commit. A folder of several commits cannot be
+            // selected: their diff is read one file at a time.
+            RefRow::Folder { key, label, depth, open, leaves } => tree_row_with(
                 depth,
                 Some(glyph(Icon::fold(open), reading.size, tokens.text_muted, &reading)),
+                Some(Message::ToggleRefFolder(key)),
                 Some(glyph(if open { Icon::FolderOpened } else { Icon::Folder }, reading.size, tokens.text_muted, &reading)),
                 row![
                     container(linked_name(label.clone(), tokens.text_secondary, tokens, reading)).width(Length::Fill),
@@ -209,7 +299,7 @@ fn several_files_tree<'a>(app: &'a GitApp, commits: usize, tokens: DesignTokens,
                 .spacing(6)
                 .into(),
                 false,
-                Message::ToggleRefFolder(key),
+                None,
                 None,
                 tokens,
                 reading,

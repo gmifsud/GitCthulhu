@@ -204,6 +204,7 @@ mod tests {
             window_placement: None,
             window_layout: Default::default(),
             inspector_open: true,
+            details_folded: false,
             history_columns: Default::default(),
             git: Default::default(),
             diff_window_font_size: AppSettings::DEFAULT_DIFF_WINDOW_FONT_SIZE,
